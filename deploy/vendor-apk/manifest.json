@@ -64,6 +64,18 @@
     {
       "component": "web",
       "architecture": "x86_64",
+      "filename": "libxml2-2.13.9-r5.apk",
+      "sha256": "b7d56295eab909875e724992b53ccc242fa792b40d682f303595f958a97b0224",
+      "package": "libxml2",
+      "version": "2.13.9-r5",
+      "license": "MIT",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-11-28"
+    },
+    {
+      "component": "web",
+      "architecture": "x86_64",
       "filename": "libxslt-1.1.43-r4.apk",
       "sha256": "40e6cc7d09ce1e69421c2b37e1da4e9afef486843f21c3a79339cd6d93c1c617",
       "package": "libxslt",
@@ -160,6 +172,18 @@
     {
       "component": "web",
       "architecture": "aarch64",
+      "filename": "libxml2-2.13.9-r5.apk",
+      "sha256": "1b955e97abfb07f24a1d6d4b7699be8f4f55fc180fd1f8191408335c36bf603c",
+      "package": "libxml2",
+      "version": "2.13.9-r5",
+      "license": "MIT",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-11-28"
+    },
+    {
+      "component": "web",
+      "architecture": "aarch64",
       "filename": "libxslt-1.1.43-r4.apk",
       "sha256": "1c67e25df3dd6b69d4dd1782428b98751d80ba4223167f4caac044d4d91d0666",
       "package": "libxslt",
@@ -208,6 +232,18 @@
     {
       "component": "postgres",
       "architecture": "x86_64",
+      "filename": "libxml2-2.13.9-r5.apk",
+      "sha256": "b7d56295eab909875e724992b53ccc242fa792b40d682f303595f958a97b0224",
+      "package": "libxml2",
+      "version": "2.13.9-r5",
+      "license": "MIT",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-11-28"
+    },
+    {
+      "component": "postgres",
+      "architecture": "x86_64",
       "filename": "libxslt-1.1.43-r4.apk",
       "sha256": "40e6cc7d09ce1e69421c2b37e1da4e9afef486843f21c3a79339cd6d93c1c617",
       "package": "libxslt",
@@ -240,6 +276,18 @@
       "repository": "v3.24/main",
       "origin": "dl-cdn.alpinelinux.org/alpine",
       "retrieved": "2026-11-11"
+    },
+    {
+      "component": "postgres",
+      "architecture": "aarch64",
+      "filename": "libxml2-2.13.9-r5.apk",
+      "sha256": "1b955e97abfb07f24a1d6d4b7699be8f4f55fc180fd1f8191408335c36bf603c",
+      "package": "libxml2",
+      "version": "2.13.9-r5",
+      "license": "MIT",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-11-28"
     },
     {
       "component": "postgres",

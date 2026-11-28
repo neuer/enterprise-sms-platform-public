@@ -105,17 +105,22 @@ def test_krb5_libs_retained_for_images_that_ship_it(architecture: str, component
 
 @pytest.mark.parametrize("architecture", ["x86_64", "aarch64"])
 @pytest.mark.parametrize("component", ["web", "postgres"])
-def test_libxslt_retained_for_images_that_ship_it(architecture: str, component: str) -> None:
-    """web 与 postgres 基础层自带的 libxslt 1.1.43-r3 需 1.1.43-r4 覆盖。"""
+@pytest.mark.parametrize(
+    ("package", "version"), [("libxslt", "1.1.43-r4"), ("libxml2", "2.13.9-r5")]
+)
+def test_xml_libraries_retained_for_images_that_ship_them(
+    architecture: str, component: str, package: str, version: str
+) -> None:
+    """Web 与 PostgreSQL 在两种架构上均需覆盖基础层的 XML 库。"""
     manifest = json.loads((ASSETS / "manifest.json").read_text())
     versions = [
         record["version"]
         for record in manifest["packages"]
         if record["component"] == component
         and record["architecture"] == architecture
-        and record["package"] == "libxslt"
+        and record["package"] == package
     ]
-    assert versions == ["1.1.43-r4"]
+    assert versions == [version]
 
 
 @pytest.mark.parametrize(
