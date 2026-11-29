@@ -30,6 +30,8 @@ required_files = [
     ".gitignore",
     "AGENTS.md",
     "CLAUDE.md",
+    "LICENSE",
+    "NOTICE",
     "MAINTENANCE.md",
     "PRD.md",
     "PROGRESS.md",
@@ -65,6 +67,25 @@ compose = read("deploy/docker-compose.yml")
 openapi = read("openapi.yaml")
 frontend_package = json.loads(read("frontend/package.json"))
 frontend_scripts = frontend_package.get("scripts", {})
+license_text = read("LICENSE")
+notice_text = read("NOTICE")
+backend_pyproject = read("backend/pyproject.toml")
+
+require(
+    "Apache License" in license_text
+    and "Version 2.0, January 2004" in license_text
+    and "All rights reserved" not in license_text,
+    "LICENSE 必须为标准 Apache License 2.0 且不得保留 All rights reserved 专有条款",
+)
+require(
+    "Apache License, Version 2.0" in notice_text,
+    "NOTICE 必须声明 Apache License 2.0 授权边界",
+)
+require(
+    frontend_package.get("license") == "Apache-2.0"
+    and 'license = { text = "Apache-2.0" }' in backend_pyproject,
+    "前后端包元数据必须统一声明 Apache-2.0 SPDX 标识",
+)
 
 require(
     "# PROGRESS.md — 活跃外部阻塞" in progress,

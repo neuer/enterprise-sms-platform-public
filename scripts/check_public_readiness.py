@@ -60,6 +60,7 @@ URL_PATTERN: Final = re.compile(
 SAFE_PUBLIC_URL_HOSTS: Final = frozenset(
     {
         "127.0.0.1",
+        "apache.org",
         "api.github.com",
         "api.resend.com",
         "eslint.org",
@@ -72,6 +73,7 @@ SAFE_PUBLIC_URL_HOSTS: Final = frozenset(
         "qyapi.weixin.qq.com",
         "registry.npmjs.org",
         "tidelift.com",
+        "www.apache.org",
     }
 )
 SAFE_PUBLIC_HOST_SUFFIXES: Final = (
@@ -330,6 +332,7 @@ def _scan_data(relative: str, data: bytes, policy: PublicPolicy) -> list[str]:
     path = Path(relative)
     if path.suffix.lower() not in TEXT_SUFFIXES and path.name not in {
         "LICENSE",
+        "NOTICE",
         "Dockerfile",
     }:
         return findings
