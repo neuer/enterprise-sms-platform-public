@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from gate_policy import SIZE_BUDGET_EXCEPTIONS  # noqa: E402
+from gate_policy import SIZE_BUDGET_EXCEPTIONS, unregistered_split_siblings  # noqa: E402
 from governance_metrics import compute_metrics  # noqa: E402
 from size_budget import (  # noqa: E402
     collect_sizes,
@@ -99,3 +99,24 @@ def test_governance_metrics_follow_d122_definitions() -> None:
     assert metrics["migrations"] == 1
     assert metrics["recent_fix_commits"] == 2
     assert metrics["agents_bytes"] == len("规则\n".encode())
+
+
+def test_sibling_logical_modules_do_not_collide_but_rogue_siblings_fail() -> None:
+    parts_map = {
+        "tasks/send.py": ("tasks/send_contracts.py",),
+        "tasks/send_repository.py": ("tasks/send_repository_attempt.py",),
+    }
+    clean_files = frozenset(
+        {
+            "tasks/send.py",
+            "tasks/send_contracts.py",
+            "tasks/send_repository.py",
+            "tasks/send_repository_attempt.py",
+        }
+    )
+    assert unregistered_split_siblings(clean_files, parts_map, frozenset()) == []
+
+    rogue_files = clean_files | {"tasks/send_rogue.py"}
+    assert unregistered_split_siblings(rogue_files, parts_map, frozenset()) == [
+        ("tasks/send_rogue.py", "tasks/send.py")
+    ]

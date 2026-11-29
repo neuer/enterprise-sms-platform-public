@@ -43,7 +43,7 @@ def _matches(group: str) -> Callable[[str], bool]:
             for relative in (
                 "services/idempotency.py",
                 *logical_module_files("services/pipeline.py"),
-                "services/pipeline_repository.py",
+                *logical_module_files("services/pipeline_repository.py"),
                 "services/quota.py",
                 *logical_module_files("services/usage_ledger.py"),
             )

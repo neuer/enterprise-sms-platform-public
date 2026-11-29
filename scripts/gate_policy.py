@@ -180,6 +180,30 @@ def logical_module_files(entry: str) -> tuple[str, ...]:
     return (entry, *SPLIT_MODULE_PARTS.get(entry, ()))
 
 
+def unregistered_split_siblings(
+    app_files: frozenset[str],
+    parts_map: Mapping[str, tuple[str, ...]] = SPLIT_MODULE_PARTS,
+    unrelated: frozenset[str] = SPLIT_MODULE_UNRELATED,
+) -> list[tuple[str, str]]:
+    """返回 (sibling_rel, entry)：检测同目录同前缀但未登记进任何逻辑模块的拆分文件。"""
+    all_registered = {
+        item
+        for other_entry, other_parts in parts_map.items()
+        for item in (other_entry, *other_parts)
+    } | set(unrelated)
+    violations: list[tuple[str, str]] = []
+    for entry in parts_map:
+        parent = Path(entry).parent.as_posix()
+        prefix = f"{Path(entry).stem}_"
+        for candidate in sorted(app_files):
+            cand_path = Path(candidate)
+            if cand_path.parent.as_posix() != parent:
+                continue
+            if cand_path.name.startswith(prefix) and candidate not in all_registered:
+                violations.append((candidate, entry))
+    return violations
+
+
 def isolated_node(nodeid: str) -> bool:
     """所有 integration 用例及显式真实 Redis 用例必须进入隔离依赖分区。"""
     return nodeid.startswith("tests/integration/") or nodeid in ISOLATED_EXTRA_NODES

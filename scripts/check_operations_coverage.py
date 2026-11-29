@@ -21,6 +21,21 @@ CRITICAL_FILES = {
     "storage_initialize": "deploy/scripts/initialize_production_storage.py",
     "storage_preflight": "deploy/scripts/storage_preflight.py",
 }
+CRITICAL_MODULE_PREFIXES: Mapping[str, str] = MappingProxyType({
+    "release": "deploy/scripts/release_manager_",
+})
+
+
+def critical_group_paths(files: Mapping[str, Any], group: str) -> list[str]:
+    """返回高风险入口及其同前缀拆分子模块，防止拆分稀释关键覆盖门槛。"""
+    entry = CRITICAL_FILES[group]
+    prefix = CRITICAL_MODULE_PREFIXES.get(group)
+    if prefix is None:
+        return [entry]
+    extras = sorted(
+        name for name in files if name != entry and name.startswith(prefix) and name.endswith(".py")
+    )
+    return [entry, *extras]
 
 
 def normalize(
@@ -71,7 +86,8 @@ def evaluate(document: dict[str, Any]) -> dict[str, dict[str, float]]:
     totals: dict[str, dict[str, float]] = {}
     for group, floors in THRESHOLDS.items():
         if group in CRITICAL_FILES:
-            selected = [document["files"][CRITICAL_FILES[group]]]
+            paths = critical_group_paths(document["files"], group)
+            selected = [document["files"][name] for name in paths]
         else:
             prefix = "scripts/" if group == "scripts" else "deploy/scripts/"
             selected = [value for name, value in document["files"].items()

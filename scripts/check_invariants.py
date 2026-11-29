@@ -13,8 +13,8 @@ from gate_policy import (
     EXPLICIT_ANY_BUDGET,
     SIZE_BUDGET_EXCEPTIONS,
     SPLIT_MODULE_PARTS,
-    SPLIT_MODULE_UNRELATED,
     logical_module_files,
+    unregistered_split_siblings,
 )
 from single_implementation import (
     billing_literal_lines,
@@ -51,6 +51,10 @@ def dotted_name(node: ast.AST) -> str:
 def read_logical_module(path: Path) -> str:
     """读取逻辑模块全文：已登记拆分的入口按入口 + 拆出文件拼接。"""
 
+    release_entry = ROOT / "deploy" / "scripts" / "release_manager.py"
+    if path == release_entry:
+        parts = [release_entry, *sorted(release_entry.parent.glob("release_manager_*.py"))]
+        return "\n".join(part.read_text(encoding="utf-8") for part in parts if part.is_file())
     if not path.is_relative_to(APP):
         return path.read_text(encoding="utf-8")
     entry = path.relative_to(APP).as_posix()
@@ -688,6 +692,7 @@ def check_split_module_registry() -> None:
     from protected_path_policy import protected_change_category  # noqa: E402
 
     registry = ROOT / "scripts" / "gate_policy.py"
+    app_files = frozenset(p.relative_to(APP).as_posix() for p in APP.rglob("*.py"))
     for entry, parts in SPLIT_MODULE_PARTS.items():
         entry_path = APP / entry
         if not entry_path.is_file():
@@ -700,11 +705,6 @@ def check_split_module_registry() -> None:
                 fail(registry, f"拆出文件必须与入口同目录且以 {prefix} 开头: {part}")
             if not part_path.is_file():
                 fail(registry, f"登记的拆出文件不存在: {part}")
-        registered = {entry, *parts, *SPLIT_MODULE_UNRELATED}
-        for sibling in sorted(entry_path.parent.glob(f"{prefix}*.py")):
-            relative = sibling.relative_to(APP).as_posix()
-            if relative not in registered:
-                fail(sibling, f"拆分文件未登记到 gate_policy.SPLIT_MODULE_PARTS[{entry!r}]")
         if protected_change_category(f"backend/app/{entry}") == "vendor-live":
             for part in parts:
                 if protected_change_category(f"backend/app/{part}") != "vendor-live":
@@ -712,6 +712,8 @@ def check_split_module_registry() -> None:
                         ROOT / "deploy/scripts/protected_path_policy.py",
                         f"vendor-live 入口拆出的文件未进入 vendor-live 保护: {part}",
                     )
+    for relative, entry in unregistered_split_siblings(app_files):
+        fail(APP / relative, f"拆分文件未登记到 gate_policy.SPLIT_MODULE_PARTS[{entry!r}]")
 
 
 def check_protected_path_policy_invariants() -> None:
