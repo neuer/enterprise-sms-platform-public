@@ -33,6 +33,7 @@ Celery beat 的 PersistentScheduler 状态只保存可重建的调度元数据�
 - [database-roles.md](database-roles.md)：七个运行职责、显式授权与 fail-closed 回滚。
 - [dba.md](dba.md)：`sms_owner` 边界、审计不可变与分区生命周期。
 - [storage.md](storage.md)：单台 12 vCPU/48 GiB 生产 VM 的五块固定 VMDK、七个 bind-backed named volume、70/80/90 阈值与在线扩容。
+- [host-iac-provisioning.md](../docs/runbooks/host-iac-provisioning.md)：26 件权威 Secret 零泄漏引导、单盘标准存储可选初始化与原生声明式宿主防火墙/TLS 基线编排。
 - [production-resource-responsibility-freeze.md](../docs/runbooks/production-resource-responsibility-freeze.md)：Ubuntu 24.04.4、VMware/磁盘/网络/制品/PKI/监控资源冻结，RACI、宿主只读预检与安全初始化顺序。
 - [backup-restore.md](backup-restore.md)：无明文落盘的加密备份、校验与隔离恢复。
 - [vendor-egress.md](vendor-egress.md)：Phase 0 主出口报备、后续备出口启用条件、QPS 与错误码 1010 验证。

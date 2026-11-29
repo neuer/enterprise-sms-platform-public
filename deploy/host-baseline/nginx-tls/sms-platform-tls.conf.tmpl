@@ -1,0 +1,48 @@
+# 外部 TLS 1.2/1.3 终结与规范 HTTPS 308 跳转配置（由 provision_host_baseline.py 渲染校验）
+# 内部容器 Nginx 负责 CSP 及浏览器安全响应头，本层严禁覆盖、删除或放宽内部 CSP。
+
+server {
+    listen {{HTTP_REDIRECT_PORT}};
+    listen [::]:{{HTTP_REDIRECT_PORT}};
+    server_name {{SERVER_NAME}};
+    server_tokens off;
+
+    return 308 {{HTTPS_ORIGIN}}$request_uri;
+}
+
+server {
+    listen {{HTTPS_LISTEN_PORT}} ssl;
+    listen [::]:{{HTTPS_LISTEN_PORT}} ssl;
+    server_name {{SERVER_NAME}};
+    server_tokens off;
+
+    ssl_certificate {{TLS_CERT_PATH}};
+    ssl_certificate_key {{TLS_KEY_PATH}};
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_timeout 1d;
+    ssl_session_cache shared:SmsHostTls:10m;
+    ssl_session_tickets off;
+
+    client_max_body_size 13m;
+
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+
+    location = /metrics {
+        return 404;
+    }
+
+    location / {
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Forwarded "";
+        proxy_connect_timeout 5s;
+        proxy_send_timeout 65s;
+        proxy_read_timeout 65s;
+        proxy_pass http://{{UPSTREAM_HTTP}};
+    }
+}
