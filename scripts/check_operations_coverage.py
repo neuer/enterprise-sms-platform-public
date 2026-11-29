@@ -12,12 +12,14 @@ from coverage_runtime import source_files
 THRESHOLDS: Mapping[str, tuple[int, int]] = MappingProxyType({
     "scripts": (63, 53), "deploy": (77, 65),
     "release": (82, 72), "restore": (76, 60), "secrets": (83, 72),
+    "secrets_bootstrap": (83, 72),
     "storage_initialize": (46, 35), "storage_preflight": (78, 72),
 })
 CRITICAL_FILES = {
     "release": "deploy/scripts/release_manager.py",
     "restore": "deploy/scripts/restore_drill.py",
     "secrets": "deploy/scripts/prepare_runtime_secrets.py",
+    "secrets_bootstrap": "deploy/scripts/bootstrap_authority_secrets.py",
     "storage_initialize": "deploy/scripts/initialize_production_storage.py",
     "storage_preflight": "deploy/scripts/storage_preflight.py",
 }

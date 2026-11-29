@@ -1,0 +1,29 @@
+# 声明式宿主防火墙与 DOCKER-USER 转发隔离基线（由 provision_host_baseline.py 渲染校验）
+table inet sms_platform_host {
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        iifname "lo" accept
+        ct state established,related accept
+        ct state invalid drop
+
+        ip protocol icmp accept
+        ip6 nexthdr ipv6-icmp accept
+
+        # 阻断一切非回环来源直连内部/默认 Web、API 与 Mock 端口
+        iifname != "lo" tcp dport { 80, 443, 8080, 8443, 8000, 9028, {{UPSTREAM_PORT}} } drop
+
+        # 仅允许获批公司内网 / VPN 网段访问受控 SSH、HTTP 跳转入口与 HTTPS 终结端口
+{{VPN_ALLOW_RULES}}
+
+        tcp dport { {{SSH_PORT}}, {{HTTP_REDIRECT_PORT}}, {{HTTPS_LISTEN_PORT}} } drop
+    }
+}
+
+table ip filter {
+    chain DOCKER-USER {
+        ct state established,related accept
+        iifname != "lo" iifname != "docker0" iifname != "br-*" tcp dport { 80, 443, 8080, 8443, 8000, 9028 } drop
+        return
+    }
+}

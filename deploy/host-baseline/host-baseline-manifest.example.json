@@ -1,0 +1,14 @@
+{
+  "allowed_vpn_cidrs": [
+    "10.20.0.0/16"
+  ],
+  "http_redirect_port": 18081,
+  "https_listen_port": 18443,
+  "https_origin": "https://sms.example.internal:18443",
+  "schema_version": 1,
+  "ssh_port": 22,
+  "tls_cert_path": "/etc/sms-platform/tls/server.pem",
+  "tls_key_path": "/etc/sms-platform/tls/server-key.pem",
+  "topology_profile": "enterprise-5vmdk",
+  "upstream_http": "127.0.0.1:18080"
+}

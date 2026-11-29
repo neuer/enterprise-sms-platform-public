@@ -1,0 +1,98 @@
+# 宿主零依赖 IaC 基线、密钥引导与单盘可选存储手册
+
+本手册定义宿主层零第三方依赖（纯 Python 3.12 标准库）的三项受控初始化入口：
+
+1. **权威 Secret 零泄漏引导器**：`deploy/scripts/bootstrap_authority_secrets.py`
+2. **单盘标准存储可选初始化器**：`deploy/scripts/initialize_standard_single_disk.py`
+3. **声明式宿主网络与外部 TLS 基线编排器**：`deploy/provision-host.sh`（委托 `deploy/scripts/provision_host_baseline.py`）
+
+---
+
+## 1. 拓扑档位与防降级边界
+
+| 拓扑档位 | 存储初始化入口 | 状态回执 | 适用边界 |
+|---|---|---|---|
+| `enterprise-5vmdk` | `deploy/scripts/initialize_production_storage.py` | `/etc/sms-platform/production-storage-state.json` | 专用 VMware 生产五块独立 VMDK 认证形态 |
+| `single-disk-standard` | `deploy/scripts/initialize_standard_single_disk.py` | `/etc/sms-platform/standard-storage-state.json` | 预生产、POC 或经风险签收的单盘标准形态（`production_five_vmdk_certified=false`） |
+
+> [!IMPORTANT]
+> **生产防降级硬围栏**：只要 `/etc/sms-platform/production-storage-state.json` 或 `/etc/sms-platform/production-host-assets.json` 存在，`initialize_standard_single_disk.py` 与 `topology_profile="single-disk-standard"` 的宿主编排均立即失败关闭，绝不允许将五盘生产主机降级为单文件系统模式。
+
+---
+
+## 2. 26 件权威 Secret 零泄漏引导
+
+引导器锁文件固定位于 `/etc/sms-platform/.authority-secrets-bootstrap.lock`，不会污染 `/etc/sms-platform/secrets` 目录清单。任何 CLI 输出、错误消息与状态文件均不包含明文、长度、前缀、哈希或摘要。
+
+### 2.1 盘点与生成 22 件内部凭据
+
+```bash
+# 只读盘点缺失项
+sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/bootstrap_authority_secrets.py plan
+
+# 幂等生成 22 件内部凭据 + 恢复/备份代次文件（已有文件一律跳过，绝不覆盖）
+# 纯本地账号环境可显式附加 --local-auth-only 生成高熵 LDAP 占位凭据
+sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/bootstrap_authority_secrets.py \
+  init-internal --local-auth-only
+```
+
+### 2.2 导入 4 件外部凭据并擦除暂存源
+
+将外部凭据以 `root:root 0600` 放入 `root:root 0700` 的暂存目录（仅允许 `vendor_secret_name`、`vendor_secret_key`、`ldap_bind_password`、`redis_tls_server_key`）：
+
+```bash
+sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/bootstrap_authority_secrets.py \
+  import-external --staging-dir /secure/staging/external-secrets
+
+# 轮换已有外部凭据时须显式指定 --replace-existing
+# 导入成功后暂存源文件会被零字节全量覆写、fsync 后删除
+```
+
+### 2.3 生产契约完整性校验
+
+```bash
+sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/bootstrap_authority_secrets.py verify
+```
+
+---
+
+## 3. 单盘标准存储初始化（可选形态）
+
+仅用于未安装五盘 VMDK 生产资产的单盘主机。默认校验目标文件系统可用空间 `>= 80 GiB`，并按与 `deploy/docker-compose.production-storage.yml` 完全一致的路径、属主（`70:70`、`999:1000`、`10001:10001`、`0:0`）和 `0700` 权限创建八个子目录：
+
+```bash
+sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/initialize_standard_single_disk.py plan
+
+sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/initialize_standard_single_disk.py apply \
+  --accept-single-filesystem-risk
+
+sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/initialize_standard_single_disk.py verify
+```
+
+---
+
+## 4. 宿主防火墙与外部 TLS 终结编排
+
+1. 复制 `deploy/host-baseline/host-baseline-manifest.example.json` 至 `/etc/sms-platform/host-baseline-manifest.json`（`root:root 0600`），按实际审批修改 `topology_profile`、`https_origin`（如 `https://sms.example.internal:18443`）、证书路径与私网 `allowed_vpn_cidrs`（如 `10.20.0.0/16`，严禁 `0.0.0.0/0` 或 `::/0`）。
+2. 执行只读计划、语法预检原子应用与状态核验：
+
+```bash
+sudo /opt/sms-platform/deploy/provision-host.sh plan \
+  --manifest /etc/sms-platform/host-baseline-manifest.json
+
+sudo /opt/sms-platform/deploy/provision-host.sh apply \
+  --manifest /etc/sms-platform/host-baseline-manifest.json
+
+sudo /opt/sms-platform/deploy/provision-host.sh verify \
+  --manifest /etc/sms-platform/host-baseline-manifest.json
+```
+
+`apply` 先将模板渲染至 `0700` 临时目录，调用 `/usr/sbin/nft -c -f` 与 `/usr/sbin/nginx -t -c` 通过语法预检后，才原子替换 `/etc/nftables.d/sms-platform.nft` 与 `/etc/nginx/conf.d/sms-platform-tls.conf`，并将逐文件 SHA-256 写入 `/etc/sms-platform/host-baseline-state.json`。生效重载与传输层验收：
+
+```bash
+sudo systemctl reload nftables nginx
+python3 /opt/sms-platform/scripts/verify_web_transport.py \
+  --http-base "http://sms.example.internal:18081" \
+  --https-base "https://sms.example.internal:18443" \
+  --min-certificate-days 14
+```
