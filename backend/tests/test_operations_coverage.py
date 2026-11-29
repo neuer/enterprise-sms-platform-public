@@ -180,3 +180,17 @@ def test_real_subprocess_different_cwds_and_same_names_are_distinct(tmp_path):
     altered = copy.deepcopy(document)
     del altered["files"]["scripts/same.py"]
     assert set(altered["files"]) != source_files(root)
+
+
+def test_release_split_submodules_inherit_release_critical_threshold(source):
+    root, report = source
+    helper = root / "deploy/scripts/other_helper.py"
+    helper.write_text("value = 1\n")
+    report["files"][str(helper)] = entry(100000, 100000)
+
+    submodule = root / "deploy/scripts/release_manager_recovery.py"
+    submodule.write_text("value = 2\n")
+    report["files"][str(submodule)] = entry(10, 1000)
+
+    with pytest.raises(ValueError, match="operations release statements below 82%"):
+        evaluate(normalize(report, root=root))
