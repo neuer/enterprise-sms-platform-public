@@ -44,6 +44,13 @@ ORDINARY_ROOT_DOCS = frozenset({"README.md", "CONTRIBUTING.md"})
 # 拆分时必须在此登记新文件；check_invariants 会拒绝未登记的同前缀新文件。
 SPLIT_MODULE_PARTS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
+        "api/web_messages.py": (
+            "api/web_messages_queries.py",
+            "api/web_messages_schemas.py",
+        ),
+        "core/auth/runtime.py": (
+            "core/auth/runtime_passwords.py",
+        ),
         "services/pipeline.py": (
             "services/pipeline_acceptance.py",
             "services/pipeline_admission.py",
@@ -60,9 +67,17 @@ SPLIT_MODULE_PARTS: Mapping[str, tuple[str, ...]] = MappingProxyType(
             "services/usage_ledger_projection.py",
             "services/usage_ledger_release.py",
         ),
+        "settings.py": (
+            "settings_validators.py",
+        ),
+        "tasks/send.py": (
+            "tasks/send_contracts.py",
+            "tasks/send_error_handling.py",
+        ),
         "tasks/send_repository.py": (
             "tasks/send_repository_contracts.py",
             "tasks/send_repository_attempt.py",
+            "tasks/send_repository_attempt_records.py",
             "tasks/send_repository_failover.py",
             "tasks/send_repository_payload.py",
             "tasks/send_repository_split.py",
@@ -76,13 +91,11 @@ SPLIT_MODULE_UNRELATED = frozenset({"services/pipeline_repository.py"})
 # 存量超限文件按 max(1000, D122 当时行数) 封顶，页面按当时行数封顶；上限只许下调，
 # 文件回到默认上限内时必须删除条目。新增条目需要写明理由并经评审。
 _LEGACY_OVERSIZE = "D122 存量超限，待按职责拆分"
-_VENDOR_LIVE_FROZEN = "vendor-live 精确保护路径，首发后随部署工具解冻再拆"
 _CSS_LAYER_CONTRACT = "样式分层契约：每页一个分片，跨页共享组只在 shared.css"
 SIZE_BUDGET_EXCEPTIONS: Mapping[str, tuple[int, str]] = MappingProxyType(
     {
         "frontend/src/styles/workspace/shared.css": (1612, _CSS_LAYER_CONTRACT),
         "backend/app/services/security_daily_repository.py": (1421, _LEGACY_OVERSIZE),
-        "backend/app/tasks/send.py": (1408, _VENDOR_LIVE_FROZEN),
         "backend/app/services/report_repository.py": (1254, _LEGACY_OVERSIZE),
         "backend/app/services/send_inflight.py": (1247, _LEGACY_OVERSIZE),
         "backend/app/core/auth/users.py": (1241, _LEGACY_OVERSIZE),
@@ -94,13 +107,8 @@ SIZE_BUDGET_EXCEPTIONS: Mapping[str, tuple[int, str]] = MappingProxyType(
         "backend/app/services/callback_repository.py": (1078, _LEGACY_OVERSIZE),
         "backend/app/core/auth/jwt.py": (1044, _LEGACY_OVERSIZE),
         "backend/app/services/report_ingest.py": (1000, _LEGACY_OVERSIZE),
-        "backend/app/api/web_messages.py": (1000, _VENDOR_LIVE_FROZEN),
-        "frontend/src/views/ConfigView.vue": (918, _VENDOR_LIVE_FROZEN),
-        "backend/app/settings.py": (1000, _VENDOR_LIVE_FROZEN),
         "frontend/src/styles/workspace/send.css": (1000, _CSS_LAYER_CONTRACT),
         "backend/app/services/import_repository.py": (1000, _LEGACY_OVERSIZE),
-        "backend/app/core/auth/runtime.py": (1000, _VENDOR_LIVE_FROZEN),
-        "backend/app/tasks/send_repository_attempt.py": (1000, _VENDOR_LIVE_FROZEN),
         "backend/app/services/send_admission.py": (1000, _LEGACY_OVERSIZE),
         "backend/app/services/export_file.py": (1000, _LEGACY_OVERSIZE),
         "backend/app/services/metrics.py": (1000, _LEGACY_OVERSIZE),
