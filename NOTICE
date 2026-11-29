@@ -1,0 +1,10 @@
+Enterprise SMS Management Platform
+Copyright 2026 SMS Platform contributors
+
+This product includes software developed by SMS Platform contributors,
+licensed under the Apache License, Version 2.0.
+
+Third-party runtime, development, and container dependencies referenced in
+backend/pyproject.toml, backend/uv.lock, frontend/package.json,
+frontend/package-lock.json, and container build definitions remain subject
+to their respective upstream open-source licenses.

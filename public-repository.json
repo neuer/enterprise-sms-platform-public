@@ -13,6 +13,7 @@
   "required_public_files": [
     "README.md",
     "LICENSE",
+    "NOTICE",
     "SECURITY.md",
     "CONTRIBUTING.md",
     "PUBLICATION.md",

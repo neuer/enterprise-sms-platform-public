@@ -93,7 +93,7 @@ The project's long-term commitment is to remain permanently free and open source
 
 Contributions should improve reusable engineering knowledge as well as code: clear requirements, explicit trust boundaries, tests for failure behavior, reproducible deployment evidence, and documentation that an operator can audit.
 
-> **Licensing status:** the repository is publicly viewable, but the current [LICENSE](LICENSE) retains all rights and is not an open-source license. Until the copyright holder adopts an OSI-approved license, that file remains the controlling legal document and this README does not grant additional rights. The licensing transition must be completed before the project is represented externally as legally open source.
+> **License:** This repository's own source code and documentation are licensed under the OSI-approved **Apache License 2.0** ([LICENSE](LICENSE) and [NOTICE](NOTICE)). Third-party runtime, build, and container dependencies remain subject to their respective upstream open-source licenses. Adopting or deploying this software does not transfer operational or compliance responsibility; each operator remains accountable for host hardening, secret custody, TLS termination, and regulatory acceptance.
 
 ## Local Mock Environment
 

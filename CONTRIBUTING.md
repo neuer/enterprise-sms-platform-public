@@ -17,5 +17,6 @@ scripts/dev_check.sh --changed
    重复 PR 事件跳过；fork PR 才使用 `pull_request` 事件。
 7. 测试部署前确认 `gh auth status --hostname github.com` 有效；只用系统钥匙串或官方
    设备登录，不在聊天、`.env` 或 shell profile 中保存 token。
+8. 除非明确另行声明，向本仓库提交的任何贡献（Pull Request、补丁或文档）均按根目录 [LICENSE](LICENSE)（Apache License 2.0 第 5 节）同等条款授权入库。
 
 安全缺陷不要通过公开 Issue 报告，请遵循 [SECURITY.md](SECURITY.md)。

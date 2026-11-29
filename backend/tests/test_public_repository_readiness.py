@@ -144,3 +144,18 @@ def test_exporter_requires_full_commit_shape_without_accepting_abbreviations() -
     assert not module.re_full_sha("g" * 40)
 
 
+def test_public_license_and_notice_adopt_apache_2_0() -> None:
+    module = load_script("check_public_readiness")
+    policy = module.load_policy(ROOT / "public-repository.json")
+
+    assert "LICENSE" in policy.required_public_files
+    assert "NOTICE" in policy.required_public_files
+    license_text = (ROOT / "LICENSE").read_text(encoding="utf-8")
+    notice_text = (ROOT / "NOTICE").read_text(encoding="utf-8")
+    assert "Apache License" in license_text
+    assert "Version 2.0, January 2004" in license_text
+    assert "All rights reserved" not in license_text
+    assert "Apache License, Version 2.0" in notice_text
+    assert module.check_repository(ROOT, policy=policy) == []
+
+
