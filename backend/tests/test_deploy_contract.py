@@ -755,15 +755,23 @@ def test_redis_domain_runtime_enforces_aof_noeviction_and_bounded_memory() -> No
 
 
 def test_auth_redis_acl_allows_auth_lua_primitives() -> None:
+    import sys
+
     from app.core.auth.session_policy import (
         POLICY_CAS_LUA,
         POLICY_LOAD_LUA,
         POLICY_MIN_ACCEPTED_LUA,
     )
 
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from gate_policy import logical_module_files
+
     entrypoint = (ROOT / "deploy/redis-domain-entrypoint.sh").read_text(encoding="utf-8")
     auth_block = entrypoint.split("  auth)", maxsplit=1)[1].split("    ;;", maxsplit=1)[0]
-    service = (ROOT / "backend/app/core/auth/service.py").read_text(encoding="utf-8")
+    service = "\n".join(
+        (ROOT / "backend/app" / rel).read_text(encoding="utf-8")
+        for rel in logical_module_files("core/auth/service.py")
+    )
     required = {
         f"+{name.lower()}"
         for name in re.findall(

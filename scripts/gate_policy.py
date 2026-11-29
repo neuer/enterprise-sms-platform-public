@@ -48,8 +48,29 @@ SPLIT_MODULE_PARTS: Mapping[str, tuple[str, ...]] = MappingProxyType(
             "api/web_messages_queries.py",
             "api/web_messages_schemas.py",
         ),
+        "core/auth/jwt.py": (
+            "core/auth/jwt_codec.py",
+            "core/auth/jwt_revocation.py",
+            "core/auth/jwt_tokens.py",
+        ),
         "core/auth/runtime.py": (
             "core/auth/runtime_passwords.py",
+        ),
+        "core/auth/service.py": (
+            "core/auth/service_lua.py",
+        ),
+        "core/auth/users.py": (
+            "core/auth/users_external.py",
+            "core/auth/users_password_tokens.py",
+        ),
+        "services/export_file.py": (
+            "services/export_file_contracts.py",
+        ),
+        "services/import_repository.py": (
+            "services/import_repository_contracts.py",
+        ),
+        "services/metrics.py": (
+            "services/metrics_contracts.py",
         ),
         "services/pipeline.py": (
             "services/pipeline_acceptance.py",
@@ -58,6 +79,26 @@ SPLIT_MODULE_PARTS: Mapping[str, tuple[str, ...]] = MappingProxyType(
             "services/pipeline_contracts.py",
             "services/pipeline_idempotency.py",
             "services/pipeline_sensitive_audit.py",
+        ),
+        "services/pipeline_repository.py": (
+            "services/pipeline_repository_insert.py",
+        ),
+        "services/reply_ingest.py": (
+            "services/reply_ingest_contracts.py",
+        ),
+        "services/security_daily_repository.py": (
+            "services/security_daily_repository_delivery.py",
+            "services/security_daily_repository_queries.py",
+        ),
+        "services/send_admission.py": (
+            "services/send_admission_contracts.py",
+        ),
+        "services/send_inflight.py": (
+            "services/send_inflight_reconcile.py",
+        ),
+        "services/uncertain_resolution.py": (
+            "services/uncertain_resolution_decision.py",
+            "services/uncertain_resolution_effects.py",
         ),
         "services/usage_ledger.py": (
             "services/usage_ledger_common.py",
@@ -85,7 +126,13 @@ SPLIT_MODULE_PARTS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     }
 )
 # 与入口同前缀、但早于拆分就独立存在的模块，不属于对应逻辑模块。
-SPLIT_MODULE_UNRELATED = frozenset({"services/pipeline_repository.py"})
+SPLIT_MODULE_UNRELATED = frozenset(
+    {
+        "services/metrics_repository.py",
+        "services/pipeline_repository.py",
+        "services/send_admission_repository.py",
+    }
+)
 
 # 应用源码体积预算例外（size_budget.py）：新文件 .vue ≤600 行、其余 ≤800 行。
 # 存量超限文件按 max(1000, D122 当时行数) 封顶，页面按当时行数封顶；上限只许下调，
@@ -95,25 +142,13 @@ _CSS_LAYER_CONTRACT = "样式分层契约：每页一个分片，跨页共享组
 SIZE_BUDGET_EXCEPTIONS: Mapping[str, tuple[int, str]] = MappingProxyType(
     {
         "frontend/src/styles/workspace/shared.css": (1612, _CSS_LAYER_CONTRACT),
-        "backend/app/services/security_daily_repository.py": (1421, _LEGACY_OVERSIZE),
         "backend/app/services/report_repository.py": (1254, _LEGACY_OVERSIZE),
-        "backend/app/services/send_inflight.py": (1247, _LEGACY_OVERSIZE),
-        "backend/app/core/auth/users.py": (1241, _LEGACY_OVERSIZE),
-        "backend/app/services/uncertain_resolution.py": (1217, _LEGACY_OVERSIZE),
         "frontend/src/styles/theme/public-shell.css": (1216, _CSS_LAYER_CONTRACT),
-        "backend/app/core/auth/service.py": (1215, _LEGACY_OVERSIZE),
-        "backend/app/services/pipeline_repository.py": (1195, _LEGACY_OVERSIZE),
         "backend/app/services/ops_repository.py": (1088, _LEGACY_OVERSIZE),
         "backend/app/services/callback_repository.py": (1078, _LEGACY_OVERSIZE),
-        "backend/app/core/auth/jwt.py": (1044, _LEGACY_OVERSIZE),
         "backend/app/services/report_ingest.py": (1000, _LEGACY_OVERSIZE),
         "frontend/src/styles/workspace/send.css": (1000, _CSS_LAYER_CONTRACT),
-        "backend/app/services/import_repository.py": (1000, _LEGACY_OVERSIZE),
-        "backend/app/services/send_admission.py": (1000, _LEGACY_OVERSIZE),
-        "backend/app/services/export_file.py": (1000, _LEGACY_OVERSIZE),
-        "backend/app/services/metrics.py": (1000, _LEGACY_OVERSIZE),
         "frontend/src/styles/workspace/message-batch.css": (1000, _CSS_LAYER_CONTRACT),
-        "backend/app/services/reply_ingest.py": (1000, _LEGACY_OVERSIZE),
     }
 )
 
@@ -132,9 +167,7 @@ EXPLICIT_ANY_BUDGET: Mapping[str, int] = MappingProxyType(
         "backend/app/core/audit.py": 4,
         "backend/app/core/auth/admin_authorization.py": 3,
         "backend/app/core/auth/admission.py": 1,
-        "backend/app/core/auth/jwt.py": 14,
         "backend/app/core/auth/jwt_revocation.py": 2,
-        "backend/app/core/auth/jwt_tokens.py": 1,
         "backend/app/core/auth/ldap_real.py": 7,
         "backend/app/core/auth/service.py": 9,
         "backend/app/core/auth/session_policy.py": 6,
@@ -161,7 +194,7 @@ EXPLICIT_ANY_BUDGET: Mapping[str, int] = MappingProxyType(
         "backend/app/services/pipeline_idempotency.py": 2,
         "backend/app/services/raw_lease.py": 2,
         "backend/app/services/reconcile_repository.py": 1,
-        "backend/app/services/reply_ingest.py": 5,
+        "backend/app/services/reply_ingest.py": 1,
         "backend/app/services/reply_repository.py": 1,
         "backend/app/services/report_ingest.py": 5,
         "backend/app/services/report_repository.py": 2,

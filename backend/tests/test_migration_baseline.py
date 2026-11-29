@@ -1871,14 +1871,21 @@ def test_vendor_event_facts_are_in_schema_and_followup_migration() -> None:
 
 
 def test_import_reservation_state_is_in_schema_and_followup_migration() -> None:
+    import sys
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from gate_policy import logical_module_files
+
     schema = (ROOT / "schema.sql").read_text(encoding="utf-8")
     revision = BACKEND / "migrations/versions/0031_import_reservation_state.py"
-    repository = (BACKEND / "app/services/import_repository.py").read_text(
-        encoding="utf-8"
+    repository = "\n".join(
+        (BACKEND / "app" / rel).read_text(encoding="utf-8")
+        for rel in logical_module_files("services/import_repository.py")
     )
-    pipeline_repository = (
-        BACKEND / "app/services/pipeline_repository.py"
-    ).read_text(encoding="utf-8")
+    pipeline_repository = "\n".join(
+        (BACKEND / "app" / rel).read_text(encoding="utf-8")
+        for rel in logical_module_files("services/pipeline_repository.py")
+    )
 
     for fragment in (
         "state        VARCHAR(10) NOT NULL DEFAULT 'ready'",
@@ -1982,9 +1989,17 @@ def test_sensitive_sys_config_rows_are_hidden_by_runtime_role_policy() -> None:
 
 
 def test_atomic_password_change_is_in_schema_and_followup_migration() -> None:
+    import sys
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from gate_policy import logical_module_files
+
     schema = (ROOT / "schema.sql").read_text(encoding="utf-8")
     revision = BACKEND / "migrations/versions/0035_atomic_password_change.py"
-    repository = (BACKEND / "app/core/auth/users.py").read_text(encoding="utf-8")
+    repository = "\n".join(
+        (BACKEND / "app" / rel).read_text(encoding="utf-8")
+        for rel in logical_module_files("core/auth/users.py")
+    )
 
     for fragment in (
         "CREATE TABLE password_change_token (",

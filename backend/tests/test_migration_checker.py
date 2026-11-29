@@ -107,9 +107,15 @@ def test_approval_threshold_snapshot_keeps_legacy_writer_compatible() -> None:
     ).read_text(
         encoding="utf-8",
     )
+    import sys
+
+    sys.path.insert(0, str(BACKEND.parent / "scripts"))
+    from gate_policy import logical_module_files
+
     schema = (BACKEND.parent / "schema.sql").read_text(encoding="utf-8")
-    repository = (BACKEND / "app/services/pipeline_repository.py").read_text(
-        encoding="utf-8"
+    repository = "\n".join(
+        (BACKEND / "app" / rel).read_text(encoding="utf-8")
+        for rel in logical_module_files("services/pipeline_repository.py")
     )
     checker = (BACKEND / "scripts_support/check_migration.py").read_text(
         encoding="utf-8"

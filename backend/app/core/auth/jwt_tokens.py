@@ -6,9 +6,10 @@ import base64
 import binascii
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, cast
+from typing import Literal, cast
 
 from app.core.auth.accounts import SecurityPrincipal
 from app.core.auth.backends import InvalidCredentials
@@ -29,7 +30,7 @@ SessionMode = Literal["refresh", "access_only"]
 SESSION_MODES: frozenset[str] = frozenset({"refresh", "access_only"})
 
 
-def _read_session_mode(payload: dict[str, Any]) -> SessionMode:
+def _read_session_mode(payload: Mapping[str, object]) -> SessionMode:
     """旧令牌缺省 refresh；未知取值失败关闭，禁止静默升级。"""
 
     raw = payload.get("session_mode", "refresh")
