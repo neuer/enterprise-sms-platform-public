@@ -63,6 +63,10 @@ SPLIT_MODULE_PARTS: Mapping[str, tuple[str, ...]] = MappingProxyType(
             "core/auth/users_external.py",
             "core/auth/users_password_tokens.py",
         ),
+        "services/callback_repository.py": (
+            "services/callback_repository_admin.py",
+            "services/callback_repository_delivery.py",
+        ),
         "services/export_file.py": (
             "services/export_file_contracts.py",
         ),
@@ -71,6 +75,9 @@ SPLIT_MODULE_PARTS: Mapping[str, tuple[str, ...]] = MappingProxyType(
         ),
         "services/metrics.py": (
             "services/metrics_contracts.py",
+        ),
+        "services/ops_repository.py": (
+            "services/ops_repository_queries.py",
         ),
         "services/pipeline.py": (
             "services/pipeline_acceptance.py",
@@ -85,6 +92,14 @@ SPLIT_MODULE_PARTS: Mapping[str, tuple[str, ...]] = MappingProxyType(
         ),
         "services/reply_ingest.py": (
             "services/reply_ingest_contracts.py",
+        ),
+        "services/report_ingest.py": (
+            "services/report_ingest_alerts.py",
+            "services/report_ingest_contracts.py",
+        ),
+        "services/report_repository.py": (
+            "services/report_repository_apply.py",
+            "services/report_repository_timeout.py",
         ),
         "services/security_daily_repository.py": (
             "services/security_daily_repository_delivery.py",
@@ -137,16 +152,11 @@ SPLIT_MODULE_UNRELATED = frozenset(
 # 应用源码体积预算例外（size_budget.py）：新文件 .vue ≤600 行、其余 ≤800 行。
 # 存量超限文件按 max(1000, D122 当时行数) 封顶，页面按当时行数封顶；上限只许下调，
 # 文件回到默认上限内时必须删除条目。新增条目需要写明理由并经评审。
-_LEGACY_OVERSIZE = "D122 存量超限，待按职责拆分"
 _CSS_LAYER_CONTRACT = "样式分层契约：每页一个分片，跨页共享组只在 shared.css"
 SIZE_BUDGET_EXCEPTIONS: Mapping[str, tuple[int, str]] = MappingProxyType(
     {
         "frontend/src/styles/workspace/shared.css": (1612, _CSS_LAYER_CONTRACT),
-        "backend/app/services/report_repository.py": (1254, _LEGACY_OVERSIZE),
         "frontend/src/styles/theme/public-shell.css": (1216, _CSS_LAYER_CONTRACT),
-        "backend/app/services/ops_repository.py": (1088, _LEGACY_OVERSIZE),
-        "backend/app/services/callback_repository.py": (1078, _LEGACY_OVERSIZE),
-        "backend/app/services/report_ingest.py": (1000, _LEGACY_OVERSIZE),
         "frontend/src/styles/workspace/send.css": (1000, _CSS_LAYER_CONTRACT),
         "frontend/src/styles/workspace/message-batch.css": (1000, _CSS_LAYER_CONTRACT),
     }
@@ -196,7 +206,6 @@ EXPLICIT_ANY_BUDGET: Mapping[str, int] = MappingProxyType(
         "backend/app/services/reconcile_repository.py": 1,
         "backend/app/services/reply_ingest.py": 1,
         "backend/app/services/reply_repository.py": 1,
-        "backend/app/services/report_ingest.py": 5,
         "backend/app/services/report_repository.py": 2,
         "backend/app/services/send_locks.py": 2,
         "backend/app/services/sensitive.py": 2,
