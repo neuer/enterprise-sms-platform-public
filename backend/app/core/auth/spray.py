@@ -8,6 +8,8 @@ import hmac
 from collections.abc import Awaitable, Callable
 from ipaddress import ip_address
 
+from redis.exceptions import RedisError
+
 from app.core.auth.admission_policy import AdmissionPolicy
 from app.core.auth.backends import SessionStateUnavailable
 from app.core.auth.capacity_metrics import observe_spray
@@ -106,7 +108,15 @@ class PasswordSprayGuard:
                 observe_spray(level)
                 return min(1.0, limits.spray_delay_ms / 1000 * (2 if level == "high" else 1))
             return 0
-        except Exception:
+        except (
+            SessionStateUnavailable,
+            RedisError,
+            OSError,
+            TimeoutError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+        ):
             observe_spray("unavailable")
             raise SessionStateUnavailable("auth spray state unavailable") from None
 

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
+from ldap3.core.exceptions import LDAPException
 from ldap3.utils.dn import parse_dn
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -65,7 +66,7 @@ class LdapTimingProfile(BaseModel):
                 and _dn(bind_dn) == _dn(self.service_bind_dn)
                 and datetime.now(UTC) < self.expires_at
             )
-        except Exception:
+        except (LDAPException, ValueError, TypeError):
             valid = False
         if not valid:
             raise ProviderUnavailable("LDAP 安全第二阶段配置不可用") from None
@@ -82,5 +83,5 @@ def load_ldap_timing_profile(path: Path | None) -> LdapTimingProfile:
         if len(raw) > 8192:
             raise ValueError("oversized profile")
         return LdapTimingProfile.model_validate(json.loads(raw))
-    except Exception:
+    except (OSError, UnicodeError, ValueError, TypeError, LDAPException):
         raise ProviderUnavailable("LDAP 安全第二阶段配置不可用") from None

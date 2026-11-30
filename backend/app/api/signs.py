@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.auth import ERROR_RESPONSE
 from app.api.authorization import AdminActor, ReaderActor
@@ -28,8 +29,19 @@ from app.services.sign_management import (
 )
 from app.services.sign_repository import SqlSignRepository
 from app.settings import get_settings
+from app.vendor.zhihui import VendorError
 
 router = APIRouter(prefix="/api/v1/web/signs", tags=["signs"])
+_SIGN_API_ERRORS = (
+    ApiError,
+    SignAdoptionConflict,
+    SignAdoptionUnavailable,
+    SignNotFound,
+    SignStateConflict,
+    ValueError,
+    VendorError,
+    SQLAlchemyError,
+)
 
 
 class SignPayload(BaseModel):
@@ -122,7 +134,7 @@ async def create_sign(
 ) -> SignModel:
     try:
         return _model(await service.create(name=payload.name, actor=claims.username))
-    except Exception as error:
+    except _SIGN_API_ERRORS as error:
         raise _error(error) from None
 
 
@@ -148,7 +160,7 @@ async def update_sign(
 ) -> SignModel:
     try:
         return _model(await service.update(id, name=payload.name, actor=claims.username))
-    except Exception as error:
+    except _SIGN_API_ERRORS as error:
         raise _error(error) from None
 
 
@@ -161,7 +173,7 @@ async def delete_sign(
 ) -> Response:
     try:
         await service.delete(id, actor=claims.username)
-    except Exception as error:
+    except _SIGN_API_ERRORS as error:
         raise _error(error) from None
     return Response(status_code=204)
 
@@ -197,7 +209,7 @@ async def adopt_existing_sign(
             principal=claims.principal,
             ip=trusted_client_ip(request),
         )
-    except Exception as error:
+    except _SIGN_API_ERRORS as error:
         raise _error(error) from None
     return Response(status_code=202)
 
@@ -228,6 +240,6 @@ async def sync_sign(
             principal=claims.principal,
             ip=trusted_client_ip(request),
         )
-    except Exception as error:
+    except _SIGN_API_ERRORS as error:
         raise _error(error) from None
     return Response(status_code=202)

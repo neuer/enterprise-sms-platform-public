@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -71,7 +71,7 @@ def require_admin_intent(
     *,
     operation: str,
     target: str,
-    parameters: dict[str, Any],
+    parameters: Mapping[str, object],
 ) -> None:
     """实际写入的规范化非凭据参数必须与单次授权一致。"""
     from app.services.admin_step_up import admin_intent
@@ -91,7 +91,7 @@ def require_admin_intent(
             == admin_intent(
                 authorization.intent.operation,
                 target,
-                parameters,
+                dict(parameters),
             )
         )
     if not valid:
@@ -104,7 +104,7 @@ async def lock_admin_authorization(
     *,
     operation: str,
     target: str,
-    parameters: dict[str, Any],
+    parameters: Mapping[str, object],
     authority_lock: Literal["update", "share"] = "update",
 ) -> None:
     """比对实际意图后先取统一锁，再锁定管理员；撤销先提交时写入失败。"""
@@ -153,7 +153,7 @@ async def hold_admin_authorization(
     *,
     operation: str,
     target: str,
-    parameters: dict[str, Any],
+    parameters: Mapping[str, object],
     engine: ManagedAsyncEngine | None = None,
 ) -> AsyncGenerator[AsyncConnection, None]:
     """授权锁、业务写入与审计共用业务角色事务，不授予身份表访问权限。"""

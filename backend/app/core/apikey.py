@@ -94,7 +94,7 @@ def load_api_key_pepper_keyring(settings: Settings | None = None) -> ParsedKeyri
 
     try:
         raw = (settings or get_settings()).credential("api_key_pepper_key")
-    except Exception:
+    except (OSError, RuntimeError, ValueError, KeyError, AttributeError):
         return None
     if not raw:
         return None
@@ -276,7 +276,7 @@ APP_SEND_POLICY_COLUMNS = """id, name, dept, allowed_categories, default_sign,
  unlimited_quota_exempt_until"""
 
 
-def load_app_send_policy(row: RowMapping | Mapping[str, Any]) -> dict[str, Any]:
+def load_app_send_policy(row: RowMapping | Mapping[str, object]) -> dict[str, Any]:
     """严格映射数据库发送策略；遗漏字段与合法空值不得混淆。"""
     values = {key.strip(): row[key.strip()] for key in APP_SEND_POLICY_COLUMNS.split(",")}
     bounds = {
@@ -294,9 +294,10 @@ def load_app_send_policy(row: RowMapping | Mapping[str, Any]) -> dict[str, Any]:
         if type(values[key]) is not bool:
             raise ValueError("invalid app send policy")
     for key in ("name", "dept", "allowed_categories"):
-        if not isinstance(values[key], str) or not values[key].strip():
+        text_val = values[key]
+        if not isinstance(text_val, str) or not text_val.strip():
             raise ValueError("invalid app send policy")
-    categories = frozenset(item.strip() for item in values["allowed_categories"].split(","))
+    categories = frozenset(item.strip() for item in str(values["allowed_categories"]).split(","))
     if not categories or not categories.issubset(VALID_CATEGORIES):
         raise ValueError("invalid app send policy")
     override = values["freq_override"]
@@ -630,9 +631,11 @@ class ApiKeyAuthenticator:
         )
         if algorithm == "api_pepper":
             return
+        from sqlalchemy.exc import SQLAlchemyError
+
         try:
             issued = issue_api_key_record(key, settings=self.settings)
-        except Exception:
+        except (OSError, RuntimeError, ValueError):
             return
         old_digest = (
             candidate.current_hash if slot == "current" else candidate.previous_hash
@@ -646,7 +649,7 @@ class ApiKeyAuthenticator:
                 old_digest=old_digest,
                 issued=issued,
             )
-        except Exception:
+        except (SQLAlchemyError, OSError, RuntimeError, ValueError):
             LOGGER.warning("api key digest migration skipped")
 
 

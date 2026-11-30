@@ -5,8 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
-from typing import Any
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -86,7 +85,7 @@ class StartupConfigGate:
 
 def create_lifespan(
     settings: Settings,
-) -> Any:
+) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
     """构造使用唯一 Settings 来源的应用 lifespan。"""
 
     @asynccontextmanager

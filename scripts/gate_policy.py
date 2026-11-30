@@ -174,29 +174,8 @@ SIZE_BUDGET_EXCEPTIONS: Mapping[str, tuple[int, str]] = MappingProxyType(
 # 清零即删除条目。新文件不得使用显式 Any，新增条目或上调需经评审并写明理由。
 EXPLICIT_ANY_BUDGET: Mapping[str, int] = MappingProxyType(
     {
-        "backend/app/api/admin.py": 2,
-        "backend/app/api/admin_step_up.py": 1,
-        "backend/app/api/apps.py": 1,
-        "backend/app/api/messages.py": 3,
-        "backend/app/api/ops.py": 3,
-        "backend/app/api/web_messages.py": 3,
-        "backend/app/cli.py": 3,
-        "backend/app/core/apikey.py": 2,
-        "backend/app/core/audit.py": 4,
-        "backend/app/core/auth/admin_authorization.py": 3,
-        "backend/app/core/auth/admission.py": 1,
-        "backend/app/core/auth/jwt_revocation.py": 2,
-        "backend/app/core/auth/ldap_real.py": 7,
-        "backend/app/core/auth/service.py": 9,
-        "backend/app/core/auth/session_policy.py": 6,
-        "backend/app/core/auth/session_policy_sync.py": 7,
-        "backend/app/core/bounded_executor.py": 3,
-        "backend/app/core/broker_authorization.py": 2,
-        "backend/app/core/jobtrack.py": 2,
+        "backend/app/core/apikey.py": 1,  # services 侧通过 pop + **policy 解包构造 ApiAppContext
         "backend/app/core/redis_eval.py": 1,  # Lua EVAL 返回形状由各脚本决定
-        "backend/app/core/runtime_resources.py": 3,
-        "backend/app/core/worker_probe.py": 4,
-        "backend/app/main.py": 1,
         "backend/app/services/admin_step_up.py": 1,
         "backend/app/services/anomaly_repository.py": 2,
         "backend/app/services/app_ratelimit_cutover.py": 2,
@@ -228,7 +207,6 @@ EXPLICIT_ANY_BUDGET: Mapping[str, int] = MappingProxyType(
         "backend/app/tasks/send_repository.py": 4,
         "backend/app/tasks/send_repository_attempt.py": 4,
         "backend/app/tasks/worker_probe.py": 1,
-        "backend/app/vendor/zhihui.py": 22,
     }
 )
 

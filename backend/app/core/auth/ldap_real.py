@@ -7,7 +7,7 @@ import ssl
 import time
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Any
+from typing import Protocol
 from urllib.parse import urlsplit
 
 from ldap3 import NONE, SUBTREE, Connection, Server, Tls
@@ -49,12 +49,16 @@ class _MonotonicDeadline:
         return max(0.001, min(configured, self.remaining()))
 
 
+class _RecvSocket(Protocol):
+    def recv(self, size: int, *args: object) -> bytes | bytearray | memoryview: ...
+
+
 class _ReceiveBudgetSocket:
     """在 ldap3 ASN.1 解析前限制一个连接可接收的 LDAP 字节数。"""
 
     def __init__(
         self,
-        wrapped: Any,
+        wrapped: _RecvSocket,
         *,
         deadline: _MonotonicDeadline,
         receive_timeout_s: float,
@@ -76,7 +80,7 @@ class _ReceiveBudgetSocket:
             raise OSError("LDAP response exceeds byte budget")
         return data
 
-    def __getattr__(self, name: str) -> Any:
+    def __getattr__(self, name: str) -> object:
         return getattr(self._wrapped, name)
 
 
@@ -199,7 +203,7 @@ class LdapPasswordProvider:
 
         return self.config.connect_timeout_s + 2 * self.config.receive_timeout_s + 1
 
-    def _server(self, deadline: _MonotonicDeadline) -> Any:
+    def _server(self, deadline: _MonotonicDeadline) -> Server:
         parsed = urlsplit(self.config.server)
         if parsed.scheme != "ldaps" or not parsed.hostname:
             raise ProviderUnavailable("LDAP 服务暂不可用")
@@ -223,9 +227,11 @@ class LdapPasswordProvider:
 
     def _open_bounded_connection(
         self,
-        server: Any,
+        server: Server,
         deadline: _MonotonicDeadline,
-        **kwargs: Any,
+        *,
+        user: str,
+        password: str,
     ) -> Connection:
         connection = Connection(
             server,
@@ -234,7 +240,8 @@ class LdapPasswordProvider:
             raise_exceptions=True,
             check_names=False,
             receive_timeout=deadline.bounded_timeout(self.config.receive_timeout_s),
-            **kwargs,
+            user=user,
+            password=password,
         )
         try:
             deadline.remaining()
@@ -275,7 +282,7 @@ class LdapPasswordProvider:
 
     def _service_connection(
         self,
-        server: Any,
+        server: Server,
         deadline: _MonotonicDeadline,
     ) -> Connection:
         return self._open_bounded_connection(
@@ -401,7 +408,7 @@ class LdapPasswordProvider:
 
     def _reject_with_second_stage(
         self,
-        server: Any,
+        server: Server,
         deadline: _MonotonicDeadline,
         profile: LdapTimingProfile,
     ) -> None:

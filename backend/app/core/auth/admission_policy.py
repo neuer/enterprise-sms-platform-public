@@ -15,7 +15,9 @@ from time import monotonic
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from redis.exceptions import RedisError
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.auth.backends import SessionStateUnavailable
 from app.core.redis_eval import RedisEval
@@ -104,7 +106,7 @@ class SourceApprovals(BaseModel):
             if len(raw) > 16384:
                 raise ValueError("oversized source profile")
             return cls.model_validate_json(raw)
-        except Exception:
+        except (OSError, ValueError, TypeError):
             raise SessionStateUnavailable("auth source profile unavailable") from None
 
     def select(self, ip: str, now: datetime | None = None) -> Literal["internet", "shared"]:
@@ -247,7 +249,16 @@ class AdmissionPolicyRuntime:
                 self.policy = policy
                 self._published = True
                 self.verified_at = self.clock()
-            except Exception:
+            except (
+                SessionStateUnavailable,
+                SQLAlchemyError,
+                RedisError,
+                OSError,
+                TimeoutError,
+                RuntimeError,
+                ValueError,
+                TypeError,
+            ):
                 self.policy = None
                 raise SessionStateUnavailable("auth admission policy unavailable") from None
 

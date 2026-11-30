@@ -8,7 +8,7 @@ from contextlib import suppress
 from time import monotonic
 
 from redis.asyncio.lock import Lock
-from redis.exceptions import LockError
+from redis.exceptions import LockError, RedisError
 
 LOGGER = logging.getLogger(__name__)
 LEASE_FAILURE_REASONS = frozenset({
@@ -118,7 +118,7 @@ class HeartbeatLock:
             except LockError:
                 self._mark_uncertain("owner_lost")
                 return
-            except Exception:
+            except (RedisError, OSError, RuntimeError):
                 self._mark_uncertain("renewal_unavailable")
                 return
 
@@ -139,7 +139,7 @@ class HeartbeatLock:
             except LockError:
                 self._mark_uncertain("owner_lost")
                 return False
-            except Exception:
+            except (RedisError, OSError, RuntimeError):
                 self._mark_uncertain("release_unavailable")
                 return False
             return not self.lease_uncertain

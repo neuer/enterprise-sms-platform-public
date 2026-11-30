@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
@@ -84,7 +84,7 @@ class AlertModel(BaseModel):
     alert_type: str
     level: Literal["info", "warn", "crit"]
     title: str
-    detail: dict[str, Any] | None = Field(
+    detail: dict[str, object] | None = Field(
         description="UUID 形业务标识含手机号形数字片段时，以 batch_no_ref、stream_id_ref 或 "
         "custom_id_ref 返回 uuid-alpha: 引用；去掉前缀并将 g-p 逐位映射为 0-9 "
         "可还原 UUID，批次号与分片 custom_id 再去掉连字符。"
@@ -104,7 +104,7 @@ class CurrentAlertModel(BaseModel):
     alert_type: str
     level: Literal["info", "warn", "crit"]
     title: str
-    detail: dict[str, Any]
+    detail: dict[str, object]
     since: datetime | None = Field(description="当前问题越过告警阈值的时间；无法确定时为 null")
     checked_at: datetime
     target: Literal["jobs", "raw", "uncertain", "callbacks", "queue", "outbox"]
@@ -375,8 +375,8 @@ def _ip(request: Request) -> str:
     return trusted_client_ip(request)
 
 
-def _page(
-    value: OpsPage[Any] | OutboxEventPage,
+def _page[T](
+    value: OpsPage[T] | OutboxEventPage,
     model: type[BaseModel],
 ) -> dict[str, object]:
     return {

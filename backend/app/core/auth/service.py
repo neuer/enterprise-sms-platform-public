@@ -7,7 +7,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from time import monotonic
-from typing import Any, NamedTuple, Protocol, cast
+from typing import NamedTuple, Protocol, cast
 from uuid import uuid4
 
 from redis.asyncio import Redis
@@ -56,7 +56,7 @@ from app.core.auth.service_lua import (
 from app.core.auth.spray import PasswordSprayGuard
 from app.core.bounded_executor import bounded_work_scope
 from app.core.redis_eval import RedisArg, RedisEval
-from app.core.runtime_resources import redis_client
+from app.core.runtime_resources import AsyncRedisClient, redis_client
 from app.settings import Settings
 
 ACCOUNT_WINDOW_S = 15 * 60
@@ -129,7 +129,7 @@ class RateLimited(RuntimeError):
 
 
 class AsyncKeyValue(RedisEval, Protocol):
-    async def get(self, key: str) -> Any: ...
+    async def get(self, key: str) -> object: ...
 
     async def set(self, key: str, value: RedisArg, *, ex: int) -> None: ...
 
@@ -147,43 +147,43 @@ class RedisKeyValue:
     return current
     """
 
-    def __init__(self, redis: Redis) -> None:
+    def __init__(self, redis: AsyncRedisClient | Redis) -> None:
         self.redis = redis
 
     @classmethod
     def from_url(cls, url: str) -> RedisKeyValue:
-        return cls(cast(Redis, redis_client(url)))
+        return cls(redis_client(url))
 
-    async def get(self, key: str) -> Any:
+    async def get(self, key: str) -> object:
         try:
-            return await self.redis.get(key)
+            return await cast(Awaitable[object], self.redis.get(key))
         except RedisError as error:
             raise SessionStateUnavailable("auth session store unavailable") from error
 
     async def set(self, key: str, value: RedisArg, *, ex: int) -> None:
         try:
-            await self.redis.set(key, value, ex=ex)
+            await cast(Awaitable[object], self.redis.set(key, value, ex=ex))
         except RedisError as error:
             raise SessionStateUnavailable("auth session store unavailable") from error
 
     async def delete(self, key: str) -> None:
         try:
-            await self.redis.delete(key)
+            await cast(Awaitable[object], self.redis.delete(key))
         except RedisError as error:
             raise SessionStateUnavailable("auth session store unavailable") from error
 
     async def increment(self, key: str, *, window_s: int) -> int:
         try:
             operation = self.redis.eval(self._INCREMENT_LUA, 1, key, str(window_s))
-            value = await cast(Awaitable[Any], operation)
+            value = await cast(Awaitable[int | str | bytes], operation)
         except RedisError as error:
             raise SessionStateUnavailable("auth session store unavailable") from error
         return int(value)
 
-    async def eval(self, script: str, numkeys: int, *args: Any) -> Any:
+    async def eval(self, script: str, numkeys: int, *args: RedisArg) -> object:
         try:
-            operation = self.redis.eval(script, numkeys, *args)
-            return await cast(Awaitable[Any], operation)
+            operation = self.redis.eval(script, numkeys, *(str(arg) for arg in args))
+            return await cast(Awaitable[object], operation)
         except RedisError as error:
             raise SessionStateUnavailable("auth session store unavailable") from error
 
@@ -336,7 +336,7 @@ class LoginGuard:
 
     async def _enforce_result(
         self,
-        raw: Any,
+        raw: object,
         *,
         provider_code: str,
         ip: str,
@@ -382,7 +382,9 @@ class LoginGuard:
         observe_admit("allowed")
 
     @staticmethod
-    def _parse_guard_result(raw: Any) -> tuple[Any, ...]:
+    def _parse_guard_result(
+        raw: object,
+    ) -> tuple[int, str, int, str, int, int, int, str, str, str, str]:
         if not isinstance(raw, (list, tuple)) or len(raw) not in {7, 11}:
             raise SessionStateUnavailable("auth guard returned invalid state")
         code = int(raw[0])

@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Literal, cast
 from uuid import UUID
 
+from celery.exceptions import CeleryError
 from fastapi import Depends, File, Request, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials
+from kombu.exceptions import KombuError  # type: ignore[import-untyped]
+from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.auth import ERROR_RESPONSE, bearer_scheme
 from app.api.authorization import WriterActor
@@ -52,7 +56,7 @@ from app.core.bounded_executor import ExecutorBackpressure, run_bounded
 from app.core.client_ip import trusted_client_ip
 from app.core.correlation import correlation_headers
 from app.core.errors import ApiError
-from app.core.runtime_resources import redis_client
+from app.core.runtime_resources import AsyncRedisClient, redis_client
 from app.services.batch_query import BatchAccessScope
 from app.services.billing_preview import (
     BillingPreview,
@@ -128,7 +132,7 @@ __all__ = [
 
 
 class _ImportBlacklist:
-    def __init__(self, redis: Any) -> None:
+    def __init__(self, redis: AsyncRedisClient) -> None:
         self.cache = RedisBlacklistCache(redis)
         self.repository = SqlBlacklistRepository()
 
@@ -190,7 +194,7 @@ async def _pipeline_for(claims: JwtClaims) -> AsyncIterator[SendPipeline]:
     settings = get_settings()
     store = SqlPipelineStore(settings)
     values = await store.load_config(claims.dept)
-    redis: Any = redis_client(settings.redis_control_url)
+    redis = redis_client(settings.redis_control_url)
     crypto = CryptoService.from_settings(settings)
     yield SendPipeline(
         store=store,
@@ -224,7 +228,7 @@ async def _render(
 async def _dept_quota_summary(
     store: SqlPipelineStore,
     dept: str,
-    values: dict[str, Any],
+    values: Mapping[str, str],
 ) -> QuotaSummary | None:
     """部门日配额只读摘要；投影读取失败降级为 None，不阻断预检。
 
@@ -235,7 +239,15 @@ async def _dept_quota_summary(
     try:
         limit = int(values.get("dept_daily_quota", "0"))
         used = await store.read_dept_quota_usage(dept)
-    except Exception as error:
+    except (
+        SQLAlchemyError,
+        RedisError,
+        OSError,
+        TimeoutError,
+        RuntimeError,
+        ValueError,
+        TypeError,
+    ) as error:
         LOGGER.warning(
             "dept quota summary unavailable; preview degrades",
             extra={"error_type": type(error).__name__},
@@ -345,7 +357,7 @@ async def import_messages(
         await repository.attach_source(UUID(stored.import_id), staged_file)
         try:
             await run_bounded(_enqueue_import, stored.import_id, timeout_s=3)
-        except Exception as error:
+        except (KombuError, CeleryError, RedisError, OSError, TimeoutError, RuntimeError) as error:
             LOGGER.warning(
                 "import direct dispatch unavailable; recovery dispatcher will retry",
                 extra={"error_type": type(error).__name__},
@@ -592,7 +604,7 @@ async def send_web_message(
                     reservation.reservation_id,
                     principal=claims.principal,
                 )
-            except Exception as error:
+            except (SQLAlchemyError, OSError, TimeoutError, RuntimeError, ValueError) as error:
                 LOGGER.error(
                     "import reservation release unavailable",
                     extra={

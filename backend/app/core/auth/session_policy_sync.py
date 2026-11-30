@@ -7,7 +7,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from time import monotonic, time
-from typing import Any, Literal
+from typing import Literal
 
 from redis.exceptions import RedisError
 from sqlalchemy import RowMapping, text
@@ -74,7 +74,7 @@ class _AuthRedis:
     def __init__(self, url: str) -> None:
         self.redis = redis_client(url)
 
-    async def eval(self, script: str, numkeys: int, *args: RedisArg) -> Any:
+    async def eval(self, script: str, numkeys: int, *args: RedisArg) -> object:
         try:
             return await self.redis.eval(script, numkeys, *args)
         except RedisError as error:
@@ -114,7 +114,7 @@ async def load_postgres_session_policy(settings: Settings | None = None) -> Auth
     return policy
 
 
-async def load_redis_session_policy(store: Any) -> AuthSessionPolicy | None:
+async def load_redis_session_policy(store: object) -> AuthSessionPolicy | None:
     try:
         return await load_auth_session_policy(store)
     except SessionStateUnavailable:
@@ -201,7 +201,7 @@ class AuthSessionPolicyReconciler:
         self,
         settings: Settings | None = None,
         *,
-        store: Any | None = None,
+        store: object | None = None,
         postgres_loader: Callable[[], Awaitable[AuthSessionPolicy]] | None = None,
         snapshot: AuthSessionPolicySnapshotProvider | None = None,
         interval_s: float | None = None,
@@ -264,7 +264,7 @@ class AuthSessionPolicyReconciler:
         self._lifecycle = 0
         self._stopping: asyncio.Task[None] | None = None
 
-    def _store(self) -> Any:
+    def _store(self) -> object:
         if self.store is None:
             if self.settings is None:
                 raise SessionStateUnavailable("AD session policy unavailable")
@@ -423,7 +423,7 @@ class AuthSessionPolicyRuntime:
 
     snapshot: AuthSessionPolicySnapshotProvider
     reconciler: AuthSessionPolicyReconciler
-    store: Any
+    store: object
 
 
 _RUNTIME: AuthSessionPolicyRuntime | None = None
@@ -432,7 +432,7 @@ _RUNTIME: AuthSessionPolicyRuntime | None = None
 def create_auth_session_policy_runtime(
     settings: Settings | None = None,
     *,
-    store: Any | None = None,
+    store: object | None = None,
     postgres_loader: Callable[[], Awaitable[AuthSessionPolicy]] | None = None,
     monotonic_clock: Callable[[], float] = monotonic,
     sleeper: Callable[[float], Awaitable[None]] | None = None,
@@ -488,7 +488,7 @@ class AlignedAuthSessionPolicyLoader:
 
     def __init__(
         self,
-        store: Any,
+        store: object,
         *,
         postgres_loader: Callable[[], Awaitable[AuthSessionPolicy]] | None = None,
         settings: Settings | None = None,

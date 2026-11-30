@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from app.core.auth.jwt_tokens import REFRESH_GRACE_SECONDS
 
 REVOKE_SESSION_LUA_TAG = "auth-revoke-session-v1"
@@ -210,7 +208,7 @@ class _JwtMemoryState:
 
     def __init__(
         self,
-        values: dict[str, Any],
+        values: dict[str, object],
         expire_at_ms: dict[str, int] | None,
         key_types: dict[str, str] | None,
         now_ms: int,
@@ -316,7 +314,7 @@ def _apply_session_revocation(state: _JwtMemoryState, key: str, required_ms: int
 
 
 def eval_memory_jwt_script(
-    values: dict[str, Any],
+    values: dict[str, object],
     script: str,
     args: tuple[object, ...],
     *,

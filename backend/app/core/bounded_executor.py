@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial
 from threading import BoundedSemaphore, Lock
-from typing import Any, Literal, TypeVar
+from typing import Literal, TypeVar, cast
 
 T = TypeVar("T")
 ExecutorPool = Literal[
@@ -41,7 +41,7 @@ class BoundedWorkScope:
     """记录单次受控工作仍在执行的线程 Future，取消协程不代表线程结束。"""
 
     def __init__(self) -> None:
-        self._pending: set[asyncio.Future[Any]] = set()
+        self._pending: set[asyncio.Future[object]] = set()
         self._lock = Lock()
 
     @property
@@ -49,17 +49,18 @@ class BoundedWorkScope:
         with self._lock:
             return bool(self._pending)
 
-    def track(self, future: asyncio.Future[Any]) -> None:
+    def track[U](self, future: asyncio.Future[U]) -> None:
+        tracked = cast(asyncio.Future[object], future)
         with self._lock:
-            self._pending.add(future)
+            self._pending.add(tracked)
 
-        def completed(item: asyncio.Future[Any]) -> None:
+        def completed(item: asyncio.Future[object]) -> None:
             with self._lock:
                 self._pending.discard(item)
             if not item.cancelled():
                 item.exception()  # 原调用已超时也必须观察后台线程的异常。
 
-        future.add_done_callback(completed)
+        tracked.add_done_callback(completed)
 
     async def wait_finished(self) -> None:
         """在原协程退出后等待线程事实收尾；不向线程 Future 传播取消。"""

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any
 
 from celery import Task
 from celery.exceptions import Reject
@@ -119,7 +118,9 @@ class BrokerTask(Task):  # type: ignore[misc]
 
     abstract = True
 
-    def before_start(self, task_id: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+    def before_start(
+        self, task_id: str, args: tuple[object, ...], kwargs: dict[str, object]
+    ) -> None:
         from app.settings import get_settings
 
         settings = get_settings()

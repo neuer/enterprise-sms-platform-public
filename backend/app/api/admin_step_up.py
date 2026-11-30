@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
@@ -53,7 +53,7 @@ class AdminStepUpRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     operation: AdminOperation
     target_id: str = Field(min_length=1, max_length=64)
-    parameters: dict[str, Any]
+    parameters: dict[str, object]
     password: SecretStr = Field(min_length=1, max_length=128, json_schema_extra={"writeOnly": True})
 
 

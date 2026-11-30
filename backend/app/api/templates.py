@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.auth import ERROR_RESPONSE
 from app.api.authorization import ReaderActor, WriterActor
@@ -28,8 +29,18 @@ from app.services.template_management import (
 )
 from app.services.template_repository import SqlTemplateRepository
 from app.settings import get_settings
+from app.vendor.zhihui import VendorError
 
 router = APIRouter(prefix="/api/v1/web/templates", tags=["templates"])
+_TEMPLATE_API_ERRORS = (
+    ApiError,
+    TemplateNotFound,
+    TemplateStateConflict,
+    TemplateParamMismatch,
+    ValueError,
+    VendorError,
+    SQLAlchemyError,
+)
 
 
 class VarSpecModel(BaseModel):
@@ -149,7 +160,7 @@ async def create_template(
                 actor=claims.username,
             )
         )
-    except Exception as error:
+    except _TEMPLATE_API_ERRORS as error:
         raise _error(error) from None
 
 
@@ -194,7 +205,7 @@ async def update_template(
                 actor=claims.username,
             )
         )
-    except Exception as error:
+    except _TEMPLATE_API_ERRORS as error:
         raise _error(error) from None
 
 
@@ -208,7 +219,7 @@ async def delete_template(
     try:
         current = await service.get(id, dept=None)
         await service.delete(current.id, actor=claims.username)
-    except Exception as error:
+    except _TEMPLATE_API_ERRORS as error:
         raise _error(error) from None
     return Response(status_code=204)
 
@@ -240,5 +251,5 @@ async def sync_template(
             ip=trusted_client_ip(request),
         )
         return Response(status_code=202)
-    except Exception as error:
+    except _TEMPLATE_API_ERRORS as error:
         raise _error(error) from None
