@@ -156,10 +156,6 @@ _CSS_LAYER_CONTRACT = "样式分层契约：每页一个分片，跨页共享组
 _OPS_SCRIPT_OVERSIZE = "运维控制脚本存量超限，只许下调、回落即删"
 SIZE_BUDGET_EXCEPTIONS: Mapping[str, tuple[int, str]] = MappingProxyType(
     {
-        "deploy/scripts/lifecycle_manager.py": (2163, _OPS_SCRIPT_OVERSIZE),
-        "deploy/scripts/release_manager_activation.py": (2084, _OPS_SCRIPT_OVERSIZE),
-        "deploy/scripts/release_manager_recovery.py": (2080, _OPS_SCRIPT_OVERSIZE),
-        "deploy/scripts/release_manager_bundle.py": (2033, _OPS_SCRIPT_OVERSIZE),
         "deploy/scripts/storage_preflight.py": (1752, _OPS_SCRIPT_OVERSIZE),
         "deploy/scripts/install_production_host_assets.py": (1657, _OPS_SCRIPT_OVERSIZE),
         "frontend/src/styles/workspace/shared.css": (1612, _CSS_LAYER_CONTRACT),
@@ -172,8 +168,6 @@ SIZE_BUDGET_EXCEPTIONS: Mapping[str, tuple[int, str]] = MappingProxyType(
         "frontend/src/styles/workspace/message-batch.css": (1000, _CSS_LAYER_CONTRACT),
         "deploy/scripts/restore_drill.py": (872, _OPS_SCRIPT_OVERSIZE),
         "deploy/scripts/production_host_preflight.py": (860, _OPS_SCRIPT_OVERSIZE),
-        "deploy/scripts/release_manager.py": (841, _OPS_SCRIPT_OVERSIZE),
-        "deploy/scripts/continuity_manager.py": (821, _OPS_SCRIPT_OVERSIZE),
     }
 )
 
