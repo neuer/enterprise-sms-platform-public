@@ -32,6 +32,19 @@ from e2e_api import (  # noqa: E402
 
 CONFIG_REVISION = "2026-01-01T00:00:00+00:00"
 RESTORE_REVISION = "2026-01-01T00:00:01+00:00"
+E2E_MODULE_PARTS = (
+    "e2e_api_contracts.py",
+    "e2e_api_client.py",
+    "e2e_api_cases_send.py",
+    "e2e_api_cases_ops.py",
+    "e2e_api.py",
+)
+
+
+def _e2e_source() -> str:
+    return "\n".join(
+        (SCRIPTS / name).read_text(encoding="utf-8") for name in E2E_MODULE_PARTS
+    )
 
 
 def config_rows(key: str, value: str, revision: str = CONFIG_REVISION) -> HttpResponse:
@@ -202,7 +215,7 @@ def test_phone_space_is_valid_unique_and_not_embedded_in_source() -> None:
     assert len(values) == 10
     assert all(len(value) == 11 and value.startswith("1") and value.isdecimal() for value in values)
 
-    source = (SCRIPTS / "e2e_api.py").read_text(encoding="utf-8")
+    source = _e2e_source()
     import re
 
     assert re.search(r"(?<!\d)1\d{10}(?!\d)", source) is None
@@ -210,7 +223,7 @@ def test_phone_space_is_valid_unique_and_not_embedded_in_source() -> None:
 
 
 def test_uat_25_checks_export_filter_shape_without_scanning_hmac_digits() -> None:
-    source = (SCRIPTS / "e2e_api.py").read_text(encoding="utf-8")
+    source = _e2e_source()
 
     assert "filters::text !~ '1[0-9]{10}'" not in source
     assert "NOT (filters ? 'phone')" in source
@@ -221,7 +234,7 @@ def test_uat_25_checks_export_filter_shape_without_scanning_hmac_digits() -> Non
 
 
 def test_uat_24_checks_ciphertext_at_rest_and_masked_authorized_read() -> None:
-    source = (SCRIPTS / "e2e_api.py").read_text(encoding="utf-8")
+    source = _e2e_source()
     case_24 = source.split("    def case_24(self) -> None:", maxsplit=1)[1].split(
         "\n    def case_", maxsplit=1
     )[0]
@@ -313,7 +326,7 @@ def test_callback_signature_verifier_rejects_stale_timestamp() -> None:
 
 
 def test_heartbeat_case_waits_real_interval_without_mutating_history() -> None:
-    source = (SCRIPTS / "e2e_api.py").read_text(encoding="utf-8")
+    source = _e2e_source()
 
     assert "UPDATE job_run SET started_at" not in source
     assert 'wait_until("27", stalled_alert, timeout_s=130' in source
@@ -370,7 +383,7 @@ def test_role_update_uses_account_id_from_login_response() -> None:
 
 
 def test_callback_dead_case_waits_for_alert_after_dead_state_is_visible() -> None:
-    source = (SCRIPTS / "e2e_api.py").read_text(encoding="utf-8")
+    source = _e2e_source()
     case_20 = source.split("    def case_20(self) -> None:", maxsplit=1)[1].split(
         "\n    def case_", maxsplit=1
     )[0]
@@ -381,7 +394,7 @@ def test_callback_dead_case_waits_for_alert_after_dead_state_is_visible() -> Non
 
 
 def test_approval_expiration_case_waits_for_alert_after_expired_state_is_visible() -> None:
-    source = (SCRIPTS / "e2e_api.py").read_text(encoding="utf-8")
+    source = _e2e_source()
     case_12 = source.split("    def case_12(self) -> None:", maxsplit=1)[1].split(
         "\n    def case_", maxsplit=1
     )[0]
@@ -393,7 +406,7 @@ def test_approval_expiration_case_waits_for_alert_after_expired_state_is_visible
 
 
 def test_scheduled_cancel_case_waits_for_durable_usage_release_projection() -> None:
-    source = (SCRIPTS / "e2e_api.py").read_text(encoding="utf-8")
+    source = _e2e_source()
     case_15 = source.split("    def case_15(self) -> None:", maxsplit=1)[1].split(
         "\n    def case_", maxsplit=1
     )[0]
@@ -606,7 +619,7 @@ def test_run_emits_safe_per_case_progress(capsys: pytest.CaptureFixture[str]) ->
 
 
 def test_fault_barrier_waits_for_queued_batches_and_chunks_that_can_still_send() -> None:
-    source = (SCRIPTS / "e2e_api.py").read_text(encoding="utf-8")
+    source = _e2e_source()
 
     barrier = source[source.index("def _wait_send_pipeline_idle") : source.index("def case_05")]
     assert "FROM sms_batch b" in barrier
@@ -620,7 +633,7 @@ def test_fault_barrier_waits_for_queued_batches_and_chunks_that_can_still_send()
 
 
 def test_volume_case_waits_for_open_or_expired_recovery_hold() -> None:
-    source = (SCRIPTS / "e2e_api.py").read_text(encoding="utf-8")
+    source = _e2e_source()
 
     helper = source[source.index("def _refresh_admission_snapshot") : source.index("def case_05")]
     assert "state='open' AND valid_until > now()" in helper

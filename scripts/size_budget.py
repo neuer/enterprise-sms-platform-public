@@ -1,4 +1,4 @@
-"""受控源码与运维脚本文件体积预算：新文件不得超限，存量超限文件只许缩小。"""
+"""受控源码、运维脚本与仓库门禁脚本文件体积预算：新文件不得超限，存量超限文件只许缩小。"""
 
 from __future__ import annotations
 
@@ -12,18 +12,19 @@ BUDGET_ROOTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("backend/app/", (".py",)),
     ("frontend/src/", (".vue", ".ts", ".css")),
     ("deploy/scripts/", (".py",)),
+    ("scripts/", (".py",)),
 )
 GENERATED_SUFFIXES = (".gen.ts",)
 
 
 def default_limit(path: str) -> int:
-    """页面组件按 600 行，其余受控源码与运维脚本按 800 行。"""
+    """页面组件按 600 行，其余受控源码与脚本按 800 行。"""
 
     return VUE_LIMIT if path.endswith(".vue") else DEFAULT_LIMIT
 
 
 def in_budget_scope(path: str) -> bool:
-    """只约束应用源码与 deploy/scripts 运维脚本；测试、迁移、生成物与其他脚本不在范围内。"""
+    """只约束应用源码、deploy/scripts 运维脚本与 scripts 脚本；测试、迁移与生成物不在范围内。"""
 
     if path.endswith(GENERATED_SUFFIXES):
         return False

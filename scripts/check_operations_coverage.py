@@ -25,6 +25,8 @@ CRITICAL_FILES = {
 }
 CRITICAL_MODULE_PREFIXES: Mapping[str, str] = MappingProxyType({
     "release": "deploy/scripts/release_manager_",
+    "restore": "deploy/scripts/restore_drill_",
+    "secrets": "deploy/scripts/prepare_runtime_secrets_",
     "storage_initialize": "deploy/scripts/initialize_production_storage_",
 })
 

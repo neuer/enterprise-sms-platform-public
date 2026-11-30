@@ -1,0 +1,612 @@
+"""安全日报证据采集器的解析模型、容器运行态与脱敏报表组装。"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from render_security_daily_report import parse_report
+
+SHANGHAI_TZ = timezone(timedelta(hours=8), name="Asia/Shanghai")
+AGGREGATION_OVERFLOW_KEY = "<overflow>"
+DEFAULT_OWNER_UID = 10001
+DEFAULT_WEB_LOG = Path("/opt/sms-platform/deploy/security-report-nginx/access.log")
+DEFAULT_DOCKER_ROOT = Path("/var/lib/docker")
+SYSLOG_PREFIX = re.compile(r"^(?P<month>[A-Z][a-z]{2})\s+(?P<day>\d{1,2})\s+")
+ISO_PREFIX = re.compile(r"^(?P<date>\d{4}-\d{2}-\d{2})T")
+SPACE_ISO_PREFIX = re.compile(r"^(?P<date>\d{4}-\d{2}-\d{2})\s")
+NGINX_BRACKET_DATE = re.compile(
+    r"\[(?P<day>\d{2})/(?P<month>[A-Z][a-z]{2})/(?P<year>\d{4}):"
+)
+MONTHS = {
+    "Jan": 1,
+    "Feb": 2,
+    "Mar": 3,
+    "Apr": 4,
+    "May": 5,
+    "Jun": 6,
+    "Jul": 7,
+    "Aug": 8,
+    "Sep": 9,
+    "Oct": 10,
+    "Nov": 11,
+    "Dec": 12,
+}
+FAILED_SSH = re.compile(
+    r"(?:Failed password|Invalid user|authentication failure|MaxStartups throttling)",
+    re.I,
+)
+ACCEPTED_SSH = re.compile(
+    r"\bAccepted\s+(?:publickey|keyboard-interactive|password|key)\b", re.I
+)
+FAIL2BAN_BAN = re.compile(r"\bBan\s+", re.I)
+HTTP_STATUS = re.compile(r"\s(?P<status>[1-5]\d{2})(?:\s|$)")
+SENSITIVE_PATH = re.compile(
+    r"(?:/\.env(?:\b|/)|/\.git(?:\b|/)|/debug(?:\b|/)|/actuator(?:\b|/))", re.I
+)
+SSHD_MESSAGE_RE = re.compile(r"\bsshd(?:\[\d+\])?:", re.IGNORECASE)
+FAIL2BAN_MESSAGE_RE = re.compile(
+    r"\bfail2ban(?:\.\w+)?(?:\[\d+\])?:", re.IGNORECASE
+)
+IPV4_RE = re.compile(r"(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)")
+IPV6_RE = re.compile(r"(?:[0-9A-Fa-f]{1,4}:){3,7}[0-9A-Fa-f]{1,4}")
+WEB_METHOD_URI_RE = re.compile(
+    r"\b(?:GET|POST|PUT|DELETE|HEAD|PATCH|OPTIONS)\s+([^\s\"']+)"
+)
+WEB_BRACKET_URI_RE = re.compile(r"\]\s+(\S+)\s+[1-5]\d{2}")
+WEB_LEAD_URI_RE = re.compile(r"^\S+\s+(\S+)\s+[1-5]\d{2}")
+SENSITIVE_MARKERS = ("/.env", "/.git", "/debug", "/actuator")
+
+
+class CollectorError(RuntimeError):
+    """采集输入或输出不满足安全边界。"""
+
+
+@dataclass(frozen=True, slots=True)
+class LogCounts:
+    available: bool
+    total: int = 0
+    first: int = 0
+    second: int = 0
+    third: int = 0
+    top_sources: tuple[tuple[str, int], ...] = ()
+    unattributed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class OpenLogFile:
+    descriptor: int
+    compressed: bool
+
+
+@dataclass(frozen=True, slots=True)
+class WebCounts:
+    """Web/API 访问日志聚合；first 为状态码行数，其余按类别计数。"""
+
+    available: bool
+    unattributed: bool = False
+    total: int = 0
+    status_count: int = 0
+    count_4xx: int = 0
+    count_5xx: int = 0
+    sensitive: int = 0
+    top_5xx: tuple[tuple[str, int], ...] = ()
+    top_4xx: tuple[tuple[str, int], ...] = ()
+    sensitive_paths: tuple[tuple[str, int], ...] = ()
+
+
+def _line_matches_date(line: str, report_date: date) -> bool:
+    iso = ISO_PREFIX.match(line)
+    if iso is not None:
+        return iso.group("date") == report_date.isoformat()
+    space = SPACE_ISO_PREFIX.match(line)
+    if space is not None:
+        return space.group("date") == report_date.isoformat()
+    syslog = SYSLOG_PREFIX.match(line)
+    if syslog is not None:
+        return (
+            MONTHS.get(syslog.group("month")) == report_date.month
+            and int(syslog.group("day")) == report_date.day
+        )
+    bracket = NGINX_BRACKET_DATE.search(line)
+    if bracket is not None:
+        return (
+            int(bracket.group("day")) == report_date.day
+            and MONTHS.get(bracket.group("month")) == report_date.month
+            and int(bracket.group("year")) == report_date.year
+        )
+    return False
+
+
+def _first_ip(line: str) -> str | None:
+    """从日志行提取首个 IPv4/IPv6 地址；仅用于聚合计数，不保留原始行。"""
+
+    match = IPV4_RE.search(line) or IPV6_RE.search(line)
+    return match.group(0) if match is not None else None
+
+
+def _sanitize_uri(uri: str) -> str:
+    """去掉查询串与尾部分隔符，并对手机号/令牌文本打码后截断。"""
+
+    value = uri.split("?", 1)[0].strip().strip("\"'.,;)]")
+    value = re.sub(r"(?<!\d)1\d{10}(?!\d)", "[phone]", value)
+    value = re.sub(
+        r"Bearer\s+[A-Za-z0-9._~+/-]+",
+        "[token]",
+        value,
+        flags=re.IGNORECASE,
+    )
+    return value[:80]
+
+
+def _web_uri(line: str) -> str | None:
+    """从常见 nginx/访问日志行提取请求 URI（不含查询串）。"""
+
+    for pattern in (WEB_METHOD_URI_RE, WEB_BRACKET_URI_RE, WEB_LEAD_URI_RE):
+        match = pattern.search(line)
+        if match is None:
+            continue
+        uri = _sanitize_uri(match.group(1))
+        if uri and uri != "-":
+            return uri
+    return None
+
+
+def _web_container_logs(docker_root: Path) -> list[Path]:
+    """定位平台 web 容器的 docker json 日志，不依赖 docker CLI 或 socket。"""
+
+    if not docker_root.is_dir():
+        return []
+    logs: list[Path] = []
+    for config_path in docker_root.glob("containers/*/config.v2.json"):
+        try:
+            with config_path.open("r", encoding="utf-8") as source:
+                data = json.load(source)
+            name = str(data.get("Name") or "")
+        except (OSError, ValueError):
+            continue
+        if "sms-platform" in name and "-web-" in name:
+            container_dir = config_path.parent
+            logs.append(container_dir / f"{container_dir.name}-json.log")
+    return logs
+
+
+def _docker_log_line_date(line: str, report_date: date) -> bool:
+    """按 docker json 日志的 time 字段判断上海自然日归属。"""
+
+    try:
+        stamp = str(json.loads(line).get("time") or "")
+        if not stamp:
+            return False
+        parsed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        return parsed.astimezone(SHANGHAI_TZ).date() == report_date
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return False
+
+
+def _docker_log_content(line: str) -> str:
+    """提取 docker json 日志行的实际内容；非 JSON 行原样返回。"""
+
+    try:
+        return str(json.loads(line).get("log") or "")
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return line
+
+
+def _line_date(line: str, reference_year: int) -> date | None:
+    """从日志行提取归属日期；无法解析返回 None。"""
+
+    iso = ISO_PREFIX.match(line)
+    if iso is not None:
+        return date.fromisoformat(iso.group("date"))
+    space = SPACE_ISO_PREFIX.match(line)
+    if space is not None:
+        return date.fromisoformat(space.group("date"))
+    syslog = SYSLOG_PREFIX.match(line)
+    if syslog is not None:
+        month = MONTHS.get(syslog.group("month"))
+        if month is not None:
+            return date(reference_year, month, int(syslog.group("day")))
+    bracket = NGINX_BRACKET_DATE.search(line)
+    if bracket is not None:
+        month = MONTHS.get(bracket.group("month"))
+        if month is not None:
+            return date(
+                int(bracket.group("year")),
+                month,
+                int(bracket.group("day")),
+            )
+    return None
+
+
+def _docker_log_line_date_obj(line: str) -> date | None:
+    """提取 docker json 日志 time 字段对应的上海自然日。"""
+
+    try:
+        stamp = str(json.loads(line).get("time") or "")
+        if not stamp:
+            return None
+        parsed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        return parsed.astimezone(SHANGHAI_TZ).date()
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return None
+
+
+def _platform_containers(docker_root: Path) -> list[dict[str, Any]]:
+    """读取平台容器的持久化运行态配置，不保留任何容器标识以外的明细。"""
+
+    if not docker_root.is_dir():
+        return []
+    containers: list[dict[str, Any]] = []
+    for config_path in docker_root.glob("containers/*/config.v2.json"):
+        try:
+            with config_path.open("r", encoding="utf-8") as source:
+                data = json.load(source)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        name = str(data.get("Name") or "")
+        if name.startswith("/sms-platform-") or name.startswith("/sms-security-report-"):
+            if name.endswith(("-migrate-1", "-db-role-provision-1")):
+                # 一次性初始化容器按设计退出，不计入长期运行态探针。
+                continue
+            containers.append(data)
+    return containers
+
+
+def _runtime_rows(docker_root: Path) -> tuple[list[dict[str, str]], bool]:
+    """聚合平台容器运行态；探针只输出计数，不输出容器 ID 或日志。"""
+
+    rows: list[dict[str, str]] = [
+        {"label": "证据采集器", "value": "已写入脱敏快照", "assessment": "正常", "tone": "good"},
+    ]
+    containers = _platform_containers(docker_root)
+    if not containers:
+        rows.append(
+            {
+                "label": "平台运行态",
+                "value": "未接入独立探针",
+                "assessment": "证据缺失",
+                "tone": "warn",
+            }
+        )
+        return rows, False
+    total = len(containers)
+    running_count = 0
+    unhealthy = 0
+    for container in containers:
+        state = container.get("State")
+        health_status = ""
+        if not isinstance(state, dict):
+            is_running = False
+            restarting = False
+            paused = False
+        else:
+            is_running = bool(state.get("Running"))
+            restarting = bool(state.get("Restarting"))
+            paused = bool(state.get("Paused"))
+            health = state.get("Health")
+            health_status = (
+                str(health.get("Status") or "").casefold()
+                if isinstance(health, dict)
+                else ""
+            )
+        if is_running:
+            running_count += 1
+        if not is_running or paused or restarting or health_status == "unhealthy":
+            unhealthy += 1
+    rows.extend(
+        [
+            {
+                "label": "平台容器总数",
+                "value": f"{total} 个",
+                "assessment": "按容器运行态聚合",
+                "tone": "good",
+            },
+            {
+                "label": "运行中容器",
+                "value": f"{running_count} 个",
+                "assessment": "状态来自 Docker 运行态",
+                "tone": "good" if running_count == total else "warn",
+            },
+            {
+                "label": "异常容器",
+                "value": f"{unhealthy} 个",
+                "assessment": "未运行、暂停、重启或健康检查失败",
+                "tone": "good" if unhealthy == 0 else "danger",
+            },
+        ]
+    )
+    return rows, True
+
+
+def _coverage(
+    source: str,
+    window: str,
+    available: bool,
+    note: str,
+    *,
+    missing_note: str | None = None,
+) -> dict[str, str]:
+    unavailable_note = missing_note or f"{note}；采集器未发现可读取的证据源"
+    return {
+        "source": source,
+        "window": window,
+        "status": "完整" if available else "缺失",
+        "note": note if available else unavailable_note,
+        "tone": "good" if available else "warn",
+    }
+
+
+def _detail(label: str, value: str, *, available: bool, note: str) -> dict[str, str]:
+    return {
+        "label": label,
+        "value": value if available else "未接入",
+        "assessment": note if available else "证据缺失",
+        "tone": "good" if available else "warn",
+    }
+
+
+def _assemble_report_payload(
+    report_date: date,
+    *,
+    period_end: datetime,
+    generated_at: datetime,
+    ssh: LogCounts,
+    bans: LogCounts,
+    web: WebCounts,
+    docker_root: Path,
+) -> dict[str, Any]:
+    """根据已聚合的日志计数生成一份只含聚合事实的安全日报 payload。"""
+
+    available_sources = sum((ssh.available, bans.available, web.available))
+    if available_sources == 0:
+        raise CollectorError("no security evidence source is available")
+    runtime_rows, runtime_available = _runtime_rows(docker_root)
+
+    gaps = [
+        name
+        for name, available in (
+            ("SSH journal", ssh.available),
+            ("Fail2ban", bans.available),
+            ("Web/API access log", web.available),
+            ("管理审计", False),
+            ("运行态探针", runtime_available),
+        )
+        if not available
+    ]
+    status = "high" if web.sensitive else ("attention" if gaps or ssh.first else "normal")
+    summary = "主机侧安全日志已完成脱敏聚合；" + (
+        f"发现 {web.sensitive} 次敏感路径命中，需要人工核查。"
+        if web.sensitive
+        else "未发现敏感路径命中。"
+    )
+    pending = (
+        f"待接入证据源：{'、'.join(gaps)}。"
+        if gaps
+        else ("存在 SSH 失败认证，需要确认是否属于授权运维。" if ssh.first else "无待确认事项。")
+    )
+    gap_value = str(len(gaps))
+    ssh_value = str(ssh.first) if ssh.available else "不可用"
+    accepted_value = str(ssh.second) if ssh.available else "不可用"
+    ban_value = str(bans.first) if bans.available else "不可用"
+    web_error_value = str(web.count_5xx) if web.available else "不可用"
+    metrics = [
+        {
+            "label": "SSH 认证失败",
+            "value": ssh_value,
+            "tone": "warn" if ssh.first else "good",
+            "note": "按日志聚合" if ssh.available else "证据缺失",
+        },
+        {
+            "label": "SSH 成功认证",
+            "value": accepted_value,
+            "tone": "good" if ssh.available else "warn",
+            "note": "不含来源明细" if ssh.available else "证据缺失",
+        },
+        {
+            "label": "Fail2ban 封禁",
+            "value": ban_value,
+            "tone": "good" if bans.available else "warn",
+            "note": "按日志聚合" if bans.available else "证据缺失",
+        },
+        {
+            "label": "Web/API 5xx",
+            "value": web_error_value,
+            "tone": (
+                "good"
+                if web.available and not web.count_5xx
+                else ("danger" if web.count_5xx else "warn")
+            ),
+            "note": "按访问日志聚合" if web.available else "证据缺失",
+        },
+        {
+            "label": "证据覆盖缺口",
+            "value": gap_value,
+            "tone": "warn" if gaps else "good",
+            "note": "缺口数量",
+        },
+    ]
+    actions: list[dict[str, str]] = []
+    if web.sensitive:
+        actions.append(
+            {
+                "priority": "high",
+                "title": "核查敏感路径命中",
+                "detail": "访问日志发现敏感路径命中；日报不保留原始路径，请到受控日志平台核对。",
+            }
+        )
+    if gaps:
+        actions.append(
+            {
+                "priority": "medium",
+                "title": "补齐日报证据源",
+                "detail": f"接入{'、'.join(gaps)}后，下一日报才可覆盖完整安全面。",
+            }
+        )
+    if not actions:
+        actions.append(
+            {
+                "priority": "low",
+                "title": "保持现有采集计划",
+                "detail": "继续按日报周期生成脱敏结构化快照。",
+            }
+        )
+
+    def top_value(
+        entries: Sequence[tuple[str, int]],
+        *,
+        limit: int,
+    ) -> str:
+        parts: list[tuple[str, int]] = []
+        for name, count in entries[:limit]:
+            candidate = (name[:80], count)
+            if parts and (
+                sum(len(part[0]) + len(str(part[1])) + 4 for part in parts)
+                + len(candidate[0])
+                + len(str(candidate[1]))
+                + 4
+                > 150
+            ):
+                break
+            parts.append(candidate)
+        while parts and (
+            sum(len(name) + len(str(count)) + 4 for name, count in parts) - 1 > 150
+        ):
+            index = max(range(len(parts)), key=lambda i: len(parts[i][0]))
+            name, count = parts[index]
+            shortened = name[: max(8, len(name) - 12)]
+            parts[index] = (shortened, count)
+            if len(shortened) <= 8 and len(parts) > 1:
+                del parts[index]
+            elif len(shortened) <= 8:
+                break
+        return "、".join(f"{name} ×{count}" for name, count in parts)
+
+    ssh_rows = [
+        _detail(
+            "失败认证",
+            f"{ssh.first} 次",
+            available=ssh.available,
+            note="含失败来源 Top",
+        ),
+        _detail("成功认证", f"{ssh.second} 次", available=ssh.available, note="不展示来源明细"),
+        _detail(
+            "Fail2ban", f"{bans.first} 次封禁", available=bans.available, note="策略日志可读"
+        ),
+    ]
+    if ssh.available and ssh.top_sources:
+        ssh_rows.append(
+            {
+                "label": "失败来源 Top",
+                "value": top_value(ssh.top_sources, limit=5),
+                "assessment": "攻击来源，已按日聚合",
+                "tone": "warn",
+            }
+        )
+
+    web_rows = [
+        _detail("访问请求", f"{web.total} 条", available=web.available, note="仅保留数量"),
+        _detail("拒绝请求", f"{web.count_4xx} 条", available=web.available, note="按状态码聚合"),
+        _detail(
+            "服务端错误", f"{web.count_5xx} 条", available=web.available, note="按状态码聚合"
+        ),
+        _detail(
+            "敏感路径",
+            f"{web.sensitive} 次命中",
+            available=web.available,
+            note="不保留原始路径",
+        ),
+    ]
+    if web.available and web.top_5xx:
+        web_rows.append(
+            {
+                "label": "5xx 路径 Top",
+                "value": top_value(web.top_5xx, limit=3),
+                "assessment": "服务端错误路径",
+                "tone": "danger",
+            }
+        )
+    if web.available and web.top_4xx:
+        web_rows.append(
+            {
+                "label": "4xx 路径 Top",
+                "value": top_value(web.top_4xx, limit=3),
+                "assessment": "客户端错误路径",
+                "tone": "warn",
+            }
+        )
+    if web.available and web.sensitive_paths:
+        web_rows.append(
+            {
+                "label": "敏感路径明细",
+                "value": top_value(web.sensitive_paths, limit=4),
+                "assessment": "命中模式",
+                "tone": "danger",
+            }
+        )
+
+    window = f"{report_date.isoformat()} 00:00 — 23:59（UTC+8）"
+    payload: dict[str, Any] = {
+        "schema_version": 1,
+        "report_date": report_date.isoformat(),
+        "period_start": datetime.combine(
+            report_date, datetime.min.time(), tzinfo=SHANGHAI_TZ
+        ).isoformat(),
+        "period_end": period_end.isoformat(),
+        "generated_at": generated_at.isoformat(),
+        "status": status,
+        "summary": summary,
+        "pending_confirmation": pending,
+        "metrics": metrics,
+        "ssh": ssh_rows,
+        "web": web_rows,
+        "audit": [],
+        "runtime": runtime_rows,
+        "actions": actions,
+        "coverage": [
+            _coverage(
+                "SSH journal",
+                window,
+                ssh.available,
+                "认证事件仅保留计数",
+                missing_note=(
+                    "日志已接入，但目标日期无可归属记录"
+                    if ssh.unattributed
+                    else "认证事件仅保留计数"
+                ),
+            ),
+            _coverage(
+                "Fail2ban",
+                window,
+                bans.available,
+                "封禁事件仅保留计数",
+                missing_note=(
+                    "日志已接入，但目标日期无可归属记录"
+                    if bans.unattributed
+                    else "封禁事件仅保留计数"
+                ),
+            ),
+            _coverage(
+                "Web/API access log",
+                window,
+                web.available,
+                "请求仅按状态码聚合",
+                missing_note=(
+                    "日志已接入，但该日无带时间戳记录可归属（格式升级过渡期）"
+                    if web.unattributed
+                    else "请求仅按状态码聚合"
+                ),
+            ),
+            _coverage("管理审计", window, False, "需由平台审计事实单独接入"),
+            _coverage("运行态探针", window, runtime_available, "容器状态仅保留聚合计数"),
+        ],
+    }
+    parse_report(payload)
+    return payload

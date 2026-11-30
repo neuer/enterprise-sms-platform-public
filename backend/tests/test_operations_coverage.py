@@ -210,3 +210,34 @@ def test_storage_initialize_split_submodules_inherit_critical_threshold(source):
         ValueError, match="operations storage_initialize statements below 87%"
     ):
         evaluate(normalize(report, root=root))
+
+
+@pytest.mark.parametrize(
+    ("submodule_rel", "expected_error"),
+    [
+        (
+            "deploy/scripts/prepare_runtime_secrets_contracts.py",
+            "operations secrets statements below 83%",
+        ),
+        (
+            "deploy/scripts/restore_drill_contracts.py",
+            "operations restore statements below 76%",
+        ),
+    ],
+)
+def test_secrets_and_restore_split_submodules_inherit_critical_threshold(
+    source,
+    submodule_rel: str,
+    expected_error: str,
+) -> None:
+    root, report = source
+    helper = root / "deploy/scripts/other_helper.py"
+    helper.write_text("value = 1\n")
+    report["files"][str(helper)] = entry(100000, 100000)
+
+    submodule = root / submodule_rel
+    submodule.write_text("value = 2\n")
+    report["files"][str(submodule)] = entry(10, 1000)
+
+    with pytest.raises(ValueError, match=expected_error):
+        evaluate(normalize(report, root=root))

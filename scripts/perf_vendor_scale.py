@@ -6,17 +6,23 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import sys
 import time
 import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from admin_write_client import AdminWriteClient
-from perf_smoke import (
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+import perf_vendor_scale_contracts as _contracts  # noqa: E402
+from admin_write_client import AdminWriteClient  # noqa: E402
+from perf_smoke import (  # noqa: E402
     TAB_ID,
     CommandRunner,
     DrainProbe,
@@ -32,59 +38,164 @@ from perf_smoke import (
     percentile95,
     run_open_loop,
 )
-from runtime_credentials import read_secret_file
+from perf_vendor_scale_contracts import (  # noqa: E402
+    ALLOWED_MOCK_HOSTS,
+    ALLOWED_PHASES,
+    ASSUMED_REPORT_POLL_S,
+    DRAIN_TIMEOUT_S,
+    GETREPORT_SAFE_PHONES,
+    MOCK_REPORT_READY_S,
+    NOTICE_CONTENT,
+    PHASE_A_P95_LIMIT_SECONDS,
+    PHASE_A_ROW_BUDGET,
+    PHASE_B_P95_LIMIT_SECONDS,
+    PHASE_B_RATES,
+    PHASE_B_RESERVED_QPS,
+    PHASE_B_ROW_BUDGET,
+    PHASE_B_SECONDS,
+    PHASE_C_BATCHES,
+    PHASE_C_RESERVED_QPS,
+    PHASE_C_ROW_BUDGET,
+    PHASE_C_VENDOR_QPS,
+    PHASE_D1_BATCH_RPS,
+    PHASE_D1_BATCH_SIZE,
+    PHASE_D1_BATCHES,
+    PHASE_D1_PHONES,
+    PHASE_D1_RESERVED_QPS,
+    PHASE_D1_VENDOR_QPS,
+    PHASE_D2_BATCH_RPS,
+    PHASE_D2_BATCH_SIZE,
+    PHASE_D2_BATCHES,
+    PHASE_D2_PHONES,
+    PHASE_D2_RESERVED_QPS,
+    PHASE_D2_VENDOR_QPS,
+    PHASE_D3_BATCH_RPS,
+    PHASE_D3_BATCH_SIZE,
+    PHASE_D3_BATCHES,
+    PHASE_D3_PHONES,
+    PHASE_D3_RESERVED_QPS,
+    PHASE_D3_VENDOR_QPS,
+    PHASE_D_ROW_BUDGET,
+    PHASE_D_WAVE_PHONES,
+    POLL_REPORT_QUEUE,
+    POLL_REPORT_TASK,
+    RESTORE_BATCH_SIZE,
+    RESTORE_KEYS,
+    RESTORE_RESERVED_QPS,
+    RESTORE_VENDOR_QPS,
+    LocalSmsComposeRunner,
+    QuietSshComposeRunner,
+    RampResult,
+    RuntimeConfigClient,
+    Scheduler,
+    SmsComposeDrainProbe,
+    SqlRuntimeConfigClient,
+    ThroughputResult,
+    VendorScaleConfig,
+    VendorScaleResult,
+    latency_detail,
+    load_test_update_ssh,
+    mock_send_phone_counts,
+    parse_phases,
+    refuse_simultaneous_maxima,
+)
+from perf_vendor_scale_phases import _VendorScalePhasesMixin  # noqa: E402
+from runtime_credentials import read_secret_file  # noqa: E402
 
 ROW_BUDGET_TOTAL = 200_000
 PHASE_A_BATCHES = 8
 PHASE_A_PHONES = 10_000
-PHASE_A_P95_LIMIT_SECONDS = 3.0
-PHASE_A_ROW_BUDGET = 80_000
-PHASE_B_RATES: tuple[int, ...] = (20, 50, 100, 200)
-PHASE_B_SECONDS = 20
-PHASE_B_P95_LIMIT_SECONDS = 2.0
-PHASE_B_ROW_BUDGET = 40_000
 PHASE_B_VENDOR_QPS = 200
-PHASE_B_RESERVED_QPS = 40
-PHASE_C_BATCHES = 60
 PHASE_C_PHONES = 1_000
-PHASE_C_VENDOR_QPS = 20
-PHASE_C_RESERVED_QPS = 8
 PHASE_C_BATCH_SIZE = 1_000
-PHASE_C_ROW_BUDGET = 60_000
-PHASE_D_WAVE_PHONES = 10_000
-GETREPORT_SAFE_PHONES = 15_000
-MOCK_REPORT_READY_S = 2.0
-ASSUMED_REPORT_POLL_S = 10
-PHASE_D1_VENDOR_QPS = 20
-PHASE_D1_RESERVED_QPS = 8
-PHASE_D1_BATCH_SIZE = 500
-PHASE_D1_BATCHES = 40
-PHASE_D1_PHONES = 500
-PHASE_D1_BATCH_RPS = 2.0
-PHASE_D2_VENDOR_QPS = 20
-PHASE_D2_RESERVED_QPS = 8
-PHASE_D2_BATCH_SIZE = 1_000
-PHASE_D2_BATCHES = 20
-PHASE_D2_PHONES = 1_000
-PHASE_D2_BATCH_RPS = 1.0
-PHASE_D3_VENDOR_QPS = 40
-PHASE_D3_RESERVED_QPS = 16
-PHASE_D3_BATCH_SIZE = 500
-PHASE_D3_BATCHES = 40
-PHASE_D3_PHONES = 500
-PHASE_D3_BATCH_RPS = 2.0
-PHASE_D_ROW_BUDGET = 80_000
-DRAIN_TIMEOUT_S = 480
-RESTORE_VENDOR_QPS = 5
-RESTORE_RESERVED_QPS = 2
-RESTORE_BATCH_SIZE = 500
-ALLOWED_MOCK_HOSTS = frozenset({"127.0.0.1", "localhost", "mock-vendor"})
-ALLOWED_PHASES = frozenset({"a", "b", "c", "d"})
 NOTICE_APP = "app-oa"
-NOTICE_CONTENT = "量级压测通知"
-RESTORE_KEYS = ("vendor_qps", "reserved_realtime_qps", "vendor_batch_size")
-POLL_REPORT_TASK = "app.tasks.poll_report"
-POLL_REPORT_QUEUE = "realtime-report"
+
+__all__ = [
+    "ALLOWED_MOCK_HOSTS",
+    "ALLOWED_PHASES",
+    "ASSUMED_REPORT_POLL_S",
+    "DRAIN_TIMEOUT_S",
+    "GETREPORT_SAFE_PHONES",
+    "MOCK_REPORT_READY_S",
+    "NOTICE_APP",
+    "NOTICE_CONTENT",
+    "PHASE_A_BATCHES",
+    "PHASE_A_P95_LIMIT_SECONDS",
+    "PHASE_A_PHONES",
+    "PHASE_A_ROW_BUDGET",
+    "PHASE_B_P95_LIMIT_SECONDS",
+    "PHASE_B_RATES",
+    "PHASE_B_RESERVED_QPS",
+    "PHASE_B_ROW_BUDGET",
+    "PHASE_B_SECONDS",
+    "PHASE_B_VENDOR_QPS",
+    "PHASE_C_BATCHES",
+    "PHASE_C_BATCH_SIZE",
+    "PHASE_C_PHONES",
+    "PHASE_C_RESERVED_QPS",
+    "PHASE_C_ROW_BUDGET",
+    "PHASE_C_VENDOR_QPS",
+    "PHASE_D1_BATCHES",
+    "PHASE_D1_BATCH_RPS",
+    "PHASE_D1_BATCH_SIZE",
+    "PHASE_D1_PHONES",
+    "PHASE_D1_RESERVED_QPS",
+    "PHASE_D1_VENDOR_QPS",
+    "PHASE_D2_BATCHES",
+    "PHASE_D2_BATCH_RPS",
+    "PHASE_D2_BATCH_SIZE",
+    "PHASE_D2_PHONES",
+    "PHASE_D2_RESERVED_QPS",
+    "PHASE_D2_VENDOR_QPS",
+    "PHASE_D3_BATCHES",
+    "PHASE_D3_BATCH_RPS",
+    "PHASE_D3_BATCH_SIZE",
+    "PHASE_D3_PHONES",
+    "PHASE_D3_RESERVED_QPS",
+    "PHASE_D3_VENDOR_QPS",
+    "PHASE_D_ROW_BUDGET",
+    "PHASE_D_WAVE_PHONES",
+    "POLL_REPORT_QUEUE",
+    "POLL_REPORT_TASK",
+    "RESTORE_BATCH_SIZE",
+    "RESTORE_KEYS",
+    "RESTORE_RESERVED_QPS",
+    "RESTORE_VENDOR_QPS",
+    "ROW_BUDGET_TOTAL",
+    "CommandRunner",
+    "DrainProbe",
+    "DrainSnapshot",
+    "HttpClient",
+    "JsonHttpClient",
+    "LoadEvent",
+    "LocalSmsComposeRunner",
+    "NoticeAppProvisioner",
+    "PerformanceFailure",
+    "Probe",
+    "QuietSshComposeRunner",
+    "RampResult",
+    "Runner",
+    "RuntimeConfigClient",
+    "Scheduler",
+    "SmsComposeDrainProbe",
+    "SqlRuntimeConfigClient",
+    "ThroughputResult",
+    "VendorScaleConfig",
+    "VendorScaleResult",
+    "VendorScaleSuite",
+    "latency_detail",
+    "load_test_update_ssh",
+    "main",
+    "mock_send_phone_counts",
+    "parse_phases",
+    "percentile",
+    "percentile95",
+    "refuse_simultaneous_maxima",
+    "run_open_loop",
+    "validate_mock_base_url",
+]
+
+_load_keys = _contracts._load_keys
 
 
 def validate_mock_base_url(url: str) -> str:
@@ -97,598 +208,15 @@ def validate_mock_base_url(url: str) -> str:
         raise PerformanceFailure("SCALE-00 mock base must not include credentials")
     host = (parsed.hostname or "").casefold()
     if host not in ALLOWED_MOCK_HOSTS:
-        raise PerformanceFailure("SCALE-00 mock base host is not a local Mock endpoint")
+        raise PerformanceFailure(
+            "SCALE-00 mock base host is not a local Mock endpoint"
+        )
     if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
         raise PerformanceFailure("SCALE-00 mock base must be an origin only")
     return url.rstrip("/")
 
 
-def parse_phases(raw: str) -> tuple[str, ...]:
-    """允许在共享机续跑时跳过已消耗行预算的阶段，例如只跑 C 或只跑 D。"""
-
-    phases = tuple(item.strip() for item in raw.split(",") if item.strip())
-    if not phases or any(phase not in ALLOWED_PHASES for phase in phases):
-        raise PerformanceFailure("SCALE-00 phases must be a, b, c, and/or d")
-    if len(phases) != len(set(phases)):
-        raise PerformanceFailure("SCALE-00 phases must not repeat")
-    return phases
-
-
-def refuse_simultaneous_maxima(*, vendor_qps: int, vendor_batch_size: int) -> None:
-    if vendor_qps >= PHASE_B_VENDOR_QPS and vendor_batch_size >= PHASE_C_BATCH_SIZE:
-        raise PerformanceFailure("SCALE-00 refuses simultaneous 200 QPS and 1000-number chunks")
-
-
-def mock_send_phone_counts(state: Mapping[str, Any]) -> list[int]:
-    calls = state.get("send_calls")
-    if not isinstance(calls, list):
-        raise PerformanceFailure("SCALE-02 mock state omitted send_calls")
-    counts: list[int] = []
-    for item in calls:
-        if not isinstance(item, dict):
-            raise PerformanceFailure("SCALE-02 mock send_calls are invalid")
-        mobile = item.get("mobile")
-        if not isinstance(mobile, str) or not mobile:
-            raise PerformanceFailure("SCALE-02 mock send omitted mobiles")
-        counts.append(len(mobile.split(",")))
-    return counts
-
-
-def latency_detail(samples: Sequence[float]) -> str:
-    return (
-        f"p50={percentile(samples, 0.50):.3f}s "
-        f"p90={percentile(samples, 0.90):.3f}s "
-        f"p95={percentile95(samples):.3f}s "
-        f"p99={percentile(samples, 0.99):.3f}s "
-        f"max={max(samples):.3f}s"
-    )
-
-
-@dataclass(frozen=True, slots=True)
-class VendorScaleConfig:
-    total_row_budget: int = ROW_BUDGET_TOTAL
-    phase_a_batches: int = PHASE_A_BATCHES
-    phase_a_phones: int = PHASE_A_PHONES
-    phase_a_p95_s: float = PHASE_A_P95_LIMIT_SECONDS
-    phase_b_rates: tuple[int, ...] = PHASE_B_RATES
-    phase_b_seconds: int = PHASE_B_SECONDS
-    phase_b_p95_s: float = PHASE_B_P95_LIMIT_SECONDS
-    measure_phase_b: bool = False
-    phase_b_row_budget: int = PHASE_B_ROW_BUDGET
-    phase_c_batches: int = PHASE_C_BATCHES
-    phase_c_phones: int = PHASE_C_PHONES
-    phase_c_row_budget: int = PHASE_C_ROW_BUDGET
-    measure_throughput: bool = False
-    throughput_fail_closed: bool = False
-    phase_d_include_d3: bool = True
-    phase_d_wave_phones: int = PHASE_D_WAVE_PHONES
-    phase_d1_batches: int = PHASE_D1_BATCHES
-    phase_d1_phones: int = PHASE_D1_PHONES
-    phase_d1_vendor_qps: int = PHASE_D1_VENDOR_QPS
-    phase_d1_reserved_qps: int = PHASE_D1_RESERVED_QPS
-    phase_d1_batch_size: int = PHASE_D1_BATCH_SIZE
-    phase_d1_batch_rps: float = PHASE_D1_BATCH_RPS
-    phase_d2_batches: int = PHASE_D2_BATCHES
-    phase_d2_phones: int = PHASE_D2_PHONES
-    phase_d2_vendor_qps: int = PHASE_D2_VENDOR_QPS
-    phase_d2_reserved_qps: int = PHASE_D2_RESERVED_QPS
-    phase_d2_batch_size: int = PHASE_D2_BATCH_SIZE
-    phase_d2_batch_rps: float = PHASE_D2_BATCH_RPS
-    phase_d3_batches: int = PHASE_D3_BATCHES
-    phase_d3_phones: int = PHASE_D3_PHONES
-    phase_d3_vendor_qps: int = PHASE_D3_VENDOR_QPS
-    phase_d3_reserved_qps: int = PHASE_D3_RESERVED_QPS
-    phase_d3_batch_size: int = PHASE_D3_BATCH_SIZE
-    phase_d3_batch_rps: float = PHASE_D3_BATCH_RPS
-    phase_d_row_budget: int = PHASE_D_ROW_BUDGET
-    drain_timeout_s: int = DRAIN_TIMEOUT_S
-    phases: tuple[str, ...] = ("a", "b", "c")
-
-    def enabled(self, phase: str) -> bool:
-        return phase in self.phases
-
-    def phase_d_stages(self) -> tuple[tuple[str, int, int, int, int, int, float], ...]:
-        stages: tuple[tuple[str, int, int, int, int, int, float], ...] = (
-            (
-                "d1",
-                self.phase_d1_vendor_qps,
-                self.phase_d1_reserved_qps,
-                self.phase_d1_batch_size,
-                self.phase_d1_batches,
-                self.phase_d1_phones,
-                self.phase_d1_batch_rps,
-            ),
-            (
-                "d2",
-                self.phase_d2_vendor_qps,
-                self.phase_d2_reserved_qps,
-                self.phase_d2_batch_size,
-                self.phase_d2_batches,
-                self.phase_d2_phones,
-                self.phase_d2_batch_rps,
-            ),
-        )
-        if self.phase_d_include_d3:
-            stages += (
-                (
-                    "d3",
-                    self.phase_d3_vendor_qps,
-                    self.phase_d3_reserved_qps,
-                    self.phase_d3_batch_size,
-                    self.phase_d3_batches,
-                    self.phase_d3_phones,
-                    self.phase_d3_batch_rps,
-                ),
-            )
-        return stages
-
-    def planned_phase_d_phones(self) -> int:
-        return sum(
-            batches * phones
-            for _name, _qps, _res, _batch, batches, phones, _rps in self.phase_d_stages()
-        )
-
-    def validate(self) -> None:
-        if not self.phases or any(phase not in ALLOWED_PHASES for phase in self.phases):
-            raise ValueError("vendor-scale phases must be a, b, c, and/or d")
-        if self.enabled("a") and self.enabled("c") and self.enabled("d"):
-            raise ValueError("vendor-scale refuses A+C+D in one invocation")
-        planned = 0
-        if self.enabled("a"):
-            planned += self.phase_a_batches * self.phase_a_phones
-        if self.enabled("b"):
-            planned += self.phase_b_row_budget
-        if self.enabled("c"):
-            planned += self.phase_c_batches * self.phase_c_phones
-        if self.enabled("d"):
-            planned += self.planned_phase_d_phones()
-        if planned > self.total_row_budget:
-            raise ValueError("vendor-scale phase budgets exceed the hard row cap")
-        if self.phase_a_batches * self.phase_a_phones > PHASE_A_ROW_BUDGET:
-            raise ValueError("phase A exceeds its row budget")
-        if self.phase_c_batches * self.phase_c_phones > PHASE_C_ROW_BUDGET:
-            raise ValueError("phase C exceeds its row budget")
-        if self.planned_phase_d_phones() > self.phase_d_row_budget:
-            raise ValueError("phase D exceeds its row budget")
-        if min(self.phase_a_batches, self.phase_a_phones, self.drain_timeout_s) < 1:
-            raise ValueError("vendor-scale durations and counts must be positive")
-        if any(rate < 1 for rate in self.phase_b_rates) or self.phase_b_seconds < 1:
-            raise ValueError("phase B rates and duration must be positive")
-        if self.phase_b_p95_s <= 0:
-            raise ValueError("phase B P95 limit must be positive")
-        if self.enabled("d"):
-            if self.phase_d_wave_phones < 1:
-                raise ValueError("phase D wave phones must be positive")
-            if self.phase_d2_vendor_qps >= PHASE_B_VENDOR_QPS:
-                raise ValueError("phase D2 refuses vendor_qps>=200")
-            if self.phase_d3_batch_size >= PHASE_C_BATCH_SIZE:
-                raise ValueError("phase D3 refuses 1000-number chunks")
-            for (
-                name,
-                qps,
-                reserved,
-                batch_size,
-                batches,
-                phones,
-                batch_rps,
-            ) in self.phase_d_stages():
-                if min(qps, reserved, batch_size, batches, phones) < 1 or batch_rps <= 0:
-                    raise ValueError(f"phase {name} durations and counts must be positive")
-                if reserved >= qps:
-                    raise ValueError(f"phase {name} reserved_realtime_qps must be < vendor_qps")
-                refuse_simultaneous_maxima(vendor_qps=qps, vendor_batch_size=batch_size)
-                wave_phones = batches * phones
-                if wave_phones % 2 != 0:
-                    raise ValueError(f"phase {name} must split into two equal waves")
-                if self.phase_d_wave_phones * 2 != wave_phones:
-                    raise ValueError(
-                        f"phase {name} waves must be two packs of {self.phase_d_wave_phones}"
-                    )
-                if self.phase_d_wave_phones % phones != 0:
-                    raise ValueError(f"phase {name} wave phones must divide by batch size")
-
-
-@dataclass(frozen=True, slots=True)
-class RampResult:
-    target_rps: int
-    accepted: int
-    accept_p50_s: float
-    accept_p90_s: float
-    accept_p95_s: float
-    accept_p99_s: float
-    accept_max_s: float
-    mock_sends: int
-    mock_sends_per_s: float
-    http_errors: int
-    p95_gate_applied: bool
-
-
-@dataclass(frozen=True, slots=True)
-class ThroughputResult:
-    name: str
-    vendor_qps: int
-    reserved_realtime_qps: int
-    vendor_batch_size: int
-    phones_accepted: int
-    batches_accepted: int
-    mock_sends: int
-    phones_per_send_min: int
-    phones_per_send_avg: float
-    phones_per_send_max: int
-    mock_phones_per_s: float
-    inject_seconds: float
-    drain_seconds: float
-    delivered_increment: int
-    sending_leftover: int
-    uncertain: int
-    phones_completed_per_s: float
-    accept_p50_s: float
-    accept_p90_s: float
-    accept_p95_s: float
-    accept_p99_s: float
-    accept_max_s: float
-    p95_gate_applied: bool
-    pending_reports_peak: int
-    official_poll_waves: int
-
-
-@dataclass(frozen=True, slots=True)
-class VendorScaleResult:
-    rows_accepted: int
-    phase_a_requests: int
-    phase_a_p95_s: float
-    cancelled_scheduled_batches: int
-    phase_b_ramps: tuple[RampResult, ...]
-    phase_c_requests: int
-    phase_c_mock_sends: int
-    phase_c_max_phones_per_send: int
-    drain_seconds: float
-    restored_vendor_qps: int
-    restored_reserved_qps: int
-    restored_batch_size: int
-    phase_d_stages: tuple[ThroughputResult, ...]
-    measure_throughput: bool
-
-
-class RuntimeConfigClient:
-    """通过管理 API 临时改发送参数，失败也必须回到 5/2/500。"""
-
-    def __init__(self, api: HttpClient, token: str, password: str) -> None:
-        self.api = api
-        self._headers = {"Authorization": f"Bearer {token}"}
-        self.admin = AdminWriteClient(
-            api, token, password, failure=PerformanceFailure, label="SCALE-00",
-        )
-        self.original: dict[str, str] = {}
-
-    def _auth(self) -> Mapping[str, str]:
-        return self._headers
-
-    def snapshot(self) -> dict[str, str]:
-        response = self.api.request("GET", "/api/v1/web/admin/configs", headers=self._auth())
-        if response.status != 200:
-            raise PerformanceFailure(f"SCALE-00 config list returned HTTP {response.status}")
-        rows = response.data
-        if not isinstance(rows, list):
-            raise PerformanceFailure("SCALE-00 config list is invalid")
-        values: dict[str, str] = {}
-        for item in rows:
-            if not isinstance(item, dict):
-                continue
-            key = item.get("key")
-            value = item.get("value")
-            if key in RESTORE_KEYS and isinstance(value, str):
-                values[key] = value
-        if set(values) != set(RESTORE_KEYS):
-            raise PerformanceFailure("SCALE-00 sending config snapshot is incomplete")
-        self.original = values
-        return dict(values)
-
-    def apply(self, updates: Mapping[str, str]) -> None:
-        vendor_qps = int(updates.get("vendor_qps", self.original.get("vendor_qps", "5")))
-        batch_size = int(
-            updates.get("vendor_batch_size", self.original.get("vendor_batch_size", "500"))
-        )
-        refuse_simultaneous_maxima(vendor_qps=vendor_qps, vendor_batch_size=batch_size)
-        response = self.admin.update_configs(updates)
-        if response.status != 200:
-            raise PerformanceFailure(f"SCALE-00 config update returned HTTP {response.status}")
-
-    def restore(self) -> None:
-        self.apply(
-            {
-                "vendor_qps": str(RESTORE_VENDOR_QPS),
-                "reserved_realtime_qps": str(RESTORE_RESERVED_QPS),
-                "vendor_batch_size": str(RESTORE_BATCH_SIZE),
-            }
-        )
-
-
-class SmsComposeDrainProbe:
-    """通过 sms-compose exec 读 queued/sending 与三条队列，不回显主机。"""
-
-    def __init__(self, runner: Runner) -> None:
-        self.runner = runner
-
-    @staticmethod
-    def _count(output: bytes) -> int:
-        value = output.decode("ascii", errors="strict").strip()
-        if not value.isdecimal():
-            raise PerformanceFailure("SCALE-03 probe returned an invalid count")
-        return int(value)
-
-    def snapshot(self) -> DrainSnapshot:
-        active = self._count(
-            self.runner.run(
-                [
-                    "exec",
-                    "-T",
-                    "postgres",
-                    "psql",
-                    "-X",
-                    "-v",
-                    "ON_ERROR_STOP=1",
-                    "-U",
-                    "sms_owner",
-                    "-d",
-                    "sms",
-                    "-Atc",
-                    "SELECT count(*) FROM sms_batch WHERE status IN ('queued','sending')",
-                ]
-            )
-        )
-        queue_output = self.runner.run(
-            [
-                "exec",
-                "-T",
-                "redis",
-                "sh",
-                "-ec",
-                (
-                    'exec redis-cli --user sms_broker --askpass --raw EVAL "$1" 0 '
-                    "< /run/secrets/redis_broker_password"
-                ),
-                "sh",
-                "return {redis.call('LLEN','realtime'),"
-                "redis.call('LLEN','bulk'),redis.call('LLEN','callback')}",
-            ]
-        )
-        lines = queue_output.decode("ascii", errors="strict").splitlines()
-        if len(lines) != 3 or any(not value.isdecimal() for value in lines):
-            raise PerformanceFailure("SCALE-03 probe returned invalid queue counts")
-        return DrainSnapshot(
-            active,
-            dict(zip(("realtime", "bulk", "callback"), map(int, lines), strict=True)),
-        )
-
-    def _sql(self, statement: str) -> str:
-        output = self.runner.run(
-            [
-                "exec",
-                "-T",
-                "postgres",
-                "psql",
-                "-X",
-                "-v",
-                "ON_ERROR_STOP=1",
-                "-U",
-                "sms_owner",
-                "-d",
-                "sms",
-                "-Atc",
-                statement,
-            ]
-        )
-        return output.decode("ascii", errors="strict")
-
-    def message_status_counts(self) -> tuple[int, int, int]:
-        text = self._sql(
-            "SELECT "
-            "(SELECT count(*) FROM sms_message WHERE status='delivered')||' ' ||"
-            "(SELECT count(*) FROM sms_message WHERE status IN ('pending','sent'))||' ' ||"
-            "(SELECT count(*) FROM sms_chunk WHERE status='uncertain')"
-        ).strip()
-        parts = text.split()
-        if len(parts) != 3 or any(not item.isdecimal() for item in parts):
-            raise PerformanceFailure("SCALE-03 status counts are invalid")
-        delivered, leftover, uncertain = (int(item) for item in parts)
-        return delivered, leftover, uncertain
-
-    def trigger_poll_report(self) -> None:
-        """官方 poll_report 走独立 exec 进程，打 realtime-report，不占发送槽。"""
-
-        try:
-            self.runner.run(
-                [
-                    "exec",
-                    "-T",
-                    "worker-report",
-                    "python",
-                    "-c",
-                    (
-                        "from app.tasks import app;"
-                        "app.send_task("
-                        f"'{POLL_REPORT_TASK}',queue='{POLL_REPORT_QUEUE}'"
-                        ")"
-                    ),
-                ]
-            )
-        except PerformanceFailure as error:
-            raise PerformanceFailure("SCALE-03 official poll_report trigger failed") from error
-
-    def worker_config(self) -> tuple[int, int]:
-        return RESTORE_VENDOR_QPS, RESTORE_RESERVED_QPS
-
-
-class QuietSshComposeRunner:
-    """SSH 执行 sms-compose；失败只报聚合错误，不回显目标。"""
-
-    def __init__(self, target: str, port: int) -> None:
-        if not target or port < 1:
-            raise PerformanceFailure("SCALE-03 remote drain target is incomplete")
-        self._target = target
-        self._port = port
-        self._local = CommandRunner()
-
-    def run(self, command: Sequence[str], *, cwd: Path | None = None) -> bytes:
-        argv = [
-            "ssh",
-            "-p",
-            str(self._port),
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-o",
-            "ConnectTimeout=20",
-            self._target,
-            "sudo",
-            "/usr/bin/env",
-            "SMS_SECRETS_MODE=development",
-            "SMS_PLATFORM_ROOT=/opt/sms-platform",
-            "/usr/local/sbin/sms-compose",
-            *[str(item) for item in command],
-        ]
-        try:
-            return self._local.run(argv, cwd=cwd)
-        except PerformanceFailure as error:
-            raise PerformanceFailure("SCALE-03 remote probe failed") from error
-
-
-class LocalSmsComposeRunner:
-    """在测试机本机通过 sms-compose exec 排空，不经 SSH。"""
-
-    def __init__(self) -> None:
-        self._local = CommandRunner()
-
-    def run(self, command: Sequence[str], *, cwd: Path | None = None) -> bytes:
-        argv = [
-            "sudo",
-            "/usr/bin/env",
-            "SMS_SECRETS_MODE=development",
-            "SMS_PLATFORM_ROOT=/opt/sms-platform",
-            "/usr/local/sbin/sms-compose",
-            *[str(item) for item in command],
-        ]
-        try:
-            return self._local.run(argv, cwd=cwd)
-        except PerformanceFailure as error:
-            raise PerformanceFailure("SCALE-03 local sms-compose probe failed") from error
-
-
-def load_test_update_ssh(path: Path) -> tuple[str, int]:
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeError) as error:
-        raise PerformanceFailure("SCALE-03 test-update env is unavailable") from error
-    target = ""
-    port = 22
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        key, separator, value = line.partition("=")
-        if separator == "" or key not in {
-            "SMS_TEST_UPDATE_TARGET",
-            "SMS_TEST_UPDATE_PORT",
-            # 历史键：真实联调已下线，仅为兼容既有本地文件而容忍。
-            "SMS_VENDOR_LIVE_TEST_ORIGIN",
-        }:
-            raise PerformanceFailure("SCALE-03 test-update env has unexpected keys")
-        if key == "SMS_TEST_UPDATE_TARGET":
-            target = value
-        elif key == "SMS_TEST_UPDATE_PORT":
-            if not value.isdecimal():
-                raise PerformanceFailure("SCALE-03 test-update port is invalid")
-            port = int(value)
-    if not target:
-        raise PerformanceFailure("SCALE-03 test-update target is missing")
-    return target, port
-
-
-def _load_keys(path: Path) -> dict[str, str]:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as error:
-        raise ValueError("performance key file is unavailable or invalid") from error
-    if not isinstance(value, dict) or any(not isinstance(item, str) for item in value.values()):
-        raise ValueError("performance key file must be a string mapping")
-    return {str(key): str(item) for key, item in value.items()}
-
-
-Scheduler = Callable[[Sequence[LoadEvent], Callable[[LoadEvent], Any]], list[Any]]
-
-
-class SqlRuntimeConfigClient:
-    """在无 Web 管理员会话时，用 sms-compose psql 改回 5/2/500。"""
-
-    def __init__(self, runner: Runner) -> None:
-        self.runner = runner
-        self.original: dict[str, str] = {}
-
-    def _sql(self, statement: str) -> str:
-        output = self.runner.run(
-            [
-                "exec",
-                "-T",
-                "postgres",
-                "psql",
-                "-X",
-                "-v",
-                "ON_ERROR_STOP=1",
-                "-U",
-                "sms_owner",
-                "-d",
-                "sms",
-                "-Atc",
-                statement,
-            ]
-        )
-        return output.decode("ascii", errors="strict")
-
-    def snapshot(self) -> dict[str, str]:
-        text = self._sql(
-            "SELECT key||'='||value FROM sys_config WHERE key IN ("
-            "'vendor_qps','reserved_realtime_qps','vendor_batch_size')"
-        )
-        values: dict[str, str] = {}
-        for line in text.splitlines():
-            key, separator, value = line.partition("=")
-            if separator and key in RESTORE_KEYS:
-                values[key] = value
-        if set(values) != set(RESTORE_KEYS):
-            raise PerformanceFailure("SCALE-00 sending config snapshot is incomplete")
-        self.original = values
-        return dict(values)
-
-    def apply(self, updates: Mapping[str, str]) -> None:
-        vendor_qps = int(updates.get("vendor_qps", self.original.get("vendor_qps", "5")))
-        batch_size = int(
-            updates.get("vendor_batch_size", self.original.get("vendor_batch_size", "500"))
-        )
-        refuse_simultaneous_maxima(vendor_qps=vendor_qps, vendor_batch_size=batch_size)
-        for key, value in updates.items():
-            if key not in RESTORE_KEYS or not value.isdigit():
-                raise PerformanceFailure("SCALE-00 sql config update rejected")
-            self._sql(
-                "UPDATE sys_config SET value='"
-                + value
-                + "', updated_at=now() WHERE key='"
-                + key
-                + "'"
-            )
-
-    def restore(self) -> None:
-        self.apply(
-            {
-                "vendor_qps": str(RESTORE_VENDOR_QPS),
-                "reserved_realtime_qps": str(RESTORE_RESERVED_QPS),
-                "vendor_batch_size": str(RESTORE_BATCH_SIZE),
-            }
-        )
-
-
-class VendorScaleSuite:
+class VendorScaleSuite(_VendorScalePhasesMixin):
     def __init__(
         self,
         api: HttpClient,
@@ -718,7 +246,8 @@ class VendorScaleSuite:
         self.sleeper = sleeper
         self.run_id = run_id or uuid4().hex[:8]
         self.phone_run_bucket = (
-            int.from_bytes(hashlib.sha256(self.run_id.encode()).digest()[:2], "big") % 90
+            int.from_bytes(hashlib.sha256(self.run_id.encode()).digest()[:2], "big")
+            % 90
         )
         self._scheduled: list[str] = []
         self._rows = 0
@@ -750,7 +279,10 @@ class VendorScaleSuite:
             ),
             "d": (
                 self._phase_d_rows,
-                min(self.config.phase_d_row_budget, self.config.planned_phase_d_phones()),
+                min(
+                    self.config.phase_d_row_budget,
+                    self.config.planned_phase_d_phones(),
+                ),
             ),
         }
         used, limit = budgets[phase]
@@ -767,7 +299,9 @@ class VendorScaleSuite:
             self._phase_d_rows += count
 
     def _phone(self, namespace: int, index: int) -> str:
-        tail = (self.phone_run_bucket * 1_000_000 + namespace * 100_000 + index) % 100_000_000
+        tail = (
+            self.phone_run_bucket * 1_000_000 + namespace * 100_000 + index
+        ) % 100_000_000
         return f"188{tail:08d}"
 
     def _phones(self, namespace: int, count: int) -> list[str]:
@@ -818,7 +352,9 @@ class VendorScaleSuite:
         )
         elapsed = self.clock() - started
         if response.status != 200:
-            raise PerformanceFailure(f"SCALE-01 API acceptance returned HTTP {response.status}")
+            raise PerformanceFailure(
+                f"SCALE-01 API acceptance returned HTTP {response.status}"
+            )
         self._charge(len(mobiles), phase=phase)
         return _object(response.data, "SCALE-01"), elapsed
 
@@ -853,7 +389,9 @@ class VendorScaleSuite:
         for batch_no in tuple(self._scheduled):
             response = self.api.request(
                 "POST",
-                "/api/v1/messages/batches/" + urllib.parse.quote(batch_no, safe="") + "/cancel",
+                "/api/v1/messages/batches/"
+                + urllib.parse.quote(batch_no, safe="")
+                + "/cancel",
                 headers={"X-Api-Key": self.keys[NOTICE_APP]},
             )
             if response.status == 200:
@@ -865,345 +403,11 @@ class VendorScaleSuite:
                 f"SCALE-04 scheduled cleanup failed: failed={failed} total={len(self._scheduled)}"
             )
         if cancelled != len(self._scheduled):
-            raise PerformanceFailure("SCALE-04 cancelled count does not match scheduled accepts")
+            raise PerformanceFailure(
+                "SCALE-04 cancelled count does not match scheduled accepts"
+            )
         self._scheduled.clear()
         return cancelled
-
-    def _phase_b(self) -> tuple[RampResult, ...]:
-        self.config_client.apply(
-            {
-                "vendor_qps": str(PHASE_B_VENDOR_QPS),
-                "reserved_realtime_qps": str(PHASE_B_RESERVED_QPS),
-            }
-        )
-        refuse_simultaneous_maxima(
-            vendor_qps=PHASE_B_VENDOR_QPS,
-            vendor_batch_size=int(self.config_client.original.get("vendor_batch_size", "500")),
-        )
-        results: list[RampResult] = []
-        previous_sends = 0
-        for rate in self.config.phase_b_rates:
-            if self.config.measure_phase_b:
-                # Keep reports so later ramps can drain; send counts are deltas.
-                previous_sends = len(mock_send_phone_counts(self._mock_state()))
-            else:
-                self._reset_mock()
-                previous_sends = 0
-            events = [
-                LoadEvent(index, index / rate, "notice")
-                for index in range(rate * self.config.phase_b_seconds)
-            ]
-
-            def send_one(event: LoadEvent, *, current_rate: int = rate) -> float:
-                _data, elapsed = self._send_notice(
-                    mobiles=[self._phone(20 + current_rate, event.index)],
-                    index=10_000 + current_rate * 10_000 + event.index,
-                    scheduled_at=None,
-                    phase="b",
-                )
-                return elapsed
-
-            started = self.clock()
-            samples = self.scheduler(events, send_one)
-            elapsed = max(self.clock() - started, 1e-6)
-            p50 = percentile(samples, 0.50)
-            p90 = percentile(samples, 0.90)
-            p95 = percentile95(samples)
-            p99 = percentile(samples, 0.99)
-            maximum = max(samples)
-            gate_applied = not self.config.measure_phase_b
-            if gate_applied and p95 >= self.config.phase_b_p95_s:
-                raise PerformanceFailure(
-                    f"SCALE-01 single-number P95 {p95:.3f}s is not "
-                    f"<{self.config.phase_b_p95_s:.3f}s; {latency_detail(samples)}"
-                )
-            total_sends = len(mock_send_phone_counts(self._mock_state()))
-            mock_sends = total_sends - previous_sends
-            if mock_sends < 0:
-                raise PerformanceFailure("SCALE-02 mock Send count moved backwards")
-            allowed = PHASE_B_VENDOR_QPS * (self.config.phase_b_seconds + 1)
-            if mock_sends > allowed:
-                raise PerformanceFailure("SCALE-02 mock Send exceeded the 200 QPS ceiling")
-            ramp = RampResult(
-                target_rps=rate,
-                accepted=len(samples),
-                accept_p50_s=p50,
-                accept_p90_s=p90,
-                accept_p95_s=p95,
-                accept_p99_s=p99,
-                accept_max_s=maximum,
-                mock_sends=mock_sends,
-                mock_sends_per_s=mock_sends / elapsed,
-                http_errors=0,
-                p95_gate_applied=gate_applied,
-            )
-            results.append(ramp)
-            self.phase_b_ramps_recorded = tuple(results)
-            if self.config.measure_phase_b:
-                print(
-                    json.dumps({"event": "phase_b_ramp", **asdict(ramp)}, ensure_ascii=False),
-                    flush=True,
-                )
-        return tuple(results)
-
-    def _phase_c(self) -> tuple[int, int, int]:
-        self.config_client.apply(
-            {
-                "vendor_qps": str(PHASE_C_VENDOR_QPS),
-                "reserved_realtime_qps": str(PHASE_C_RESERVED_QPS),
-                "vendor_batch_size": str(PHASE_C_BATCH_SIZE),
-            }
-        )
-        self._reset_mock()
-        for index in range(self.config.phase_c_batches):
-            data, _elapsed = self._send_notice(
-                mobiles=self._phones(40 + index, self.config.phase_c_phones),
-                index=80_000 + index,
-                scheduled_at=None,
-                phase="c",
-            )
-            if data.get("status") not in {"queued", "sending"}:
-                raise PerformanceFailure("SCALE-01 large-chunk request was not queued")
-        deadline = self.clock() + self.config.drain_timeout_s
-        counts: list[int] = []
-        while self.clock() <= deadline:
-            counts = mock_send_phone_counts(self._mock_state())
-            if len(counts) >= self.config.phase_c_batches:
-                break
-            self.sleeper(1)
-        if not counts:
-            raise PerformanceFailure("SCALE-02 large-chunk mock Send was not observed")
-        maximum = max(counts)
-        if maximum > PHASE_C_BATCH_SIZE:
-            raise PerformanceFailure("SCALE-02 vendor Send exceeded the 1000-number cap")
-        return self.config.phase_c_batches, len(counts), maximum
-
-    def _pending_reports(self) -> int:
-        value = self._mock_state().get("pending_reports")
-        if not isinstance(value, int) or value < 0:
-            raise PerformanceFailure("SCALE-02 mock pending_reports is invalid")
-        return value
-
-    def _message_status_counts(self) -> tuple[int, int, int]:
-        counts_fn = getattr(self.probe, "message_status_counts", None)
-        if counts_fn is None:
-            return (0, 0, 0)
-        delivered, leftover, uncertain = counts_fn()
-        if min(delivered, leftover, uncertain) < 0:
-            raise PerformanceFailure("SCALE-03 status counts moved backwards")
-        return int(delivered), int(leftover), int(uncertain)
-
-    def _trigger_official_poll_report(self) -> None:
-        trigger = getattr(self.probe, "trigger_poll_report", None)
-        if trigger is None:
-            raise PerformanceFailure("SCALE-03 official poll_report is unavailable")
-        trigger()
-
-    def _next_d_phones(self, count: int) -> list[str]:
-        start = self._d_phone_cursor
-        self._d_phone_cursor += count
-        return [
-            self._phone(80 + start // 100_000, start % 100_000 + index) for index in range(count)
-        ]
-
-    def _wait_wave_catchup(
-        self,
-        *,
-        wave_phones: int,
-        delivered_before: int,
-        next_wave_phones: int,
-    ) -> tuple[int, int]:
-        started = self.clock()
-        min_wait = MOCK_REPORT_READY_S + ASSUMED_REPORT_POLL_S
-        deadline = started + self.config.drain_timeout_s
-        peak = 0
-        official_polls = 0
-        last_poll_at = started - ASSUMED_REPORT_POLL_S
-        iterations = 0
-        max_iterations = max(1, int(self.config.drain_timeout_s) + 1)
-        while iterations <= max_iterations and self.clock() <= deadline:
-            pending = self._pending_reports()
-            peak = max(peak, pending)
-            delivered, leftover, _uncertain = self._message_status_counts()
-            delivered_delta = max(0, delivered - delivered_before)
-            elapsed = max(0.0, self.clock() - started)
-            ready_for_next = (
-                elapsed >= min_wait
-                and pending + next_wave_phones <= GETREPORT_SAFE_PHONES
-                and delivered_delta >= wave_phones
-            )
-            if ready_for_next:
-                return peak, official_polls
-            oversized = pending > GETREPORT_SAFE_PHONES
-            stuck = leftover > 0 and pending == 0 and elapsed >= min_wait
-            poll_due = self.clock() - last_poll_at >= ASSUMED_REPORT_POLL_S
-            if (oversized or stuck or (elapsed >= min_wait and pending > 0)) and poll_due:
-                self._trigger_official_poll_report()
-                official_polls += 1
-                last_poll_at = self.clock()
-            iterations += 1
-            self.sleeper(1)
-        return peak, official_polls
-
-    def _run_throughput_stage(
-        self,
-        *,
-        name: str,
-        vendor_qps: int,
-        reserved_qps: int,
-        batch_size: int,
-        batches: int,
-        phones: int,
-        batch_rps: float,
-        send_index_base: int,
-    ) -> ThroughputResult:
-        refuse_simultaneous_maxima(vendor_qps=vendor_qps, vendor_batch_size=batch_size)
-        self.config_client.apply(
-            {
-                "vendor_qps": str(vendor_qps),
-                "reserved_realtime_qps": str(reserved_qps),
-                "vendor_batch_size": str(batch_size),
-            }
-        )
-        refuse_simultaneous_maxima(vendor_qps=vendor_qps, vendor_batch_size=batch_size)
-        delivered_before, _leftover_before, uncertain_before = self._message_status_counts()
-        previous_sends = len(mock_send_phone_counts(self._mock_state()))
-        wave_batches = batches // 2
-        samples: list[float] = []
-        inject_started = self.clock()
-        pending_peak = 0
-        official_polls = 0
-        for wave_index in range(2):
-            events = [
-                LoadEvent(index, index / batch_rps, "notice") for index in range(wave_batches)
-            ]
-
-            def send_batch(
-                event: LoadEvent,
-                *,
-                current_wave: int = wave_index,
-            ) -> float:
-                data, elapsed = self._send_notice(
-                    mobiles=self._next_d_phones(phones),
-                    index=send_index_base + current_wave * wave_batches + event.index,
-                    scheduled_at=None,
-                    phase="d",
-                )
-                if data.get("status") not in {"queued", "sending"}:
-                    raise PerformanceFailure("SCALE-01 throughput request was not queued")
-                return elapsed
-
-            samples.extend(self.scheduler(events, send_batch))
-            next_wave_phones = self.config.phase_d_wave_phones if wave_index == 0 else 0
-            wave_peak, wave_polls = self._wait_wave_catchup(
-                wave_phones=self.config.phase_d_wave_phones,
-                delivered_before=delivered_before + wave_index * self.config.phase_d_wave_phones,
-                next_wave_phones=next_wave_phones,
-            )
-            pending_peak = max(pending_peak, wave_peak)
-            official_polls += wave_polls
-        inject_seconds = max(self.clock() - inject_started, 1e-6)
-        send_counts = mock_send_phone_counts(self._mock_state())
-        stage_counts = send_counts[previous_sends:]
-        mock_sends = len(stage_counts)
-        if mock_sends < 0:
-            raise PerformanceFailure("SCALE-02 mock Send count moved backwards")
-        phones_in_sends = sum(stage_counts)
-        phones_min = min(stage_counts) if stage_counts else 0
-        phones_max = max(stage_counts) if stage_counts else 0
-        phones_avg = phones_in_sends / mock_sends if mock_sends else 0.0
-        if phones_max > PHASE_C_BATCH_SIZE:
-            raise PerformanceFailure("SCALE-02 vendor Send exceeded the 1000-number cap")
-        drain_seconds = self._require_empty(
-            timeout_s=self.config.drain_timeout_s,
-            failure=f"SCALE-03 phase {name} queues did not drain",
-        )
-        delivered_after, leftover, uncertain_after = self._message_status_counts()
-        if leftover > 0 and self._pending_reports() == 0:
-            self._trigger_official_poll_report()
-            official_polls += 1
-            drain_seconds += self._require_empty(
-                timeout_s=min(self.config.drain_timeout_s, 120),
-                failure=f"SCALE-03 phase {name} leftover did not drain after poll",
-            )
-            delivered_after, leftover, uncertain_after = self._message_status_counts()
-        delivered_increment = max(0, delivered_after - delivered_before)
-        uncertain = max(0, uncertain_after - uncertain_before)
-        if leftover > 0 and self._pending_reports() == 0:
-            self._trigger_official_poll_report()
-            official_polls += 1
-            delivered_after, leftover, uncertain_after = self._message_status_counts()
-            delivered_increment = max(0, delivered_after - delivered_before)
-            uncertain = max(0, uncertain_after - uncertain_before)
-        completed_window = max(inject_seconds + drain_seconds, 1e-6)
-        result = ThroughputResult(
-            name=name,
-            vendor_qps=vendor_qps,
-            reserved_realtime_qps=reserved_qps,
-            vendor_batch_size=batch_size,
-            phones_accepted=batches * phones,
-            batches_accepted=len(samples),
-            mock_sends=mock_sends,
-            phones_per_send_min=phones_min,
-            phones_per_send_avg=phones_avg,
-            phones_per_send_max=phones_max,
-            mock_phones_per_s=phones_in_sends / inject_seconds,
-            inject_seconds=inject_seconds,
-            drain_seconds=drain_seconds,
-            delivered_increment=delivered_increment,
-            sending_leftover=leftover,
-            uncertain=uncertain,
-            phones_completed_per_s=delivered_increment / completed_window,
-            accept_p50_s=percentile(samples, 0.50),
-            accept_p90_s=percentile(samples, 0.90),
-            accept_p95_s=percentile95(samples),
-            accept_p99_s=percentile(samples, 0.99),
-            accept_max_s=max(samples),
-            p95_gate_applied=False,
-            pending_reports_peak=pending_peak,
-            official_poll_waves=official_polls,
-        )
-        if self.config.measure_throughput or self.config.enabled("d"):
-            print(
-                json.dumps({"event": "phase_d_stage", **asdict(result)}, ensure_ascii=False),
-                flush=True,
-            )
-        if self.config.throughput_fail_closed:
-            if uncertain > 0:
-                raise PerformanceFailure(f"SCALE-02 phase {name} introduced uncertain chunks")
-            if leftover > 0:
-                raise PerformanceFailure(f"SCALE-03 phase {name} leftover sending after drain")
-        snapshot = self.probe.snapshot()
-        if snapshot.empty:
-            self._reset_mock()
-        return result
-
-    def _phase_d(self) -> tuple[ThroughputResult, ...]:
-        results: list[ThroughputResult] = []
-        send_index_base = 200_000
-        for (
-            name,
-            qps,
-            reserved,
-            batch_size,
-            batches,
-            phones,
-            batch_rps,
-        ) in self.config.phase_d_stages():
-            stage = self._run_throughput_stage(
-                name=name,
-                vendor_qps=qps,
-                reserved_qps=reserved,
-                batch_size=batch_size,
-                batches=batches,
-                phones=phones,
-                batch_rps=batch_rps,
-                send_index_base=send_index_base,
-            )
-            results.append(stage)
-            self.phase_d_stages_recorded = tuple(results)
-            send_index_base += batches
-        return tuple(results)
 
     def run(self) -> VendorScaleResult:
         phase_error: Exception | None = None
@@ -1289,7 +493,9 @@ class VendorScaleSuite:
             )
         if phase_error is not None:
             extras = [
-                item for item in (cleanup_error, leftover_error, restore_error) if item is not None
+                item
+                for item in (cleanup_error, leftover_error, restore_error)
+                if item is not None
             ]
             if extras:
                 summary = (
@@ -1323,7 +529,8 @@ class VendorScaleSuite:
             restored_reserved_qps=RESTORE_RESERVED_QPS,
             restored_batch_size=RESTORE_BATCH_SIZE,
             phase_d_stages=measurements[7],
-            measure_throughput=self.config.measure_throughput or self.config.enabled("d"),
+            measure_throughput=self.config.measure_throughput
+            or self.config.enabled("d"),
         )
 
 
@@ -1334,24 +541,32 @@ class NoticeAppProvisioner:
         self.api = api
         self._headers = {"Authorization": f"Bearer {token}"}
         self.admin = AdminWriteClient(
-            api, token, password, failure=PerformanceFailure, label="SCALE-00",
+            api,
+            token,
+            password,
+            failure=PerformanceFailure,
+            label="SCALE-00",
         )
         self.app_id: int | None = None
 
     def create(self, *, sign_name: str) -> dict[str, str]:
         if not sign_name:
             raise PerformanceFailure("SCALE-00 notice app requires an approved sign")
-        response = self.admin.create_app({
-            "name": f"scale-mock-{uuid4().hex[:8]}",
-            "dept": "平台技术部",
-            "allowed_categories": ["notice"],
-            "default_sign": sign_name,
-            "daily_quota": 0,
-            "rate_limit_per_min": 60_000,
-            "blacklist_check": False,
-        })
+        response = self.admin.create_app(
+            {
+                "name": f"scale-mock-{uuid4().hex[:8]}",
+                "dept": "平台技术部",
+                "allowed_categories": ["notice"],
+                "default_sign": sign_name,
+                "daily_quota": 0,
+                "rate_limit_per_min": 60_000,
+                "blacklist_check": False,
+            }
+        )
         if response.status != 200:
-            raise PerformanceFailure(f"SCALE-00 notice app create returned HTTP {response.status}")
+            raise PerformanceFailure(
+                f"SCALE-00 notice app create returned HTTP {response.status}"
+            )
         data = _object(response.data, "SCALE-00")
         app_id = data.get("id")
         api_key = data.get("api_key")
@@ -1365,7 +580,9 @@ class NoticeAppProvisioner:
             return
         response = self.admin.disable_app(self.app_id)
         if response.status != 204:
-            raise PerformanceFailure(f"SCALE-00 notice app disable returned HTTP {response.status}")
+            raise PerformanceFailure(
+                f"SCALE-00 notice app disable returned HTTP {response.status}"
+            )
 
 
 def _login_admin(
@@ -1386,7 +603,9 @@ def _login_admin(
         },
     )
     if response.status != 200:
-        raise PerformanceFailure(f"SCALE-00 admin login returned HTTP {response.status}")
+        raise PerformanceFailure(
+            f"SCALE-00 admin login returned HTTP {response.status}"
+        )
     token = _object(response.data, "SCALE-00").get("token")
     if not isinstance(token, str) or not token:
         raise PerformanceFailure("SCALE-00 admin login omitted token")
@@ -1409,7 +628,9 @@ def main() -> int:
         type=Path,
         default=root / "deploy/secrets/ldap_bind_password",
     )
-    parser.add_argument("--compose-file", type=Path, default=root / "deploy/docker-compose.yml")
+    parser.add_argument(
+        "--compose-file", type=Path, default=root / "deploy/docker-compose.yml"
+    )
     parser.add_argument(
         "--drain-via",
         choices=("compose", "ssh", "sms-compose"),
@@ -1479,13 +700,19 @@ def main() -> int:
             config_client: RuntimeConfigClient | SqlRuntimeConfigClient
             if args.drain_via == "ssh":
                 target, port = load_test_update_ssh(args.test_update_env)
-                config_client = SqlRuntimeConfigClient(QuietSshComposeRunner(target, port))
+                config_client = SqlRuntimeConfigClient(
+                    QuietSshComposeRunner(target, port)
+                )
             elif args.drain_via == "sms-compose":
                 config_client = SqlRuntimeConfigClient(LocalSmsComposeRunner())
             else:
-                raise ValueError("sql config mode requires --drain-via ssh or sms-compose")
+                raise ValueError(
+                    "sql config mode requires --drain-via ssh or sms-compose"
+                )
         else:
-            admin_password = read_secret_file(args.admin_password_file, label="admin password")
+            admin_password = read_secret_file(
+                args.admin_password_file, label="admin password"
+            )
             token = _login_admin(
                 api_client,
                 admin_password,
@@ -1494,13 +721,17 @@ def main() -> int:
             )
             if args.provision_notice_app:
                 if args.keys is not None:
-                    raise ValueError("provision-notice-app cannot be combined with --keys")
+                    raise ValueError(
+                        "provision-notice-app cannot be combined with --keys"
+                    )
                 provisioner = NoticeAppProvisioner(api_client, token, admin_password)
                 keys = provisioner.create(sign_name=args.sign_name)
             elif args.keys is not None:
                 keys = _load_keys(args.keys)
             else:
-                raise ValueError("vendor-scale requires --keys or --provision-notice-app")
+                raise ValueError(
+                    "vendor-scale requires --keys or --provision-notice-app"
+                )
             config_client = RuntimeConfigClient(api_client, token, admin_password)
         try:
             suite = VendorScaleSuite(
@@ -1514,7 +745,8 @@ def main() -> int:
                     phases=parse_phases(args.phases),
                     phase_b_p95_s=args.phase_b_p95_s,
                     measure_phase_b=args.measure_phase_b,
-                    measure_throughput=args.measure_throughput or "d" in parse_phases(args.phases),
+                    measure_throughput=args.measure_throughput
+                    or "d" in parse_phases(args.phases),
                     throughput_fail_closed=args.throughput_fail_closed,
                     phase_d_include_d3=not args.skip_d3,
                 ),
@@ -1525,10 +757,14 @@ def main() -> int:
                 provisioner.disable()
     except (OSError, UnicodeError, ValueError, PerformanceFailure) as error:
         payload: dict[str, object] = {"status": "failed", "error": str(error)}
-        recorded = getattr(suite, "phase_b_ramps_recorded", ()) if suite is not None else ()
+        recorded = (
+            getattr(suite, "phase_b_ramps_recorded", ()) if suite is not None else ()
+        )
         if recorded:
             payload["phase_b_ramps"] = [asdict(item) for item in recorded]
-        recorded_d = getattr(suite, "phase_d_stages_recorded", ()) if suite is not None else ()
+        recorded_d = (
+            getattr(suite, "phase_d_stages_recorded", ()) if suite is not None else ()
+        )
         if recorded_d:
             payload["phase_d_stages"] = [asdict(item) for item in recorded_d]
         print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
@@ -1537,7 +773,9 @@ def main() -> int:
         api_client.close()
         mock_client.close()
     payload = asdict(result)
-    print(json.dumps({"status": "success", **payload}, ensure_ascii=False, sort_keys=True))
+    print(
+        json.dumps({"status": "success", **payload}, ensure_ascii=False, sort_keys=True)
+    )
     return 0
 
 

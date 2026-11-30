@@ -750,3 +750,109 @@ def test_command_runner_pipeline_timeout_is_bounded_and_generic(tmp_path: Path) 
             timeout=0.05,
         )
     assert marker not in str(captured.value)
+
+
+def test_restore_drill_contracts_reject_malformed_inputs_and_probes(tmp_path: Path) -> None:
+    """覆盖恢复演练契约校验与密文探针异常分支，保障独立恢复覆盖率门槛。"""
+
+    from dataclasses import replace
+
+    assert isinstance(restore_module.utc_now(), datetime)
+    with pytest.raises(ValueError, match="unavailable"):
+        _validate_preproduction_marker(tmp_path / "missing-marker")
+
+    base_config = make_config(tmp_path)
+    symlink_manifest = tmp_path / "link_manifest.json"
+    symlink_manifest.symlink_to(base_config.manifest_file)
+    with pytest.raises(ValueError, match="symlink"):
+        restore_module._manifest(
+            replace(base_config, manifest_file=symlink_manifest),
+            now=datetime(2026, 8, 25, 1, 0, tzinfo=UTC),
+            deadline=100.0,
+            timer=ManualTimer(),
+        )
+
+    other_backup = tmp_path / "other.dump.enc"
+    other_backup.write_bytes(b"other")
+    with pytest.raises(ValueError, match="does not match snapshot bundle"):
+        restore_module._manifest(
+            replace(base_config, backup_file=other_backup),
+            now=datetime(2026, 8, 25, 1, 0, tzinfo=UTC),
+            deadline=100.0,
+            timer=ManualTimer(),
+        )
+
+    with pytest.raises(ValueError, match="invalid revision check result"):
+        restore_module._decode_single(b"a\nb\n", "revision")
+    with pytest.raises(ValueError, match="invalid table-count check result"):
+        restore_module._parse_counts(b"bad_line\n")
+    with pytest.raises(ValueError, match="incomplete table-count check result"):
+        restore_module._parse_counts(b"sms_batch=1\n")
+
+    with pytest.raises(ValueError, match="invalid recovery crypto probe result"):
+        restore_module._parse_crypto_probe(b"x" * 9000)
+    with pytest.raises(ValueError, match="invalid recovery crypto probe result"):
+        restore_module._parse_crypto_probe(b"not-json")
+    with pytest.raises(ValueError, match="invalid recovery crypto probe result"):
+        restore_module._parse_crypto_probe(
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "status": "performed",
+                    "counts": {},
+                    "coverage": {},
+                }
+            ).encode()
+        )
+    valid_counts = {key: 0 for key in restore_module.CRYPTO_PROBE_COUNT_FIELDS}
+    with pytest.raises(ValueError, match="invalid recovery crypto probe result"):
+        restore_module._parse_crypto_probe(
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "status": "not_applicable_empty",
+                    "counts": {**valid_counts, "sms_message_rows": True},
+                    "coverage": {},
+                }
+            ).encode()
+        )
+    with pytest.raises(ValueError, match="invalid recovery crypto probe result"):
+        restore_module._parse_crypto_probe(
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "status": "not_applicable_empty",
+                    "counts": valid_counts,
+                    "coverage": {},
+                }
+            ).encode()
+        )
+    zero_cov = {
+        field: {"rows": 0, "key_versions_verified": 0}
+        for field in restore_module.CRYPTO_PROBE_COVERAGE_FIELDS
+    }
+    with pytest.raises(ValueError, match="invalid recovery crypto probe result"):
+        restore_module._parse_crypto_probe(
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "status": "not_applicable_empty",
+                    "counts": valid_counts,
+                    "coverage": {
+                        **zero_cov,
+                        "sms_message.phone_enc": {"rows": 1, "key_versions_verified": 0},
+                    },
+                }
+            ).encode()
+        )
+    with pytest.raises(ValueError, match="invalid recovery crypto probe result"):
+        restore_module._parse_crypto_probe(
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "status": "not_applicable_empty",
+                    "counts": {**valid_counts, "audit_context_keys": 3},
+                    "coverage": zero_cov,
+                }
+            ).encode()
+        )
