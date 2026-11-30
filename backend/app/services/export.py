@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal, Protocol
+from typing import Literal, Protocol
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -125,12 +125,17 @@ class ExportFilterSet:
         }
 
     @classmethod
-    def from_safe_json(cls, value: dict[str, Any]) -> ExportFilterSet:
+    def from_safe_json(cls, value: Mapping[str, object]) -> ExportFilterSet:
         def moment(key: str) -> datetime | None:
             raw = value.get(key)
             return datetime.fromisoformat(str(raw)) if raw is not None else None
 
-        if value.get("dataset") not in ("message", "unmatched"):
+        raw_dataset = value.get("dataset")
+        if raw_dataset == "message":
+            dataset: Literal["message", "unmatched"] = "message"
+        elif raw_dataset == "unmatched":
+            dataset = "unmatched"
+        else:
             raise ValueError("invalid persisted export dataset")
         raw_hmacs = value.get("phone_hmacs") or []
         if not isinstance(raw_hmacs, list):
@@ -138,6 +143,13 @@ class ExportFilterSet:
         raw_is_test = value.get("is_test")
         if raw_is_test is not None and raw_is_test not in {True, False}:
             raise ValueError("invalid persisted export is_test")
+        raw_app_id = value.get("app_id")
+        if raw_app_id is None:
+            app_id: int | None = None
+        elif isinstance(raw_app_id, bool) or not isinstance(raw_app_id, (int, str)):
+            raise ValueError("invalid persisted export app_id")
+        else:
+            app_id = int(raw_app_id)
         return cls(
             start=moment("start"),
             end=moment("end"),
@@ -146,13 +158,13 @@ class ExportFilterSet:
             display_status=(
                 str(value["display_status"]) if value.get("display_status") is not None else None
             ),
-            app_id=int(value["app_id"]) if value.get("app_id") is not None else None,
+            app_id=app_id,
             batch_no=str(value["batch_no"]) if value.get("batch_no") is not None else None,
             phone_hmacs=tuple(str(item) for item in raw_hmacs),
             scope_dept=(str(value["scope_dept"]) if value.get("scope_dept") is not None else None),
-            dataset=value["dataset"],
+            dataset=dataset,
             end_exclusive=moment("end_exclusive"),
-            is_test=raw_is_test,
+            is_test=bool(raw_is_test) if raw_is_test is not None else None,
         )
 
 

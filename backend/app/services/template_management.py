@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol, cast
+from typing import Protocol, cast
 
 from app.services.template import VarSpecInput, to_vendor_template
 from app.services.vendor_review import (
@@ -76,7 +76,9 @@ class TemplateRepository(Protocol):
 class TemplateVendor(Protocol):
     async def bind_template(self, template_content: str) -> int: ...
 
-    async def get_template_state(self, template_ids: list[int]) -> list[dict[str, Any]]: ...
+    async def get_template_state(
+        self, template_ids: list[int]
+    ) -> Sequence[Mapping[str, object]]: ...
 
 
 def map_vendor_template_state(check_type: int) -> str:

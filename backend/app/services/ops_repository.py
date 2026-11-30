@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Sequence
+from typing import Protocol
 
 from redis.asyncio import Redis
 from sqlalchemy import text
@@ -10,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.audit import AuditEvent, insert_audit
 from app.core.auth.accounts import SecurityPrincipal
+from app.core.redis_eval import RedisEval
 from app.core.runtime_resources import (
     ManagedAsyncEngine,
     bind_connection_audit_subject,
@@ -75,12 +77,20 @@ def _is_unique_violation(error: BaseException) -> bool:
     return False
 
 
+class OpsControlRedis(RedisEval, Protocol):
+    async def mget(self, *keys: str) -> Sequence[str | None]: ...
+
+
 class SqlOpsRepository(_SqlOpsQueriesMixin):
     """查询绝不选择 raw 密文或 unmatched 号码保护字段。"""
 
-    def __init__(self, settings: Settings | None = None, redis: Any | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        redis: OpsControlRedis | None = None,
+    ) -> None:
         self.settings = settings or get_settings()
-        self.redis: Any = redis or Redis.from_url(
+        self.redis: OpsControlRedis = redis or Redis.from_url(
             self.settings.redis_control_url,
             decode_responses=True,
         )
@@ -208,6 +218,11 @@ class SqlOpsRepository(_SqlOpsQueriesMixin):
     async def clear_queue_pauses(self, snapshot: QueueSnapshot) -> bool:
         """只清除已核验的精确暂停代次；新停止信号必须保留。"""
 
+        def _claim_arg(claim: str | bytes | None) -> str:
+            if claim is None:
+                return ""
+            return claim.decode("utf-8") if isinstance(claim, bytes) else claim
+
         script = """
         for i=1,2 do
           local value=redis.call('GET',KEYS[i])
@@ -227,9 +242,9 @@ class SqlOpsRepository(_SqlOpsQueriesMixin):
                 "queue:paused:realtime",
                 "queue:paused:bulk",
                 "0" if snapshot.realtime_claim is None else "1",
-                snapshot.realtime_claim or "",
+                _claim_arg(snapshot.realtime_claim),
                 "0" if snapshot.bulk_claim is None else "1",
-                snapshot.bulk_claim or "",
+                _claim_arg(snapshot.bulk_claim),
             )
         )
 

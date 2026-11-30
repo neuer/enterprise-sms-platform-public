@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
-from typing import Any, cast
+from typing import Protocol, cast
 
 from sqlalchemy import RowMapping, text
+from sqlalchemy.engine import MappingResult
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.auth.admin_authorization import AdminAuthorization, lock_admin_authorization
@@ -50,7 +51,11 @@ def _provider(row: RowMapping) -> ProviderRecord:
     )
 
 
-def _one_or_none(result: Any) -> Any:
+class _MappingsResult(Protocol):
+    def mappings(self) -> MappingResult: ...
+
+
+def _one_or_none(result: _MappingsResult) -> RowMapping | None:
     return result.mappings().one_or_none()
 
 

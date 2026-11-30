@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Literal, Protocol
 
 from app.services.app_ratelimit import (
     COST_WINDOW_SECONDS,
@@ -185,7 +185,7 @@ class CutoverError(RuntimeError):
 
 
 class CutoverRedis(Protocol):
-    def eval(self, script: object, numkeys: object, *args: object) -> Any: ...
+    def eval(self, script: object, numkeys: object, *args: object) -> object: ...
 
     def hgetall(self, key: str) -> Mapping[str, str]: ...
 
@@ -451,15 +451,23 @@ def check_supported_launch(
         raise CutoverError("unsupported old writer binary")
 
 
-def _cas_outcome(raw: Any) -> tuple[int, str, str, int]:
+def _cas_outcome(raw: object) -> tuple[int, str, str, int]:
     if not isinstance(raw, (list, tuple)) or len(raw) != 4:
         raise CutoverError("cutover control plane is unavailable")
+    first, second, third, fourth = raw
     try:
-        code = int(raw[0])
-        redis_time = int(raw[3]) if raw[3] not in {"", None} else 0
+        if isinstance(first, bool) or not isinstance(first, (int, str, bytes, bytearray)):
+            raise TypeError("invalid cutover code")
+        code = int(first)
+        if fourth in {"", None}:
+            redis_time = 0
+        elif isinstance(fourth, bool) or not isinstance(fourth, (int, str, bytes, bytearray)):
+            raise TypeError("invalid cutover redis time")
+        else:
+            redis_time = int(fourth)
     except (TypeError, ValueError) as exc:
         raise CutoverError("cutover control plane is unavailable") from exc
-    return code, str(raw[1] or ""), str(raw[2] or ""), redis_time
+    return code, str(second or ""), str(third or ""), redis_time
 
 
 def cas_cutover(

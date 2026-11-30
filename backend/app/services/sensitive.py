@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Protocol
 
 import ahocorasick
 
@@ -57,11 +57,19 @@ class SensitiveWordRepository(Protocol):
     async def delete(self, word_id: int, *, actor: str) -> bool: ...
 
 
+class _Automaton(Protocol):
+    def add_word(self, word: str, value: str) -> object: ...
+
+    def make_automaton(self) -> object: ...
+
+    def iter(self, content: str) -> Iterator[tuple[int, str]]: ...
+
+
 class SensitiveWordMatcher:
     """先完整构建新自动机再替换引用，读取方不会观察到半成品。"""
 
     def __init__(self, words: list[str] | None = None) -> None:
-        self._automaton: Any
+        self._automaton: _Automaton | None = None
         self.replace(words or [])
 
     def replace(self, words: list[str]) -> None:
@@ -69,7 +77,7 @@ class SensitiveWordMatcher:
         if not normalized:
             self._automaton = None
             return
-        automaton: Any = ahocorasick.Automaton()
+        automaton: _Automaton = ahocorasick.Automaton()
         for word in normalized:
             automaton.add_word(word, word)
         automaton.make_automaton()

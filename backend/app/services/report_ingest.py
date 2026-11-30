@@ -275,7 +275,7 @@ class ReportIngestService(_ReportIngestAlertsMixin):
             return
         try:
             self.spill.remove(source, payload_sha256)
-        except Exception as exc:
+        except OSError as exc:
             LOGGER.warning(
                 "raw spill cleanup failed",
                 extra={"source": source, "error_type": type(exc).__name__},

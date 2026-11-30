@@ -1,18 +1,46 @@
 """发送事务共用 chunk → batch → attempt 锁序与持锁事实快照。"""
 
 from dataclasses import dataclass
-from typing import Any
+from datetime import datetime
+from typing import TypedDict
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
+
+
+class LockedChunkState(TypedDict):
+    id: int
+    status: str
+    batch_id: int
+    route_generation: int | None
+    retry_count: int
+    vendor_msg: str | None
+    next_vendor: str | None
+    route_policy_version: int | None
+    failover_from_attempt_id: int | None
+    retry_not_before: datetime | None
+    vendor_attempt_count: int
+    category: str | None
+    batch_status: str
+    batch_policy_version: int | None
+
+
+class LockedVendorAttempt(TypedDict):
+    id: int
+    chunk_id: int
+    vendor_id: str
+    generation: int
+    outcome: str
+    safe_to_failover: bool
+    vendor_code: int | None
 
 
 @dataclass(frozen=True, slots=True)
 class LockedSendContext:
     """只能在调用方事务存活期间使用的已锁定状态。"""
 
-    chunk: dict[str, Any]
-    attempts: tuple[dict[str, Any], ...]
+    chunk: LockedChunkState
+    attempts: tuple[LockedVendorAttempt, ...]
 
 
 async def lock_send_context(
@@ -67,13 +95,49 @@ async def lock_send_context(
         .mappings()
         .all()
     )
-    state = dict(chunk)
-    state.update(
-        category=batch["category"],
-        batch_status=batch["status"],
-        batch_policy_version=batch["route_policy_version"],
+    state: LockedChunkState = {
+        "id": int(chunk["id"]),
+        "status": str(chunk["status"]),
+        "batch_id": int(chunk["batch_id"]),
+        "route_generation": (
+            int(chunk["route_generation"]) if chunk.get("route_generation") is not None else None
+        ),
+        "retry_count": int(chunk.get("retry_count") or 0),
+        "vendor_msg": str(chunk["vendor_msg"]) if chunk.get("vendor_msg") is not None else None,
+        "next_vendor": str(chunk["next_vendor"]) if chunk.get("next_vendor") is not None else None,
+        "route_policy_version": (
+            int(chunk["route_policy_version"])
+            if chunk.get("route_policy_version") is not None
+            else None
+        ),
+        "failover_from_attempt_id": (
+            int(chunk["failover_from_attempt_id"])
+            if chunk.get("failover_from_attempt_id") is not None
+            else None
+        ),
+        "retry_not_before": chunk.get("retry_not_before"),
+        "vendor_attempt_count": int(chunk.get("vendor_attempt_count") or 0),
+        "category": str(batch["category"]) if batch.get("category") is not None else None,
+        "batch_status": str(batch["status"]),
+        "batch_policy_version": (
+            int(batch["route_policy_version"])
+            if batch.get("route_policy_version") is not None
+            else None
+        ),
+    }
+    locked_attempts = tuple(
+        LockedVendorAttempt(
+            id=int(row["id"]),
+            chunk_id=int(row.get("chunk_id") or chunk_id),
+            vendor_id=str(row.get("vendor_id") or ""),
+            generation=int(row["generation"]),
+            outcome=str(row["outcome"]),
+            safe_to_failover=bool(row.get("safe_to_failover", False)),
+            vendor_code=int(row["vendor_code"]) if row.get("vendor_code") is not None else None,
+        )
+        for row in attempts
     )
-    return LockedSendContext(state, tuple(dict(row) for row in attempts))
+    return LockedSendContext(state, locked_attempts)
 
 
 async def lock_send_chunks(

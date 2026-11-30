@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from typing import Any, Literal
+from typing import Literal
 
 from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -575,18 +575,27 @@ class UncertainResolutionService:
         )
 
 
-def _effect_principal(current: Any) -> UncertainEffectPrincipal:
+def _int_value(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, str, bytes, bytearray)):
+        raise TypeError("uncertain resolution field must be integer-convertible")
+    return int(value)
+
+
+def _effect_principal(
+    current: UncertainResolution | RowMapping | Mapping[str, object],
+) -> UncertainEffectPrincipal:
     if isinstance(current, UncertainResolution):
-        confirmer = current.confirmer_account_id
-        proposer = current.proposer_account_id
+        confirmer: object = current.confirmer_account_id
+        proposer: object = current.proposer_account_id
         resolution_id = current.id
         generation = current.effect_generation
-        dept = current.source_dept
+        dept: object = current.source_dept
     else:
         confirmer = current.get("confirmer_account_id")
         proposer = current.get("proposer_account_id")
-        resolution_id = int(current["id"])
-        generation = int(current.get("effect_generation") or 1)
+        resolution_id = _int_value(current["id"])
+        raw_generation = current.get("effect_generation")
+        generation = _int_value(raw_generation) if raw_generation is not None else 1
         dept = current.get("source_dept") or current.get("dept")
     if confirmer is None:
         raise UncertainResolutionConflict("重发缺少确认人")
@@ -595,31 +604,34 @@ def _effect_principal(current: Any) -> UncertainEffectPrincipal:
     except ValueError as exc:
         raise UncertainResolutionConflict(str(exc)) from exc
     return UncertainEffectPrincipal(
-        resolution_id=int(resolution_id),
-        proposer_account_id=int(proposer),
-        confirmer_account_id=int(confirmer),
-        effect_generation=int(generation),
+        resolution_id=resolution_id,
+        proposer_account_id=_int_value(proposer),
+        confirmer_account_id=_int_value(confirmer),
+        effect_generation=generation,
         dept=bound_dept,
     )
 
 
-def _row(row: RowMapping | Mapping[str, Any]) -> UncertainResolution:
+def _row(row: RowMapping | Mapping[str, object]) -> UncertainResolution:
     source_app = row.get("source_app_id")
     source_channel = row.get("source_channel")
     source_category = row.get("source_category")
     source_dept = row.get("source_dept")
+    raw_confirmer = row["confirmer_account_id"]
+    raw_child = row["child_batch_id"]
+    raw_generation = row.get("effect_generation")
     return UncertainResolution(
-        int(row["id"]),
-        int(row["chunk_id"]),
-        int(row["batch_id"]),
+        _int_value(row["id"]),
+        _int_value(row["chunk_id"]),
+        _int_value(row["batch_id"]),
         str(row["action"]),
         str(row["state"]),
-        int(row["proposer_account_id"]),
-        int(row["confirmer_account_id"]) if row["confirmer_account_id"] is not None else None,
-        int(row["child_batch_id"]) if row["child_batch_id"] is not None else None,
-        int(row["effect_generation"]) if row.get("effect_generation") is not None else 1,
+        _int_value(row["proposer_account_id"]),
+        _int_value(raw_confirmer) if raw_confirmer is not None else None,
+        _int_value(raw_child) if raw_child is not None else None,
+        _int_value(raw_generation) if raw_generation is not None else 1,
         str(row["effect_error"]) if row.get("effect_error") is not None else None,
-        int(source_app) if source_app is not None else None,
+        _int_value(source_app) if source_app is not None else None,
         str(source_channel) if source_channel is not None else None,
         str(source_category) if source_category is not None else None,
         str(source_dept) if source_dept is not None else None,

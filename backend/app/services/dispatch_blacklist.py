@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Protocol, cast
 from uuid import UUID
 
 from sqlalchemy import RowMapping, text
@@ -21,6 +23,7 @@ from app.services.usage_ledger_projection import (
     _lock_projection_keys,
     _ProjectionChange,
 )
+from app.settings import Settings
 
 REASON = "BLACKLISTED_BEFORE_SEND"
 _AUDIT_ACTOR = "dispatch-blacklist"
@@ -64,7 +67,33 @@ def blacklist_required(category: str, app_id: object, blacklist_check: object) -
     return policy.blacklist_required
 
 
-async def phones_for_invoke(store: object, chunk: Any) -> DispatchDecision:
+class DispatchChunkRef(Protocol):
+    @property
+    def chunk_id(self) -> int: ...
+
+    @property
+    def phones(self) -> Sequence[str]: ...
+
+    @property
+    def sign_name(self) -> str: ...
+
+    @property
+    def content(self) -> str: ...
+
+
+class _DispatchEngine(Protocol):
+    def connect(self) -> AbstractAsyncContextManager[AsyncConnection]: ...
+
+    def begin(self) -> AbstractAsyncContextManager[AsyncConnection]: ...
+
+
+class DispatchChunkStore(Protocol):
+    settings: Settings
+
+    def _engine(self) -> _DispatchEngine: ...
+
+
+async def phones_for_invoke(store: object, chunk: DispatchChunkRef) -> DispatchDecision:
     """令牌等待之后复核。代际变化时不把旧号码交给 gateway.send。"""
 
     method = getattr(store, "eligible_dispatch_phones", None)
@@ -87,7 +116,10 @@ async def phones_for_invoke(store: object, chunk: Any) -> DispatchDecision:
     return DispatchDecision((), last.excluded_count, last.generation, DispatchAction.STALE)
 
 
-async def filter_chunk_phones(store: Any, chunk: Any) -> DispatchDecision:
+async def filter_chunk_phones(
+    store: DispatchChunkStore,
+    chunk: DispatchChunkRef,
+) -> DispatchDecision:
     crypto = getattr(store, "crypto", None)
     if not isinstance(crypto, CryptoService):
         crypto = CryptoService.from_settings(store.settings)
@@ -126,7 +158,7 @@ async def bump_blacklist_generation(connection: AsyncConnection) -> int:
 async def decide_dispatch(
     connection: AsyncConnection,
     crypto: CryptoService,
-    chunk: Any,
+    chunk: DispatchChunkRef,
 ) -> DispatchDecision:
     """锁定分片。已提交或结果未知的分片不剔除、不退款、不再发送。"""
 
@@ -295,8 +327,8 @@ async def _read_generation(connection: AsyncConnection) -> int:
     return value
 
 
-async def _generation(store: Any) -> int:
-    engine = store._engine()
+async def _generation(store: object) -> int:
+    engine = cast(DispatchChunkStore, store)._engine()
     async with engine.connect() as connection:
         return await _read_generation(connection)
 

@@ -328,7 +328,7 @@ def flush_announced_pending_frames(stream: object | None) -> None:
         return
     try:
         flush()
-    except Exception as exc:
+    except (OSError, ValueError, TypeError, OverflowError, RuntimeError) as exc:
         LOGGER.warning(
             "raw spill pending frame flush failed",
             extra={"error_type": type(exc).__name__},
@@ -353,7 +353,7 @@ def discard_header_only_stream(stream: object | None) -> None:
         return
     try:
         discard()
-    except Exception as exc:
+    except (OSError, ValueError, TypeError, OverflowError, RuntimeError) as exc:
         LOGGER.warning(
             "header-only raw spill stream discard failed",
             extra={"error_type": type(exc).__name__},

@@ -6,8 +6,9 @@ import asyncio
 import logging
 import math
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Any, cast
+from typing import Protocol, cast
 
+from redis.exceptions import RedisError
 from sqlalchemy import text
 
 from app.core.jobtrack import JobSpec
@@ -52,6 +53,10 @@ def _remaining_tokens(value: object, capacity: int) -> int:
     return remaining
 
 
+class DashboardControlRedis(Protocol):
+    async def hget(self, name: str, key: str) -> object: ...
+
+
 class SqlDashboardRepository:
     """部门业务量与平台运行摘要均只返回聚合结果。"""
 
@@ -62,7 +67,7 @@ class SqlDashboardRepository:
         channel_timeout_s: float = 1.0,
     ) -> None:
         self.settings = settings or get_settings()
-        self.redis: Any = None
+        self.redis: DashboardControlRedis | None = None
         self.channel_timeout_s = channel_timeout_s
 
     def _engine(self) -> ManagedAsyncEngine:
@@ -360,7 +365,7 @@ class SqlDashboardRepository:
                 degraded_reason = None
             except ValueError:
                 degraded_reason = "snapshot_incomplete"
-            except Exception as error:
+            except (RedisError, OSError, TimeoutError, RuntimeError) as error:
                 LOGGER.warning(
                     "dashboard channel monitor unavailable",
                     extra={

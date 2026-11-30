@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import datetime
-from typing import Any, NoReturn
+from typing import NoReturn
 from uuid import UUID
 
 from sqlalchemy import RowMapping, text
@@ -57,7 +57,13 @@ WHERE task_id=:task_id
 """
 
 
-def batch_from_snapshot(row: RowMapping | Mapping[str, Any]) -> BatchFinishedData:
+def _snapshot_int(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, str, bytes, bytearray)):
+        raise TypeError("snapshot count must be integer-convertible")
+    return int(value)
+
+
+def batch_from_snapshot(row: RowMapping | Mapping[str, object]) -> BatchFinishedData:
     """用冻结行构造回调体。legacy 或残缺行直接拒绝。"""
 
     if row.get("legacy_unavailable") is not False or row.get("status") is None:
@@ -71,16 +77,16 @@ def batch_from_snapshot(row: RowMapping | Mapping[str, Any]) -> BatchFinishedDat
         or not isinstance(flag, bool)
     ):
         raise CallbackSnapshotUnavailable("批次汇总冻结字段不可用")
-    unknown = int(row["unknown"])
+    unknown = _snapshot_int(row["unknown"])
     biz_id = row.get("biz_id")
     return BatchFinishedData(
         batch_no=str(row["batch_no"]).strip(),
         biz_id=None if biz_id is None else str(biz_id),
         category=str(row["category"]),
         status=str(row["status"]),
-        total=int(row["total"]),
-        delivered=int(row["delivered"]),
-        failed=int(row["failed"]),
+        total=_snapshot_int(row["total"]),
+        delivered=_snapshot_int(row["delivered"]),
+        failed=_snapshot_int(row["failed"]),
         unknown=unknown,
         finished_at=finished_at,
         unknown_count=unknown,

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from math import ceil
-from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.core.apikey import ApiAppContext
@@ -174,7 +173,7 @@ class SendAdmissionMixin:
         request: SendRequest,
         *,
         recipient_count: int,
-    ) -> Any:
+    ) -> object:
         if request.channel == "web" and not self._is_system_resend(request):
             return None
         batch_size = max(1, int(getattr(self.config, "vendor_batch_size", 500) or 500))

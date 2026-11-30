@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from sqlalchemy import text
 
 from app.core.runtime_resources import database_engine
@@ -29,12 +27,22 @@ def stale_invoking_cutoff_is_safe(vendor_timeout_s: float = VENDOR_TIMEOUT_S) ->
     ) < STALE_INVOKING_CUTOFF_S
 
 
+class _UnusedChunkRedis:
+    async def mget(self, keys: list[str]) -> list[str | None]:
+        del keys
+        raise RuntimeError("reconcile repair does not access redis")
+
+    async def eval(self, script: str, numkeys: int, *keys_and_args: str | int | float) -> object:
+        del script, numkeys, keys_and_args
+        raise RuntimeError("reconcile repair does not access redis")
+
+
 class SqlRecoveryRepository:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
 
     async def stalled(self) -> list[RecoveryWork]:
-        engine: Any = database_engine(self.settings.database_url)
+        engine = database_engine(self.settings.database_url)
         async with engine.begin() as connection:
             from types import SimpleNamespace
 
@@ -43,7 +51,7 @@ class SqlRecoveryRepository:
             repair_store = SqlChunkStore(
                 crypto=SimpleNamespace(),  # type: ignore[arg-type]
                 settings=self.settings,
-                redis=object(),
+                redis=_UnusedChunkRedis(),
             )
             await repair_store.repair_legacy_safe_reject_submitting(connection)
         # 每个阶段先提交再进入下一组锁；禁止持有前一批的 batch/余额锁再等新 chunk。

@@ -7,12 +7,13 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from time import monotonic
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from app.services.report_timeout import SweepResult
 
 from sqlalchemy import RowMapping, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.runtime_resources import ManagedAsyncEngine, database_engine
@@ -85,16 +86,22 @@ class SqlReportRepository(_SqlReportApplyMixin, _SqlReportTimeoutMixin):
     def _engine(self) -> ManagedAsyncEngine:
         return database_engine(self.settings.database_url)
 
-    async def persist_raw(self, **values: Any) -> int:
+    async def persist_raw(self, **values: object) -> int:
         """独立事务提交完整 raw 密文，返回后业务解析才可开始。"""
 
-        payload = dict(values)
+        payload: dict[str, object] = dict(values)
         acquire = bool(payload.pop("acquire_processing_lease", True))
         payload["capture_state"] = payload.get("capture_state") or "complete"
+        raw_status = payload.get("http_status")
+        http_status = (
+            int(raw_status)
+            if not isinstance(raw_status, bool) and isinstance(raw_status, (int, str))
+            else None
+        )
         payload.update(
             persist_column_values(
                 capture_state=str(payload["capture_state"]),
-                http_status=payload.get("http_status"),
+                http_status=http_status,
                 content_encoding=str(payload.get("content_encoding") or "identity"),
             )
         )
@@ -417,7 +424,14 @@ class SqlReportRepository(_SqlReportApplyMixin, _SqlReportTimeoutMixin):
                     except TimeoutError:
                         more_remaining = True
                         break
-                    except Exception:
+                    except (
+                        SQLAlchemyError,
+                        OSError,
+                        RuntimeError,
+                        ValueError,
+                        TypeError,
+                        KeyError,
+                    ):
                         failed += 1
                         more_remaining = True
                         LOGGER.warning("report timeout storage unavailable")
@@ -584,11 +598,17 @@ class SqlReportRepository(_SqlReportApplyMixin, _SqlReportTimeoutMixin):
                     return _BatchSweepOutcome("changed", batch_id, changed, remaining)
                 except asyncio.CancelledError:
                     raise
-                except Exception:
-                    raise
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except (
+            SQLAlchemyError,
+            OSError,
+            TimeoutError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+            KeyError,
+        ):
             await self._record_timeout_failure(
                 engine,
                 batch_id=batch_id,
@@ -599,21 +619,27 @@ class SqlReportRepository(_SqlReportApplyMixin, _SqlReportTimeoutMixin):
             return _BatchSweepOutcome("failed", batch_id, 0, False)
 
 
-def evaluate_failure_rate(row: RowMapping | Mapping[str, Any]) -> FailureRateAlert | None:
+def _int_col(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, str, bytes, bytearray)):
+        raise TypeError("failure rate column must be integer-convertible")
+    return int(value)
+
+
+def evaluate_failure_rate(row: RowMapping | Mapping[str, object]) -> FailureRateAlert | None:
     """用整数交叉乘法判断终态批次失败率，避免浮点阈值漂移。"""
 
-    delivered = int(row["delivered"])
-    failed = int(row["failed"])
-    threshold = int(row["threshold"])
+    delivered = _int_col(row["delivered"])
+    failed = _int_col(row["failed"])
+    threshold = _int_col(row["threshold"])
     denominator = delivered + failed
     if (
         str(row["status"]) != "completed"
-        or denominator < int(row["min_total"])
+        or denominator < _int_col(row["min_total"])
         or failed * 100 <= threshold * denominator
     ):
         return None
     return FailureRateAlert(
-        batch_id=int(row["batch_id"]),
+        batch_id=_int_col(row["batch_id"]),
         batch_no=str(row["batch_no"]),
         delivered=delivered,
         failed=failed,

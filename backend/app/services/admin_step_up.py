@@ -5,9 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Literal, Protocol
+
+from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.audit import AuditEvent
 from app.core.auth.admin_authorization import AdminAuthorization
@@ -76,12 +79,12 @@ class AdminIntent:
 def admin_intent(
     operation: AdminOperation,
     target_id: str,
-    parameters: dict[str, Any],
+    parameters: Mapping[str, object],
 ) -> AdminIntent:
     """仅对服务器允许的非凭据参数规范化，不接受客户端自行声明的摘要。"""
     if operation not in _FIELDS or set(parameters) != _FIELDS[operation]:
         raise ApiError(422, "INVALID_PARAM", "二次认证操作参数不完整或包含未知字段", None)
-    values = dict(parameters)
+    values: dict[str, object] = dict(parameters)
     if operation.startswith("app_"):
         from app.services.app_contract import canonical_app_parameters, canonical_app_revision
 
@@ -109,6 +112,7 @@ def admin_intent(
         from app.services.security_daily.contract import validate_resend_recipients
 
         try:
+            raw_recipients = values["recipients"]
             if (
                 target_id != "default"
                 or type(values["enabled"]) is not bool
@@ -116,11 +120,13 @@ def admin_intent(
                 or values["api_key_action"] not in {"keep", "replace", "clear"}
                 or type(values["expected_config_version"]) is not int
                 or not 1 <= values["expected_config_version"] < 9007199254740991
-                or not isinstance(values["recipients"], list)
-                or any(not isinstance(item, str) for item in values["recipients"])
+                or not isinstance(raw_recipients, list)
             ):
                 raise ValueError("invalid configuration")
-            values["recipients"] = list(validate_resend_recipients(values["recipients"]))
+            recipient_strs = [item for item in raw_recipients if isinstance(item, str)]
+            if len(recipient_strs) != len(raw_recipients):
+                raise ValueError("invalid configuration")
+            values["recipients"] = list(validate_resend_recipients(recipient_strs))
         except (TypeError, ValueError):
             raise ApiError(422, "INVALID_PARAM", "安全日报二次认证参数无效", None) from None
     if operation == "config_update":
@@ -152,14 +158,21 @@ def admin_intent(
     if operation == "user_create_admin":
         if target_id != "new" or values["role"] != "admin":
             raise ApiError(422, "INVALID_PARAM", "创建管理员的授权目标无效", None)
-        if any(
-            not isinstance(values[key], str) or len(values[key]) > bound
-            for key, bound in [("username", 64), ("display_name", 128), ("dept", 128)]
+        raw_username = values["username"]
+        raw_display = values["display_name"]
+        raw_dept = values["dept"]
+        if (
+            not isinstance(raw_username, str)
+            or len(raw_username) > 64
+            or not isinstance(raw_display, str)
+            or len(raw_display) > 128
+            or not isinstance(raw_dept, str)
+            or len(raw_dept) > 128
         ):
             raise ApiError(422, "INVALID_PARAM", "账号授权参数无效", None)
-        values["username"] = validate_local_login_name(values["username"])
-        values["display_name"] = str(values["display_name"]).strip()
-        values["dept"] = str(values["dept"]).strip()
+        values["username"] = validate_local_login_name(raw_username)
+        values["display_name"] = raw_display.strip()
+        values["dept"] = raw_dept.strip()
     elif operation.startswith("user_"):
         if not target_id.isascii() or not target_id.isdecimal() or int(target_id) <= 0:
             raise ApiError(422, "INVALID_PARAM", "账号授权目标无效", None)
@@ -167,7 +180,14 @@ def admin_intent(
     elif not target_id or len(target_id) > 64:
         raise ApiError(422, "INVALID_PARAM", "认证源授权目标无效", None)
     if operation == "provider_save_draft":
-        values["config"] = LdapProviderConfig.from_mapping(values["config"]).to_mapping()
+        provider_cfg = values["config"]
+        if not isinstance(provider_cfg, Mapping) or any(
+            not isinstance(key, str) for key in provider_cfg
+        ):
+            raise ApiError(422, "INVALID_PARAM", "认证源授权配置无效", None)
+        values["config"] = LdapProviderConfig.from_mapping(
+            {key: val for key, val in provider_cfg.items() if isinstance(key, str)}
+        ).to_mapping()
     if operation == "provider_role_mapping_change":
         revision = values["expected_revision"]
         if (
@@ -285,7 +305,15 @@ class AdminStepUpService:
             ):
                 raise RuntimeError("step-up store unavailable")
             await self._audit(claims, ip, intent, "issued")
-        except Exception:
+        except (
+            RedisError,
+            SQLAlchemyError,
+            OSError,
+            TimeoutError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+        ):
             try:
                 await self.store.delete(key)
             finally:
@@ -311,7 +339,15 @@ class AdminStepUpService:
             result = await self.store.eval(
                 _CONSUME_LUA, 1, _key(token), _binding(claims, ip, intent)
             )
-        except Exception:
+        except (
+            RedisError,
+            SQLAlchemyError,
+            OSError,
+            TimeoutError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+        ):
             await self._audit(claims, ip, intent, "unavailable")
             raise ApiError(503, "AUTH_SESSION_UNAVAILABLE", "二次认证授权暂不可用", None) from None
         if int(result) != 1:

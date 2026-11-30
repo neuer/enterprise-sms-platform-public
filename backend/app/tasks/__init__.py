@@ -2,10 +2,11 @@
 
 import logging
 import os
+from collections.abc import Mapping
 from contextvars import Token
 from importlib import import_module
 from types import TracebackType
-from typing import Any
+from typing import Protocol
 from uuid import UUID
 
 from celery import Celery
@@ -153,11 +154,26 @@ if startup_schedule:
     app.conf.beat_schedule = startup_schedule
 
 
+class _TaskRequest(Protocol):
+    headers: Mapping[str, object] | None
+    correlation_id: str
+
+
+class _CorrelatedTask(Protocol):
+    @property
+    def request(self) -> _TaskRequest: ...
+
+
 @task_prerun.connect  # type: ignore[untyped-decorator]
-def bind_task_correlation(task_id: str | None = None, task: Any = None, **_: object) -> None:
+def bind_task_correlation(
+    task_id: str | None = None,
+    task: _CorrelatedTask | None = None,
+    **_: object,
+) -> None:
     """优先使用生产者消息头；旧消息以 Celery task ID 建立独立关联。"""
 
-    headers = getattr(getattr(task, "request", None), "headers", None) or {}
+    raw_headers = getattr(getattr(task, "request", None), "headers", None)
+    headers = raw_headers if isinstance(raw_headers, Mapping) else {}
     candidate = headers.get(TASK_HEADER)
     correlation_id, token = bind_correlation_id(candidate or task_id)
     if task_id is not None:
