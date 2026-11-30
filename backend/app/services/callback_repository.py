@@ -10,30 +10,34 @@ from uuid import UUID, uuid4
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.core.audit import AuditEvent, insert_audit
-from app.core.auth.accounts import SecurityPrincipal
+from app.core.audit import insert_audit
 from app.core.correlation import current_correlation_id
-from app.core.query_bounds import ensure_page_offset
 from app.core.runtime_resources import ManagedAsyncEngine, database_engine
 from app.services import callback_batch_event as batch_events
-from app.services.callback import (
-    CallbackMaterial,
-    CallbackMessage,
-    CallbackTaskRef,
-    MessageReportData,
+from app.services.callback_repository_admin import (
+    _escape_like,
+    _SqlCallbackAdminMixin,
 )
-from app.services.callback_authority import CallbackAuthorityBusy, lock_callback_authority
-from app.services.callback_retry_eligibility import (  # noqa: E501
-    conflict_for_reason,
-    diagnosis_sql,
-    list_retry_columns,
-)
+from app.services.callback_repository_delivery import _SqlCallbackDeliveryMixin
 from app.services.callback_worker import CallbackClaim, CallbackLeaseLost
 from app.services.outbox import OutboxEventSpec
 from app.services.outbox_repository import enqueue_outbox
 from app.settings import Settings, get_settings
 
 SAFE_ERROR = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+
+__all__ = [
+    "SAFE_ERROR",
+    "CallbackTaskNotFound",
+    "SqlCallbackRepository",
+    "_escape_like",
+    "_safe_error",
+    "enqueue_batch_finished",
+    "enqueue_message_report",
+    "enqueue_outbox",
+    "insert_audit",
+    "report_event_key",
+]
 
 
 def report_event_key(
@@ -207,13 +211,7 @@ def _safe_error(error: str | None) -> str | None:
     return error if SAFE_ERROR.fullmatch(error) else "CallbackError"
 
 
-def _escape_like(value: str) -> str:
-    """转义 LIKE 通配符（PostgreSQL 默认反斜杠转义）。"""
-
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-class SqlCallbackRepository:
+class SqlCallbackRepository(_SqlCallbackAdminMixin, _SqlCallbackDeliveryMixin):
     """callback PostgreSQL 事实源；每次执行使用独立 UUID fencing token。"""
 
     def __init__(self, settings: Settings | None = None) -> None:
@@ -221,14 +219,6 @@ class SqlCallbackRepository:
 
     def _engine(self) -> ManagedAsyncEngine:
         return database_engine(self.settings.database_url_for("callback"))
-
-    async def callback_allow_cidrs(self) -> str:
-        engine = self._engine()
-        async with engine.connect() as connection:
-            result = await connection.execute(
-                text("SELECT value FROM sys_config WHERE key='callback_allow_cidrs'")
-            )
-            return str(result.scalar_one())
 
     async def due_ids(self, limit: int = 100) -> list[int]:
         engine = self._engine()
@@ -255,147 +245,6 @@ class SqlCallbackRepository:
                 {"limit": limit},
             )
             return [int(value) for value in result.scalars()]
-
-    async def list_page(
-        self,
-        *,
-        status: str | None,
-        app_id: int | None,
-        event: str | None,
-        batch_no: str | None,
-        page: int,
-        size: int = 20,
-    ) -> dict[str, object]:
-        ensure_page_offset(page, size)
-        where = """
-          (CAST(:status AS varchar(10)) IS NULL
-            OR t.status=CAST(:status AS varchar(10)))
-          AND (CAST(:app_id AS bigint) IS NULL
-            OR t.app_id=CAST(:app_id AS bigint))
-          AND (CAST(:event AS varchar(20)) IS NULL
-            OR t.event=CAST(:event AS varchar(20)))
-        """
-        params: dict[str, object] = {
-            "status": status,
-            "app_id": app_id,
-            "event": event,
-            "limit": size,
-            "offset": (page - 1) * size,
-        }
-        if batch_no is not None and batch_no.strip():
-            where += " AND trim(b.batch_no) ILIKE :batch_no"
-            params["batch_no"] = f"%{_escape_like(batch_no.strip())}%"
-        source = (
-            " FROM callback_task t JOIN app a ON a.id=t.app_id"
-            " LEFT JOIN sms_batch b ON b.id=t.batch_id"
-            " LEFT JOIN callback_batch_event e ON e.task_id=t.id "
-        )
-        engine = self._engine()
-        async with engine.connect() as connection:
-            total_result = await connection.execute(
-                text("SELECT count(*)" + source + "WHERE " + where),
-                params,
-            )
-            rows_result = await connection.execute(
-                text(
-                    """
-                        SELECT t.id,t.event_id,t.correlation_id,
-                          t.app_id,a.name app_name,t.event,
-                          trim(b.batch_no) batch_no,
-                          cardinality(t.message_ids) reference_count,t.status,t.retry_count,
-                          t.next_retry_at,t.lease_id,t.lease_expires_at,
-                          t.takeover_count,
-                          (t.lease_id IS NOT NULL AND t.lease_expires_at<=now()) stalled,
-                          t.last_http_code,t.last_error,
-                          t.created_at,t.finished_at, """
-                    + list_retry_columns()
-                    + ","
-                    + batch_events.finished_snapshot_column()
-                    + " AS finished_snapshot "
-                    + source
-                    + "WHERE "
-                    + where
-                    + " ORDER BY t.created_at DESC LIMIT :limit OFFSET :offset"
-                ),
-                params,
-            )
-            dead_result = await connection.execute(
-                text("SELECT count(*) FROM callback_task WHERE status='dead'"),
-            )
-            return {
-                "total": int(total_result.scalar_one()),
-                "dead_total": int(dead_result.scalar_one()),
-                "items": [dict(row) for row in rows_result.mappings()],
-            }
-
-    async def manual_retry(
-        self,
-        task_id: int,
-        *,
-        principal: SecurityPrincipal,
-    ) -> None:
-        engine = self._engine()
-        async with engine.begin() as connection:
-            # 恢复保护状态前先锁批次，与幂等退役保持 batch → callback 的顺序。
-            await connection.execute(
-                text("""
-                    SELECT public.lock_callback_idempotency_batch(:task_id)
-                """),
-                {"task_id": task_id},
-            )
-
-            result = await connection.execute(
-                text(
-                    """
-                        UPDATE callback_task t SET status='pending',retry_count=0,
-                          next_retry_at=NULL,last_http_code=NULL,last_error=NULL,
-                          lease_id=NULL,lease_expires_at=NULL,finished_at=NULL
-                        FROM app a
-                        WHERE t.id=:task_id AND t.status='dead'
-                          AND t.last_error IS DISTINCT FROM 'CallbackConfigRevoked'
-                          AND a.id=t.app_id AND a.status=1
-                          AND a.callback_url=t.url
-                          AND a.callback_secret_enc=t.callback_secret_enc
-                          AND (
-                            t.event<>'message.report'
-                            OR a.callback_report_enabled=true
-                          )
-                          AND NOT EXISTS (
-                            SELECT 1 FROM callback_batch_event e
-                            WHERE e.task_id=t.id AND e.legacy_unavailable
-                          )
-                        RETURNING t.id
-                        """
-                ),
-                {"task_id": task_id},
-            )
-            if result.scalar_one_or_none() is None:
-                queried = await connection.execute(text(diagnosis_sql()), {"task_id": task_id})
-                row = queried.mappings().one_or_none()
-                if row is None:
-                    raise CallbackTaskNotFound("回调任务不存在")
-                raise conflict_for_reason(row["retry_block_reason"])
-            await insert_audit(
-                connection,
-                AuditEvent(
-                    principal=principal,
-                    role=principal.role,
-                    action="callback_retry",
-                    object_type="callback_task",
-                    object_id=str(task_id),
-                    after={"status": "pending"},
-                ),
-            )
-            await connection.execute(
-                text(
-                    """
-                        INSERT INTO worker_lease_event(
-                          task_kind,task_id,event_type,lease_id
-                        ) VALUES ('callback',:task_id,'manual_retry',NULL)
-                        """
-                ),
-                {"task_id": task_id},
-            )
 
     async def claim(
         self,
@@ -739,229 +588,3 @@ class SqlCallbackRepository:
                     "lease_id": lease_id,
                 },
             )
-
-    async def load_material(
-        self,
-        task_id: int,
-        lease_id: UUID,
-    ) -> CallbackMaterial | None:
-        engine = self._engine()
-        async with engine.connect() as connection:
-            task_result = await connection.execute(
-                text(
-                    """
-                        SELECT t.id,t.event_id,t.correlation_id,t.app_id,a.name app_name,
-                          t.event,t.url,t.batch_id,
-                          t.message_ids,t.message_times,t.event_keys,t.callback_secret_enc,
-                          t.callback_secret_key_version,t.signature_version
-                        FROM callback_task t JOIN app a ON a.id=t.app_id
-                        WHERE t.id=:task_id AND t.status='retrying'
-                          AND t.lease_id=:lease_id AND t.lease_expires_at>now()
-                          AND a.status=1 AND a.callback_url=t.url
-                          AND a.callback_secret_enc=t.callback_secret_enc
-                          AND (
-                            t.event<>'message.report'
-                            OR a.callback_report_enabled=true
-                          )
-                        """
-                ),
-                {"task_id": task_id, "lease_id": lease_id},
-            )
-            row = task_result.mappings().one_or_none()
-            if row is None or row["batch_id"] is None:
-                return None
-            task = CallbackTaskRef(
-                task_id=int(row["id"]),
-                event_id=UUID(str(row["event_id"])),
-                correlation_id=UUID(str(row["correlation_id"])),
-                app_name=str(row["app_name"]),
-                event=str(row["event"]),
-                url=str(row["url"]),
-                callback_secret_enc=bytes(row["callback_secret_enc"]),
-                callback_secret_key_version=int(row["callback_secret_key_version"]),
-                signature_version=int(row["signature_version"]),
-                batch_id=int(row["batch_id"]),
-                message_ids=tuple(int(value) for value in row["message_ids"]),
-                message_times=tuple(row["message_times"]),
-            )
-            if task.event == "batch.finished":
-                batch_result = await connection.execute(
-                    text(batch_events.FINISHED_SNAPSHOT_SQL),
-                    {"task_id": task.task_id},
-                )
-                batch_row = batch_result.mappings().one_or_none()
-                if batch_row is None:
-                    raise batch_events.CallbackSnapshotUnavailable("批次终态缺少冻结汇总")
-                return CallbackMaterial(
-                    task,
-                    batch=batch_events.batch_from_snapshot(batch_row),
-                )
-            if task.event == "message.report":
-                messages_result = await connection.execute(
-                    text(
-                        """
-                            WITH refs AS (
-                              SELECT * FROM unnest(
-                                CAST(:message_ids AS bigint[]),
-                                CAST(:message_times AS timestamptz[]),
-                                CAST(:event_keys AS char(64)[])
-                              ) WITH ORDINALITY AS r(id,created_at,event_key,ord)
-                            )
-                            SELECT trim(b.batch_no) batch_no,b.biz_id,m.phone_enc,
-                              trim(m.phone_hmac) phone_hmac,m.key_version,
-                              e.message_status status,e.report_desc,
-                              e.report_time
-                            FROM refs r JOIN sms_message m
-                              ON m.id=r.id AND m.created_at=r.created_at
-                            JOIN callback_report_event e
-                              ON e.event_key=r.event_key
-                            JOIN sms_batch b ON b.id=m.batch_id
-                            ORDER BY r.ord
-                            """
-                    ),
-                    {
-                        "message_ids": list(task.message_ids),
-                        "message_times": list(task.message_times),
-                        "event_keys": list(row["event_keys"]),
-                    },
-                )
-                rows = list(messages_result.mappings())
-                if not rows:
-                    raise ValueError("callback message references unavailable")
-                return CallbackMaterial(
-                    task,
-                    message_report=MessageReportData(
-                        str(rows[0]["batch_no"]),
-                        str(rows[0]["biz_id"]) if rows[0]["biz_id"] is not None else None,
-                        tuple(
-                            CallbackMessage(
-                                bytes(item["phone_enc"]),
-                                str(item["phone_hmac"]),
-                                int(item["key_version"]),
-                                str(item["status"]),
-                                str(item["report_desc"] or ""),
-                                item["report_time"],
-                            )
-                            for item in rows
-                        ),
-                    ),
-                )
-            raise ValueError("unsupported callback event")
-
-    async def acquire_authority(
-        self,
-        task_id: int,
-        lease_id: UUID,
-    ) -> bool:
-        """短事务内锁定 app 并登记最长 30 秒的在途权限租约。"""
-
-        engine = self._engine()
-        async with engine.begin() as connection:
-            app_result = await connection.execute(
-                text(
-                    """
-                        SELECT t.app_id FROM callback_task t
-                        WHERE t.id=:task_id
-                        """
-                ),
-                {"task_id": task_id},
-            )
-            app_id = app_result.scalar_one_or_none()
-            if app_id is None:
-                return False
-            await lock_callback_authority(connection, int(app_id))
-            await connection.execute(
-                text(
-                    "DELETE FROM callback_authority_lease "
-                    "WHERE app_id=:app_id AND expires_at<=now()"
-                ),
-                {"app_id": app_id},
-            )
-            inserted = await connection.execute(
-                text(
-                    """
-                        INSERT INTO callback_authority_lease(
-                          app_id,task_id,lease_id,expires_at
-                        )
-                        SELECT t.app_id,t.id,:lease_id,now()+interval '30 seconds'
-                        FROM callback_task t JOIN app a ON a.id=t.app_id
-                        WHERE t.id=:task_id AND t.status='retrying'
-                          AND t.lease_id=:lease_id AND t.lease_expires_at>now()
-                          AND a.status=1 AND a.callback_url=t.url
-                          AND a.callback_secret_enc=t.callback_secret_enc
-                          AND (t.event<>'message.report' OR a.callback_report_enabled=true)
-                        ON CONFLICT DO NOTHING RETURNING app_id
-                        """
-                ),
-                {"task_id": task_id, "lease_id": lease_id},
-            )
-            if inserted.scalar_one_or_none() is not None:
-                return True
-            busy = await connection.execute(
-                text(
-                    "SELECT 1 FROM callback_authority_lease "
-                    "WHERE app_id=:app_id AND expires_at>now()"
-                ),
-                {"app_id": app_id},
-            )
-            if busy.scalar_one_or_none() is not None:
-                raise CallbackAuthorityBusy("callback authority lease is busy")
-            return False
-
-    async def release_authority(self, task_id: int, lease_id: UUID) -> None:
-        engine = self._engine()
-        async with engine.begin() as connection:
-            await connection.execute(
-                text(
-                    "DELETE FROM callback_authority_lease "
-                    "WHERE task_id=:task_id AND lease_id=:lease_id"
-                ),
-                {"task_id": task_id, "lease_id": lease_id},
-            )
-
-    async def confirm_authority(self, task_id: int, lease_id: UUID) -> bool:
-        """DNS 校验后再次串行化 app 变更，并把授权覆盖到有界 POST 完成。"""
-
-        engine = self._engine()
-        async with engine.begin() as connection:
-            current = await connection.execute(
-                text("SELECT app_id FROM callback_task WHERE id=:task_id"),
-                {"task_id": task_id},
-            )
-            app_id = current.scalar_one_or_none()
-            if app_id is None:
-                return False
-            await lock_callback_authority(connection, int(app_id))
-            current = await connection.execute(
-                text(
-                    """
-                        SELECT a.id FROM callback_task t JOIN app a ON a.id=t.app_id
-                        WHERE t.id=:task_id AND t.status='retrying'
-                          AND t.lease_id=:lease_id AND t.lease_expires_at>now()
-                          AND a.status=1 AND a.callback_url=t.url
-                          AND a.callback_secret_enc=t.callback_secret_enc
-                          AND (t.event<>'message.report' OR a.callback_report_enabled=true)
-                        """
-                ),
-                {"task_id": task_id, "lease_id": lease_id},
-            )
-            confirmed_app_id = current.scalar_one_or_none()
-            if confirmed_app_id is None:
-                return False
-            renewed = await connection.execute(
-                text(
-                    """
-                        UPDATE callback_authority_lease
-                        SET expires_at=now()+interval '30 seconds'
-                        WHERE app_id=:app_id AND task_id=:task_id
-                          AND lease_id=:lease_id AND expires_at>now()
-                        RETURNING app_id
-                        """
-                ),
-                {
-                    "app_id": confirmed_app_id,
-                    "task_id": task_id,
-                    "lease_id": lease_id,
-                },
-            )
-            return renewed.scalar_one_or_none() is not None
