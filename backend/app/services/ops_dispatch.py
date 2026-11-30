@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.core.audit import AuditEvent, insert_audit
 from app.core.auth.accounts import SecurityPrincipal
 from app.core.runtime_resources import bind_connection_audit_subject, database_engine
-from app.services.outbox import MANUAL_JOB_TASK_NAMES, OutboxEventSpec
+from app.services.outbox import MANUAL_JOB_TASK_NAMES, PHONE_IN_TEXT, OutboxEventSpec
 from app.services.outbox_repository import enqueue_outbox
 from app.settings import Settings, get_settings
 
@@ -26,6 +26,15 @@ class SignAdoptionConflict(RuntimeError):
     """签名自动绑定已进入不可取消阶段，暂不能改为关联已有签名。"""
 
 
+def _non_phone_request_uuid() -> UUID:
+    """生成不触发 outbox_event.ck_outbox_refs_no_pii 手机号正则的请求 UUID。"""
+
+    while True:
+        candidate = uuid4()
+        if PHONE_IN_TEXT.search(str(candidate)) is None:
+            return candidate
+
+
 class OutboxJobSender:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
@@ -34,7 +43,7 @@ class OutboxJobSender:
         if task_name not in MANUAL_JOB_TASK_NAMES:
             raise ValueError("manual job task is not allowlisted")
         job_name = task_name.rsplit(".", 1)[-1]
-        request_id = uuid4()
+        request_id = _non_phone_request_uuid()
         engine = database_engine(self.settings.database_url)
         async with engine.begin() as connection:
             await enqueue_outbox(

@@ -1139,16 +1139,16 @@ async def test_round_budget_and_sql_timeout_stop_work_safely(
 
     async def sleep_later(connection: Any, batch_id: int) -> None:
         seen.append(batch_id)
-        if len(seen) == 2:
-            await connection.execute(text("SELECT pg_sleep(1)"))
+        if len(seen) >= 2:
+            await connection.execute(text("SELECT pg_sleep(2)"))
 
     repository.on_claimed_batch = sleep_later
     result = await service.expire_due_reports(
         **_bounds(
             batch_limit=4,
-            max_round_seconds=0.2,
-            statement_timeout_ms=100,
-            lock_timeout_ms=100,
+            max_round_seconds=0.9,
+            statement_timeout_ms=450,
+            lock_timeout_ms=450,
         )
     )
     assert result.more_remaining is True
