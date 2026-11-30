@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Protocol
 
 from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.bounded_executor import ExecutorBackpressure, run_bounded
+from app.core.redis_eval import RedisEval
 from app.core.runtime_resources import database_engine
 from app.services.callback_repository import enqueue_batch_finished
 from app.services.category import queue_for_category
@@ -42,10 +44,22 @@ from app.vendor.routing import (
     default_vendor_registry,
 )
 
+if TYPE_CHECKING:
+    from app.services.dispatch_blacklist import DispatchDecision
+
 # 厂商尝试与拆分子片已拆到 send_repository_* 模块；调用方继续从这里导入。
-__all__ = ["SqlChunkStore", "complete_vendor_split", "retry_capacity_blocked_splits"]
+__all__ = [
+    "ChunkControlRedis",
+    "SqlChunkStore",
+    "complete_vendor_split",
+    "retry_capacity_blocked_splits",
+]
 
 LOGGER = logging.getLogger(__name__)
+
+
+class ChunkControlRedis(RedisEval, Protocol):
+    async def mget(self, keys: list[str]) -> Sequence[str | None]: ...
 
 
 _VENDOR_CRITICAL_PAUSE_SCRIPT = """
@@ -63,12 +77,12 @@ class SqlChunkStore(ChunkPayloadMixin, VendorFailoverMixin):
         self,
         crypto: CryptoService,
         settings: Settings | None = None,
-        redis: Any | None = None,
+        redis: ChunkControlRedis | None = None,
         registry: tuple[VendorRecord, ...] | None = None,
     ) -> None:
         self.settings = settings or get_settings()
         self.crypto = crypto
-        self.redis: Any = redis or Redis.from_url(
+        self.redis: ChunkControlRedis = redis or Redis.from_url(
             self.settings.redis_control_url,
             decode_responses=True,
         )
@@ -78,7 +92,7 @@ class SqlChunkStore(ChunkPayloadMixin, VendorFailoverMixin):
     def _engine(self) -> SendTransactionEngine:
         return database_engine(self.settings.database_url)
 
-    async def eligible_dispatch_phones(self, chunk: ChunkPayload) -> Any:
+    async def eligible_dispatch_phones(self, chunk: ChunkPayload) -> DispatchDecision:
         """下发前复核黑名单，返回仍允许发送的号码和策略代际。"""
 
         from app.services.dispatch_blacklist import filter_chunk_phones
@@ -547,7 +561,7 @@ class SqlChunkStore(ChunkPayloadMixin, VendorFailoverMixin):
             child_ids = await complete_vendor_split(connection, chunk)
             return [await self._payload(connection, child_id) for child_id in child_ids]
 
-    async def _update_chunk(self, statement: str, values: dict[str, Any]) -> int:
+    async def _update_chunk(self, statement: str, values: dict[str, object]) -> int:
         engine = self._engine()
         async with engine.begin() as connection:
             result = await connection.execute(text(statement), values)

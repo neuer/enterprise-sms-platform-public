@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import random
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from sqlalchemy import text
+from sqlalchemy import RowMapping, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -30,6 +31,7 @@ from app.vendor.failover import (
     FIRST_INVOKE_CHUNK_STATES,
     ISOLATING_CHUNK_STATES,
     NextAction,
+    PersistedNextAction,
     next_action_after_safe_reject,
 )
 from app.vendor.identifiers import vendor_identifier_pseudonym
@@ -340,7 +342,7 @@ class VendorAttemptStoreMixin(_VendorAttemptRecordsMixin):
                         chunk=chunk,
                         requested=result,
                     ), None
-                if int(chunk["route_generation"]) != expected_generation:
+                if int(chunk["route_generation"] or 0) != expected_generation:
                     return FinalizeReport(FinalizeKind.STATE_CORRUPTION, result), None
                 exhausted = result == "delayed" and int(chunk["retry_count"]) >= DELAYED_RETRY_LIMIT
                 if exhausted:
@@ -535,11 +537,17 @@ class VendorAttemptStoreMixin(_VendorAttemptRecordsMixin):
             raise
         return report, enqueue
 
+    @staticmethod
+    def _int_item(value: object) -> int:
+        if isinstance(value, bool) or not isinstance(value, (int, str, bytes, bytearray)):
+            raise TypeError("send attempt field must be integer-convertible")
+        return int(value)
+
     def _report_from_locked_state(
         self,
         *,
-        attempt: Any,
-        chunk: Any,
+        attempt: RowMapping | Mapping[str, object],
+        chunk: RowMapping | Mapping[str, object],
         requested: str,
     ) -> FinalizeReport:
         """按已落库组合分类，并带回权威 next action。"""
@@ -569,25 +577,22 @@ class VendorAttemptStoreMixin(_VendorAttemptRecordsMixin):
             )
         elif chunk_status == "retrying":
             next_action = NextAction.RETRYING.value
+        raw_route_gen = chunk.get("route_generation")
+        raw_prev_attempt = chunk.get("failover_from_attempt_id")
+        raw_policy_ver = chunk.get("route_policy_version")
         return FinalizeReport(
             kind,
             actual,
             next_action=next_action,
             next_vendor=next_vendor,
             route_generation=(
-                int(chunk["route_generation"])
-                if chunk.get("route_generation") is not None
-                else None
+                self._int_item(raw_route_gen) if raw_route_gen is not None else None
             ),
             previous_attempt_id=(
-                int(chunk["failover_from_attempt_id"])
-                if chunk.get("failover_from_attempt_id") is not None
-                else None
+                self._int_item(raw_prev_attempt) if raw_prev_attempt is not None else None
             ),
             route_policy_version=(
-                int(chunk["route_policy_version"])
-                if chunk.get("route_policy_version") is not None
-                else None
+                self._int_item(raw_policy_ver) if raw_policy_ver is not None else None
             ),
             chunk_status=chunk_status,
         )
@@ -596,24 +601,20 @@ class VendorAttemptStoreMixin(_VendorAttemptRecordsMixin):
         self,
         connection: AsyncConnection,
         *,
-        chunk: Any,
+        chunk: Mapping[str, object],
         attempt_id: int,
         expected_generation: int,
         result: str,
         vendor_code: int | None,
         safe_to_failover: bool,
         failure_reason: str | None = None,
-    ) -> Any:
+    ) -> PersistedNextAction:
         """把 rejected 与下一动作写进同一事务；永不留下 rejected+submitting。"""
 
-        from app.vendor.failover import PersistedNextAction
-
-        chunk_id = int(chunk["id"])
+        chunk_id = self._int_item(chunk["id"])
         category = str(chunk["category"] or "notice")
-        policy_version = max(
-            1,
-            int(chunk.get("batch_policy_version") or chunk.get("route_policy_version") or 1),
-        )
+        raw_policy = chunk.get("batch_policy_version") or chunk.get("route_policy_version") or 1
+        policy_version = max(1, self._int_item(raw_policy))
         if result == "failed" or not safe_to_failover:
             persisted = PersistedNextAction(
                 action=NextAction.FAILED,

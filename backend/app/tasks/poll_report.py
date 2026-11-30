@@ -6,6 +6,8 @@ import asyncio
 import logging
 from contextlib import suppress
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.core.jobtrack import tracked_job
 from app.core.redis_lock import HeartbeatLock
 from app.core.runtime_resources import redis_client
@@ -46,7 +48,7 @@ async def _watch_lease(
     try:
         async with asyncio.timeout(2):
             await events.record(source, lock.uncertain_reason or "renewal_unavailable")
-    except Exception as exc:
+    except (SQLAlchemyError, OSError, TimeoutError, RuntimeError, ValueError) as exc:
         LOGGER.error(
             "poll lease counter unavailable",
             extra={"source": source, "error_type": type(exc).__name__},

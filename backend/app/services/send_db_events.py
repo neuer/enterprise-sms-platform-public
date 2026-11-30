@@ -6,7 +6,9 @@ import asyncio
 import logging
 from uuid import uuid4
 
+from redis.exceptions import RedisError
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.runtime_resources import database_engine
 from app.services.alert_repository import SqlAlertService
@@ -57,6 +59,6 @@ async def observe_send_db_failure(
                     detail=context,
                     dedup_key=f"send_db_failure:{phase}:{reason}",
                 )
-    except Exception:
+    except (SQLAlchemyError, RedisError, OSError, TimeoutError, RuntimeError, ValueError):
         # 故障数据库可能同时无法保存计数/告警；明确记录观测缺口，不声称计数完整。
         LOGGER.error("send_db_observation_unavailable", extra={"phase": phase, "reason": reason})

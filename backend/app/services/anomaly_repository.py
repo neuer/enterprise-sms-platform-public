@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import date, timedelta
-from typing import Any
+from typing import Protocol
 
 from redis.asyncio import Redis
 from sqlalchemy import text
@@ -13,12 +14,20 @@ from app.services.anomaly import CATEGORIES, AnomalyConfig, VolumeSample
 from app.settings import Settings, get_settings
 
 
+class AnomalyControlRedis(Protocol):
+    async def mget(self, keys: Sequence[str]) -> Sequence[str | int | None]: ...
+
+
 class SqlAnomalyRepository:
     """PostgreSQL 提供配置/基线，Redis 仅提供当日类别配额计数。"""
 
-    def __init__(self, settings: Settings | None = None, redis: Any | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        redis: AnomalyControlRedis | None = None,
+    ) -> None:
         self.settings = settings or get_settings()
-        self.redis: Any = redis or Redis.from_url(
+        self.redis: AnomalyControlRedis = redis or Redis.from_url(
             self.settings.redis_control_url,
             decode_responses=True,
         )

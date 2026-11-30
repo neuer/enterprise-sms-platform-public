@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, cast
 
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.core.auth.accounts import ActorPrincipal, UncertainEffectPrincipal
 from app.core.runtime_resources import (
@@ -260,7 +260,7 @@ class SqlPipelineStore:
                     biz_id=biz_id,
                     request_hash=request_hash,
                 )
-        except Exception:
+        except (SQLAlchemyError, OSError, TimeoutError, RuntimeError, ValueError):
             from app.services.send_inflight import AcceptCommitResolution
 
             return AcceptCommitResolution("UNKNOWN")

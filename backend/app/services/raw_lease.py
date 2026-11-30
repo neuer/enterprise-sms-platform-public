@@ -8,7 +8,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, TypedDict, cast
 from uuid import UUID, uuid4
 
 from sqlalchemy import RowMapping, text
@@ -80,7 +80,7 @@ def lease_from_row(row: RowMapping, *, raw_id: int | None = None) -> RawProcessi
     )
 
 
-def remember_if_supported(repository: Any, lease: RawProcessingLease | None) -> None:
+def remember_if_supported(repository: object, lease: RawProcessingLease | None) -> None:
     if lease is None:
         return
     remember = getattr(repository, "remember_lease", None)
@@ -455,7 +455,7 @@ class RawLeaseHeartbeat:
 
 @asynccontextmanager
 async def bind_raw_lease_heartbeat(
-    repository: Any,
+    repository: object,
     lease: RawProcessingLease | None,
     *,
     interval_s: float = RAW_LEASE_HEARTBEAT_SECONDS,
@@ -467,10 +467,16 @@ async def bind_raw_lease_heartbeat(
         yield None
         return
     recorder = getattr(repository, "record_heartbeat_failure", None)
+    typed_renewer = cast(Callable[[RawProcessingLease], Awaitable[object]], renewer)
+    typed_recorder = (
+        cast(Callable[[RawProcessingLease, RawLeaseLost], Awaitable[None]], recorder)
+        if callable(recorder)
+        else None
+    )
     async with RawLeaseHeartbeat(
-        renewer,
+        typed_renewer,
         lease,
         interval_s=interval_s,
-        on_failure=recorder if callable(recorder) else None,
+        on_failure=typed_recorder,
     ) as beat:
         yield beat

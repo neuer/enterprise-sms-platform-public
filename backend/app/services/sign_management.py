@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Protocol
 
 from app.services.sign import format_sign_name
 from app.services.vendor_review import (
@@ -57,7 +58,7 @@ class SignRepository(Protocol):
 
 class SignVendor(Protocol):
     async def bind_sign(self, sign_name: str) -> int: ...
-    async def get_sign_state(self, sign_ids: list[int]) -> list[dict[str, Any]]: ...
+    async def get_sign_state(self, sign_ids: list[int]) -> Sequence[Mapping[str, object]]: ...
 
 
 def map_vendor_sign_state(check_type: int) -> str:

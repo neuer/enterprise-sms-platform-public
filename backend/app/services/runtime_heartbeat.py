@@ -8,6 +8,7 @@ import sys
 from collections.abc import Mapping
 
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.runtime_resources import ManagedAsyncEngine, database_engine
 from app.settings import get_settings
@@ -65,7 +66,7 @@ async def touch_runtime_heartbeat(
                     "lease": HEARTBEAT_LEASE_SECONDS,
                 },
             )
-    except Exception as exc:
+    except (SQLAlchemyError, OSError, TimeoutError, RuntimeError, ValueError) as exc:
         LOGGER.warning(
             "runtime heartbeat unavailable",
             extra={"component": component, "error_type": type(exc).__name__},

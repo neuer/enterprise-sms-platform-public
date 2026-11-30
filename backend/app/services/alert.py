@@ -259,7 +259,7 @@ class WeComChannel:
         token = _WECOM_REQUEST.set(True)
         try:
             await self._send(webhook, event)
-        except Exception:
+        except (httpx.HTTPError, OSError, TimeoutError, RuntimeError, ValueError, TypeError):
             raise RuntimeError("wecom delivery failed") from None
         finally:
             _WECOM_REQUEST.reset(token)

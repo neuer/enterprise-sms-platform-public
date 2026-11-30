@@ -7,7 +7,6 @@ import os
 from collections.abc import Iterator
 from pathlib import Path
 from tempfile import SpooledTemporaryFile
-from typing import Any
 
 from cryptography.exceptions import InvalidTag
 from redis.asyncio import Redis
@@ -16,7 +15,7 @@ from app.core.bounded_executor import run_bounded
 from app.core.bulk_admission import bulk_task_admission
 from app.core.jobtrack import tracked_job
 from app.core.worker_runtime import run_worker_async
-from app.services.blacklist import RedisBlacklistCache
+from app.services.blacklist import BlacklistRedis, RedisBlacklistCache
 from app.services.blacklist_repository import SqlBlacklistRepository
 from app.services.crypto import CryptoService
 from app.services.import_file import ImportFileCodec
@@ -30,12 +29,12 @@ from app.services.imports import (
     RemovedPhone,
 )
 from app.services.runtime_policy import SqlRuntimePolicyLoader
-from app.settings import get_settings
+from app.settings import Settings, get_settings
 from app.tasks import background_task_options, celery_app
 
 
 class _Blacklist:
-    def __init__(self, redis: Any, settings: Any) -> None:
+    def __init__(self, redis: BlacklistRedis, settings: Settings) -> None:
         self.cache = RedisBlacklistCache(redis)
         self.repository = SqlBlacklistRepository(settings)
 
@@ -100,7 +99,7 @@ async def process_import_once(import_id: str) -> int:
     policy = await SqlRuntimePolicyLoader(settings).load()
     limits = ImportLimits.from_policy(policy)
     codec = ImportFileCodec(crypto, settings.import_storage_dir)
-    redis: Any = Redis.from_url(settings.redis_control_url, decode_responses=True)
+    redis = Redis.from_url(settings.redis_control_url, decode_responses=True)
     temporary: SpooledTemporaryFile[bytes] | None = None
     removed: list[RemovedPhone] = []
     removed_file: str | None = None

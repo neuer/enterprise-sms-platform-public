@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from math import ceil
-from typing import Any, Literal
+from typing import Literal
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
@@ -107,7 +107,7 @@ class _Acceptance:
     request_hash: str | None
     request_hash_key_version: int | None
     recipient_count: int = 0
-    inflight: Any = None
+    inflight: object = None
     inflight_bound: bool = False
     allow_unbound_release: bool = True
     usage_reservation_id: UUID | None = None

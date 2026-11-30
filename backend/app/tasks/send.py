@@ -6,7 +6,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import UUID
 
 from app.core.ratelimit import TokenBucket
@@ -18,8 +18,8 @@ from app.services.crypto import CryptoService
 from app.services.dispatch_blacklist import DispatchAction, phones_for_invoke
 from app.services.outbox import OutboxClaim, OutboxDeferred, OutboxExecutor
 from app.services.outbox_repository import SqlOutboxRepository
-from app.services.vendor_alert import RedisVendorAlertMonitor
-from app.settings import get_settings
+from app.services.vendor_alert import RedisVendorAlertMonitor, VendorAlertRedis
+from app.settings import Settings, get_settings
 from app.tasks import celery_app
 from app.tasks.send_contracts import (
     SUBMIT_OUTCOME_LABELS,
@@ -620,19 +620,33 @@ class SendWorker(_SendErrorAndFailoverMixin):
             return SubmitOutcome.SUBMITTED
 
 
-async def _store_components() -> tuple[Any, Any, Any, int, int, int]:
+if TYPE_CHECKING:
+    from app.tasks.send_repository import ChunkControlRedis, SqlChunkStore
+
+    class _SendControlRedis(ChunkControlRedis, VendorAlertRedis, Protocol):
+        pass
+
+
+async def _store_components() -> tuple[
+    Settings,
+    _SendControlRedis,
+    SqlChunkStore,
+    int,
+    int,
+    int,
+]:
     """准备和发送共用当前存储配置；准备分片不构造厂商连接。"""
     from app.tasks.send_repository import SqlChunkStore
 
     settings = get_settings()
     crypto = CryptoService.from_settings(settings)
-    redis: Any = redis_client(settings.redis_control_url)
+    redis: _SendControlRedis = redis_client(settings.redis_control_url)
     store = SqlChunkStore(crypto, settings, redis)
     batch_size, vendor_qps, reserved = await store.load_worker_config()
     return settings, redis, store, batch_size, vendor_qps, reserved
 
 
-async def _components() -> tuple[SendWorker, Any, ZhihuiClient, int]:
+async def _components() -> tuple[SendWorker, SqlChunkStore, ZhihuiClient, int]:
     """按任务重读凭据及控制配置，仅复用本进程常驻 loop 的 HTTP 连接池。"""
 
     settings, redis, store, batch_size, vendor_qps, reserved = await _store_components()
@@ -679,7 +693,8 @@ async def _run_chunk(
         loaded = await store.load_chunk(chunk_id)
         if loaded is None:
             return ChunkTaskResult(0, SubmitOutcome.NO_OP_ALREADY_TERMINAL)
-        chunk, lane = loaded
+        chunk, raw_lane = loaded
+        lane: Literal["realtime", "bulk"] = "bulk" if raw_lane == "bulk" else "realtime"
         from app.services.runtime_heartbeat import touch_runtime_heartbeat
 
         await touch_runtime_heartbeat("send-bulk" if lane == "bulk" else "send-realtime")

@@ -13,9 +13,12 @@ import hashlib
 import json
 import os
 import secrets
+import struct
 import time
 from collections.abc import Iterator
 from pathlib import Path
+
+from cryptography.exceptions import InvalidTag
 
 from app.services.crypto import UnknownKeyVersionError
 from app.services.raw_spill_cipherq import CipherQueue
@@ -554,7 +557,15 @@ class RawSpillStore:
                     },
                 )
                 continue
-            except Exception as exc:
+            except (
+                InvalidTag,
+                KeyError,
+                TypeError,
+                ValueError,
+                UnicodeError,
+                struct.error,
+                RuntimeError,
+            ) as exc:
                 LOGGER.warning(
                     "raw spill recover skipped unreadable file",
                     extra={

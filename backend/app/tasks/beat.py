@@ -15,6 +15,7 @@ from typing import Protocol
 from uuid import uuid4
 
 from redis import Redis
+from redis.exceptions import RedisError
 
 from app.settings import get_settings
 from app.tasks.scheduler import STARTUP_SCHEDULE_ENV, load_startup_schedule
@@ -96,7 +97,7 @@ class BeatLock:
 
         try:
             return bool(self.client.eval(RENEW_SCRIPT, 1, self.key, self.token, str(self.ttl_s)))
-        except Exception:
+        except (RedisError, OSError, TimeoutError, RuntimeError, ValueError):
             return False
 
     def release(self) -> bool:

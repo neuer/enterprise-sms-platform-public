@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import RowMapping, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.auth.accounts import SecurityPrincipal
@@ -550,7 +551,15 @@ class SqlApprovalRepository:
                             ),
                         )
                     completed_case = case
-            except Exception as exc:
+            except (
+                SQLAlchemyError,
+                OSError,
+                TimeoutError,
+                RuntimeError,
+                ValueError,
+                KeyError,
+                TypeError,
+            ) as exc:
                 LOGGER.error(
                     "approval expiry item failed",
                     extra={

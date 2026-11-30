@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import struct
 from pathlib import Path
 from typing import BinaryIO
+
+from cryptography.exceptions import InvalidTag
 
 from app.services.crypto import (
     EncryptionContext,
@@ -272,7 +275,15 @@ class SpillReader:
             raise
         except OSError:
             return None
-        except Exception as exc:
+        except (
+            InvalidTag,
+            KeyError,
+            TypeError,
+            ValueError,
+            UnicodeError,
+            struct.error,
+            RuntimeError,
+        ) as exc:
             LOGGER.warning(
                 "raw spill stream recover skipped",
                 extra={"error_type": type(exc).__name__},

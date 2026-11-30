@@ -8,7 +8,7 @@ import logging
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from app.services.alert import alert_reference, emit_alert_best_effort
 from app.services.crypto import CryptoService, EncryptionContext
@@ -250,10 +250,15 @@ class ReplyIngestService:
             dedup_key="vendor_raw_cipherq_manifest_only:reply",
         )
 
-    async def _alert_header_only(self, result: Any) -> None:
+    async def _alert_header_only(self, result: object) -> None:
         """超龄 header-only 回收必须可观测，避免配额耗尽后静默停轮询。"""
 
-        cleaned = int(getattr(result, "header_cleaned", getattr(result, "total", result)) or 0)
+        raw_cleaned = getattr(result, "header_cleaned", getattr(result, "total", result))
+        cleaned = (
+            int(raw_cleaned)
+            if not isinstance(raw_cleaned, bool) and isinstance(raw_cleaned, (int, str))
+            else 0
+        )
         if cleaned < 1 or self.alerts is None:
             return
         await emit_alert_best_effort(
@@ -387,7 +392,7 @@ class ReplyIngestService:
             return
         try:
             self.spill.remove(source, payload_sha256)
-        except Exception as exc:
+        except OSError as exc:
             LOGGER.warning(
                 "raw spill cleanup failed",
                 extra={"source": source, "error_type": type(exc).__name__},
@@ -605,7 +610,9 @@ class ReplyIngestService:
         """解析已独立提交的 reply raw；轮询、spill 恢复与受控重放共用。"""
 
         remember_if_supported(self.repository, lease)
-        token = lease or getattr(self.repository, "_leases", {}).get(raw_id)
+        leases = getattr(self.repository, "_leases", None)
+        cached_lease = leases.get(raw_id) if isinstance(leases, Mapping) else None
+        token = lease or (cached_lease if isinstance(cached_lease, RawProcessingLease) else None)
         async with bind_raw_lease_heartbeat(self.repository, token) as beat:
             try:
                 if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):

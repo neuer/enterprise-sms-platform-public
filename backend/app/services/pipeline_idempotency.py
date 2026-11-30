@@ -7,7 +7,10 @@ import hmac
 import json
 import logging
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, cast
+
+if TYPE_CHECKING:
+    from app.services.send_inflight import AcceptCommitResolution
 
 from app.core.apikey import ApiAppContext
 from app.core.auth.accounts import (
@@ -287,8 +290,8 @@ class AcceptanceIdempotencyMixin(SendAdmissionMixin):
         request: SendRequest,
         command: BatchCommand,
         idem_scope: IdempotencyScope | None,
-        inflight: Any,
-    ) -> Any:
+        inflight: object,
+    ) -> AcceptCommitResolution:
         """用数据库 reservation 事实解析 COMMIT 边界；无解析器时回退查找。"""
 
         from app.services.send_inflight import AcceptCommitResolution
@@ -302,7 +305,7 @@ class AcceptanceIdempotencyMixin(SendAdmissionMixin):
                 command.scope_id,
             )
             try:
-                return await resolver(
+                resolved = await resolver(
                     reservation_id=int(reservation_id),
                     generation=int(generation),
                     app_id=app.app_id,
@@ -311,6 +314,7 @@ class AcceptanceIdempotencyMixin(SendAdmissionMixin):
                     biz_id=command.biz_id or "",
                     request_hash=command.request_hash or "",
                 )
+                return cast(AcceptCommitResolution, resolved)
             except Exception:
                 return AcceptCommitResolution("UNKNOWN")
         if request.biz_id and idem_scope is not None:

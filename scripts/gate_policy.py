@@ -176,37 +176,6 @@ EXPLICIT_ANY_BUDGET: Mapping[str, int] = MappingProxyType(
     {
         "backend/app/core/apikey.py": 1,  # services 侧通过 pop + **policy 解包构造 ApiAppContext
         "backend/app/core/redis_eval.py": 1,  # Lua EVAL 返回形状由各脚本决定
-        "backend/app/services/admin_step_up.py": 1,
-        "backend/app/services/anomaly_repository.py": 2,
-        "backend/app/services/app_ratelimit_cutover.py": 2,
-        "backend/app/services/auth_provider_repository.py": 2,
-        "backend/app/services/blacklist.py": 4,
-        "backend/app/services/callback_batch_event.py": 1,
-        "backend/app/services/dashboard_repository.py": 1,
-        "backend/app/services/dispatch_blacklist.py": 5,
-        "backend/app/services/export.py": 1,
-        "backend/app/services/ops_repository.py": 2,
-        "backend/app/services/pipeline_acceptance.py": 1,
-        "backend/app/services/pipeline_admission.py": 1,
-        "backend/app/services/pipeline_idempotency.py": 2,
-        "backend/app/services/raw_lease.py": 2,
-        "backend/app/services/reconcile_repository.py": 1,
-        "backend/app/services/reply_ingest.py": 1,
-        "backend/app/services/reply_repository.py": 1,
-        "backend/app/services/report_repository.py": 2,
-        "backend/app/services/send_locks.py": 2,
-        "backend/app/services/sensitive.py": 2,
-        "backend/app/services/sign_management.py": 1,
-        "backend/app/services/template_management.py": 1,
-        "backend/app/services/uncertain_resolution.py": 2,
-        "backend/app/services/vendor_review.py": 1,
-        "backend/app/tasks/__init__.py": 1,
-        "backend/app/tasks/anomaly.py": 1,
-        "backend/app/tasks/imports.py": 3,
-        "backend/app/tasks/send.py": 5,
-        "backend/app/tasks/send_repository.py": 4,
-        "backend/app/tasks/send_repository_attempt.py": 4,
-        "backend/app/tasks/worker_probe.py": 1,
     }
 )
 

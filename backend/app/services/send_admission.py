@@ -11,6 +11,9 @@ from functools import lru_cache
 from time import monotonic
 from typing import Literal, Protocol
 
+from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.services.send_admission_contracts import (
     _CONTROL_CAS_ATTEMPTS,
     ADMISSION_STATES,
@@ -414,7 +417,15 @@ class SendAdmissionGuard:
                             version=loaded.version,
                             facts=facts,
                         )
-                    except Exception as exc:
+                    except (
+                        SQLAlchemyError,
+                        RedisError,
+                        OSError,
+                        TimeoutError,
+                        RuntimeError,
+                        ValueError,
+                        TypeError,
+                    ) as exc:
                         LOGGER.warning(
                             "send admission transition alert unavailable",
                             extra={"error_type": type(exc).__name__},

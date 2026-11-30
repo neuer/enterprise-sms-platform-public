@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from redis.asyncio import Redis
 
 from app.core.jobtrack import tracked_job
@@ -17,7 +15,7 @@ from app.tasks import background_task_options, celery_app
 
 async def _scan() -> int:
     settings = get_settings()
-    redis: Any = Redis.from_url(settings.redis_control_url, decode_responses=True)
+    redis = Redis.from_url(settings.redis_control_url, decode_responses=True)
     try:
         return await AnomalyService(
             SqlAnomalyRepository(settings, redis),

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
 
 from sqlalchemy import text
 
@@ -47,16 +46,22 @@ class SqlReplyRepository:
     def _engine(self) -> ManagedAsyncEngine:
         return database_engine(self.settings.database_url)
 
-    async def persist_raw(self, **values: Any) -> int:
+    async def persist_raw(self, **values: object) -> int:
         """独立事务提交完整 GetReply 密文，返回后才允许解析。"""
 
-        payload = dict(values)
+        payload: dict[str, object] = dict(values)
         acquire = bool(payload.pop("acquire_processing_lease", True))
         payload["capture_state"] = payload.get("capture_state") or "complete"
+        raw_status = payload.get("http_status")
+        http_status = (
+            int(raw_status)
+            if not isinstance(raw_status, bool) and isinstance(raw_status, (int, str))
+            else None
+        )
         payload.update(
             persist_column_values(
                 capture_state=str(payload["capture_state"]),
-                http_status=payload.get("http_status"),
+                http_status=http_status,
                 content_encoding=str(payload.get("content_encoding") or "identity"),
             )
         )

@@ -7,12 +7,14 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Protocol, TypeVar
+from types import TracebackType
+from typing import Protocol, TypeVar
 
 from redis.exceptions import LockError, RedisError
 
 from app.core.auth.accounts import SecurityPrincipal
 from app.core.query_bounds import ensure_page_offset
+from app.core.redis_eval import RedisEval
 from app.core.sensitive_text import reject_phone_in_text
 from app.services.crypto import PHONE_PATTERN, CryptoService
 
@@ -113,10 +115,50 @@ class BlacklistCache(Protocol):
     async def mutate(self, callback: Callable[[], Awaitable[T]]) -> T: ...
 
 
+class _AsyncRedisLock(Protocol):
+    async def __aenter__(self) -> object: ...
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+        /,
+    ) -> object: ...
+
+    def extend(self, additional_time: float, *, replace_ttl: bool = False) -> Awaitable[object]: ...
+
+
+class _BlacklistPipeline(Protocol):
+    def delete(self, *names: str) -> object: ...
+
+    def sadd(self, name: str, *values: str) -> object: ...
+
+    def set(self, name: str, value: str) -> object: ...
+
+    async def execute(self) -> object: ...
+
+
+class BlacklistRedis(RedisEval, Protocol):
+    async def delete(self, *names: str) -> object: ...
+
+    async def get(self, name: str) -> object: ...
+
+    def pipeline(self, transaction: bool = True) -> _BlacklistPipeline: ...
+
+    def lock(
+        self,
+        name: str,
+        *,
+        timeout: float | None = None,
+        blocking_timeout: float | None = None,
+    ) -> _AsyncRedisLock: ...
+
+
 class RedisBlacklistCache:
     """以 loaded 标记区分空集合与尚未装载，Redis 丢数据后自动回源。"""
 
-    def __init__(self, redis: Any) -> None:
+    def __init__(self, redis: BlacklistRedis) -> None:
         self.redis = redis
 
     async def invalidate(self) -> None:
@@ -170,19 +212,19 @@ class RedisBlacklistCache:
         except LockError as error:
             raise BlacklistCacheUnavailable("黑名单缓存变更锁不可用") from error
 
-    def _lock(self) -> Any:
+    def _lock(self) -> _HeartbeatLock:
         """有界租约锁，心跳续租避免崩溃后永久堵死。"""
 
         return _HeartbeatLock(self.redis.lock(BLACKLIST_LOCK_KEY, timeout=120, blocking_timeout=10))
 
 
 class _HeartbeatLock:
-    def __init__(self, lock: Any) -> None:
+    def __init__(self, lock: _AsyncRedisLock) -> None:
         self._lock = lock
         self._stop = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
 
-    async def __aenter__(self) -> Any:
+    async def __aenter__(self) -> _AsyncRedisLock:
         await self._lock.__aenter__()
         self._stop.clear()
 
@@ -193,19 +235,24 @@ class _HeartbeatLock:
                     # replace_ttl=True 把剩余 TTL 重置为固定租期；缺省的
                     # 累加语义会让长持有者的 TTL 无界增长。
                     await self._lock.extend(120, replace_ttl=True)
-                except Exception:
+                except (RedisError, OSError, TimeoutError, RuntimeError):
                     return
 
         self._task = asyncio.create_task(_heartbeat())
         return self._lock
 
-    async def __aexit__(self, *args: object) -> None:
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
         self._stop.set()
         if self._task is not None:
             self._task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._task
-        await self._lock.__aexit__(*args)
+        await self._lock.__aexit__(exc_type, exc_val, exc_tb)
 
 
 class BlacklistService:
