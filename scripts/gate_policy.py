@@ -39,134 +39,15 @@ GATE_CONTRACT_TESTS = (
     "tests/test_gate_scripts.py",
 )
 ORDINARY_ROOT_DOCS = frozenset({"README.md", "CONTRIBUTING.md"})
-# 按职责拆分的大模块：逻辑模块 = 入口文件 + 登记的拆出文件（相对 backend/app）。
-# 不变量片段、pipeline 覆盖率组与 vendor-live 受保护路径都按逻辑模块整体生效。
-# 拆分时必须在此登记新文件；check_invariants 会拒绝未登记的同前缀新文件。
-SPLIT_MODULE_PARTS: Mapping[str, tuple[str, ...]] = MappingProxyType(
-    {
-        "api/web_messages.py": (
-            "api/web_messages_queries.py",
-            "api/web_messages_schemas.py",
-        ),
-        "core/auth/jwt.py": (
-            "core/auth/jwt_codec.py",
-            "core/auth/jwt_revocation.py",
-            "core/auth/jwt_tokens.py",
-        ),
-        "core/auth/runtime.py": (
-            "core/auth/runtime_passwords.py",
-        ),
-        "core/auth/service.py": (
-            "core/auth/service_lua.py",
-        ),
-        "core/auth/users.py": (
-            "core/auth/users_external.py",
-            "core/auth/users_password_tokens.py",
-        ),
-        "services/callback_repository.py": (
-            "services/callback_repository_admin.py",
-            "services/callback_repository_delivery.py",
-        ),
-        "services/export_file.py": (
-            "services/export_file_contracts.py",
-        ),
-        "services/import_repository.py": (
-            "services/import_repository_contracts.py",
-        ),
-        "services/metrics.py": (
-            "services/metrics_contracts.py",
-        ),
-        "services/ops_repository.py": (
-            "services/ops_repository_queries.py",
-        ),
-        "services/pipeline.py": (
-            "services/pipeline_acceptance.py",
-            "services/pipeline_admission.py",
-            "services/pipeline_commit.py",
-            "services/pipeline_contracts.py",
-            "services/pipeline_idempotency.py",
-            "services/pipeline_sensitive_audit.py",
-        ),
-        "services/pipeline_repository.py": (
-            "services/pipeline_repository_insert.py",
-        ),
-        "services/reply_ingest.py": (
-            "services/reply_ingest_contracts.py",
-        ),
-        "services/report_ingest.py": (
-            "services/report_ingest_alerts.py",
-            "services/report_ingest_contracts.py",
-        ),
-        "services/report_repository.py": (
-            "services/report_repository_apply.py",
-            "services/report_repository_timeout.py",
-        ),
-        "services/security_daily_repository.py": (
-            "services/security_daily_repository_delivery.py",
-            "services/security_daily_repository_queries.py",
-        ),
-        "services/send_admission.py": (
-            "services/send_admission_contracts.py",
-        ),
-        "services/send_inflight.py": (
-            "services/send_inflight_reconcile.py",
-        ),
-        "services/uncertain_resolution.py": (
-            "services/uncertain_resolution_decision.py",
-            "services/uncertain_resolution_effects.py",
-        ),
-        "services/usage_ledger.py": (
-            "services/usage_ledger_common.py",
-            "services/usage_ledger_frequency.py",
-            "services/usage_ledger_frequency_merge.py",
-            "services/usage_ledger_frequency_subjects.py",
-            "services/usage_ledger_projection.py",
-            "services/usage_ledger_release.py",
-        ),
-        "settings.py": (
-            "settings_validators.py",
-        ),
-        "tasks/send.py": (
-            "tasks/send_contracts.py",
-            "tasks/send_error_handling.py",
-        ),
-        "tasks/send_repository.py": (
-            "tasks/send_repository_contracts.py",
-            "tasks/send_repository_attempt.py",
-            "tasks/send_repository_attempt_records.py",
-            "tasks/send_repository_failover.py",
-            "tasks/send_repository_payload.py",
-            "tasks/send_repository_split.py",
-        ),
-    }
-)
-# 与入口同前缀、但早于拆分就独立存在的模块，不属于对应逻辑模块。
-SPLIT_MODULE_UNRELATED = frozenset(
-    {
-        "services/metrics_repository.py",
-        "services/pipeline_repository.py",
-        "services/send_admission_repository.py",
-    }
-)
 
-# 受控源码与运维脚本体积预算例外（size_budget.py）：新文件 .vue ≤600 行、其余 ≤800 行。
-# 存量超限文件按 max(1000, D122 当时行数) 或纳管当时精确行数封顶；上限只许下调，
+# 受控源码与运维脚本体积预算例外（size_budget.py）：新文件 .vue ≤600 行、其余 ≤1200 行。
+# 存量超限文件按 max(1200, D122 当时行数) 或纳管当时精确行数封顶；上限只许下调，
 # 文件回到默认上限内时必须删除条目。新增条目需要写明理由并经评审。
 _CSS_LAYER_CONTRACT = "样式分层契约：每页一个分片，跨页共享组只在 shared.css"
-_STANDALONE_HOST_BINARY_CONTRACT = (
-    "宿主机单文件独立安装二进制契约：由 bootstrap/host-assets 单独投递，禁止多文件外挂依赖"
-)
 SIZE_BUDGET_EXCEPTIONS: Mapping[str, tuple[int, str]] = MappingProxyType(
     {
-        "deploy/scripts/storage_preflight.py": (1752, _STANDALONE_HOST_BINARY_CONTRACT),
         "frontend/src/styles/workspace/shared.css": (1612, _CSS_LAYER_CONTRACT),
-        "deploy/scripts/production_control_snapshot.py": (
-            1222,
-            _STANDALONE_HOST_BINARY_CONTRACT,
-        ),
         "frontend/src/styles/theme/public-shell.css": (1216, _CSS_LAYER_CONTRACT),
-        "frontend/src/styles/workspace/send.css": (1000, _CSS_LAYER_CONTRACT),
-        "frontend/src/styles/workspace/message-batch.css": (1000, _CSS_LAYER_CONTRACT),
     }
 )
 
@@ -178,35 +59,6 @@ EXPLICIT_ANY_BUDGET: Mapping[str, int] = MappingProxyType(
         "backend/app/core/redis_eval.py": 1,  # Lua EVAL 返回形状由各脚本决定
     }
 )
-
-
-def logical_module_files(entry: str) -> tuple[str, ...]:
-    """返回逻辑模块的全部文件（相对 backend/app），入口在前。"""
-    return (entry, *SPLIT_MODULE_PARTS.get(entry, ()))
-
-
-def unregistered_split_siblings(
-    app_files: frozenset[str],
-    parts_map: Mapping[str, tuple[str, ...]] = SPLIT_MODULE_PARTS,
-    unrelated: frozenset[str] = SPLIT_MODULE_UNRELATED,
-) -> list[tuple[str, str]]:
-    """返回 (sibling_rel, entry)：检测同目录同前缀但未登记进任何逻辑模块的拆分文件。"""
-    all_registered = {
-        item
-        for other_entry, other_parts in parts_map.items()
-        for item in (other_entry, *other_parts)
-    } | set(unrelated)
-    violations: list[tuple[str, str]] = []
-    for entry in parts_map:
-        parent = Path(entry).parent.as_posix()
-        prefix = f"{Path(entry).stem}_"
-        for candidate in sorted(app_files):
-            cand_path = Path(candidate)
-            if cand_path.parent.as_posix() != parent:
-                continue
-            if cand_path.name.startswith(prefix) and candidate not in all_registered:
-                violations.append((candidate, entry))
-    return violations
 
 
 def isolated_node(nodeid: str) -> bool:

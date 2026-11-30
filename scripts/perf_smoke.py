@@ -1,387 +1,351 @@
 #!/usr/bin/env python3
-"""三阶段有界性能冒烟：API 受理、verify 延迟、最终排空。"""
+"""三阶段有界性能冒烟：API 受理（30 RPS/60s）、混合负载 verify 延迟、最终排空与预约清理。"""
 
 from __future__ import annotations
 
 import argparse
-import asyncio
 import hashlib
 import json
 import math
+import subprocess
 import sys
 import time
 import urllib.parse
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import CancelledError, Future, ThreadPoolExecutor, as_completed
-from dataclasses import asdict
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import BoundedSemaphore, Event, Lock
-from typing import Any
+from typing import Literal, Protocol
 from uuid import uuid4
 
-_SCRIPT_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
+import httpx
 
-import perf_smoke_contracts as _contracts  # noqa: E402
-from perf_smoke_contracts import (  # noqa: E402
-    ACCEPTANCE_P95_LIMIT_SECONDS,
-    TAB_ID,
-    CommandRunner,
-    DrainProbe,
-    DrainSnapshot,
-    HttpClient,
-    HttpResponse,
-    JsonHttpClient,
-    LoadEvent,
-    LoadGenerationFailure,
-    LoadMeasurement,
-    MeasuredResults,
-    PerformanceConfig,
-    PerformanceFailure,
-    PerformanceResult,
-    Probe,
-    Runner,
-    Scheduler,
-    acceptance_failure_detail,
-    build_acceptance_events,
-    build_mixed_events,
-    percentile,
-    percentile95,
-)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from runtime_credentials import read_secret_file  # noqa: E402
 
-__all__ = [
-    "ACCEPTANCE_P95_LIMIT_SECONDS",
-    "TAB_ID",
-    "BoundedSemaphore",
-    "CommandRunner",
-    "DrainProbe",
-    "DrainSnapshot",
-    "HttpClient",
-    "HttpResponse",
-    "JsonHttpClient",
-    "LoadEvent",
-    "LoadGenerationFailure",
-    "LoadMeasurement",
-    "MeasuredResults",
-    "PerformanceConfig",
-    "PerformanceFailure",
-    "PerformanceResult",
-    "PerformanceSuite",
-    "Probe",
-    "Runner",
-    "Scheduler",
-    "acceptance_failure_detail",
-    "build_acceptance_events",
-    "build_mixed_events",
-    "failure_payload",
-    "main",
-    "percentile",
-    "percentile95",
-    "run_open_loop",
-]
+ACCEPTANCE_P95_LIMIT_SECONDS = 2.0
+TAB_ID = "00000000000000000000000000000001"
 
-_object = _contracts._object
-_prometheus_value = _contracts._prometheus_value
-_runtime_process_document = _contracts._runtime_process_document
+
+class PerformanceFailure(RuntimeError):
+    """性能冒烟失败：仅公开阶段标识与聚合指标，不回显请求或敏感载荷。"""
+
+
+class Runner(Protocol):
+    def run(self, command: Sequence[str], *, cwd: Path | None = None) -> bytes: ...
+
+
+class CommandRunner:
+    def run(self, command: Sequence[str], *, cwd: Path | None = None) -> bytes:
+        if isinstance(command, (str, bytes)) or not command:
+            raise ValueError("command must be a non-empty argv sequence")
+        argv = [str(item) for item in command]
+        res = subprocess.run(argv, cwd=cwd, capture_output=True, check=False)
+        if res.returncode != 0:
+            raise PerformanceFailure(f"PERF-03 failed: {Path(argv[0]).name} rc={res.returncode}")
+        return res.stdout
+
+
+@dataclass(frozen=True, slots=True)
+class HttpResponse:
+    status: int
+    data: object
+
+
+class HttpClient(Protocol):
+    def request(
+        self, method: str, path: str, *,
+        payload: object = None, headers: Mapping[str, str] | None = None,
+    ) -> HttpResponse: ...
+
+
+class JsonHttpClient:
+    def __init__(
+        self, base_url: str, *, timeout_s: float = 10, transport: httpx.BaseTransport | None = None
+    ) -> None:
+        self._client = httpx.Client(
+            base_url=base_url.rstrip("/"), timeout=timeout_s, transport=transport,
+            limits=httpx.Limits(max_connections=64, max_keepalive_connections=64), trust_env=False,
+        )
+
+    def request(
+        self, method: str, path: str, *,
+        payload: object = None, headers: Mapping[str, str] | None = None,
+    ) -> HttpResponse:
+        hdrs = {"Accept": "application/json", **(headers or {})}
+        body = json.dumps(payload, ensure_ascii=False).encode() if payload is not None else None
+        if body is not None:
+            hdrs["Content-Type"] = "application/json"
+        try:
+            resp = self._client.request(method, path, content=body, headers=hdrs)
+        except httpx.RequestError as err:
+            raise PerformanceFailure("performance HTTP dependency unavailable") from err
+        raw, ctype = resp.content, resp.headers.get("content-type", "").partition(";")[0].strip()
+        if resp.status_code >= 400 or not raw:
+            try:
+                data: object = json.loads(raw) if raw else None
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                data = None
+        else:
+            data = json.loads(raw) if ctype.casefold() == "application/json" else raw.decode()
+        return HttpResponse(resp.status_code, data)
+
+    def close(self) -> None:
+        self._client.close()
+
+
+def percentile(samples: Sequence[float], percentage: float) -> float:
+    if not samples:
+        raise PerformanceFailure("performance samples are empty")
+    if not 0 < percentage <= 1:
+        raise ValueError("percentage must be in (0, 1]")
+    return sorted(samples)[math.ceil(percentage * len(samples)) - 1]
+
+
+def percentile95(samples: Sequence[float]) -> float:
+    return percentile(samples, 0.95)
+
+
+@dataclass(frozen=True, slots=True)
+class LoadEvent:
+    index: int
+    offset_s: float
+    kind: Literal["verify", "notice", "market", "bulk"]
+
+
+def build_acceptance_events(rps: int, seconds: int) -> list[LoadEvent]:
+    if rps < 1 or seconds < 1:
+        raise ValueError("acceptance rate and duration must be positive")
+    cyc: tuple[Literal["verify", "notice", "market"], ...] = (
+        "verify", "verify", "notice", "notice", "notice",
+        "market", "market", "market", "market", "market",
+    )
+    return [LoadEvent(i, i / rps, cyc[i % 10]) for i in range(rps * seconds)]
+
+
+def build_mixed_events(seconds: int) -> list[LoadEvent]:
+    if seconds < 1:
+        raise ValueError("mixed duration must be positive")
+    return [
+        LoadEvent(s * 4 + k, s + k * 0.25, "verify" if k == 0 else "bulk")
+        for s in range(seconds) for k in range(4)
+    ]
+
+
+@dataclass(frozen=True, slots=True)
+class DrainSnapshot:
+    active_batches: int
+    queues: dict[str, int]
+
+    @property
+    def empty(self) -> bool:
+        return self.active_batches == 0 and all(v == 0 for v in self.queues.values())
+
+
+class Probe(Protocol):
+    def snapshot(self) -> DrainSnapshot: ...
+    def worker_config(self) -> tuple[int, int]: ...
+
+
+class DrainProbe:
+    def __init__(self, runner: Runner, *, compose_file: Path, repository_root: Path) -> None:
+        self.runner, self.compose_file, self.repository_root = runner, compose_file, repository_root
+
+    def _run(self, *args: str) -> str:
+        cmd = ["docker", "compose", "-f", str(self.compose_file), "--profile", "dev", *args]
+        return self.runner.run(cmd, cwd=self.repository_root).decode("ascii", errors="strict")
+
+    def _psql(self, sql: str) -> str:
+        return self._run(
+            "exec", "-T", "postgres", "psql", "-X", "-v", "ON_ERROR_STOP=1",
+            "-U", "sms_owner", "-d", "sms", "-Atc", sql,
+        ).strip()
+
+    def snapshot(self) -> DrainSnapshot:
+        raw = self._psql("SELECT count(*) FROM sms_batch WHERE status IN ('queued','sending')")
+        if not raw.isdecimal():
+            raise PerformanceFailure("PERF-03 probe returned an invalid count")
+        lua = (
+            "return {redis.call('LLEN','realtime'),"
+            "redis.call('LLEN','bulk'),redis.call('LLEN','callback')}"
+        )
+        sh_cmd = (
+            'exec redis-cli --user sms_broker --askpass --raw EVAL "$1" 0 '
+            "< /run/secrets/redis_broker_password"
+        )
+        lines = self._run("exec", "-T", "redis", "sh", "-ec", sh_cmd, "sh", lua).splitlines()
+        if len(lines) != 3 or any(not v.isdecimal() for v in lines):
+            raise PerformanceFailure("PERF-03 probe returned invalid queue counts")
+        queues = dict(zip(("realtime", "bulk", "callback"), map(int, lines), strict=True))
+        return DrainSnapshot(int(raw), queues)
+
+    def worker_config(self) -> tuple[int, int]:
+        parts = self._psql(
+            "SELECT (SELECT value FROM sys_config WHERE key='vendor_qps') || '|' || "
+            "(SELECT value FROM sys_config WHERE key='reserved_realtime_qps')"
+        ).split("|")
+        if len(parts) != 2 or any(not p.isdecimal() for p in parts):
+            raise PerformanceFailure("PERF-00 invalid vendor worker config")
+        return int(parts[0]), int(parts[1])
+
+
+@dataclass(frozen=True, slots=True)
+class PerformanceConfig:
+    acceptance_rps: int = 30
+    acceptance_seconds: int = 60
+    mixed_seconds: int = 60
+    drain_timeout_s: int = 480
+    cleanup_workers: int = 64
+
+    def validate(self) -> None:
+        if min(self.acceptance_rps, self.acceptance_seconds, self.mixed_seconds, self.drain_timeout_s) < 1:  # noqa: E501
+            raise ValueError("performance durations and rates must be positive")
+        if not 1 <= self.cleanup_workers <= 64:
+            raise ValueError("cleanup_workers must be between 1 and 64")
+
+
+@dataclass(frozen=True, slots=True)
+class PerformanceResult:
+    acceptance_requests: int
+    acceptance_p95_s: float
+    verify_requests: int
+    bulk_requests: int
+    verify_p95_s: float
+    drain_seconds: float
+    cancelled_scheduled_batches: int
+    cleanup_seconds: float
+
+
+class Scheduler(Protocol):
+    def __call__[T](
+        self, events: Sequence[LoadEvent], handler: Callable[[LoadEvent], T],
+    ) -> list[T]: ...
 
 
 def run_open_loop[T](
-    events: Sequence[LoadEvent],
-    handler: Callable[[LoadEvent], T],
-    *,
-    clock: Callable[[], float] = time.monotonic,
-    sleeper: Callable[[float], None] = time.sleep,
-    max_workers: int = 64,
-    max_start_lag_s: float = 0.25,
-) -> MeasuredResults[T]:
-    """固定时点、有界在途；发生器积压或迟到时排完已提交请求并判无效。"""
-
-    if max_workers < 1 or not math.isfinite(max_start_lag_s) or max_start_lag_s < 0:
-        raise ValueError("invalid load generator bounds")
-    if (
-        not events
-        or any(not math.isfinite(event.offset_s) or event.offset_s < 0 for event in events)
-        or any(
-            left.offset_s > right.offset_s
-            for left, right in zip(events, events[1:], strict=False)
-        )
-    ):
-        raise ValueError("load events must be nonempty and ordered")
-    started = clock()
-    slots = BoundedSemaphore(max_workers)
-    guard = Lock()
-    late_start = Event()
-    starts: list[float] = []
-    completions: list[float] = []
-    lags: list[float] = []
+    events: Sequence[LoadEvent], handler: Callable[[LoadEvent], T], *,
+    clock: Callable[[], float] = time.monotonic, sleeper: Callable[[float], None] = time.sleep,
+    max_workers: int = 64, max_start_lag_s: float = 0.25,
+) -> list[T]:
+    if not events or max_workers < 1 or max_start_lag_s < 0:
+        raise ValueError("invalid open-loop configuration")
+    started, slots, guard, aborted = clock(), BoundedSemaphore(max_workers), Lock(), Event()
     failures = 0
-    cancellations = 0
-    interrupted = False
-    in_flight = 0
-    peak_in_flight = 0
 
-    def execute(event: LoadEvent) -> T:
-        nonlocal failures, cancellations, in_flight
-        actual = clock()
-        with guard:
-            starts.append(actual)
-            lag = max(0.0, actual - started - event.offset_s)
-            lags.append(lag)
-            if lag > max_start_lag_s:
-                late_start.set()
+    def execute(ev: LoadEvent) -> T:
+        nonlocal failures
+        if clock() - started - ev.offset_s > max_start_lag_s:
+            aborted.set()
         try:
-            return handler(event)
-        except BaseException as error:
+            return handler(ev)
+        except BaseException:
             with guard:
                 failures += 1
-                cancellations += isinstance(error, (CancelledError, asyncio.CancelledError))
+            aborted.set()
             raise
         finally:
-            with guard:
-                completions.append(clock())
-                in_flight -= 1
             slots.release()
 
-    values: list[T] = []
-    futures: list[Future[T]] = []
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        try:
-            for event in events:
-                delay = started + event.offset_s - clock()
-                if delay > 0:
-                    sleeper(delay)
-                if late_start.is_set() or not slots.acquire(blocking=False):
-                    break
-                with guard:
-                    in_flight += 1
-                    peak_in_flight = max(peak_in_flight, in_flight)
-                futures.append(executor.submit(execute, event))
-        except KeyboardInterrupt:
-            interrupted = True
-        for future in futures:
+    values, futures = list[T](), list[Future[T]]()
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        for ev in events:
+            delay = started + ev.offset_s - clock()
+            if delay > 0:
+                sleeper(delay)
+            if aborted.is_set() or not slots.acquire(blocking=False):
+                aborted.set()
+                break
+            futures.append(pool.submit(execute, ev))
+        for fut in futures:
             try:
-                values.append(future.result())
-            except KeyboardInterrupt:
-                interrupted = True
-            except (Exception, asyncio.CancelledError):
-                # 聚合失败，不输出依赖异常正文；所有已提交写入仍须完成收尾。
-                pass
-    spacing = (events[-1].offset_s - events[0].offset_s) / max(1, len(events) - 1)
-    planned_window = max(events[-1].offset_s + spacing, 1e-9)
-    launch_window = max(planned_window, max(starts, default=started) - started + spacing)
-    completion_window = max(planned_window, max(completions, default=started) - started)
-    measurement = LoadMeasurement(
-        planned_requests=len(events),
-        started_requests=len(starts),
-        completed_requests=len(completions),
-        failed_requests=failures,
-        cancelled_requests=cancellations,
-        interrupted=interrupted,
-        not_started_requests=len(events) - len(starts),
-        target_rps=len(events) / planned_window,
-        planned_window_s=planned_window,
-        actual_start_window_s=launch_window,
-        completion_window_s=completion_window,
-        actual_started_rps=len(starts) / launch_window,
-        actual_completed_rps=len(completions) / completion_window,
-        max_start_lag_s=max(lags, default=0.0),
-        start_lag_limit_s=max_start_lag_s,
-        peak_in_flight=peak_in_flight,
-        valid=len(starts) == len(events)
-        and failures == 0
-        and not interrupted
-        and max(lags, default=0) <= max_start_lag_s,
-    )
-    if not measurement.valid:
-        raise LoadGenerationFailure(measurement)
-    return MeasuredResults(values, measurement)
+                values.append(fut.result())
+            except Exception:
+                aborted.set()
+    if aborted.is_set() or failures > 0 or len(values) != len(events):
+        raise PerformanceFailure("PERF-00 offered load was not achieved or requests failed")
+    return values
+
+
+def _obj(value: object, stage: str) -> Mapping[str, object]:
+    if not isinstance(value, dict):
+        raise PerformanceFailure(f"{stage} returned an invalid JSON shape")
+    return value
 
 
 class PerformanceSuite:
-    """以固定 mock 身份执行三阶段性能验收。"""
-
     def __init__(
-        self,
-        api: HttpClient,
-        mock: HttpClient,
-        probe: Probe,
-        keys: Mapping[str, str],
-        *,
-        mock_password: str = "",
-        metrics_token: str = "",
-        config: PerformanceConfig | None = None,
-        scheduler: Scheduler = run_open_loop,
-        clock: Callable[[], float] = time.monotonic,
-        sleeper: Callable[[float], None] = time.sleep,
-        run_id: str | None = None,
+        self, api: HttpClient, mock: HttpClient, probe: Probe, keys: Mapping[str, str], *,
+        mock_password: str = "", config: PerformanceConfig | None = None,
+        scheduler: Scheduler = run_open_loop, clock: Callable[[], float] = time.monotonic,
+        sleeper: Callable[[float], None] = time.sleep, run_id: str | None = None,
     ) -> None:
-        selected_config = config or PerformanceConfig()
-        selected_config.validate()
-        required = {"app-iam", "app-oa", "app-mkt"}
-        if not required.issubset(keys) or any(not keys[name] for name in required):
+        cfg = config or PerformanceConfig()
+        cfg.validate()
+        req = {"app-iam", "app-oa", "app-mkt"}
+        if not req.issubset(keys) or any(not keys[name] for name in req):
             raise ValueError("performance API keys are incomplete")
-        self.api = api
-        self.mock = mock
-        self.probe = probe
-        self.keys = dict(keys)
-        self.mock_password = mock_password
-        self.metrics_token = metrics_token
-        self.config = selected_config
-        self.scheduler = scheduler
-        self.clock = clock
-        self.sleeper = sleeper
+        self.api, self.mock, self.probe, self.keys = api, mock, probe, dict(keys)
+        self.mock_password, self.config = mock_password, cfg
+        self.scheduler, self.clock, self.sleeper = scheduler, clock, sleeper
         self.run_id = run_id or uuid4().hex[:8]
-        self.phone_run_bucket = (
-            int.from_bytes(hashlib.sha256(self.run_id.encode()).digest()[:2], "big")
-            % 10_000
+        self.phone_bucket = (
+            int.from_bytes(hashlib.sha256(self.run_id.encode()).digest()[:2], "big") % 10_000
         )
         self._scheduled_batches: list[tuple[str, str]] = []
-        self._scheduled_lock = Lock()
-        self._load_measurements: dict[str, LoadMeasurement] = {}
-        self._runtime_process_instance = "unavailable"
-        self._verify_acceptance: list[float] = []
-        self._verify_post_accept: list[float] = []
+        self._lock = Lock()
 
-    def _phone(self, namespace: int, index: int) -> str:
-        tail = namespace * 20_000_000 + self.phone_run_bucket * 2_000 + index
-        return f"188{tail:08d}"
+    def _phone(self, ns: int, idx: int) -> str:
+        return f"188{ns * 20_000_000 + self.phone_bucket * 2_000 + idx:08d}"
 
-    def _api_send(
-        self,
-        *,
-        app: str,
-        category: str,
-        phone: str,
-        content: str,
-        index: int,
-        scheduled_at: str | None = None,
-    ) -> tuple[Mapping[str, Any], float]:
-        payload: dict[str, object] = {
-            "category": category,
-            "mobiles": [phone],
-            "content": content,
-            "biz_id": f"pf-{self.run_id}-{index}",
+    def _send(
+        self, app: str, cat: str, phone: str, text: str, idx: int, sched: str | None = None,
+    ) -> tuple[Mapping[str, object], float]:
+        body: dict[str, object] = {
+            "category": cat, "mobiles": [phone], "content": text, "biz_id": f"pf-{self.run_id}-{idx}"  # noqa: E501
         }
-        if scheduled_at is not None:
-            payload["scheduled_at"] = scheduled_at
-        started = self.clock()
-        response = self.api.request(
-            "POST",
-            "/api/v1/messages/send",
-            payload=payload,
-            headers={"X-Api-Key": self.keys[app]},
-        )
-        elapsed = self.clock() - started
-        if response.status != 200:
-            raise PerformanceFailure(
-                f"PERF-01 API acceptance returned HTTP {response.status}"
-            )
-        return _object(response.data, "PERF-01"), elapsed
-
-    def _run_load[T](
-        self,
-        phase: str,
-        events: Sequence[LoadEvent],
-        handler: Callable[[LoadEvent], T],
-    ) -> list[T]:
-        """成功或失败均保存本阶段实际负载测量，供统一失败输出复用。"""
-
-        try:
-            result = self.scheduler(events, handler)
-        except LoadGenerationFailure as error:
-            self._load_measurements[phase] = error.measurement
-            raise
-        if isinstance(result, MeasuredResults):
-            self._load_measurements[phase] = result.measurement
-        return result
+        if sched is not None:
+            body["scheduled_at"] = sched
+        t0, hdr = self.clock(), {"X-Api-Key": self.keys[app]}
+        resp = self.api.request("POST", "/api/v1/messages/send", payload=body, headers=hdr)
+        if resp.status != 200:
+            raise PerformanceFailure(f"PERF-01 API acceptance returned HTTP {resp.status}")
+        return _obj(resp.data, "PERF-01"), self.clock() - t0
 
     def _phase_one(self) -> tuple[int, float]:
-        scheduled_at = (datetime.now(UTC) + timedelta(days=2)).isoformat()
-        app_by_kind = {"verify": "app-iam", "notice": "app-oa", "market": "app-mkt"}
-        content_by_kind = {
-            "verify": "验证码123456",
-            "notice": "性能验收通知",
-            "market": "性能验收活动回T退订",
-        }
+        sched = (datetime.now(UTC) + timedelta(days=2)).isoformat()
+        apps = {"verify": "app-iam", "notice": "app-oa", "market": "app-mkt"}
+        texts = {"verify": "验证码123456", "notice": "性能通知", "market": "性能活动回T退订"}
 
-        def accept(event: LoadEvent) -> float:
-            app = app_by_kind[event.kind]
-            data, elapsed = self._api_send(
-                app=app,
-                category=event.kind,
-                phone=self._phone(1, event.index),
-                content=content_by_kind[event.kind],
-                index=event.index,
-                scheduled_at=scheduled_at,
-            )
-            if data.get("status") != "scheduled":
+        def accept(ev: LoadEvent) -> float:
+            app, phone = apps[ev.kind], self._phone(1, ev.index)
+            data, elapsed = self._send(app, ev.kind, phone, texts[ev.kind], ev.index, sched)
+            bno = data.get("batch_no")
+            if data.get("status") != "scheduled" or not isinstance(bno, str) or not bno:
                 raise PerformanceFailure("PERF-01 future request was not scheduled")
-            batch_no = data.get("batch_no")
-            if not isinstance(batch_no, str) or not batch_no:
-                raise PerformanceFailure("PERF-01 scheduled response omitted batch_no")
-            with self._scheduled_lock:
-                self._scheduled_batches.append((batch_no, app))
+            with self._lock:
+                self._scheduled_batches.append((bno, app))
             return elapsed
 
-        samples = self._run_load(
-            "acceptance",
-            build_acceptance_events(
-                self.config.acceptance_rps, self.config.acceptance_seconds
-            ),
-            accept,
-        )
-        p95 = percentile95(samples)
+        events = build_acceptance_events(self.config.acceptance_rps, self.config.acceptance_seconds)
+        p95 = percentile95(samples := self.scheduler(events, accept))
         if p95 >= ACCEPTANCE_P95_LIMIT_SECONDS:
-            detail = acceptance_failure_detail(
-                samples,
-                rps=self.config.acceptance_rps,
-            )
-            raise PerformanceFailure(
-                f"PERF-01 acceptance P95 {p95:.3f}s is not "
-                f"<{ACCEPTANCE_P95_LIMIT_SECONDS:.3f}s; {detail}"
-            )
+            raise PerformanceFailure(f"PERF-01 P95 {p95:.3f}s >= {ACCEPTANCE_P95_LIMIT_SECONDS}s")
         return len(samples), p95
 
-    def _login_operator(self) -> str:
-        response = self.api.request(
-            "POST",
-            "/api/v1/web/auth/login",
-            payload={
-                "provider_code": "ad",
-                "username": "operator01",
-                "password": self.mock_password,
-                "session_mode": "refresh",
-                "tab_id": TAB_ID,
-            },
-        )
-        if response.status != 200:
-            raise PerformanceFailure(
-                f"PERF-02 operator login returned HTTP {response.status}"
-            )
-        token = _object(response.data, "PERF-02").get("token")
-        if not isinstance(token, str) or not token:
-            raise PerformanceFailure("PERF-02 operator login omitted token")
-        return token
-
     def _wait_mock_send(self, batch_no: str, accepted_at: float) -> float:
-        prefix = batch_no[:24]
-        deadline = accepted_at + 10
+        prefix, deadline = batch_no[:24], accepted_at + 10
         while self.clock() <= deadline:
-            response = self.mock.request("GET", "/_mock/state")
-            if response.status != 200:
+            resp = self.mock.request("GET", "/_mock/state")
+            if resp.status != 200:
                 raise PerformanceFailure("PERF-02 mock state unavailable")
-            calls = _object(response.data, "PERF-02").get("send_calls")
+            calls = _obj(resp.data, "PERF-02").get("send_calls")
             if not isinstance(calls, list):
                 raise PerformanceFailure("PERF-02 mock state omitted send_calls")
             if any(
-                isinstance(item, dict)
-                and isinstance(item.get("customId"), str)
-                and item["customId"].startswith(prefix)
-                for item in calls
+                isinstance(c, dict) and str(c.get("customId", "")).startswith(prefix) for c in calls
             ):
                 return max(0.0, self.clock() - accepted_at)
             self.sleeper(0.05)
@@ -390,353 +354,144 @@ class PerformanceSuite:
     def _phase_two(self) -> tuple[int, int, float]:
         if not self.probe.snapshot().empty:
             raise PerformanceFailure("PERF-02 requires empty active batches and queues")
-        reset = self.mock.request("POST", "/_mock/state", payload={"reset": True})
-        if reset.status != 200:
+        if self.mock.request("POST", "/_mock/state", payload={"reset": True}).status != 200:
             raise PerformanceFailure("PERF-02 mock reset failed")
-        token = self._login_operator()
+        login = self.api.request("POST", "/api/v1/web/auth/login", payload={
+            "provider_code": "ad", "username": "operator01", "password": self.mock_password,
+            "session_mode": "refresh", "tab_id": TAB_ID,
+        })
+        token = _obj(login.data, "PERF-02").get("token") if login.status == 200 else None
+        if not isinstance(token, str) or not token:
+            raise PerformanceFailure(f"PERF-02 operator login failed: HTTP {login.status}")
 
-        def mixed(event: LoadEvent) -> float | None:
-            if event.kind == "verify":
-                request_started = self.clock()
-                data, _elapsed = self._api_send(
-                    app="app-iam",
-                    category="verify",
-                    phone=self._phone(2, event.index),
-                    content="验证码654321",
-                    index=100_000 + event.index,
-                )
-                if data.get("status") != "queued":
+        def mixed(ev: LoadEvent) -> float | None:
+            if ev.kind == "verify":
+                t0, phone = self.clock(), self._phone(2, ev.index)
+                data, _ = self._send("app-iam", "verify", phone, "验证码654321", 100_000 + ev.index)
+                bno = data.get("batch_no")
+                if data.get("status") != "queued" or not isinstance(bno, str):
                     raise PerformanceFailure("PERF-02 verify request was not queued")
-                batch_no = data.get("batch_no")
-                if not isinstance(batch_no, str):
-                    raise PerformanceFailure("PERF-02 verify response omitted batch_no")
-                http_completed = self.clock()
-                end_to_end = self._wait_mock_send(batch_no, request_started)
-                with self._scheduled_lock:
-                    self._verify_acceptance.append(http_completed - request_started)
-                    self._verify_post_accept.append(
-                        max(0.0, end_to_end - (http_completed - request_started))
-                    )
-                return end_to_end
-            response = self.api.request(
-                "POST",
-                "/api/v1/web/messages/send",
-                payload={
-                    "category": "market",
-                    "mobiles": [self._phone(3, event.index)],
-                    "content": "性能验收活动回T退订",
-                    "biz_id": f"pfw-{self.run_id}-{event.index}",
-                    "consent_confirmed": True,
-                    "is_test": True,
-                    "remark": f"perf-{self.run_id}",
-                },
-                headers={"Authorization": f"Bearer {token}"},
-            )
-            if (
-                response.status != 200
-                or _object(response.data, "PERF-02").get("status") != "queued"
-            ):
-                raise PerformanceFailure(
-                    f"PERF-02 bulk acceptance returned HTTP {response.status}"
-                )
+                return self._wait_mock_send(bno, t0)
+            resp = self.api.request("POST", "/api/v1/web/messages/send", payload={
+                "category": "market", "mobiles": [self._phone(3, ev.index)],
+                "content": "性能验收活动回T退订", "biz_id": f"pfw-{self.run_id}-{ev.index}",
+                "consent_confirmed": True, "is_test": True, "remark": f"perf-{self.run_id}",
+            }, headers={"Authorization": f"Bearer {token}"})
+            if resp.status != 200 or _obj(resp.data, "PERF-02").get("status") != "queued":
+                raise PerformanceFailure(f"PERF-02 bulk acceptance returned HTTP {resp.status}")
             return None
 
-        results = self._run_load(
-            "mixed", build_mixed_events(self.config.mixed_seconds), mixed
-        )
-        samples = [value for value in results if isinstance(value, float)]
+        results = self.scheduler(build_mixed_events(self.config.mixed_seconds), mixed)
+        samples = [v for v in results if isinstance(v, float)]
         p95 = percentile95(samples)
         if p95 >= 2:
             raise PerformanceFailure(f"PERF-02 verify P95 {p95:.3f}s is not <2.000s")
         return len(samples), len(results) - len(samples), p95
 
-    def _runtime_metrics(self) -> tuple[float, int, int, int, int, int]:
-        """在混合负载结束点记录 loop/连接池/RSS，作为性能报告证据。"""
-
-        response = self.api.request(
-            "GET",
-            "/metrics",
-            headers={"Authorization": f"Bearer {self.metrics_token}"},
-        )
-        if response.status != 200 or not isinstance(response.data, str):
-            raise PerformanceFailure(
-                f"PERF-02 runtime metrics returned HTTP {response.status}"
-            )
-        document, self._runtime_process_instance = _runtime_process_document(
-            response.data
-        )
-        values = (
-            _prometheus_value(
-                document,
-                "sms_runtime_event_loop_delay_seconds",
-            ),
-            _prometheus_value(
-                document,
-                "sms_runtime_process_resident_memory_bytes",
-            ),
-            _prometheus_value(
-                document,
-                'sms_runtime_database_connections{state="open"}',
-            ),
-            _prometheus_value(
-                document,
-                'sms_runtime_database_connections{state="checked_out"}',
-            ),
-            _prometheus_value(
-                document,
-                'sms_runtime_redis_connections{state="open"}',
-            ),
-            _prometheus_value(
-                document,
-                'sms_runtime_redis_connections{state="in_use"}',
-            ),
-        )
-        return (
-            values[0],
-            int(values[1]),
-            int(values[2]),
-            int(values[3]),
-            int(values[4]),
-            int(values[5]),
-        )
-
-    def _wait_for_empty(self, *, timeout_s: int, failure: str) -> float:
-        started = self.clock()
-        deadline = started + timeout_s
-        while self.clock() <= deadline:
+    def _wait_for_empty(self, timeout_s: int, failure: str) -> float:
+        t0 = self.clock()
+        while self.clock() <= t0 + timeout_s:
             if self.probe.snapshot().empty:
-                return self.clock() - started
+                return self.clock() - t0
             self.sleeper(1)
         raise PerformanceFailure(f"{failure} within {timeout_s}s")
 
-    def _phase_three(self) -> float:
-        return self._wait_for_empty(
-            timeout_s=self.config.drain_timeout_s,
-            failure="PERF-03 queues did not drain",
-        )
-
-    def _cancel_scheduled_batch(self, batch: tuple[str, str]) -> int:
-        batch_no, app = batch
-        response = self.api.request(
-            "POST",
-            "/api/v1/messages/batches/" + urllib.parse.quote(batch_no, safe="") + "/cancel",
-            headers={"X-Api-Key": self.keys[app]},
-        )
-        return response.status
-
     def _cleanup_scheduled_batches(self) -> tuple[int, float]:
-        """通过正式取消接口回滚本轮 future 批次，只公开聚合失败数。"""
-
-        with self._scheduled_lock:
+        with self._lock:
             scheduled = tuple(dict.fromkeys(self._scheduled_batches))
         if not scheduled:
             return 0, 0.0
-        started = self.clock()
-        cancelled = 0
-        failed: list[tuple[str, str]] = []
-        failed_outcomes: Counter[str] = Counter()
-        workers = min(self.config.cleanup_workers, len(scheduled))
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            futures = {
-                executor.submit(self._cancel_scheduled_batch, batch): batch
-                for batch in scheduled
-            }
-            for future in as_completed(futures):
-                batch = futures[future]
+        t0, cancelled, failed, outcomes = self.clock(), 0, list[tuple[str, str]](), Counter[str]()
+
+        def cancel_one(b: tuple[str, str]) -> int:
+            path = f"/api/v1/messages/batches/{urllib.parse.quote(b[0], safe='')}/cancel"
+            return self.api.request("POST", path, headers={"X-Api-Key": self.keys[b[1]]}).status
+
+        with ThreadPoolExecutor(max_workers=min(self.config.cleanup_workers, len(scheduled))) as ex:
+            futs = {ex.submit(cancel_one, b): b for b in scheduled}
+            for fut in as_completed(futs):
                 try:
-                    status = future.result()
+                    status = fut.result()
                 except Exception:
-                    failed_outcomes["transport"] += 1
-                    failed.append(batch)
+                    outcomes["transport"] += 1
+                    failed.append(futs[fut])
                     continue
                 if status == 200:
                     cancelled += 1
                 else:
-                    failed_outcomes[f"http_{status}"] += 1
-                    failed.append(batch)
-        cleanup_seconds = max(0.0, self.clock() - started)
-        with self._scheduled_lock:
+                    outcomes[f"http_{status}"] += 1
+                    failed.append(futs[fut])
+        elapsed = max(0.0, self.clock() - t0)
+        with self._lock:
             self._scheduled_batches = failed
         if failed:
+            detail = ",".join(f"{k}:{v}" for k, v in sorted(outcomes.items()))
             raise PerformanceFailure(
-                "PERF-04 scheduled cleanup failed: "
-                f"failed={len(failed)} total={len(scheduled)} "
-                f"cleanup_seconds={cleanup_seconds:.3f} "
-                "outcomes="
-                + ",".join(
-                    f"{outcome}:{count}"
-                    for outcome, count in sorted(failed_outcomes.items())
-                )
+                f"PERF-04 scheduled cleanup failed: failed={len(failed)} total={len(scheduled)} "
+                f"cleanup_seconds={elapsed:.3f} outcomes={detail}"
             )
-        return cancelled, cleanup_seconds
+        return cancelled, elapsed
 
     def run(self) -> PerformanceResult:
-        phase_error: Exception | None = None
-        measurements: (
-            tuple[
-                int,
-                float,
-                int,
-                int,
-                float,
-                float,
-                int,
-                int,
-                int,
-                int,
-                int,
-                float,
-            ]
-            | None
-        ) = None
-        cleanup_error: Exception | None = None
-        cancelled = 0
-        cleanup_seconds = 0.0
+        phase_err = clean_err = measured = None
+        cancelled, clean_s = 0, 0.0
         try:
             if self.probe.worker_config() != (5, 2):
                 raise PerformanceFailure("PERF-00 requires vendor_qps=5 and reserved=2")
-            self._wait_for_empty(
-                timeout_s=min(self.config.drain_timeout_s, 120),
-                failure="PERF-00 previous gate workload did not drain",
-            )
-            accepted, acceptance_p95 = self._phase_one()
-            verify, bulk, verify_p95 = self._phase_two()
-            runtime = self._runtime_metrics()
-            drain_seconds = self._phase_three()
-            measurements = (
-                accepted,
-                acceptance_p95,
-                verify,
-                bulk,
-                verify_p95,
-                *runtime,
-                drain_seconds,
-            )
-        except Exception as error:
-            phase_error = error
+            self._wait_for_empty(min(self.config.drain_timeout_s, 120), "PERF-00 previous gate workload did not drain")  # noqa: E501
+            acc, acc_p95 = self._phase_one()
+            ver, blk, ver_p95 = self._phase_two()
+            drain_s = self._wait_for_empty(self.config.drain_timeout_s, "PERF-03 queues did not drain")  # noqa: E501
+            measured = (acc, acc_p95, ver, blk, ver_p95, drain_s)
+        except Exception as err:
+            phase_err = err
         try:
-            cancelled, cleanup_seconds = self._cleanup_scheduled_batches()
-        except Exception as error:
-            cleanup_error = error
-        if phase_error is not None or cleanup_error is not None:
-            parts: list[str] = []
-            for failure_part in (phase_error, cleanup_error):
-                if failure_part is not None:
-                    parts.append(
-                        str(failure_part)
-                        if isinstance(failure_part, PerformanceFailure)
-                        else f"performance phase failed: {type(failure_part).__name__}"
-                    )
-            failure = PerformanceFailure("; ".join(parts))
-            failure.load_measurements = dict(self._load_measurements)
-            failure.cleanup_failed = cleanup_error is not None
-            raise failure from None
-        if measurements is None:
-            raise PerformanceFailure("performance measurements are unavailable")
-        return PerformanceResult(
-            *measurements,
-            cancelled,
-            cleanup_seconds,
-            dict(self._load_measurements),
-            self._runtime_process_instance,
-            percentile95(self._verify_acceptance),
-            percentile95(self._verify_post_accept),
-        )
+            cancelled, clean_s = self._cleanup_scheduled_batches()
+        except Exception as err:
+            clean_err = err
+        if phase_err is not None or clean_err is not None:
+            errs = (phase_err, clean_err)
+            parts = [str(e) if isinstance(e, PerformanceFailure) else f"phase failed: {type(e).__name__}" for e in errs if e is not None]  # noqa: E501
+            raise PerformanceFailure("; ".join(parts)) from None
+        assert measured is not None
+        return PerformanceResult(*measured, cancelled, clean_s)
 
 
 def _load_keys(path: Path) -> dict[str, str]:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as error:
-        raise ValueError("performance key file is unavailable or invalid") from error
-    if not isinstance(value, dict) or any(
-        not isinstance(item, str) for item in value.values()
-    ):
+        val = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as err:
+        raise ValueError("performance key file is unavailable or invalid") from err
+    if not isinstance(val, dict) or any(not isinstance(v, str) for v in val.values()):
         raise ValueError("performance key file must be a string mapping")
-    return {str(key): str(item) for key, item in value.items()}
+    return {str(k): str(v) for k, v in val.items()}
 
 
-def failure_payload(error: Exception) -> dict[str, object]:
-    """统一输出所有已测聚合值，普通门禁/排空和清理失败也不能丢失负载窗口。"""
-
-    payload: dict[str, object] = {"status": "failed", "error": str(error)}
-    if isinstance(error, PerformanceFailure):
-        payload["load_measurements"] = {
-            phase: asdict(measurement)
-            for phase, measurement in error.load_measurements.items()
-        }
-        payload["cleanup_failed"] = error.cleanup_failed
-    if isinstance(error, LoadGenerationFailure):
-        payload["load_measurement"] = asdict(error.measurement)
-    return payload
-
-
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     root = Path(__file__).resolve().parents[1]
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base", default="http://localhost:8000")
-    parser.add_argument("--mock-base", default="http://localhost:9028")
-    parser.add_argument("--keys", type=Path, required=True)
-    parser.add_argument(
-        "--mock-password-file",
-        type=Path,
-        default=root / "deploy/secrets/ldap_bind_password",
-    )
-    parser.add_argument(
-        "--metrics-token-file",
-        type=Path,
-        default=root / "deploy/secrets/metrics_scrape_token",
-    )
-    parser.add_argument(
-        "--compose-file", type=Path, default=root / "deploy/docker-compose.yml"
-    )
-    parser.add_argument("--acceptance-rps", type=int, default=30)
-    parser.add_argument("--acceptance-seconds", type=int, default=60)
-    parser.add_argument("--mixed-seconds", type=int, default=60)
-    parser.add_argument("--drain-timeout", type=int, default=480)
-    parser.add_argument("--cleanup-workers", type=int, default=64)
-    args = parser.parse_args()
-    api_client = JsonHttpClient(args.base)
-    mock_client = JsonHttpClient(args.mock_base)
+    p = argparse.ArgumentParser(description=__doc__)
+    for flag, default in (("--base", "http://localhost:8000"), ("--mock-base", "http://localhost:9028")):
+        p.add_argument(flag, default=default)
+    p.add_argument("--keys", type=Path, required=True)
+    p.add_argument("--mock-password-file", type=Path, default=root / "deploy/secrets/ldap_bind_password")  # noqa: E501
+    p.add_argument("--compose-file", type=Path, default=root / "deploy/docker-compose.yml")
+    int_opts = (("--acceptance-rps", 30), ("--acceptance-seconds", 60), ("--mixed-seconds", 60), ("--drain-timeout", 480), ("--cleanup-workers", 64))  # noqa: E501
+    for int_flag, int_default in int_opts:
+        p.add_argument(int_flag, type=int, default=int_default)
+    args = p.parse_args(argv)
+    api_client, mock_client = JsonHttpClient(args.base), JsonHttpClient(args.mock_base)
     try:
-        result = PerformanceSuite(
-            api_client,
-            mock_client,
-            DrainProbe(
-                CommandRunner(),
-                compose_file=args.compose_file,
-                repository_root=root,
-            ),
-            _load_keys(args.keys),
-            mock_password=read_secret_file(
-                args.mock_password_file,
-                label="mock password",
-            ),
-            metrics_token=read_secret_file(
-                args.metrics_token_file,
-                label="metrics scrape token",
-            ),
-            config=PerformanceConfig(
-                acceptance_rps=args.acceptance_rps,
-                acceptance_seconds=args.acceptance_seconds,
-                mixed_seconds=args.mixed_seconds,
-                drain_timeout_s=args.drain_timeout,
-                cleanup_workers=args.cleanup_workers,
-            ),
-        ).run()
+        cfg = PerformanceConfig(args.acceptance_rps, args.acceptance_seconds, args.mixed_seconds, args.drain_timeout, args.cleanup_workers)  # noqa: E501
+        probe = DrainProbe(CommandRunner(), compose_file=args.compose_file, repository_root=root)
+        pw = read_secret_file(args.mock_password_file, label="mock password")
+        res = PerformanceSuite(api_client, mock_client, probe, _load_keys(args.keys), mock_password=pw, config=cfg).run()  # noqa: E501
     except (OSError, UnicodeError, ValueError, PerformanceFailure) as error:
-        print(json.dumps(failure_payload(error), ensure_ascii=False))
+        print(json.dumps({"status": "failed", "error": str(error)}, ensure_ascii=False))
         return 1
     finally:
-        api_client.close()
-        mock_client.close()
-    print(
-        json.dumps(
-            {"status": "success", **asdict(result)},
-            ensure_ascii=False,
-            sort_keys=True,
-        )
-    )
+        for client in (api_client, mock_client):
+            client.close()
+    print(json.dumps({"status": "success", **asdict(res)}, ensure_ascii=False, sort_keys=True))
     return 0
 
 

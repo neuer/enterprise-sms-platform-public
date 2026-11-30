@@ -9,7 +9,7 @@ from app.core.apikey import ApiAppContext
 from app.core.auth.accounts import ActorPrincipal
 from app.services.batch_query import BatchAccessScope
 from app.services.idempotency import IdempotencyConflict
-from app.services.pipeline_contracts import BatchResponse, SendRequest
+from app.services.pipeline.contracts import BatchResponse, SendRequest
 from app.services.resend import ExistingResend
 from tests.test_messages_api import FakePipeline, make_app
 

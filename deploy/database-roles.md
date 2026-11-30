@@ -118,17 +118,16 @@ PostgreSQL 16 中验证：
 
 ### 发送数据库失败观测
 
-`send_db_failure_event` 仅包含随机事件标识、固定 phase/reason 和时间。
-`sms_send` 仅有 INSERT，`sms_metrics` 仅有 phase/reason 列 SELECT；运行角色没有修改、删除权限。
+`send_db_failure_event` 是最多 10 行的紧凑维度计数表，仅包含固定 `phase`/`reason`、`event_count` 和更新时间。
+`sms_send` 仅能调用 `record_send_db_failure(text,text)` 原子累加（只写不读），`sms_metrics` 仅有 `phase`/`reason`/`event_count` 列 SELECT；运行角色没有任何直接写入、修改或删除权限。
 `sms_send_db_failures` 是已保存事件的聚合计数，数据库故障期间无法保存的事件以
 `send_db_observation_unavailable` 日志标记缺口，不能用该计数证明没有失败。
 结果落库耗尽重试或其他失败使用 `send_db_failure` 告警；详情不含 SQL、参数或厂商响应。
 
-0128 将过期 `worker_lease_event`、`send_db_failure_event` 明细压缩到各自的
-`*_rollup` 固定维度累计表。七个运行角色仍无明细 UPDATE/DELETE/TRUNCATE 或累计表写权限；
+过期的 `worker_lease_event` 明细由受限函数按保留期批量删除。七个运行角色仍无明细 UPDATE/DELETE/TRUNCATE 权限；
 仅 `sms_send` 能调用 `compact_runtime_events(text,timestamptz,integer)`，由固定
-`search_path=pg_catalog`、限定 public 表名的 owner 函数执行有界删除与同事务累加。
-PUBLIC 没有 EXECUTE，`sms_metrics` 仅获得累计维度和计数列 SELECT。
+`search_path=pg_catalog`、限定 public 表名的 owner 函数执行有界删除。
+PUBLIC 没有 EXECUTE，`sms_metrics` 仅获得 `worker_lease_event(task_kind,event_type)` 列 SELECT。
 不得把这一观测专用入口用于审计、业务事实或其他表；详见
 [运行观测事件保留](../docs/runbooks/runtime-event-retention.md)。
 

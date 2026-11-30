@@ -220,8 +220,8 @@ async def test_real_rolled_back_deadlock_retries_database_without_second_send(
             before = int(
                 await connection.scalar(
                     text(
-                        "SELECT count(reason) FROM send_db_failure_event WHERE phase='finalize' "
-                        "AND reason='db_deadlock'"
+                        "SELECT COALESCE((SELECT event_count FROM send_db_failure_event "
+                        "WHERE phase='finalize' AND reason='db_deadlock'), 0)"
                     )
                 )
             )
@@ -235,8 +235,8 @@ async def test_real_rolled_back_deadlock_retries_database_without_second_send(
             after = int(
                 await connection.scalar(
                     text(
-                        "SELECT count(reason) FROM send_db_failure_event WHERE phase='finalize' "
-                        "AND reason='db_deadlock'"
+                        "SELECT COALESCE((SELECT event_count FROM send_db_failure_event "
+                        "WHERE phase='finalize' AND reason='db_deadlock'), 0)"
                     )
                 )
             )
@@ -394,7 +394,7 @@ async def test_failure_events_enforce_append_only_runtime_permissions() -> None:
                     "sms_scheduler",
                     "sms_metrics",
                 ):
-                    for privilege in ("UPDATE", "DELETE", "TRUNCATE"):
+                    for privilege in ("INSERT", "UPDATE", "DELETE", "TRUNCATE"):
                         assert not await connection.scalar(
                             text(
                                 "SELECT has_table_privilege(:role,"
@@ -405,25 +405,22 @@ async def test_failure_events_enforce_append_only_runtime_permissions() -> None:
                     assert bool(
                         await connection.scalar(
                             text(
-                                "SELECT has_table_privilege(:role,'send_db_failure_event','INSERT')"
+                                "SELECT has_function_privilege(:role,"
+                                "'record_send_db_failure(text,text)','EXECUTE')"
                             ),
                             {"role": role},
                         )
                     ) is (role == "sms_send")
                 await connection.execute(text("SET LOCAL ROLE sms_send"))
                 await connection.execute(
-                    text(
-                        "INSERT INTO send_db_failure_event(id,phase,reason) "
-                        "VALUES(:id,'claim','cas_lost')"
-                    ),
-                    {"id": uuid4()},
+                    text("SELECT record_send_db_failure('claim','cas_lost')")
                 )
                 await connection.execute(text("SET LOCAL ROLE sms_metrics"))
                 assert (
                     await connection.scalar(
                         text(
-                            "SELECT count(reason) FROM send_db_failure_event "
-                            "WHERE phase='claim' AND reason='cas_lost'"
+                            "SELECT COALESCE((SELECT event_count FROM send_db_failure_event "
+                            "WHERE phase='claim' AND reason='cas_lost'), 0)"
                         )
                     )
                     >= 1

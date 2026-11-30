@@ -3,17 +3,14 @@ from __future__ import annotations
 import importlib.util
 from collections.abc import Sequence
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
+from types import ModuleType, SimpleNamespace
 
 import pytest
-
-import app.core.runtime_resources as runtime_resources
 
 BACKEND = Path(__file__).resolve().parents[1]
 
 
-def load_checker_module() -> Any:
+def load_checker_module() -> ModuleType:
     path = BACKEND / "scripts_support/check_migration.py"
     assert path.is_file(), "迁移一致性检查器尚未实现"
     spec = importlib.util.spec_from_file_location("migration_checker", path)
@@ -43,109 +40,6 @@ def test_compare_catalogs_reports_directional_difference() -> None:
     module.compare_catalogs(("T|app", "C|app|id"), ("C|app|id", "T|app"))
     with pytest.raises(RuntimeError, match="only in schema.sql"):
         module.compare_catalogs(("T|app", "I|app|idx"), ("T|app",))
-
-
-def test_async_checks_close_shared_resources_before_event_loop_shutdown(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    module = load_checker_module()
-    events: list[str] = []
-
-    async def operation() -> int:
-        events.append("operation")
-        return 7
-
-    async def close_resources() -> None:
-        events.append("close")
-
-    monkeypatch.setattr(
-        runtime_resources,
-        "close_runtime_resources",
-        close_resources,
-    )
-
-    assert module.run_async_check(operation()) == 7
-    assert events == ["operation", "close"]
-
-
-def test_security_alignment_migration_supports_current_schema_baseline() -> None:
-    source = (BACKEND / "migrations/versions/0014_security_alignment_hardening.py").read_text(
-        encoding="utf-8"
-    )
-
-    assert 'revision: str = "0014_security_hardening"' in source
-    assert "ADD COLUMN IF NOT EXISTS" in source
-    assert "DROP COLUMN IF EXISTS auth_version" in source
-
-
-def test_account_provider_migration_is_idempotent_for_current_schema_baseline() -> None:
-    source = (BACKEND / "migrations/versions/0015_account_provider_model.py").read_text(
-        encoding="utf-8"
-    )
-
-    assert 'revision: str = "0015_account_provider_model"' in source
-    assert 'down_revision: str | None = "0014_security_hardening"' in source
-    assert "DROP TABLE IF EXISTS role_mapping" in source
-    assert "DROP TABLE IF EXISTS sys_user" in source
-    for table in (
-        "user_account",
-        "auth_provider",
-        "auth_identity",
-        "local_credential",
-        "external_role_mapping",
-    ):
-        assert f"CREATE TABLE IF NOT EXISTS {table}" in source
-    assert "ON CONFLICT (code) DO NOTHING" in source
-
-
-def test_approval_threshold_snapshot_keeps_legacy_writer_compatible() -> None:
-    baseline = (
-        BACKEND / "migrations/versions/0020_approval_threshold_snapshot.py"
-    ).read_text(encoding="utf-8")
-    migration = (
-        BACKEND / "migrations/versions/0021_approval_legacy_writer_default.py"
-    ).read_text(
-        encoding="utf-8",
-    )
-    import sys
-
-    sys.path.insert(0, str(BACKEND.parent / "scripts"))
-    from gate_policy import logical_module_files
-
-    schema = (BACKEND.parent / "schema.sql").read_text(encoding="utf-8")
-    repository = "\n".join(
-        (BACKEND / "app" / rel).read_text(encoding="utf-8")
-        for rel in logical_module_files("services/pipeline_repository.py")
-    )
-    checker = (BACKEND / "scripts_support/check_migration.py").read_text(
-        encoding="utf-8"
-    )
-
-    assert "DEFAULT 'snapshot'" in baseline
-    assert 'revision = "0021_approval_legacy_default"' in migration
-    assert 'down_revision = "0020_approval_threshold"' in migration
-    assert "ALTER COLUMN trigger_threshold_source" in migration
-    assert "SET DEFAULT 'legacy_unknown'" in migration
-    assert "DEFAULT 'legacy_unknown'" in schema
-    assert "trigger_threshold_source" in repository
-    assert "'snapshot'" in repository
-    assert "legacy_approval_build" in checker
-    assert '"upgrade", "0020_approval_threshold"' in checker
-    assert "INSERT INTO approval(batch_id,applicant,dept,expires_at)" in checker
-
-
-def test_retired_user_migrations_noop_after_latest_schema_baseline() -> None:
-    for revision in (
-        "0006_user_directory_snapshot.py",
-        "0014_security_alignment_hardening.py",
-    ):
-        source = (BACKEND / "migrations/versions" / revision).read_text(encoding="utf-8")
-        assert source.count("ALTER TABLE IF EXISTS sys_user") >= 2
-        assert "DROP COLUMN IF EXISTS" in source
-
-    checker = (BACKEND / "scripts_support/check_migration.py").read_text(encoding="utf-8")
-    assert "table_name='user_account'" in checker
-    assert "ALTER TABLE sys_user DROP COLUMN" not in checker
 
 
 def test_wait_ignores_temporary_init_server_until_entrypoint_is_complete(
@@ -280,3 +174,49 @@ def test_start_postgres_retains_failed_container_until_final_cleanup(
     assert "chown postgres:postgres /run/secrets/db_owner_password" in stage_command
     assert "chmod 0400 /run/secrets/db_owner_password" in stage_command
     assert "exec /usr/local/bin/docker-entrypoint.sh postgres" in stage_command
+
+
+def test_run_check_compares_schema_and_alembic_and_rejects_baseline_downgrade(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = load_checker_module()
+    provisioned: list[str] = []
+    alembic_commands: list[list[str]] = []
+
+    monkeypatch.setattr(module, "start_postgres", lambda _container: 54321)
+    monkeypatch.setattr(module.shutil, "which", lambda _name: "/usr/bin/alembic")
+    monkeypatch.setattr(
+        module,
+        "provision_db_roles",
+        lambda _container, database: provisioned.append(database),
+    )
+    monkeypatch.setattr(
+        module,
+        "docker_psql",
+        lambda _container, _database, sql, **_kwargs: (
+            "0001_schema_v16\n" if "alembic_version" in sql and "SELECT" in sql else ""
+        ),
+    )
+    monkeypatch.setattr(module, "catalog", lambda _container, _database: ("T|app", "C|app|id"))
+
+    def fake_run(command: Sequence[str], **_kwargs: object) -> SimpleNamespace:
+        argv = list(command)
+        if argv[0] == "/usr/bin/alembic":
+            alembic_commands.append(argv)
+            if "downgrade" in argv:
+                return SimpleNamespace(
+                    returncode=1,
+                    stdout="",
+                    stderr="RuntimeError: baseline downgrade is intentionally disabled\n",
+                )
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(module, "run", fake_run)
+
+    module.run_check()
+
+    assert provisioned == ["schema_build", "alembic_build"]
+    assert [cmd[-2:] for cmd in alembic_commands] == [
+        ["upgrade", "head"],
+        ["downgrade", "base"],
+    ]

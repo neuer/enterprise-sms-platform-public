@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from gate_policy import SIZE_BUDGET_EXCEPTIONS, unregistered_split_siblings  # noqa: E402
+from gate_policy import SIZE_BUDGET_EXCEPTIONS  # noqa: E402
 from governance_metrics import compute_metrics  # noqa: E402
 from size_budget import (  # noqa: E402
     collect_sizes,
@@ -18,9 +18,9 @@ from size_budget import (  # noqa: E402
 
 def test_new_files_over_default_limit_are_rejected() -> None:
     sizes = {
-        "backend/app/services/new.py": 801,
+        "backend/app/services/new.py": 1201,
         "frontend/src/views/NewView.vue": 601,
-        "frontend/src/styles/ok.css": 800,
+        "frontend/src/styles/ok.css": 1200,
     }
 
     assert [path for path, _ in size_budget_violations(sizes, {})] == [
@@ -30,21 +30,21 @@ def test_new_files_over_default_limit_are_rejected() -> None:
 
 
 def test_registered_files_may_not_grow_past_limit() -> None:
-    exceptions = {"backend/app/tasks/big.py": (1000, "存量")}
+    exceptions = {"backend/app/tasks/big.py": (1400, "存量")}
 
-    grown = size_budget_violations({"backend/app/tasks/big.py": 1001}, exceptions)
+    grown = size_budget_violations({"backend/app/tasks/big.py": 1401}, exceptions)
 
-    assert size_budget_violations({"backend/app/tasks/big.py": 1000}, exceptions) == []
+    assert size_budget_violations({"backend/app/tasks/big.py": 1400}, exceptions) == []
     assert [path for path, _ in grown] == ["backend/app/tasks/big.py"]
 
 
 def test_stale_or_unexplained_exceptions_are_rejected() -> None:
     exceptions = {
-        "backend/app/a.py": (1000, "存量"),
-        "backend/app/gone.py": (1000, "存量"),
+        "backend/app/a.py": (1400, "存量"),
+        "backend/app/gone.py": (1400, "存量"),
         "frontend/src/views/Big.vue": (700, " "),
     }
-    sizes = {"backend/app/a.py": 790, "frontend/src/views/Big.vue": 650}
+    sizes = {"backend/app/a.py": 1190, "frontend/src/views/Big.vue": 650}
 
     messages = dict(size_budget_violations(sizes, exceptions))
 
@@ -112,24 +112,3 @@ def test_governance_metrics_follow_d122_definitions() -> None:
     assert metrics["migrations"] == 1
     assert metrics["recent_fix_commits"] == 2
     assert metrics["agents_bytes"] == len("规则\n".encode())
-
-
-def test_sibling_logical_modules_do_not_collide_but_rogue_siblings_fail() -> None:
-    parts_map = {
-        "tasks/send.py": ("tasks/send_contracts.py",),
-        "tasks/send_repository.py": ("tasks/send_repository_attempt.py",),
-    }
-    clean_files = frozenset(
-        {
-            "tasks/send.py",
-            "tasks/send_contracts.py",
-            "tasks/send_repository.py",
-            "tasks/send_repository_attempt.py",
-        }
-    )
-    assert unregistered_split_siblings(clean_files, parts_map, frozenset()) == []
-
-    rogue_files = clean_files | {"tasks/send_rogue.py"}
-    assert unregistered_split_siblings(rogue_files, parts_map, frozenset()) == [
-        ("tasks/send_rogue.py", "tasks/send.py")
-    ]

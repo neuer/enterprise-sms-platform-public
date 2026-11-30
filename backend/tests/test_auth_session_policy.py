@@ -41,9 +41,9 @@ from tests.test_admin_service import ADMIN, REVISION, FakeRepository, grant
 from tests.test_auth import TAB_ID, FakeKeyValue
 from tests.test_auth_ad_deadline import SECRET, ad_claims, seed_policy
 
-_ISSUE_POLICY_MIGRATION = (
-    Path(__file__).resolve().parents[1] / "migrations/versions/0102_auth_issue_policy_generation.py"
-).read_text(encoding="utf-8")
+_CANONICAL_SCHEMA = (Path(__file__).resolve().parents[2] / "schema.sql").read_text(
+    encoding="utf-8"
+)
 
 
 def _policy(
@@ -633,8 +633,8 @@ async def test_risky_pre_fix_ad_sessions_are_revoked_during_release() -> None:
         await service.verify(missing_version)
     with pytest.raises(ReauthenticationRequired):
         await service.verify(fallback_revision)
-    assert "min_accepted_policy_revision = revision + 1" in _ISSUE_POLICY_MIGRATION
-    assert "security_version = ua.security_version + 1" in _ISSUE_POLICY_MIGRATION
+    assert "min_accepted_policy_revision" in _CANONICAL_SCHEMA
+    assert "ck_auth_session_policy_min_accepted" in _CANONICAL_SCHEMA
     snapshot = auth_observability_snapshot()
     assert snapshot.legacy_policy_fallback == 0
 

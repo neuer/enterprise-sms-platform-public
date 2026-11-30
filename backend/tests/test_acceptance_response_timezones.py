@@ -7,7 +7,7 @@ import pytest
 
 from app.api.messages import SendResponseModel
 from app.api.web_messages import WebSendResponse
-from app.services.pipeline_contracts import BatchResponse
+from app.services.pipeline.contracts import BatchResponse
 
 
 @pytest.mark.parametrize("model", [SendResponseModel, WebSendResponse])

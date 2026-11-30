@@ -11,7 +11,7 @@ from app.core.auth.accounts import ActorPrincipal
 from app.core.runtime_resources import ManagedAsyncEngine, database_engine
 from app.services.batch_query import BatchAccessScope, BatchNotFound
 from app.services.crypto import CryptoService, EncryptionContext
-from app.services.pipeline_contracts import FailedSourceReference, SendRequest
+from app.services.pipeline.contracts import FailedSourceReference, SendRequest
 from app.services.resend_eligibility import ResendBlocked, read_coverage
 from app.settings import Settings, get_settings
 

@@ -19,7 +19,6 @@ from app.core.apikey import (
     UnknownDigestAlgorithmError,
     UnknownPepperVersionError,
     _digest_matches,
-    derive_legacy_data_hmac_pepper,
     issue_api_key_record,
     load_api_key_pepper_keyring,
     parse_unclassified_algorithms,
@@ -251,6 +250,8 @@ def test_unclassified_candidates_are_limited_to_deploy_inventory(tmp_path: Path)
     assert parse_unclassified_algorithms("legacy_sha256") == ("legacy_sha256",)
     with pytest.raises(UnknownDigestAlgorithmError):
         parse_unclassified_algorithms("api_pepper")
+    with pytest.raises(UnknownDigestAlgorithmError):
+        parse_unclassified_algorithms("unknown_algorithm")
     assert _digest_matches(
         key,
         legacy,
@@ -258,58 +259,14 @@ def test_unclassified_candidates_are_limited_to_deploy_inventory(tmp_path: Path)
         unclassified_candidates=("legacy_sha256",),
         settings=settings,
     )
-    assert not _digest_matches(
-        key,
-        legacy,
-        None,
-        unclassified_candidates=("legacy_data_hmac_pepper_v1",),
-        settings=settings,
-    )
 
 
-def test_legacy_data_hmac_pepper_uses_independent_credential(tmp_path: Path) -> None:
-    old_hmac = b64(b"h")
-    settings = settings_with_secrets(
-        tmp_path,
-        api_key_pepper_key=b64(b"p"),
-        api_key_legacy_hmac_pepper=old_hmac,
-        data_hmac_key=keyring(2, {1: b64(b"h"), 2: b64(b"H")}),
-    )
-    key = "current_key_with_enough_entropy_123"
-    digest = hmac.new(
-        derive_legacy_data_hmac_pepper(old_hmac),
-        key.encode(),
-        hashlib.sha256,
-    ).hexdigest()
-    assert _digest_matches(
-        key,
-        digest,
-        None,
-        algorithm="legacy_data_hmac_pepper_v1",
-        settings=settings,
-    )
-    current_json = settings.credential("data_hmac_key")
-    wrong = hmac.new(
-        derive_legacy_data_hmac_pepper(current_json),
-        key.encode(),
-        hashlib.sha256,
-    ).hexdigest()
-    assert digest != wrong
-    issued = issue_api_key_record(key, settings=settings)
-    assert issued.algorithm == "api_pepper"
-    assert issued.pepper_version == 1
-
-
-def test_migration_classifies_versioned_rows_without_guessing_sha256() -> None:
-    source = (
-        Path(__file__).resolve().parents[1]
-        / "migrations/versions/0091_api_key_digest_algorithms.py"
-    ).read_text(encoding="utf-8")
-    assert "SET api_key_hash_algorithm='api_pepper'" in source
-    assert "api_key_hash_version IS NOT NULL" in source
-    assert "api_key_hash_algorithm IS NULL" in source
-    assert "legacy_sha256" in source
-    assert "不得" in source or "禁止" in source
+def test_canonical_schema_enforces_api_key_algorithm_version_pairs() -> None:
+    schema = (Path(__file__).resolve().parents[2] / "schema.sql").read_text(encoding="utf-8")
+    assert "ck_app_api_key_hash_algorithm" in schema
+    assert "ck_app_api_key_algorithm_version" in schema
+    assert "'api_pepper'" in schema
+    assert "'legacy_sha256'" in schema
 
 
 @pytest.mark.parametrize("jwt_key", ["j" * 32, "synthetic-short", " " * 40])

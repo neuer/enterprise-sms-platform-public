@@ -342,33 +342,104 @@ if [ -n "$report_path" ]; then
   web_digests="$(inspect_repo_digests "$web_image")"
   postgres_digests="$(inspect_repo_digests "$postgres_image")"
   redis_digests="$(inspect_repo_digests "$redis_image")"
-  if [ "$promoted_count" -eq 0 ]; then
-    python3 "$root/scripts/render_release_evidence.py" release \
-      --output "$report_path" \
-      --commit "$candidate" \
-      --trivy-image "$trivy_image" \
-      --root "$root" \
-      --workflow-repository "${GITHUB_REPOSITORY:-local}" \
-      --workflow-run-id "${GITHUB_RUN_ID:-0}" \
-      --workflow-run-attempt "${GITHUB_RUN_ATTEMPT:-0}" \
-      --sbom api "$sbom_dir/api.cdx.json" \
-      --sbom web "$sbom_dir/web.cdx.json" \
-      --sbom postgres "$sbom_dir/postgres.cdx.json" \
-      --sbom redis "$sbom_dir/redis.cdx.json" \
-      --image api "$api_image" "$api_id" "$api_digests" "$scan_work_dir/api.json" \
-      --image web "$web_image" "$web_id" "$web_digests" "$scan_work_dir/web.json" \
-      --image postgres "$postgres_image" "$postgres_id" "$postgres_digests" "$scan_work_dir/postgres.json" \
-      --image redis "$redis_image" "$redis_id" "$redis_digests" "$scan_work_dir/redis.json"
-  else
-    python3 "$root/scripts/render_release_evidence.py" promote \
-      --output "$report_path" \
-      --commit "$candidate" \
-      --promotion-source "$RELEASE_SOURCE_REPORT" \
-      --image api "$api_image" "$api_id" "$api_digests" \
-      --image web "$web_image" "$web_id" "$web_digests" \
-      --image postgres "$postgres_image" "$postgres_id" "$postgres_digests" \
-      --image redis "$redis_image" "$redis_id" "$redis_digests"
-  fi
+  REPORT_OUT="$report_path" \
+  PROMOTED_COUNT="$promoted_count" \
+  CANDIDATE_SHA="$candidate" \
+  TRIVY_REF="$trivy_image" \
+  RELEASE_META="$release_metadata" \
+  SBOM_DIR="$sbom_dir" \
+  SCAN_DIR_WORK="${scan_work_dir:-}" \
+  SOURCE_REPORT="${RELEASE_SOURCE_REPORT:-}" \
+  API_REF="$api_image" API_ID="$api_id" API_DIGESTS="$api_digests" \
+  WEB_REF="$web_image" WEB_ID="$web_id" WEB_DIGESTS="$web_digests" \
+  PG_REF="$postgres_image" PG_ID="$postgres_id" PG_DIGESTS="$postgres_digests" \
+  REDIS_REF="$redis_image" REDIS_ID="$redis_id" REDIS_DIGESTS="$redis_digests" \
+  python3 - <<'PY'
+import hashlib, json, os, secrets, sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+def sha256_path(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+out = Path(os.environ["REPORT_OUT"])
+promoted = int(os.environ["PROMOTED_COUNT"])
+candidate = os.environ["CANDIDATE_SHA"]
+meta = json.loads(os.environ["RELEASE_META"])
+items = (
+    ("api", "API"),
+    ("web", "WEB"),
+    ("postgres", "PG"),
+    ("redis", "REDIS"),
+)
+images = {}
+if promoted == 0:
+    sbom_dir = Path(os.environ["SBOM_DIR"])
+    scan_dir = Path(os.environ["SCAN_DIR_WORK"])
+    sbom_hashes = {name: sha256_path(sbom_dir / f"{name}.cdx.json") for name, _ in items}
+    for name, key in items:
+        digests = [d for d in os.environ[f"{key}_DIGESTS"].split(",") if d]
+        images[name] = {
+            "ref": os.environ[f"{key}_REF"],
+            "image_id": os.environ[f"{key}_ID"],
+            "repo_digests": digests,
+            "scan_report_sha256": sha256_path(scan_dir / f"{name}.json"),
+            "scan_passed": True,
+        }
+    source = {
+        **meta,
+        "workflow_repository": os.environ.get("GITHUB_REPOSITORY", "local"),
+        "workflow_run_id": int(os.environ.get("GITHUB_RUN_ID", "0") or 0),
+        "workflow_run_attempt": int(os.environ.get("GITHUB_RUN_ATTEMPT", "0") or 0),
+        "sbom_sha256": sbom_hashes,
+    }
+    trivy_img = os.environ["TRIVY_REF"]
+    promo_src = None
+else:
+    src_path = Path(os.environ["SOURCE_REPORT"])
+    src_doc = json.loads(src_path.read_text(encoding="utf-8"))
+    if src_doc.get("candidate_commit") != candidate or not src_doc.get("passed"):
+        sys.stderr.write("promotion source candidate commit or pass state mismatch\n")
+        raise SystemExit(1)
+    src_images = src_doc.get("images") or {}
+    for name, key in items:
+        expected_id = (src_images.get(name) or {}).get("image_id")
+        actual_id = os.environ[f"{key}_ID"]
+        if expected_id != actual_id:
+            sys.stderr.write(f"promotion source image ID mismatch for {name}\n")
+            raise SystemExit(1)
+        digests = [d for d in os.environ[f"{key}_DIGESTS"].split(",") if d]
+        images[name] = {
+            "ref": os.environ[f"{key}_REF"],
+            "image_id": actual_id,
+            "repo_digests": digests,
+            "scan_report_sha256": src_images[name]["scan_report_sha256"],
+            "scan_passed": True,
+        }
+    source = src_doc["source"]
+    trivy_img = src_doc["trivy_image"]
+    promo_src = {"path": str(src_path), "sha256": sha256_path(src_path)}
+
+payload = {
+    "schema_version": 1,
+    "gate_type": "release",
+    "candidate_commit": candidate,
+    "source": source,
+    "generated_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+    "trivy_image": trivy_img,
+    "images": images,
+    "promotion_source": promo_src,
+    "passed": True,
+}
+out.parent.mkdir(parents=True, exist_ok=True)
+tmp = out.parent / f".tmp-{out.name}-{secrets.token_hex(8)}"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    json.dump(payload, fh, ensure_ascii=False, indent=2, sort_keys=True)
+    fh.write("\n")
+os.chmod(tmp, 0o600)
+os.replace(tmp, out)
+PY
 fi
 
 published=1

@@ -246,7 +246,6 @@ def test_backend_services_mount_only_role_required_secrets() -> None:
         "data_aes_key",
         "data_hmac_key",
         "api_key_pepper_key",
-        "api_key_legacy_hmac_pepper",
         "audit_context_key",
         "audit_system_api_context_key",
         "alert_credential_public_key",
@@ -755,23 +754,15 @@ def test_redis_domain_runtime_enforces_aof_noeviction_and_bounded_memory() -> No
 
 
 def test_auth_redis_acl_allows_auth_lua_primitives() -> None:
-    import sys
-
     from app.core.auth.session_policy import (
         POLICY_CAS_LUA,
         POLICY_LOAD_LUA,
         POLICY_MIN_ACCEPTED_LUA,
     )
 
-    sys.path.insert(0, str(ROOT / "scripts"))
-    from gate_policy import logical_module_files
-
     entrypoint = (ROOT / "deploy/redis-domain-entrypoint.sh").read_text(encoding="utf-8")
     auth_block = entrypoint.split("  auth)", maxsplit=1)[1].split("    ;;", maxsplit=1)[0]
-    service = "\n".join(
-        (ROOT / "backend/app" / rel).read_text(encoding="utf-8")
-        for rel in logical_module_files("core/auth/service.py")
-    )
+    service = (ROOT / "backend/app/core/auth/service.py").read_text(encoding="utf-8")
     required = {
         f"+{name.lower()}"
         for name in re.findall(
@@ -803,7 +794,6 @@ def test_control_redis_acl_allows_admission_recovery_budget() -> None:
 
 def test_control_redis_acl_allows_weighted_send_cost_lua() -> None:
     from app.services.app_ratelimit import SLIDING_WINDOW_LUA, WEIGHTED_WINDOW_LUA
-    from app.services.app_ratelimit_cutover import CUTOVER_CAS_LUA
 
     entrypoint = (ROOT / "deploy/redis-domain-entrypoint.sh").read_text(encoding="utf-8")
     control_block = entrypoint.split("  control)", maxsplit=1)[1].split("    ;;", maxsplit=1)[0]
@@ -811,7 +801,7 @@ def test_control_redis_acl_allows_weighted_send_cost_lua() -> None:
         f"+{name.lower()}"
         for name in re.findall(
             r"redis\.call\('([A-Z]+)'",
-            SLIDING_WINDOW_LUA + WEIGHTED_WINDOW_LUA + CUTOVER_CAS_LUA,
+            SLIDING_WINDOW_LUA + WEIGHTED_WINDOW_LUA,
         )
     }
     assert "+hincrby" in required
@@ -842,6 +832,6 @@ def test_lifecycle_partition_maintenance_stays_in_owner_migrate_boundary() -> No
 def test_independent_mailer_installs_the_api_retained_packages() -> None:
     """mailer 与 API 同基础层，必须在断网步骤安装同一份保留的安全更新包。"""
     mailer = (ROOT / "deploy/security-report/Dockerfile").read_text()
-    assert "RUN --network=none --mount=type=bind,source=deploy/vendor-apk/api" in mailer
-    assert "sh /install-retained-apk.sh" in mailer
+    assert "RUN --network=none --mount=type=bind,source=deploy/vendor-apk,target=/apks,ro" in mailer
+    assert "sh /install-retained-apk.sh api" in mailer
     assert "RUN apk add" not in mailer

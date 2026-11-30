@@ -15,7 +15,7 @@ from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
 from app.services.batch_query import BatchAccessScope
 from app.services.crypto import EncryptionContext
-from app.services.pipeline_contracts import SendRequest
+from app.services.pipeline.contracts import SendRequest
 from app.services.resend_eligibility import ResendBlocked, read_coverage
 from app.services.resend_supplement import ResendSupplementService
 from tests.integration import test_uncertain_web_resend_postgres as shared_fixture

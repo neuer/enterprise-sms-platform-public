@@ -205,18 +205,6 @@ CIPHER_SPECS = tuple(_phone_spec(*item) for item in PHONE_SPECS) + (
         "id::text",
         "id",
     ),
-    CipherSpec(
-        "sensitive_metadata_archive",
-        "value_enc",
-        "packed_text",
-        "sensitive-metadata-archive",
-        "sensitive_metadata_archive",
-        "sensitive_metadata_archive",
-        "value_enc",
-        _packed_version("value_enc"),
-        "source_table || ':' || source_row || ':' || source_column",
-        "source_table,source_row,source_column",
-    ),
     # callback_task 固化 app.callback_secret_enc；AAD 始终绑定不可变 app.name。
     CipherSpec(
         "callback_task",

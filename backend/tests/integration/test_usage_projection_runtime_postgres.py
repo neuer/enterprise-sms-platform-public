@@ -18,8 +18,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from app.services import usage_ledger_projection as module
 from app.services.usage_ledger import ProjectionRow, UsageLedgerService, UsageProjectionUnavailable
+from app.services.usage_ledger import projection as module
 
 pytestmark = pytest.mark.skipif(
     "OUTBOX_POSTGRES_DSN" not in os.environ or "AUTH_GUARD_REDIS_URL" not in os.environ,

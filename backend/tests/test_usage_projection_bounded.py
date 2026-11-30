@@ -9,8 +9,8 @@ from typing import Any
 
 import pytest
 
-from app.services import usage_ledger_projection as module
 from app.services.usage_ledger import ProjectionRow, UsageLedgerService, UsageProjectionUnavailable
+from app.services.usage_ledger import projection as module
 from tests.test_usage_ledger import ProjectionRedis
 
 NOW = datetime(2026, 9, 7, 8, tzinfo=UTC)

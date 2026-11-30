@@ -95,7 +95,7 @@ def test_probe_inventory_matches_the_current_schema_after_table_retirement() -> 
                 (table[1], column)
                 for column in re.findall(r"^\s*(\w+_enc)\s+", statement, re.MULTILINE)
             )
-    assert _verify_encrypted_column_inventory(rows) == 16
+    assert _verify_encrypted_column_inventory(rows) == 15
 
 
 def test_bound_text_and_raw_payload_samples_are_really_authenticated() -> None:

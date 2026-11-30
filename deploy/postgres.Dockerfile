@@ -1,9 +1,9 @@
 FROM postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab AS prepared
 
 # Retained signed packages; installation never consults a mutable mirror.
-RUN --network=none --mount=type=bind,source=deploy/vendor-apk/postgres,target=/apks,ro \
+RUN --network=none --mount=type=bind,source=deploy/vendor-apk,target=/apks,ro \
     --mount=type=bind,source=deploy/install-retained-apk.sh,target=/install-retained-apk.sh,ro \
-    sh /install-retained-apk.sh \
+    sh /install-retained-apk.sh postgres \
     && rm /usr/local/bin/gosu \
     && ln -s /sbin/su-exec /usr/local/bin/gosu
 

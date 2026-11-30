@@ -5,14 +5,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Protocol, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import RowMapping, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.auth.accounts import (
     AccountNotFound,
+    AccountSourceConflict,
     LocalAccountRecord,
     PlatformAccount,
 )
@@ -22,37 +23,321 @@ from app.core.auth.backends import (
     SessionStateUnavailable,
 )
 from app.core.auth.department import valid_account_department
-from app.core.auth.roles import Role
-from app.core.auth.users_external import (
-    SECURITY_SESSION_SELECT,
-    _security_account,
-    audit_human_login,
-    synchronize_external_identity,
-)
-from app.core.auth.users_password_tokens import (
-    PasswordChangeClaim,
-    PasswordChangeInProgress,
-    _SqlPasswordTokenMixin,
-)
+from app.core.auth.identity import normalize_login_name
+from app.core.auth.roles import ExistingUser, Role, RoleResolver
 from app.core.runtime_resources import (
     ManagedAsyncEngine,
     bind_connection_audit_subject,
+    bind_connection_system_audit,
     database_engine,
 )
-from app.services.admin_invariant import lock_admin_invariant
+from app.services.admin_invariant import ensure_effective_admin, lock_admin_invariant
 from app.settings import Settings, get_settings
 
-__all__ = [
-    "LOCAL_ACCOUNT_SELECT",
-    "SECURITY_SESSION_SELECT",
-    "AuthContextChanged",
-    "PasswordChangeAuthorization",
-    "PasswordChangeClaim",
-    "PasswordChangeInProgress",
-    "SqlUserRepository",
-    "UserRepository",
-    "load_security_session_from_connection",
-]
+SECURITY_SESSION_SELECT = """
+SELECT
+  ua.id AS account_id,
+  ai.id AS identity_id,
+  ap.code AS provider_code,
+  ai.login_name,
+  ai.normalized_login_name,
+  ua.display_name,
+  ua.dept,
+  ua.role,
+  ua.security_version,
+  ua.status AS account_status,
+  ai.status AS identity_status,
+  ap.enabled AS provider_enabled
+FROM user_account ua
+JOIN auth_identity ai ON ai.account_id=ua.id
+JOIN auth_provider ap ON ap.id=ai.provider_id
+"""
+
+
+def _security_account(row: RowMapping) -> PlatformAccount:
+    return PlatformAccount(
+        account_id=int(row["account_id"]),
+        identity_id=int(row["identity_id"]),
+        provider_code=str(row["provider_code"]),
+        login_name=str(row["login_name"]),
+        normalized_login_name=str(row["normalized_login_name"]),
+        display_name=str(row["display_name"]),
+        dept=str(row["dept"]),
+        role=cast(Role, row["role"]),
+        security_version=int(row["security_version"]),
+        account_enabled=int(row["account_status"]) == 1,
+        identity_enabled=int(row["identity_status"]) == 1,
+        provider_enabled=bool(row["provider_enabled"]),
+    )
+
+
+async def audit_human_login(
+    connection: AsyncConnection,
+    account: PlatformAccount,
+    ip: str,
+) -> None:
+    await bind_connection_audit_subject(
+        connection,
+        subject_kind="human",
+        actor_name=account.login_name,
+        account_id=account.account_id,
+        identity_id=account.identity_id,
+    )
+    await connection.execute(
+        text("""
+            INSERT INTO audit_log(
+              actor,actor_subject_kind,actor_account_id,actor_identity_id,
+              role,ip,action,object_type,object_id,after_val
+            ) VALUES(
+              :actor,'human',:actor_account_id,:actor_identity_id,
+              CAST(:role AS text),CAST(:ip AS inet),'login',
+              'user_account',:object_id,
+              jsonb_build_object(
+                'provider_code',CAST(:provider_code AS text),
+                'role',CAST(:role AS text)
+              )
+            )
+            """),
+        {
+            "actor": account.login_name,
+            "actor_account_id": account.account_id,
+            "actor_identity_id": account.identity_id,
+            "role": account.role,
+            "ip": ip,
+            "object_id": str(account.account_id),
+            "provider_code": account.provider_code,
+        },
+    )
+
+
+async def synchronize_external_identity(
+    engine: ManagedAsyncEngine,
+    identity: AuthenticatedIdentity,
+    ip: str,
+) -> PlatformAccount:
+    normalized = normalize_login_name(identity.login_name)
+    if not normalized or len(normalized) > 64 or not identity.external_subject:
+        raise InvalidCredentials("目录身份缺少平台所需属性")
+    try:
+        async with engine.begin() as connection:
+            await lock_admin_invariant(connection)
+            provider_result = await connection.execute(
+                text("""
+                        SELECT id FROM auth_provider
+                        WHERE code=:provider_code AND enabled=TRUE
+                          AND id=:authenticated_provider_id
+                          AND active_version IS NOT DISTINCT FROM
+                              :authenticated_provider_version
+                        FOR SHARE
+                        """),
+                {
+                    "provider_code": identity.provider_code,
+                    "authenticated_provider_id": identity.provider_id,
+                    "authenticated_provider_version": identity.provider_version,
+                },
+            )
+            provider_id = provider_result.scalar_one_or_none()
+            if provider_id is None:
+                raise InvalidCredentials("认证源未启用")
+            current_result = await connection.execute(
+                text("""
+                        SELECT
+                          ua.id AS account_id,ai.id AS identity_id,
+                          ua.role,ua.role_override,ua.security_version,
+                          ua.status AS account_status,ai.status AS identity_status
+                        FROM auth_identity ai
+                        JOIN user_account ua ON ua.id=ai.account_id
+                        WHERE ai.provider_id=:provider_id
+                          AND ai.external_subject=:external_subject
+                        FOR UPDATE
+                        """),
+                {
+                    "provider_id": int(provider_id),
+                    "external_subject": identity.external_subject,
+                },
+            )
+            current = current_result.mappings().one_or_none()
+            if current is None:
+                conflict = await connection.execute(
+                    text("""
+                            SELECT id FROM auth_identity
+                            WHERE normalized_login_name=:normalized_login_name
+                            FOR UPDATE
+                            """),
+                    {"normalized_login_name": normalized},
+                )
+                if conflict.scalar_one_or_none() is not None:
+                    raise AccountSourceConflict("登录名已被其他认证身份占用")
+            elif int(current["account_status"]) != 1 or int(current["identity_status"]) != 1:
+                raise InvalidCredentials("用户名或密码错误")
+            mapping_result = await connection.execute(
+                text("""
+                        SELECT external_group,role,dept FROM external_role_mapping
+                        WHERE provider_id=:provider_id
+                          AND external_group=ANY(CAST(:groups AS text[]))
+                        """),
+                {
+                    "provider_id": int(provider_id),
+                    "groups": list(identity.groups),
+                },
+            )
+            mapping_rows = list(mapping_result.mappings())
+            mappings = {str(row["external_group"]): str(row["role"]) for row in mapping_rows}
+            mapped_departments = {
+                str(row["dept"]).strip()
+                for row in mapping_rows
+                if row["dept"] is not None and str(row["dept"]).strip()
+            }
+            if len(mapped_departments) != 1:
+                raise InvalidCredentials("目录组未映射到唯一授权部门")
+            mapped_dept = mapped_departments.pop()
+            existing = (
+                ExistingUser(
+                    role=cast(Role, current["role"]),
+                    role_override=bool(current["role_override"]),
+                )
+                if current is not None
+                else None
+            )
+            role = RoleResolver().resolve(identity, existing, mappings).role
+            if current is None:
+                account_result = await connection.execute(
+                    text("""
+                            INSERT INTO user_account(
+                              display_name,dept,role,role_override,status,last_login_at
+                            ) VALUES(
+                              :display_name,:dept,:role,FALSE,1,now()
+                            ) RETURNING id
+                            """),
+                    {
+                        "display_name": identity.display_name,
+                        "dept": mapped_dept,
+                        "role": role,
+                    },
+                )
+                created = account_result.mappings().one()
+                account_id = int(created["id"])
+                identity_result = await connection.execute(
+                    text("""
+                            INSERT INTO auth_identity(
+                              account_id,provider_id,login_name,
+                              normalized_login_name,external_subject,status,
+                              source_groups,last_synced_at
+                            ) VALUES(
+                              :account_id,:provider_id,:login_name,
+                              :normalized_login_name,:external_subject,1,
+                              CAST(:source_groups AS text[]),now()
+                            ) RETURNING id
+                            """),
+                    {
+                        "account_id": account_id,
+                        "provider_id": int(provider_id),
+                        "login_name": normalized,
+                        "normalized_login_name": normalized,
+                        "external_subject": identity.external_subject,
+                        "source_groups": list(identity.groups),
+                    },
+                )
+                identity_id = int(identity_result.scalar_one())
+            else:
+                account_id = int(current["account_id"])
+                identity_id = int(current["identity_id"])
+                await connection.execute(
+                    text("""
+                            UPDATE user_account SET
+                              display_name=CAST(:display_name AS varchar(128)),
+                              dept=CAST(:dept AS varchar(128)),
+                              security_version=security_version+CASE
+                                WHEN role IS DISTINCT FROM
+                                       CAST(:role AS varchar(16))
+                                  OR dept IS DISTINCT FROM
+                                       CAST(:dept AS varchar(128))
+                                THEN 1 ELSE 0 END,
+                              role=CAST(:role AS varchar(16)),
+                              last_login_at=now(),updated_at=now()
+                            WHERE id=:account_id
+                            """),
+                    {
+                        "account_id": account_id,
+                        "display_name": identity.display_name,
+                        "dept": mapped_dept,
+                        "role": role,
+                    },
+                )
+                await connection.execute(
+                    text("""
+                            UPDATE auth_identity SET
+                              login_name=:login_name,
+                              normalized_login_name=:normalized_login_name,
+                              source_groups=CAST(:source_groups AS text[]),
+                              last_synced_at=now(),updated_at=now()
+                            WHERE id=:identity_id
+                            """),
+                    {
+                        "identity_id": identity_id,
+                        "login_name": normalized,
+                        "normalized_login_name": normalized,
+                        "source_groups": list(identity.groups),
+                    },
+                )
+                await ensure_effective_admin(connection)
+            authoritative = await connection.execute(
+                text(f"""
+                        {SECURITY_SESSION_SELECT}
+                        WHERE ua.id=:account_id AND ai.id=:identity_id
+                        """),
+                {"account_id": account_id, "identity_id": identity_id},
+            )
+            session = authoritative.mappings().one()
+            account = _security_account(session)
+            await audit_human_login(connection, account, ip)
+            return account
+    except (AccountSourceConflict, IntegrityError):
+        async with engine.begin() as audit_connection:
+            await bind_connection_system_audit(
+                audit_connection,
+                actor_name="auth-system",
+                action="account_source_conflict",
+            )
+            await audit_connection.execute(
+                text("""
+                        INSERT INTO audit_log(
+                          actor,actor_subject_kind,role,ip,action,object_type,
+                          object_id,after_val
+                        ) VALUES(
+                          'auth-system','system',NULL,CAST(:ip AS inet),
+                          'account_source_conflict',
+                          'auth_identity',:object_id,
+                          jsonb_build_object(
+                            'provider_code',CAST(:provider_code AS text),
+                            'result_code','ACCOUNT_SOURCE_CONFLICT'
+                          )
+                        )
+                        """),
+                {
+                    "ip": ip,
+                    "object_id": normalized,
+                    "provider_code": identity.provider_code,
+                },
+            )
+        raise AccountSourceConflict("登录名已被其他认证身份占用") from None
+
+
+class PasswordChangeInProgress(RuntimeError):
+    """同一首次改密令牌已被另一个未过期租约占用。"""
+
+
+@dataclass(frozen=True, slots=True)
+class PasswordChangeClaim:
+    """首次改密高成本计算前取得的数据库 fencing 租约。"""
+
+    token_id: int
+    lease_id: UUID
+    lease_expires_at: datetime
+    current_password_hash: str
+    issued_credential_version: int = 1
+
+
 
 LOCAL_ACCOUNT_SELECT = """
 SELECT
@@ -103,12 +388,10 @@ async def load_security_session_from_connection(
     """复用调用方持有的认证事务读取权威投影，避免同池嵌套借连接。"""
 
     result = await connection.execute(
-        text(
-            f"""
+        text(f"""
             {SECURITY_SESSION_SELECT}
             WHERE ua.id=:account_id AND ai.id=:identity_id
-            """
-        ),
+            """),
         {"account_id": account_id, "identity_id": identity_id},
     )
     row = result.mappings().one_or_none()
@@ -237,7 +520,7 @@ class UserRepository(Protocol):
     async def audit_refresh(self, actor: PlatformAccount, ip: str) -> None: ...
 
 
-class SqlUserRepository(_SqlPasswordTokenMixin):
+class SqlUserRepository:
     """账号写入、版本失效与无敏感审计均使用稳定 account_id。"""
 
     _audit_login = staticmethod(audit_human_login)
@@ -255,13 +538,11 @@ class SqlUserRepository(_SqlPasswordTokenMixin):
         engine = self._engine()
         async with engine.connect() as connection:
             result = await connection.execute(
-                text(
-                    f"""
+                text(f"""
                         {LOCAL_ACCOUNT_SELECT}
                         WHERE ap.code='local'
                           AND ai.normalized_login_name=:normalized_login_name
-                        """
-                ),
+                        """),
                 {"normalized_login_name": normalized_login_name},
             )
             row = result.mappings().one_or_none()
@@ -358,12 +639,10 @@ class SqlUserRepository(_SqlPasswordTokenMixin):
         engine = self._engine()
         async with engine.connect() as connection:
             result = await connection.execute(
-                text(
-                    f"""
+                text(f"""
                         {LOCAL_ACCOUNT_SELECT}
                         WHERE ap.code='local' AND ua.id=:account_id
-                        """
-                ),
+                        """),
                 {"account_id": account_id},
             )
             row = result.mappings().one_or_none()
@@ -387,12 +666,10 @@ class SqlUserRepository(_SqlPasswordTokenMixin):
         engine = self._engine()
         async with engine.begin() as connection:
             await connection.execute(
-                text(
-                    """
+                text("""
                         UPDATE user_account SET last_login_at=now(),updated_at=now()
                         WHERE id=:account_id AND status=1
-                        """
-                ),
+                        """),
                 {"account_id": account.account_id},
             )
             await audit_human_login(connection, account, ip)
@@ -421,8 +698,7 @@ class SqlUserRepository(_SqlPasswordTokenMixin):
         async with engine.begin() as connection:
             await lock_admin_invariant(connection)
             cas = await connection.execute(
-                text(
-                    """
+                text("""
                         UPDATE user_account ua
                         SET security_version = ua.security_version + 1,
                             updated_at = now()
@@ -440,8 +716,7 @@ class SqlUserRepository(_SqlPasswordTokenMixin):
                               AND ap.enabled = TRUE
                           )
                         RETURNING ua.id
-                        """
-                ),
+                        """),
                 {
                     "account_id": account_id,
                     "identity_id": identity_id,
@@ -451,8 +726,7 @@ class SqlUserRepository(_SqlPasswordTokenMixin):
             if cas.scalar_one_or_none() is None:
                 raise AuthContextChanged("账号安全状态已变化")
             updated = await connection.execute(
-                text(
-                    """
+                text("""
                         UPDATE local_credential
                         SET password_hash = :password_hash,
                             must_change_password = FALSE,
@@ -464,8 +738,7 @@ class SqlUserRepository(_SqlPasswordTokenMixin):
                           AND credential_version = :expected_credential_version
                           AND must_change_password = FALSE
                         RETURNING identity_id
-                        """
-                ),
+                        """),
                 {
                     "identity_id": identity_id,
                     "password_hash": password_hash,
@@ -482,8 +755,7 @@ class SqlUserRepository(_SqlPasswordTokenMixin):
                 identity_id=identity_id,
             )
             await connection.execute(
-                text(
-                    """
+                text("""
                         INSERT INTO audit_log(
                           actor,actor_subject_kind,actor_account_id,actor_identity_id,
                           role,ip,action,object_type,object_id,after_val
@@ -493,8 +765,7 @@ class SqlUserRepository(_SqlPasswordTokenMixin):
                           'user_account',:object_id,
                           jsonb_build_object('provider_code','local')
                         )
-                        """
-                ),
+                        """),
                 {
                     "actor": actor,
                     "account_id": account_id,
@@ -527,19 +798,16 @@ class SqlUserRepository(_SqlPasswordTokenMixin):
         async with engine.begin() as connection:
             await lock_admin_invariant(connection)
             updated = await connection.execute(
-                text(
-                    """
+                text("""
                         UPDATE user_account SET security_version = security_version + 1,
                           updated_at=now() WHERE id=:account_id RETURNING id
-                        """
-                ),
+                        """),
                 {"account_id": account_id},
             )
             if updated.scalar_one_or_none() is None:
                 raise AccountNotFound(account_id)
             await connection.execute(
-                text(
-                    """
+                text("""
                         INSERT INTO audit_log(
                           actor,actor_subject_kind,actor_account_id,actor_identity_id,
                           role,ip,action,object_type,object_id
@@ -548,8 +816,7 @@ class SqlUserRepository(_SqlPasswordTokenMixin):
                           :role,CAST(:ip AS inet),'force_logout',
                           'user_account',:object_id
                         )
-                        """
-                ),
+                        """),
                 {
                     "actor": actor.login_name,
                     "actor_account_id": actor.account_id,
@@ -564,8 +831,7 @@ class SqlUserRepository(_SqlPasswordTokenMixin):
         engine = self._engine()
         async with engine.begin() as connection:
             await connection.execute(
-                text(
-                    """
+                text("""
                         INSERT INTO audit_log(
                           actor,actor_subject_kind,actor_account_id,actor_identity_id,
                           role,ip,action,object_type,object_id
@@ -574,8 +840,7 @@ class SqlUserRepository(_SqlPasswordTokenMixin):
                           :role,CAST(:ip AS inet),'logout',
                           'user_account',:object_id
                         )
-                        """
-                ),
+                        """),
                 {
                     "actor": actor.login_name,
                     "actor_account_id": actor.account_id,
@@ -592,8 +857,7 @@ class SqlUserRepository(_SqlPasswordTokenMixin):
         engine = self._engine()
         async with engine.begin() as connection:
             await connection.execute(
-                text(
-                    """
+                text("""
                         INSERT INTO audit_log(
                           actor,actor_subject_kind,actor_account_id,actor_identity_id,
                           role,ip,action,object_type,object_id
@@ -602,8 +866,7 @@ class SqlUserRepository(_SqlPasswordTokenMixin):
                           :role,CAST(:ip AS inet),'session_refresh',
                           'user_account',:object_id
                         )
-                        """
-                ),
+                        """),
                 {
                     "actor": actor.login_name,
                     "actor_account_id": actor.account_id,
@@ -613,3 +876,289 @@ class SqlUserRepository(_SqlPasswordTokenMixin):
                     "object_id": str(actor.account_id),
                 },
             )
+
+    async def create_password_change_token(
+        self,
+        *,
+        token_hash: str,
+        account_id: int,
+        identity_id: int,
+        provider_code: str,
+        login_name: str,
+        security_version: int,
+        expires_at: datetime,
+    ) -> None:
+        """只持久化令牌指纹，并绑定签发时的本地主体安全上下文。"""
+
+        engine = self._engine()
+        async with engine.begin() as connection:
+            inserted = await connection.execute(
+                text("""
+                        INSERT INTO password_change_token(
+                          token_hash,account_id,identity_id,provider_code,purpose,
+                          normalized_login_name,issued_security_version,
+                          issued_credential_version,status,expires_at
+                        )
+                        SELECT
+                          :token_hash,ua.id,ai.id,ap.code,'initial_password',
+                          ai.normalized_login_name,ua.security_version,
+                          lc.credential_version,'available',:expires_at
+                        FROM user_account ua
+                        JOIN auth_identity ai ON ai.account_id=ua.id
+                        JOIN auth_provider ap ON ap.id=ai.provider_id
+                        JOIN local_credential lc ON lc.identity_id=ai.id
+                        WHERE ua.id=:account_id
+                          AND ai.id=:identity_id
+                          AND ap.code=:provider_code
+                          AND ai.normalized_login_name=:login_name
+                          AND ua.security_version=:security_version
+                          AND ua.status=1 AND ai.status=1 AND ap.enabled=TRUE
+                          AND lc.must_change_password=TRUE
+                          AND lc.temporary_password_expires_at > clock_timestamp()
+                        RETURNING id
+                        """),
+                {
+                    "token_hash": token_hash,
+                    "account_id": account_id,
+                    "identity_id": identity_id,
+                    "provider_code": provider_code,
+                    "login_name": login_name,
+                    "security_version": security_version,
+                    "expires_at": expires_at,
+                },
+            )
+            if inserted.scalar_one_or_none() is None:
+                raise InvalidCredentials("本地改密上下文已失效")
+
+    async def claim_password_change_token(
+        self,
+        *,
+        token_hash: str,
+        account_id: int,
+        identity_id: int,
+        provider_code: str,
+        login_name: str,
+    ) -> PasswordChangeClaim:
+        """短事务取得首次改密租约；昂贵 Argon2 不在事务内执行。"""
+
+        lease_id = uuid4()
+        engine = self._engine()
+        try:
+            async with engine.begin() as connection:
+                await lock_admin_invariant(connection)
+                selected = await connection.execute(
+                    text("""
+                        SELECT pct.id,pct.status,
+                               pct.processing_lease_expires_at,
+                               pct.processing_lease_expires_at>now() AS lease_active,
+                               lc.password_hash
+                        FROM password_change_token pct
+                        JOIN user_account ua ON ua.id=pct.account_id
+                        JOIN auth_identity ai
+                          ON ai.id=pct.identity_id AND ai.account_id=ua.id
+                        JOIN auth_provider ap ON ap.id=ai.provider_id
+                        JOIN local_credential lc ON lc.identity_id=ai.id
+                        WHERE pct.token_hash=:token_hash
+                          AND pct.account_id=:account_id
+                          AND pct.identity_id=:identity_id
+                          AND pct.provider_code=:provider_code
+                          AND pct.purpose='initial_password'
+                          AND pct.normalized_login_name=:login_name
+                          AND pct.expires_at>now()
+                          AND pct.issued_security_version=ua.security_version
+                          AND pct.issued_credential_version=lc.credential_version
+                          AND ua.status=1 AND ai.status=1 AND ap.enabled=TRUE
+                          AND ap.code=:provider_code
+                          AND ai.normalized_login_name=:login_name
+                          AND lc.must_change_password=TRUE
+                        FOR UPDATE OF pct,ua
+                        """),
+                    {
+                        "token_hash": token_hash,
+                        "account_id": account_id,
+                        "identity_id": identity_id,
+                        "provider_code": provider_code,
+                        "login_name": login_name,
+                    },
+                )
+                row = selected.mappings().one_or_none()
+                if row is None:
+                    raise InvalidCredentials("改密令牌无效、已过期或已使用")
+                status = str(row["status"])
+                if status == "processing" and bool(row["lease_active"]):
+                    raise PasswordChangeInProgress("改密请求处理中")
+                if status not in {"available", "processing"}:
+                    raise InvalidCredentials("改密令牌无效、已过期或已使用")
+                claimed = await connection.execute(
+                    text("""
+                        UPDATE password_change_token SET
+                          status='processing',
+                          processing_lease_id=:lease_id,
+                          processing_lease_expires_at=now()+INTERVAL '30 seconds'
+                        WHERE id=:token_id
+                        RETURNING processing_lease_expires_at
+                        """),
+                    {"token_id": int(row["id"]), "lease_id": lease_id},
+                )
+                lease_expires_at = claimed.scalar_one()
+                return PasswordChangeClaim(
+                    token_id=int(row["id"]),
+                    lease_id=lease_id,
+                    lease_expires_at=lease_expires_at,
+                    current_password_hash=str(row["password_hash"]),
+                )
+        except SQLAlchemyError as error:
+            raise SessionStateUnavailable("改密令牌状态暂不可用") from error
+
+    async def release_password_change_token(
+        self,
+        *,
+        token_id: int,
+        lease_id: UUID,
+    ) -> bool:
+        """仅持有当前 fencing UUID 的请求可以释放首次改密租约。"""
+
+        engine = self._engine()
+        try:
+            async with engine.begin() as connection:
+                released = await connection.execute(
+                    text("""
+                        UPDATE password_change_token SET
+                          status='available',
+                          processing_lease_id=NULL,
+                          processing_lease_expires_at=NULL
+                        WHERE id=:token_id
+                          AND status='processing'
+                          AND processing_lease_id=:lease_id
+                        RETURNING id
+                        """),
+                    {"token_id": token_id, "lease_id": lease_id},
+                )
+                return released.scalar_one_or_none() is not None
+        except SQLAlchemyError as error:
+            raise SessionStateUnavailable("改密令牌状态暂不可用") from error
+
+    async def consume_password_change_and_update(
+        self,
+        *,
+        token_id: int,
+        lease_id: UUID,
+        account_id: int,
+        identity_id: int,
+        provider_code: str,
+        login_name: str,
+        password_hash: str,
+        actor: str,
+        ip: str,
+    ) -> None:
+        """在一个 PostgreSQL 事务内消费首次改密令牌、改密、撤权并审计。"""
+
+        engine = self._engine()
+        try:
+            async with engine.begin() as connection:
+                await lock_admin_invariant(connection)
+                locked = await connection.execute(
+                    text("""
+                        SELECT pct.id
+                        FROM password_change_token pct
+                        JOIN user_account ua ON ua.id=pct.account_id
+                        JOIN auth_identity ai
+                          ON ai.id=pct.identity_id AND ai.account_id=ua.id
+                        JOIN auth_provider ap ON ap.id=ai.provider_id
+                        JOIN local_credential lc ON lc.identity_id=ai.id
+                        WHERE pct.id=:token_id
+                          AND pct.account_id=:account_id
+                          AND pct.identity_id=:identity_id
+                          AND pct.provider_code=:provider_code
+                          AND pct.purpose='initial_password'
+                          AND pct.normalized_login_name=:login_name
+                          AND pct.status='processing'
+                          AND pct.processing_lease_id=:lease_id
+                          AND pct.processing_lease_expires_at>now()
+                          AND pct.expires_at>now()
+                          AND pct.issued_security_version=ua.security_version
+                          AND pct.issued_credential_version=lc.credential_version
+                          AND ua.status=1 AND ai.status=1 AND ap.enabled=TRUE
+                          AND ap.code=:provider_code
+                          AND ai.normalized_login_name=:login_name
+                          AND lc.must_change_password=TRUE
+                        FOR UPDATE OF pct,ua
+                        """),
+                    {
+                        "token_id": token_id,
+                        "lease_id": lease_id,
+                        "account_id": account_id,
+                        "identity_id": identity_id,
+                        "provider_code": provider_code,
+                        "login_name": login_name,
+                    },
+                )
+                if locked.scalar_one_or_none() is None:
+                    raise InvalidCredentials("改密令牌无效、已过期或已使用")
+                updated = await connection.execute(
+                    text("""
+                        UPDATE local_credential SET
+                          password_hash=:password_hash,
+                          must_change_password=FALSE,
+                          temporary_password_expires_at=NULL,
+                          credential_version=credential_version+1,
+                          password_changed_at=now(),updated_at=now()
+                        WHERE identity_id=:identity_id
+                          AND must_change_password=TRUE
+                        RETURNING identity_id
+                        """),
+                    {
+                        "identity_id": identity_id,
+                        "password_hash": password_hash,
+                    },
+                )
+                if updated.scalar_one_or_none() is None:
+                    raise InvalidCredentials("本地改密上下文已失效")
+                await connection.execute(
+                    text("""
+                        UPDATE user_account SET security_version=security_version+1,
+                          updated_at=now() WHERE id=:account_id
+                        """),
+                    {"account_id": account_id},
+                )
+                await connection.execute(
+                    text("""
+                        UPDATE password_change_token SET
+                          status=CASE WHEN id=:token_id THEN 'consumed' ELSE 'revoked' END,
+                          consumed_at=CASE WHEN id=:token_id THEN now() ELSE NULL END,
+                          processing_lease_id=NULL,
+                          processing_lease_expires_at=NULL
+                        WHERE account_id=:account_id
+                          AND status IN ('available','processing')
+                        """),
+                    {"token_id": int(token_id), "account_id": account_id},
+                )
+                await bind_connection_audit_subject(
+                    connection,
+                    subject_kind="human",
+                    actor_name=actor,
+                    account_id=account_id,
+                    identity_id=identity_id,
+                )
+                await connection.execute(
+                    text("""
+                        INSERT INTO audit_log(
+                          actor,actor_subject_kind,actor_account_id,actor_identity_id,
+                          role,ip,action,object_type,object_id,after_val
+                        ) VALUES(
+                          :actor,'human',:account_id,:identity_id,
+                          NULL,CAST(:ip AS inet),'local_password_change',
+                          'user_account',:object_id,
+                          jsonb_build_object('provider_code','local')
+                        )
+                        """),
+                    {
+                        "actor": actor,
+                        "account_id": account_id,
+                        "identity_id": identity_id,
+                        "ip": ip,
+                        "object_id": str(account_id),
+                    },
+                )
+        except SQLAlchemyError as error:
+            raise SessionStateUnavailable("改密事务状态暂不可用") from error

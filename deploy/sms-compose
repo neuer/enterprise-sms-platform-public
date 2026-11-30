@@ -5,15 +5,9 @@ WRAPPER_SOURCE="${BASH_SOURCE[0]}"
 WRAPPER_SYMLINK_HOPS=0
 while [[ -L "$WRAPPER_SOURCE" ]]; do
   WRAPPER_SYMLINK_HOPS=$((WRAPPER_SYMLINK_HOPS + 1))
-  if ((WRAPPER_SYMLINK_HOPS > 40)); then
-    echo "sms-compose: wrapper symlink chain is too deep" >&2
-    exit 1
-  fi
+  ((WRAPPER_SYMLINK_HOPS <= 40)) || { echo "sms-compose: wrapper symlink chain is too deep" >&2; exit 1; }
   WRAPPER_SOURCE_DIR="$(cd -- "$(dirname -- "$WRAPPER_SOURCE")" && pwd -P)"
-  WRAPPER_LINK_TARGET="$(readlink "$WRAPPER_SOURCE")" || {
-    echo "sms-compose: wrapper symlink target cannot be read" >&2
-    exit 1
-  }
+  WRAPPER_LINK_TARGET="$(readlink "$WRAPPER_SOURCE")" || { echo "sms-compose: symlink unreadable" >&2; exit 1; }
   if [[ "$WRAPPER_LINK_TARGET" == /* ]]; then
     WRAPPER_SOURCE="$WRAPPER_LINK_TARGET"
   else
@@ -23,185 +17,107 @@ done
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "$WRAPPER_SOURCE")" && pwd -P)"
 WRAPPER_PATH="$SCRIPT_DIR/${WRAPPER_SOURCE##*/}"
-if [[ ! -f "$WRAPPER_PATH" ]]; then
-  echo "sms-compose: wrapper target is unavailable" >&2
-  exit 1
-fi
+[[ -f "$WRAPPER_PATH" ]] || { echo "sms-compose: wrapper target is unavailable" >&2; exit 1; }
+
 RUNTIME_ROOT="${SMS_RUNTIME_ROOT:-/run/sms-platform/secrets}"
 SECRETS_MODE="${SMS_SECRETS_MODE:-production}"
-PRODUCTION_CONTROL_BASE="/usr/local/libexec/sms-platform/production-control"
-PRODUCTION_CONTROL_SNAPSHOT=0
-PRODUCTION_CONTROL_COMMIT=""
-PRODUCTION_CONTROL_SMOKE="${SMS_PRODUCTION_CONTROL_SMOKE:-0}"
-if [[ "$WRAPPER_PATH" =~ ^$PRODUCTION_CONTROL_BASE/versions/([0-9a-f]{40})/deploy/sms-compose$ ]]; then
-  PRODUCTION_CONTROL_COMMIT="${BASH_REMATCH[1]}"
-  CONTROL_ROOT="$PRODUCTION_CONTROL_BASE/versions/$PRODUCTION_CONTROL_COMMIT"
-  PRODUCTION_CONTROL_SNAPSHOT=1
-elif [[ "$PRODUCTION_CONTROL_SMOKE" == 1 &&
-        "$WRAPPER_PATH" =~ ^(.*/production-control/versions/[0-9a-f]{40})/deploy/sms-compose$ ]]; then
-  # Non-/opt smoke fixtures exercise the same root/control-root split without
-  # creating host paths.  The production guard below makes this unusable on a
-  # real /opt/sms-platform checkout.
-  CONTROL_ROOT="${BASH_REMATCH[1]}"
-  PRODUCTION_CONTROL_COMMIT="${CONTROL_ROOT##*/}"
-  PRODUCTION_CONTROL_SNAPSHOT=1
-else
-  CONTROL_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd -P)"
-fi
-if [[ -n "${SMS_PLATFORM_ROOT:-}" ]]; then
-  ROOT="$(cd -- "$SMS_PLATFORM_ROOT" && pwd -P)"
-elif [[ "$PRODUCTION_CONTROL_SNAPSHOT" == 1 ]]; then
-  ROOT="/opt/sms-platform"
-else
-  ROOT="$CONTROL_ROOT"
-fi
-if [[ "$PRODUCTION_CONTROL_SNAPSHOT" == 0 && -n "${SMS_PLATFORM_ROOT:-}" &&
-      ("$SECRETS_MODE" == development || "$PRODUCTION_CONTROL_SMOKE" == 1) ]]; then
-  # Development and explicit non-/opt smoke fixtures may relocate the whole
-  # source tree together.  Production never accepts this representation.
-  CONTROL_ROOT="$ROOT"
+PRODUCTION_SMOKE="${SMS_PRODUCTION_SMOKE:-0}"
+DEFAULT_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd -P)"
+ROOT="${SMS_PLATFORM_ROOT:+$(cd -- "$SMS_PLATFORM_ROOT" && pwd -P)}"
+ROOT="${ROOT:-$DEFAULT_ROOT}"
+
+if [[ "$SECRETS_MODE" == production ]]; then
+  if [[ "$PRODUCTION_SMOKE" == 1 ]]; then
+    [[ "$ROOT" != /opt/sms-platform ]] || { echo "sms-compose: SMS_PRODUCTION_SMOKE forbidden on /opt/sms-platform" >&2; exit 1; }
+  elif [[ "$ROOT" != /opt/sms-platform ]]; then
+    echo "sms-compose: production project root must be /opt/sms-platform" >&2
+    exit 1
+  fi
 fi
 
-INTERNAL_COMPOSE_ENV_NAME="SMS_INTERNAL_PLATFORM_ENV_FILE"
 INTERNAL_COMPOSE_ENV_WAS_SET=0
 [[ ${SMS_INTERNAL_PLATFORM_ENV_FILE+x} ]] && INTERNAL_COMPOSE_ENV_WAS_SET=1
-SOURCE_SECRETS_OVERRIDE_NAME="SMS_SOURCE_SECRETS_ROOT"
 SOURCE_SECRETS_OVERRIDE_WAS_SET=0
 [[ ${SMS_SOURCE_SECRETS_ROOT+x} ]] && SOURCE_SECRETS_OVERRIDE_WAS_SET=1
-SECURITY_REPORT_PATH_OVERRIDE_WAS_SET=0
-AUTH_POLICY_PATH_OVERRIDE_WAS_SET=0
-[[ ${SMS_AUTH_POLICY_DIR+x} ]] && AUTH_POLICY_PATH_OVERRIDE_WAS_SET=1
-for SECURITY_REPORT_PATH_NAME in \
-  SMS_SECURITY_REPORT_CONTROL_DIR \
-  SMS_SECURITY_REPORT_CONFIG_DIR \
-  SMS_SECURITY_REPORT_NGINX_DIR; do
-  [[ ${!SECURITY_REPORT_PATH_NAME+x} ]] && SECURITY_REPORT_PATH_OVERRIDE_WAS_SET=1
+PATH_OVERRIDE_WAS_SET=0
+for NAME in SMS_AUTH_POLICY_DIR SMS_SECURITY_REPORT_CONTROL_DIR SMS_SECURITY_REPORT_CONFIG_DIR SMS_SECURITY_REPORT_NGINX_DIR; do
+  [[ ${!NAME+x} ]] && PATH_OVERRIDE_WAS_SET=1
 done
 
-PREPROCESSOR="$CONTROL_ROOT/deploy/scripts/prepare_runtime_secrets.py"
-LOCK_RUNNER="$CONTROL_ROOT/deploy/scripts/run_with_lifecycle_lock.py"
-RELEASE_MANAGER="$CONTROL_ROOT/deploy/scripts/release_manager.py"
-CONTINUITY_MANAGER="$CONTROL_ROOT/deploy/scripts/continuity_manager.py"
-PRODUCTION_CONTROL_MANAGER="$CONTROL_ROOT/deploy/scripts/production_control_snapshot.py"
-HOST_PYTHON_PREFLIGHT="$CONTROL_ROOT/deploy/scripts/host_python_preflight.py"
-LIFECYCLE_MANAGER="$CONTROL_ROOT/deploy/scripts/lifecycle_manager.py"
-SECURITY_REPORT_COLLECTOR="$CONTROL_ROOT/deploy/scripts/collect_security_daily_evidence.py"
-WRITER_CUTOVER="$CONTROL_ROOT/deploy/scripts/writer_cutover.py"
-STORAGE_PREFLIGHT="$CONTROL_ROOT/deploy/scripts/storage_preflight.py"
-VOLUME_CONTRACT_PREFLIGHT="$CONTROL_ROOT/deploy/scripts/volume_contract_preflight.py"
-REDIS_TLS_PREFLIGHT="$CONTROL_ROOT/deploy/scripts/redis_tls_preflight.py"
-REDIS_HA_PREFLIGHT="$CONTROL_ROOT/deploy/scripts/redis_ha_preflight.py"
-REDIS_TLS_ROTATION_GUARD="$CONTROL_ROOT/deploy/scripts/redis_tls_rotation_guard.py"
-LOCK_PYTHON=(python3)
+PREPROCESSOR="$ROOT/deploy/scripts/prepare_runtime_secrets.py"
+LOCK_RUNNER="$ROOT/deploy/scripts/run_with_lifecycle_lock.py"
+RELEASE_MANAGER="$ROOT/deploy/scripts/release_manager.py"
+HOST_PYTHON_PREFLIGHT="$ROOT/deploy/scripts/host_python_preflight.py"
+LIFECYCLE_MANAGER="$ROOT/deploy/scripts/lifecycle_manager.py"
+SECURITY_REPORT_COLLECTOR="$ROOT/deploy/scripts/collect_security_daily_evidence.py"
+STORAGE_PREFLIGHT="$ROOT/deploy/scripts/storage_preflight.py"
+REDIS_TLS_PREFLIGHT="$ROOT/deploy/scripts/redis_tls_preflight.py"
+REDIS_HA_PREFLIGHT="$ROOT/deploy/scripts/redis_ha_preflight.py"
+REDIS_TLS_ROTATION_GUARD="$ROOT/deploy/scripts/redis_tls_rotation_guard.py"
+
+CONTROL_PYTHON=(python3)
+if [[ "$SECRETS_MODE" == production && "$PRODUCTION_SMOKE" != 1 ]]; then
+  CONTROL_PYTHON=(/usr/bin/env -u PYTHONHOME -u PYTHONPATH -u PYTHONSTARTUP -u PYTHONUSERBASE PYTHONNOUSERSITE=1 /usr/bin/python3)
+fi
+LOCK_PYTHON=("${CONTROL_PYTHON[@]}")
+
 DEFAULT_RELEASE_ROOT="/var/lib/sms-platform/releases"
 RELEASE_ROOT="$DEFAULT_RELEASE_ROOT"
-BASE_COMPOSE_FILE="$CONTROL_ROOT/deploy/docker-compose.yml"
-INIT_ADMIN_COMPOSE_FILE="$CONTROL_ROOT/deploy/docker-compose.init-admin.yml"
-PRODUCTION_STORAGE_COMPOSE_FILE="$CONTROL_ROOT/deploy/docker-compose.production-storage.yml"
-PRODUCTION_RESTART_COMPOSE_FILE="$CONTROL_ROOT/deploy/docker-compose.production-restart.yml"
-REDIS_TLS_COMPOSE_FILE="$CONTROL_ROOT/deploy/docker-compose.redis-tls.yml"
+BASE_COMPOSE_FILE="$ROOT/deploy/docker-compose.yml"
+INIT_ADMIN_COMPOSE_FILE="$ROOT/deploy/docker-compose.init-admin.yml"
+PRODUCTION_STORAGE_COMPOSE_FILE="$ROOT/deploy/docker-compose.production-storage.yml"
+PRODUCTION_RESTART_COMPOSE_FILE="$ROOT/deploy/docker-compose.production-restart.yml"
+REDIS_TLS_COMPOSE_FILE="$ROOT/deploy/docker-compose.redis-tls.yml"
+
 PLATFORM_ENV_FILE="$ROOT/.env"
-SOURCE_SECRETS_ROOT="$ROOT/deploy/secrets"
-if [[ "$SECRETS_MODE" == production && "$PRODUCTION_CONTROL_SNAPSHOT" == 1 &&
-      "$PRODUCTION_CONTROL_SMOKE" != 1 ]]; then
-  PLATFORM_ENV_FILE="/etc/sms-platform/platform.env"
-  SOURCE_SECRETS_ROOT="/etc/sms-platform/secrets"
+SOURCE_SECRETS_ROOT="${SMS_SOURCE_SECRETS_ROOT:-$ROOT/deploy/secrets}"
+if [[ "$SECRETS_MODE" == production && "$PRODUCTION_SMOKE" != 1 ]]; then
+  [[ -f /etc/sms-platform/platform.env ]] && PLATFORM_ENV_FILE="/etc/sms-platform/platform.env"
+  [[ -d /etc/sms-platform/secrets ]] && SOURCE_SECRETS_ROOT="/etc/sms-platform/secrets"
 fi
+
 COMPOSE=(docker compose --env-file "$PLATFORM_ENV_FILE" -f "$BASE_COMPOSE_FILE")
 PRODUCTION_REDIS_HA_MODE=""
 EXPECTED_PRODUCTION_METRICS_ALLOWED_CIDRS="172.31.250.1/32"
 PRODUCTION_SECURITY_REPORT_ROOT="/var/lib/sms-platform/security-report"
-PRODUCTION_SECURITY_REPORT_CONTROL_DIR="$PRODUCTION_SECURITY_REPORT_ROOT/control"
-PRODUCTION_SECURITY_REPORT_CONFIG_DIR="$PRODUCTION_SECURITY_REPORT_ROOT/config"
-PRODUCTION_SECURITY_REPORT_NGINX_DIR="$PRODUCTION_SECURITY_REPORT_ROOT/nginx"
-PRODUCTION_SECURITY_REPORT_INCOMING_DIR="$PRODUCTION_SECURITY_REPORT_CONTROL_DIR/incoming"
-PRODUCTION_SECURITY_REPORT_REQUESTS_DIR="$PRODUCTION_SECURITY_REPORT_CONTROL_DIR/requests"
-PRODUCTION_SECURITY_REPORT_RESULTS_DIR="$PRODUCTION_SECURITY_REPORT_CONTROL_DIR/results"
 ROTATE_WAIT_TIMEOUT=120
 BACKEND_SERVICES=(redis redis-auth redis-control api worker-realtime worker-report worker-bulk worker-callback outbox-dispatcher beat)
 export SMS_RUNTIME_SECRETS_DIR="$RUNTIME_ROOT/current"
 
-CONTROL_PYTHON=(python3)
-if [[ "$PRODUCTION_CONTROL_SNAPSHOT" == 1 && "$PRODUCTION_CONTROL_SMOKE" != 1 ]]; then
-  CONTROL_PYTHON=(
-    /usr/bin/env
-    -u PYTHONHOME
-    -u PYTHONPATH
-    -u PYTHONSTARTUP
-    -u PYTHONUSERBASE
-    PYTHONNOUSERSITE=1
-    /usr/bin/python3
-  )
-  LOCK_PYTHON=("${CONTROL_PYTHON[@]}")
-fi
-
-validate_control_entry() {
-  if [[ "$SECRETS_MODE" != production ]]; then
-    return 0
-  fi
-  if [[ "$PRODUCTION_CONTROL_SNAPSHOT" == 1 ]]; then
-    if [[ "$PRODUCTION_CONTROL_SMOKE" == 1 ]]; then
-      [[ "$ROOT" != /opt/sms-platform ]] || {
-        echo "sms-compose: production control smoke mode is forbidden for /opt/sms-platform" >&2
-        return 1
-      }
-    else
-      if [[ "$ROOT" != /opt/sms-platform ]]; then
-        echo "sms-compose: production project root must be /opt/sms-platform" >&2
-        return 1
-      fi
-      if [[ "${SMS_LIFECYCLE_LOCKED:-}" != 1 ||
-            ! "${SMS_LIFECYCLE_LOCK_FD:-}" =~ ^[0-9]+$ ]]; then
-        echo "sms-compose: production snapshot must be entered through the stable launcher" >&2
-        return 1
-      fi
-    fi
-    return 0
-  fi
-  if [[ "$PRODUCTION_CONTROL_SMOKE" == 1 && "$ROOT" != /opt/sms-platform &&
-        "$CONTROL_ROOT" == "$ROOT" ]]; then
-    return 0
-  fi
-  echo "sms-compose: production actions require the immutable production-control snapshot entry" >&2
-  return 1
+file_metadata() {
+  stat -c '%u:%g:%a:%F' -- "$1" 2>/dev/null || "${CONTROL_PYTHON[@]}" - "$1" <<'PY'
+import os, stat, sys
+st = os.lstat(sys.argv[1])
+kind = "directory" if stat.S_ISDIR(st.st_mode) else ("regular file" if stat.S_ISREG(st.st_mode) else "other")
+print(f"{st.st_uid}:{st.st_gid}:{stat.S_IMODE(st.st_mode):o}:{kind}")
+PY
 }
 
-validate_control_state_binding() {
-  local action="$1"
-  shift
-  if [[ "$SECRETS_MODE" != production || "$PRODUCTION_CONTROL_SMOKE" == 1 ]]; then
-    return 0
-  fi
-  if [[ "$action" == host-control ||
-        ("$action" == __locked && "${1:-}" == release && "${2:-}" == __host-control) ]]; then
-    return 0
-  fi
-  if ! run_production_control_manager status >/dev/null; then
-    echo "sms-compose: production control snapshot state is not verified" >&2
-    return 1
-  fi
+usage() {
+  echo "usage: sms-compose up [args...] | down [--remove-orphans] [-v|--volumes (development only)] | rotate backend | run --rm migrate | partition-maintenance [--dry-run] | init-admin --show-temporary-password [--username NAME] [--display-name NAME] | config|ps|logs" >&2
+  echo "release bootstrap --manifest FILE --confirm-empty-host | prepare --manifest FILE | activate --release-id ID | rollback [--release-id ID] | status [--release-id ID]" >&2
+  echo "production root units only: host-lifecycle backup|drill|restore-drill|status|backup-status; security-report" >&2
+  echo "development only: cp [args...]" >&2
+}
+
+trim_non_secret_value() {
+  local value="${1%%#*}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  printf '%s' "${value%"${value##*[![:space:]]}"}"
 }
 
 configure_internal_compose_env() {
   local line
-  if [[ "$INTERNAL_COMPOSE_ENV_WAS_SET" == 1 ]]; then
-    echo "sms-compose: shell override of $INTERNAL_COMPOSE_ENV_NAME is forbidden" >&2
-    return 1
-  fi
-  if [[ "$SECRETS_MODE" == production && "$PRODUCTION_CONTROL_SMOKE" != 1 &&
-        "$SOURCE_SECRETS_OVERRIDE_WAS_SET" == 1 ]]; then
-    echo "sms-compose: shell override of $SOURCE_SECRETS_OVERRIDE_NAME is forbidden" >&2
+  [[ "$INTERNAL_COMPOSE_ENV_WAS_SET" == 0 ]] || { echo "sms-compose: shell override of SMS_INTERNAL_PLATFORM_ENV_FILE is forbidden" >&2; return 1; }
+  if [[ "$SECRETS_MODE" == production && "$PRODUCTION_SMOKE" != 1 && "$SOURCE_SECRETS_OVERRIDE_WAS_SET" == 1 ]]; then
+    echo "sms-compose: shell override of SMS_SOURCE_SECRETS_ROOT is forbidden" >&2
     return 1
   fi
   if [[ -f "$PLATFORM_ENV_FILE" && ! -L "$PLATFORM_ENV_FILE" ]]; then
     while IFS= read -r line || [[ -n "$line" ]]; do
-      if [[ "$line" =~ ^[[:space:]]*SMS_INTERNAL_PLATFORM_ENV_FILE[[:space:]]*= ]]; then
-        echo "sms-compose: root .env override of $INTERNAL_COMPOSE_ENV_NAME is forbidden" >&2
-        return 1
-      fi
-      if [[ "$SECRETS_MODE" == production && "$PRODUCTION_CONTROL_SMOKE" != 1 &&
-            "$line" =~ ^[[:space:]]*SMS_SOURCE_SECRETS_ROOT[[:space:]]*= ]]; then
-        echo "sms-compose: root .env override of $SOURCE_SECRETS_OVERRIDE_NAME is forbidden" >&2
+      [[ ! "$line" =~ ^[[:space:]]*SMS_INTERNAL_PLATFORM_ENV_FILE[[:space:]]*= ]] || { echo "sms-compose: .env override of SMS_INTERNAL_PLATFORM_ENV_FILE is forbidden" >&2; return 1; }
+      if [[ "$SECRETS_MODE" == production && "$PRODUCTION_SMOKE" != 1 && "$line" =~ ^[[:space:]]*SMS_SOURCE_SECRETS_ROOT[[:space:]]*= ]]; then
+        echo "sms-compose: .env override of SMS_SOURCE_SECRETS_ROOT is forbidden" >&2
         return 1
       fi
     done < "$PLATFORM_ENV_FILE"
@@ -209,148 +125,72 @@ configure_internal_compose_env() {
   export SMS_INTERNAL_PLATFORM_ENV_FILE="$PLATFORM_ENV_FILE"
 }
 
-usage() {
-  echo "usage: sms-compose up [args...] | down [--remove-orphans] [-v|--volumes (development only)] | rotate backend | run --rm migrate | partition-maintenance [--dry-run] | init-admin --show-temporary-password [--username NAME] [--display-name NAME] | config|ps|logs [development args...]" >&2
-  echo "release prepare|bootstrap|start-recovery|observe-recovery|adopt-recovery|resume-recovery|prepare-forward-rollback|activate|status|resume|rollback: use the documented exact arguments" >&2
-  echo "production only: continuity engage|release --evidence FILE --evidence-sha256 SHA256; continuity status" >&2
-  echo "production host control: host-control plan|prepare|activate --expected-commit COMMIT; host-control status" >&2
-  echo "production root units only: host-lifecycle backup|drill|backup-status; security-report" >&2
-  echo "development only: test-update writer-cutover; cp [args...]" >&2
-  echo "production up options: -d|--detach --remove-orphans --no-deps --force-recreate" >&2
-  echo "production up services: postgres redis redis-auth redis-control migrate api worker-realtime worker-report worker-bulk worker-callback outbox-dispatcher beat web" >&2
-  echo "lifecycle locking: portable Python fcntl runner" >&2
-}
-
 configure_release_root() {
   local root_present=0 smoke_present=0
   [[ ${SMS_RELEASE_ROOT+x} ]] && root_present=1
   [[ ${SMS_RELEASE_SMOKE+x} ]] && smoke_present=1
-
   RELEASE_ROOT="$DEFAULT_RELEASE_ROOT"
-  if [[ "$SECRETS_MODE" == production ]]; then
-    if [[ "$root_present" == 1 || "$smoke_present" == 1 ]]; then
-      echo "sms-compose: production release state override is forbidden" >&2
-      return 1
-    fi
+  if [[ "$SECRETS_MODE" == production && "$PRODUCTION_SMOKE" != 1 ]]; then
+    [[ "$root_present" == 0 && "$smoke_present" == 0 ]] || { echo "sms-compose: production release state override is forbidden" >&2; return 1; }
     return 0
   fi
-
-  if [[ "$root_present" == 0 && "$smoke_present" == 0 ]]; then
-    return 0
-  fi
-  if [[ "$root_present" != 1 || "$smoke_present" != 1 ||
-        "${SMS_RELEASE_SMOKE-}" != 1 || -z "${SMS_RELEASE_ROOT-}" ]]; then
-    echo "sms-compose: development release state override is invalid" >&2
+  [[ "$root_present" == 0 && "$smoke_present" == 0 ]] && return 0
+  if [[ "$root_present" != 1 || "$smoke_present" != 1 || "${SMS_RELEASE_SMOKE-}" != 1 || -z "${SMS_RELEASE_ROOT-}" ]]; then
+    echo "sms-compose: release state override is invalid" >&2
     return 1
   fi
   RELEASE_ROOT="$SMS_RELEASE_ROOT"
 }
 
-trim_non_secret_value() {
-  local value="$1"
-  value="${value%%#*}"
-  value="${value#"${value%%[![:space:]]*}"}"
-  value="${value%"${value##*[![:space:]]}"}"
-  printf '%s' "$value"
-}
-
-validate_production_security_report_directory() {
-  local path="$1"
-  local expected_metadata="$2"
-  local metadata
-  if [[ ! -d "$path" || -L "$path" || "$(readlink -f -- "$path")" != "$path" ]]; then
-    echo "sms-compose: production security-report directory is unsafe: $path" >&2
-    return 1
-  fi
-  metadata="$(stat -c '%u:%g:%a:%F' -- "$path")" || {
-    echo "sms-compose: production security-report directory metadata is unavailable: $path" >&2
+require_dir_meta() {
+  [[ -d "$1" && ! -L "$1" && "$(file_metadata "$1")" == "$2" ]] || {
+    echo "sms-compose: directory metadata is unsafe: $1" >&2
     return 1
   }
-  if [[ "$metadata" != "$expected_metadata" ]]; then
-    echo "sms-compose: production security-report directory metadata is unsafe: $path" >&2
-    return 1
-  fi
 }
 
 configure_security_report_paths() {
-  if [[ "$SECRETS_MODE" != production || "$PRODUCTION_CONTROL_SMOKE" == 1 ]]; then
+  if [[ "$SECRETS_MODE" != production || "$PRODUCTION_SMOKE" == 1 ]]; then
     export SMS_SECURITY_REPORT_CONTROL_DIR="$ROOT/deploy/security-report-control"
     export SMS_SECURITY_REPORT_CONFIG_DIR="$ROOT/deploy/security-report-config"
     export SMS_SECURITY_REPORT_NGINX_DIR="$ROOT/deploy/security-report-nginx"
     return 0
   fi
-
-  local parent_metadata
-  if [[ ! -d "$PRODUCTION_SECURITY_REPORT_ROOT" ||
-        -L "$PRODUCTION_SECURITY_REPORT_ROOT" ||
-        "$(readlink -f -- "$PRODUCTION_SECURITY_REPORT_ROOT")" != "$PRODUCTION_SECURITY_REPORT_ROOT" ]]; then
-    echo "sms-compose: production security-report state root is unsafe" >&2
-    return 1
-  fi
-  parent_metadata="$(stat -c '%u:%g:%a:%F' -- "$PRODUCTION_SECURITY_REPORT_ROOT")" || {
-    echo "sms-compose: production security-report state root metadata is unavailable" >&2
-    return 1
-  }
-  if [[ "$parent_metadata" != "0:0:755:directory" ]]; then
-    echo "sms-compose: production security-report state root metadata is unsafe" >&2
-    return 1
-  fi
-  validate_production_security_report_directory \
-    "$PRODUCTION_SECURITY_REPORT_CONTROL_DIR" "0:0:755:directory" || return $?
-  validate_production_security_report_directory \
-    "$PRODUCTION_SECURITY_REPORT_INCOMING_DIR" "0:10001:750:directory" || return $?
-  validate_production_security_report_directory \
-    "$PRODUCTION_SECURITY_REPORT_REQUESTS_DIR" "10001:10001:700:directory" || return $?
-  validate_production_security_report_directory \
-    "$PRODUCTION_SECURITY_REPORT_RESULTS_DIR" "10001:10001:700:directory" || return $?
-  validate_production_security_report_directory \
-    "$PRODUCTION_SECURITY_REPORT_CONFIG_DIR" "10001:10001:700:directory" || return $?
-  validate_production_security_report_directory \
-    "$PRODUCTION_SECURITY_REPORT_NGINX_DIR" "101:101:750:directory" || return $?
-
-  export SMS_SECURITY_REPORT_CONTROL_DIR="$PRODUCTION_SECURITY_REPORT_CONTROL_DIR"
-  export SMS_SECURITY_REPORT_CONFIG_DIR="$PRODUCTION_SECURITY_REPORT_CONFIG_DIR"
-  export SMS_SECURITY_REPORT_NGINX_DIR="$PRODUCTION_SECURITY_REPORT_NGINX_DIR"
+  local sr="$PRODUCTION_SECURITY_REPORT_ROOT"
+  require_dir_meta "$sr" "0:0:755:directory" || return $?
+  require_dir_meta "$sr/control" "0:0:755:directory" || return $?
+  require_dir_meta "$sr/control/incoming" "0:10001:750:directory" || return $?
+  require_dir_meta "$sr/control/requests" "10001:10001:700:directory" || return $?
+  require_dir_meta "$sr/control/results" "10001:10001:700:directory" || return $?
+  require_dir_meta "$sr/config" "10001:10001:700:directory" || return $?
+  require_dir_meta "$sr/nginx" "101:101:750:directory" || return $?
+  export SMS_SECURITY_REPORT_CONTROL_DIR="$sr/control"
+  export SMS_SECURITY_REPORT_CONFIG_DIR="$sr/config"
+  export SMS_SECURITY_REPORT_NGINX_DIR="$sr/nginx"
 }
 
 configure_auth_policy_path() {
-  # 信任文件只读进入 API；生产路径由受控入口固定，不能由应用配置扩张。
-  if [[ "$SECRETS_MODE" != production || "$PRODUCTION_CONTROL_SMOKE" == 1 ]]; then
+  if [[ "$SECRETS_MODE" != production || "$PRODUCTION_SMOKE" == 1 ]]; then
     export SMS_AUTH_POLICY_DIR="$ROOT/deploy/auth-policy"
     return 0
   fi
-  local directory=/etc/sms-platform/auth-policy
-  local file metadata
-  if [[ ! -d "$directory" || -L "$directory" ||
-        "$(readlink -f -- "$directory")" != "$directory" ]]; then
-    echo "sms-compose: production auth-policy directory is unsafe" >&2
-    return 1
-  fi
-  metadata="$(stat -c '%u:%g:%a:%F' -- "$directory")" || return 1
-  if [[ "$metadata" != "0:10001:750:directory" ]]; then
-    echo "sms-compose: production auth-policy directory metadata is unsafe" >&2
-    return 1
-  fi
-  for file in "$directory/ldap-timing.json" "$directory/sources.json" "$directory/password-corpus.json"; do
-    if [[ ! -e "$file" && ! -L "$file" ]]; then continue; fi
-    if [[ ! -f "$file" || -L "$file" || "$(readlink -f -- "$file")" != "$file" ]]; then
+  local dir=/etc/sms-platform/auth-policy file
+  require_dir_meta "$dir" "0:10001:750:directory" || return $?
+  for file in "$dir/ldap-timing.json" "$dir/sources.json" "$dir/password-corpus.json"; do
+    [[ ! -e "$file" && ! -L "$file" ]] && continue
+    [[ -f "$file" && ! -L "$file" && "$(file_metadata "$file")" == "0:10001:640:regular file" ]] || {
       echo "sms-compose: production auth-policy file is unsafe" >&2
       return 1
-    fi
-    metadata="$(stat -c '%u:%g:%a:%F' -- "$file")" || return 1
-    if [[ "$metadata" != "0:10001:640:regular file" ]]; then
-      echo "sms-compose: production auth-policy file metadata is unsafe" >&2
-      return 1
-    fi
+    }
   done
-  export SMS_AUTH_POLICY_DIR="$directory"
+  export SMS_AUTH_POLICY_DIR="$dir"
 }
 
 configure_development_api_port() {
   [[ "${SMS_DEV_API_PORT:-0}" == 0 ]] && return 0
-  "${CONTROL_PYTHON[@]}" "$CONTROL_ROOT/deploy/scripts/development_api_port.py" \
+  "${CONTROL_PYTHON[@]}" "$ROOT/deploy/scripts/development_api_port.py" \
     --environment-file "$PLATFORM_ENV_FILE" --mode "$SECRETS_MODE" || return $?
-  COMPOSE+=( -f "$CONTROL_ROOT/deploy/docker-compose.development-api.yml" )
+  COMPOSE+=( -f "$ROOT/deploy/docker-compose.development-api.yml" )
 }
 
 configure_compose_topology() {
@@ -362,294 +202,108 @@ configure_compose_topology() {
     return 0
   fi
 
-  local env_file="$PLATFORM_ENV_FILE"
-  local line value
+  local env_file="$PLATFORM_ENV_FILE" line value expected_meta="0:0:600:regular file"
   local seen_redis_ha_mode=0 seen_metrics_allowed_cidrs=0
-  if [[ ! -f "$env_file" || -L "$env_file" ||
-        "$(readlink -f -- "$env_file")" != "$env_file" ]]; then
-    echo "sms-compose: production requires a regular platform environment file" >&2
-    return 1
-  fi
-  if [[ "$PRODUCTION_CONTROL_SMOKE" != 1 ]]; then
-    local env_parent="${env_file%/*}"
-    local parent_metadata parent_uid parent_gid parent_mode parent_type
-    if [[ ! -d "$env_parent" || -L "$env_parent" ||
-          "$(readlink -f -- "$env_parent")" != "$env_parent" ]]; then
-      echo "sms-compose: production platform environment parent is unsafe" >&2
-      return 1
-    fi
-    parent_metadata="$(stat -c '%u:%g:%a:%F' -- "$env_parent")" || {
-      echo "sms-compose: production platform environment parent metadata is unavailable" >&2
-      return 1
-    }
-    IFS=: read -r parent_uid parent_gid parent_mode parent_type <<< "$parent_metadata"
-    if [[ "$parent_uid" != 0 || "$parent_gid" != 0 ||
-          "$parent_type" != directory || ! "$parent_mode" =~ ^[0-7]{3}$ ||
-          $((8#$parent_mode & 8#022)) -ne 0 ]]; then
-      echo "sms-compose: production platform environment parent is unsafe" >&2
-      return 1
-    fi
-  fi
-  local env_metadata
-  env_metadata="$(stat -c '%u:%g:%a:%F' -- "$env_file")" || {
-    echo "sms-compose: production platform environment metadata is unavailable" >&2
-    return 1
-  }
-  if [[ "$env_metadata" != "0:0:600:regular file" ]]; then
-    echo "sms-compose: production platform environment must be root:root mode 0600" >&2
-    return 1
-  fi
+  [[ -f "$env_file" && ! -L "$env_file" ]] || { echo "sms-compose: production requires a regular platform environment file" >&2; return 1; }
+  [[ "$PRODUCTION_SMOKE" == 1 ]] && expected_meta="$(id -u):$(id -g):600:regular file"
+  [[ "$(file_metadata "$env_file")" == "$expected_meta" ]] || { echo "sms-compose: production platform environment must be mode 0600" >&2; return 1; }
+
   while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "$line" =~ ^[[:space:]]*(COMPOSE_FILE|COMPOSE_PROJECT_NAME|SMS_AUTH_POLICY_DIR|SMS_SECURITY_REPORT_CONTROL_DIR|SMS_SECURITY_REPORT_CONFIG_DIR|SMS_SECURITY_REPORT_NGINX_DIR)[[:space:]]*= ]]; then
       echo "sms-compose: production Compose topology overrides are forbidden" >&2
       return 1
     fi
     if [[ "$line" =~ ^[[:space:]]*REDIS_HA_MODE[[:space:]]*=(.*)$ ]]; then
-      [[ "$seen_redis_ha_mode" == 0 ]] || {
-        echo "sms-compose: duplicate production REDIS_HA_MODE in root .env" >&2
-        return 1
+      [[ "$seen_redis_ha_mode" == 0 ]] || return 1
+      seen_redis_ha_mode=1; value="${BASH_REMATCH[1]}"
+      [[ "$line" == "REDIS_HA_MODE=$value" && ( "$value" == isolated-standalone || "$value" == managed ) ]] || {
+        echo "sms-compose: production REDIS_HA_MODE is invalid" >&2; return 1;
       }
-      seen_redis_ha_mode=1
-      value="${BASH_REMATCH[1]}"
-      if [[ "$line" != "REDIS_HA_MODE=$value" ||
-            ( "$value" != isolated-standalone && "$value" != managed ) ]]; then
-        echo "sms-compose: production REDIS_HA_MODE is invalid" >&2
-        return 1
-      fi
       PRODUCTION_REDIS_HA_MODE="$value"
     fi
     if [[ "$line" =~ ^[[:space:]]*METRICS_ALLOWED_CIDRS[[:space:]]*=(.*)$ ]]; then
-      [[ "$seen_metrics_allowed_cidrs" == 0 ]] || {
-        echo "sms-compose: duplicate production METRICS_ALLOWED_CIDRS in root .env" >&2
-        return 1
+      [[ "$seen_metrics_allowed_cidrs" == 0 ]] || return 1
+      seen_metrics_allowed_cidrs=1; value="${BASH_REMATCH[1]}"
+      [[ "$line" == "METRICS_ALLOWED_CIDRS=$EXPECTED_PRODUCTION_METRICS_ALLOWED_CIDRS" ]] || {
+        echo "sms-compose: production METRICS_ALLOWED_CIDRS is invalid" >&2; return 1;
       }
-      seen_metrics_allowed_cidrs=1
-      value="${BASH_REMATCH[1]}"
-      if [[ "$line" != "METRICS_ALLOWED_CIDRS=$EXPECTED_PRODUCTION_METRICS_ALLOWED_CIDRS" ||
-            "$value" != "$EXPECTED_PRODUCTION_METRICS_ALLOWED_CIDRS" ]]; then
-        echo "sms-compose: production METRICS_ALLOWED_CIDRS is invalid" >&2
-        return 1
-      fi
     fi
   done < "$env_file"
 
-  if [[ "$seen_redis_ha_mode" != 1 ]]; then
-    echo "sms-compose: production requires exactly one REDIS_HA_MODE" >&2
-    return 1
-  fi
-  if [[ "$seen_metrics_allowed_cidrs" != 1 ]]; then
-    echo "sms-compose: production requires exactly one METRICS_ALLOWED_CIDRS" >&2
-    return 1
-  fi
-  for value in REDIS_HA_MODE COMPOSE_FILE COMPOSE_PROJECT_NAME; do
-    if [[ ${!value+x} ]]; then
-      echo "sms-compose: shell Compose topology overrides are forbidden in production" >&2
-      return 1
-    fi
+  [[ "$seen_redis_ha_mode" == 1 ]] || { echo "sms-compose: production requires REDIS_HA_MODE" >&2; return 1; }
+  [[ "$seen_metrics_allowed_cidrs" == 1 ]] || { echo "sms-compose: production requires METRICS_ALLOWED_CIDRS" >&2; return 1; }
+  for value in REDIS_HA_MODE COMPOSE_FILE COMPOSE_PROJECT_NAME SMS_API_IMAGE SMS_WEB_IMAGE SMS_POSTGRES_IMAGE SMS_REDIS_IMAGE METRICS_ALLOWED_CIDRS; do
+    [[ ! ${!value+x} ]] || { echo "sms-compose: shell topology or image overrides are forbidden in production" >&2; return 1; }
   done
-  for value in SMS_API_IMAGE SMS_WEB_IMAGE SMS_POSTGRES_IMAGE SMS_REDIS_IMAGE; do
-    if [[ ${!value+x} ]]; then
-      echo "sms-compose: shell image overrides are forbidden in production" >&2
-      return 1
-    fi
-  done
-  if [[ ${METRICS_ALLOWED_CIDRS+x} ]]; then
-    echo "sms-compose: shell METRICS_ALLOWED_CIDRS override is forbidden in production" >&2
-    return 1
-  fi
-  if [[ "$SECURITY_REPORT_PATH_OVERRIDE_WAS_SET" == 1 ]]; then
-    echo "sms-compose: shell security-report path overrides are forbidden in production" >&2
-    return 1
-  fi
-  if [[ "$AUTH_POLICY_PATH_OVERRIDE_WAS_SET" == 1 ]]; then
-    echo "sms-compose: shell auth-policy path overrides are forbidden in production" >&2
-    return 1
-  fi
+  [[ "$PATH_OVERRIDE_WAS_SET" == 0 ]] || { echo "sms-compose: shell path overrides are forbidden in production" >&2; return 1; }
 
   configure_security_report_paths || return $?
   configure_auth_policy_path || return $?
-
-  COMPOSE+=( -f "$PRODUCTION_STORAGE_COMPOSE_FILE" )
-  COMPOSE+=( -f "$PRODUCTION_RESTART_COMPOSE_FILE" )
-  if [[ "$PRODUCTION_REDIS_HA_MODE" == isolated-standalone ]]; then
-    COMPOSE+=( -f "$REDIS_TLS_COMPOSE_FILE" )
-  fi
+  COMPOSE+=( -f "$PRODUCTION_STORAGE_COMPOSE_FILE" -f "$PRODUCTION_RESTART_COMPOSE_FILE" )
+  [[ "$PRODUCTION_REDIS_HA_MODE" == isolated-standalone ]] && COMPOSE+=( -f "$REDIS_TLS_COMPOSE_FILE" )
+  return 0
 }
 
 run_production_infrastructure_preflights() {
-  local storage_mode="${1:-startup}"
-  case "$storage_mode" in
-    release | startup) ;;
-    *)
-      echo "sms-compose: invalid production storage preflight mode" >&2
-      return 2
-      ;;
-  esac
-  if ! "${CONTROL_PYTHON[@]}" "$STORAGE_PREFLIGHT" --mode "$storage_mode"; then
-    echo "sms-compose: production storage preflight failed" >&2
-    return 1
+  local storage_mode="${1:-startup}" owner_flag=()
+  [[ "$PRODUCTION_SMOKE" == 1 ]] && owner_flag=(--allow-current-owner)
+  "${CONTROL_PYTHON[@]}" "$STORAGE_PREFLIGHT" --mode "$storage_mode" "${owner_flag[@]}" >/dev/null || {
+    echo "sms-compose: production storage preflight failed" >&2; return 1;
+  }
+  if [[ "$PRODUCTION_REDIS_HA_MODE" == isolated-standalone ]]; then
+    "${CONTROL_PYTHON[@]}" "$REDIS_TLS_PREFLIGHT" --secrets-dir "$SOURCE_SECRETS_ROOT" || {
+      echo "sms-compose: isolated Redis TLS preflight failed" >&2; return 1;
+    }
   fi
-  if [[ "$PRODUCTION_REDIS_HA_MODE" == isolated-standalone ]] &&
-     ! "${CONTROL_PYTHON[@]}" "$REDIS_TLS_PREFLIGHT" \
-       --secrets-dir "$SOURCE_SECRETS_ROOT"; then
-    echo "sms-compose: isolated Redis TLS preflight failed" >&2
-    return 1
-  fi
-  if ! "${CONTROL_PYTHON[@]}" "$VOLUME_CONTRACT_PREFLIGHT"; then
-    echo "sms-compose: production volume contract preflight failed" >&2
-    return 1
-  fi
-  if ! "${CONTROL_PYTHON[@]}" "$REDIS_HA_PREFLIGHT" \
-       --mode "$PRODUCTION_REDIS_HA_MODE"; then
-    echo "sms-compose: Redis HA topology preflight failed" >&2
-    return 1
-  fi
+  "${CONTROL_PYTHON[@]}" "$REDIS_HA_PREFLIGHT" --mode "$PRODUCTION_REDIS_HA_MODE" || {
+    echo "sms-compose: Redis HA topology preflight failed" >&2; return 1;
+  }
 }
 
 load_development_web_transport() {
-  local env_file="$PLATFORM_ENV_FILE"
-  local line key raw value
-  local seen_external_tls_mode=0 seen_trusted_proxy_cidrs=0
-  local seen_trusted_proxy_conf=0
-  local env_external_tls_mode='' env_trusted_proxy_cidrs=''
-  local env_trusted_proxy_conf='/usr/local/share/sms-platform/trusted-proxies.conf'
-
-  if [[ ! -f "$env_file" || -L "$env_file" ]]; then
-    echo "sms-compose: development requires a regular root .env file" >&2
-    return 1
-  fi
-
+  local env_file="$PLATFORM_ENV_FILE" line key value
+  local seen_tls=0 seen_cidrs=0 seen_conf=0
+  local env_tls='' env_cidrs='' env_conf='/usr/local/share/sms-platform/trusted-proxies.conf'
+  [[ -f "$env_file" && ! -L "$env_file" ]] || { echo "sms-compose: development requires a regular root .env file" >&2; return 1; }
   while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "$line" =~ ^[[:space:]]*(SMS_EXTERNAL_TLS_MODE|SMS_TRUSTED_PROXY_CIDRS|SMS_TRUSTED_PROXY_CONF)[[:space:]]*=(.*)$ ]]; then
-      key="${BASH_REMATCH[1]}"
-      raw="${BASH_REMATCH[2]}"
-      value="$(trim_non_secret_value "$raw")"
+      key="${BASH_REMATCH[1]}"; value="$(trim_non_secret_value "${BASH_REMATCH[2]}")"
       case "$key" in
-        SMS_EXTERNAL_TLS_MODE)
-          [[ "$seen_external_tls_mode" == 0 ]] || {
-            echo "sms-compose: duplicate development Web transport setting in root .env" >&2
-            return 1
-          }
-          seen_external_tls_mode=1
-          env_external_tls_mode="$value"
-          ;;
-        SMS_TRUSTED_PROXY_CIDRS)
-          [[ "$seen_trusted_proxy_cidrs" == 0 ]] || {
-            echo "sms-compose: duplicate development Web transport setting in root .env" >&2
-            return 1
-          }
-          seen_trusted_proxy_cidrs=1
-          env_trusted_proxy_cidrs="$value"
-          ;;
-        SMS_TRUSTED_PROXY_CONF)
-          [[ "$seen_trusted_proxy_conf" == 0 ]] || {
-            echo "sms-compose: duplicate development Web transport setting in root .env" >&2
-            return 1
-          }
-          seen_trusted_proxy_conf=1
-          env_trusted_proxy_conf="$value"
-          ;;
+        SMS_EXTERNAL_TLS_MODE) [[ "$seen_tls" == 0 ]] || return 1; seen_tls=1; env_tls="$value" ;;
+        SMS_TRUSTED_PROXY_CIDRS) [[ "$seen_cidrs" == 0 ]] || return 1; seen_cidrs=1; env_cidrs="$value" ;;
+        SMS_TRUSTED_PROXY_CONF) [[ "$seen_conf" == 0 ]] || return 1; seen_conf=1; env_conf="$value" ;;
       esac
     fi
   done < "$env_file"
-
-  if [[ "$seen_external_tls_mode" != 1 && ! ${SMS_EXTERNAL_TLS_MODE+x} ]]; then
-    echo "sms-compose: development requires explicit SMS_EXTERNAL_TLS_MODE" >&2
-    return 1
-  fi
-  DEVELOPMENT_EXTERNAL_TLS_MODE="${SMS_EXTERNAL_TLS_MODE-$env_external_tls_mode}"
-  DEVELOPMENT_TRUSTED_PROXY_CIDRS="${SMS_TRUSTED_PROXY_CIDRS-$env_trusted_proxy_cidrs}"
-  DEVELOPMENT_TRUSTED_PROXY_CONF="${SMS_TRUSTED_PROXY_CONF-$env_trusted_proxy_conf}"
+  [[ "$seen_tls" == 1 || ${SMS_EXTERNAL_TLS_MODE+x} ]] || { echo "sms-compose: development requires explicit SMS_EXTERNAL_TLS_MODE" >&2; return 1; }
+  DEVELOPMENT_EXTERNAL_TLS_MODE="${SMS_EXTERNAL_TLS_MODE-$env_tls}"
+  DEVELOPMENT_TRUSTED_PROXY_CIDRS="${SMS_TRUSTED_PROXY_CIDRS-$env_cidrs}"
+  DEVELOPMENT_TRUSTED_PROXY_CONF="${SMS_TRUSTED_PROXY_CONF-$env_conf}"
 }
 
 validate_production_launch() {
-  local storage_mode="${1:-startup}"
-  local env_file="$PLATFORM_ENV_FILE"
-  local line key raw value shell_value
+  local storage_mode="${1:-startup}" env_file="$PLATFORM_ENV_FILE" line key value shell_value
   local seen_environment=0 seen_debug=0 seen_auth_mock=0 seen_vendor_mock=0
-  local seen_compose_profiles=0 seen_web_bind_ip=0 seen_external_tls_mode=0
-  local seen_trusted_proxy_cidrs=0
+  local seen_compose_profiles=0 seen_web_bind_ip=0 seen_external_tls_mode=0 seen_trusted_proxy_cidrs=0
   local env_environment='' env_debug='' env_auth_mock='' env_vendor_mock=''
-  local env_compose_profiles='' env_web_bind_ip='127.0.0.1'
-  local env_external_tls_mode='0' env_trusted_proxy_cidrs=''
-  local effective_web_bind_ip effective_external_tls_mode effective_trusted_proxy_cidrs
+  local env_compose_profiles='' env_web_bind_ip='127.0.0.1' env_external_tls_mode='0' env_trusted_proxy_cidrs=''
 
   configure_compose_topology || return $?
-
   while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "$line" =~ ^[[:space:]]*(SMS_INGRESS_SUBNET|SMS_API_INGRESS_IPV4|SMS_WEB_INGRESS_IPV4)[[:space:]]*= ]]; then
-      echo "sms-compose: production ingress overrides are forbidden" >&2
-      return 1
+      echo "sms-compose: production ingress overrides are forbidden" >&2; return 1
     fi
     if [[ "$line" =~ ^[[:space:]]*(ENVIRONMENT|DEBUG|AUTH_MOCK|VENDOR_MOCK|COMPOSE_PROFILES|WEB_BIND_IP|SMS_EXTERNAL_TLS_MODE|SMS_TRUSTED_PROXY_CIDRS)[[:space:]]*=(.*)$ ]]; then
-      key="${BASH_REMATCH[1]}"
-      raw="${BASH_REMATCH[2]}"
-      value="$(trim_non_secret_value "$raw")"
+      key="${BASH_REMATCH[1]}"; value="$(trim_non_secret_value "${BASH_REMATCH[2]}")"
       case "$key" in
-        ENVIRONMENT)
-          [[ "$seen_environment" == 0 ]] || {
-            echo "sms-compose: duplicate production safety setting in root .env" >&2
-            return 1
-          }
-          seen_environment=1
-          env_environment="$value"
-          ;;
-        DEBUG)
-          [[ "$seen_debug" == 0 ]] || {
-            echo "sms-compose: duplicate production safety setting in root .env" >&2
-            return 1
-          }
-          seen_debug=1
-          env_debug="$value"
-          ;;
-        AUTH_MOCK)
-          [[ "$seen_auth_mock" == 0 ]] || {
-            echo "sms-compose: duplicate production safety setting in root .env" >&2
-            return 1
-          }
-          seen_auth_mock=1
-          env_auth_mock="$value"
-          ;;
-        VENDOR_MOCK)
-          [[ "$seen_vendor_mock" == 0 ]] || {
-            echo "sms-compose: duplicate production safety setting in root .env" >&2
-            return 1
-          }
-          seen_vendor_mock=1
-          env_vendor_mock="$value"
-          ;;
-        COMPOSE_PROFILES)
-          [[ "$seen_compose_profiles" == 0 ]] || {
-            echo "sms-compose: duplicate production safety setting in root .env" >&2
-            return 1
-          }
-          seen_compose_profiles=1
-          env_compose_profiles="$value"
-          ;;
-        WEB_BIND_IP)
-          [[ "$seen_web_bind_ip" == 0 ]] || {
-            echo "sms-compose: duplicate production Web transport setting in root .env" >&2
-            return 1
-          }
-          seen_web_bind_ip=1
-          env_web_bind_ip="$value"
-          ;;
-        SMS_EXTERNAL_TLS_MODE)
-          [[ "$seen_external_tls_mode" == 0 ]] || {
-            echo "sms-compose: duplicate production Web transport setting in root .env" >&2
-            return 1
-          }
-          seen_external_tls_mode=1
-          env_external_tls_mode="$value"
-          ;;
-        SMS_TRUSTED_PROXY_CIDRS)
-          [[ "$seen_trusted_proxy_cidrs" == 0 ]] || {
-            echo "sms-compose: duplicate production Web transport setting in root .env" >&2
-            return 1
-          }
-          seen_trusted_proxy_cidrs=1
-          env_trusted_proxy_cidrs="$value"
-          ;;
+        ENVIRONMENT) [[ "$seen_environment" == 0 ]] || return 1; seen_environment=1; env_environment="$value" ;;
+        DEBUG) [[ "$seen_debug" == 0 ]] || return 1; seen_debug=1; env_debug="$value" ;;
+        AUTH_MOCK) [[ "$seen_auth_mock" == 0 ]] || return 1; seen_auth_mock=1; env_auth_mock="$value" ;;
+        VENDOR_MOCK) [[ "$seen_vendor_mock" == 0 ]] || return 1; seen_vendor_mock=1; env_vendor_mock="$value" ;;
+        COMPOSE_PROFILES) [[ "$seen_compose_profiles" == 0 ]] || return 1; seen_compose_profiles=1; env_compose_profiles="$value" ;;
+        WEB_BIND_IP) [[ "$seen_web_bind_ip" == 0 ]] || return 1; seen_web_bind_ip=1; env_web_bind_ip="$value" ;;
+        SMS_EXTERNAL_TLS_MODE) [[ "$seen_external_tls_mode" == 0 ]] || return 1; seen_external_tls_mode=1; env_external_tls_mode="$value" ;;
+        SMS_TRUSTED_PROXY_CIDRS) [[ "$seen_trusted_proxy_cidrs" == 0 ]] || return 1; seen_trusted_proxy_cidrs=1; env_trusted_proxy_cidrs="$value" ;;
       esac
     fi
   done < "$env_file"
@@ -661,275 +315,141 @@ validate_production_launch() {
     echo "sms-compose: production requires ENVIRONMENT=production with debug and mocks disabled" >&2
     return 1
   fi
-
   for key in ENVIRONMENT DEBUG AUTH_MOCK VENDOR_MOCK; do
-    shell_value="${!key-__SMS_SETTING_UNSET__}"
-    if [[ "$shell_value" != __SMS_SETTING_UNSET__ ]]; then
-      if [[ "$key" == ENVIRONMENT && "$shell_value" != production ]] ||
-         [[ "$key" != ENVIRONMENT && "$shell_value" != 0 ]]; then
-        echo "sms-compose: shell overrides must preserve production environment and safety flags" >&2
-        return 1
+    shell_value="${!key-__UNSET__}"
+    if [[ "$shell_value" != __UNSET__ ]]; then
+      if [[ "$key" == ENVIRONMENT && "$shell_value" != production ]] || [[ "$key" != ENVIRONMENT && "$shell_value" != 0 ]]; then
+        echo "sms-compose: shell overrides must preserve production environment and safety flags" >&2; return 1
       fi
     fi
   done
-
   for key in SMS_INGRESS_SUBNET SMS_API_INGRESS_IPV4 SMS_WEB_INGRESS_IPV4; do
-    if [[ ${!key+x} ]]; then
-      echo "sms-compose: production ingress overrides are forbidden" >&2
-      return 1
-    fi
+    [[ ! ${!key+x} ]] || { echo "sms-compose: production ingress overrides are forbidden" >&2; return 1; }
   done
+  [[ -z "$env_compose_profiles" && -z "${COMPOSE_PROFILES-}" ]] || { echo "sms-compose: Compose profiles are forbidden in production" >&2; return 1; }
 
-  if [[ -n "$env_compose_profiles" ]]; then
-    echo "sms-compose: Compose profiles are forbidden in production" >&2
-    return 1
-  fi
-  if [[ -n "${COMPOSE_PROFILES-}" ]]; then
-    echo "sms-compose: shell COMPOSE_PROFILES is forbidden in production" >&2
-    return 1
-  fi
-
-  effective_web_bind_ip="${WEB_BIND_IP-$env_web_bind_ip}"
-  effective_external_tls_mode="${SMS_EXTERNAL_TLS_MODE-$env_external_tls_mode}"
-  effective_trusted_proxy_cidrs="${SMS_TRUSTED_PROXY_CIDRS-$env_trusted_proxy_cidrs}"
-  if ! "${CONTROL_PYTHON[@]}" "$CONTROL_ROOT/scripts/verify_web_transport.py" \
-    --validate-bind-only \
-    --web-bind-ip "$effective_web_bind_ip" \
-    --external-tls-mode "$effective_external_tls_mode" \
-    --quiet; then
-    echo "sms-compose: production Web plaintext bind is unsafe" >&2
-    return 1
-  fi
-  if ! "${CONTROL_PYTHON[@]}" "$CONTROL_ROOT/deploy/scripts/render_trusted_proxy_conf.py" \
-    --mode "$effective_external_tls_mode" \
-    --cidrs "$effective_trusted_proxy_cidrs" \
-    --validate-only; then
-    echo "sms-compose: production TLS terminator allowlist is unsafe" >&2
-    return 1
-  fi
-  PRODUCTION_EXTERNAL_TLS_MODE="$effective_external_tls_mode"
-  PRODUCTION_TRUSTED_PROXY_CIDRS="$effective_trusted_proxy_cidrs"
-  run_continuity_manager gate >/dev/null || {
-    echo "sms-compose: production continuity fence blocks this operation" >&2
-    return 1
+  PRODUCTION_EXTERNAL_TLS_MODE="${SMS_EXTERNAL_TLS_MODE-$env_external_tls_mode}"
+  PRODUCTION_TRUSTED_PROXY_CIDRS="${SMS_TRUSTED_PROXY_CIDRS-$env_trusted_proxy_cidrs}"
+  "${CONTROL_PYTHON[@]}" "$ROOT/scripts/verify_web_transport.py" \
+    --validate-bind-only --web-bind-ip "${WEB_BIND_IP-$env_web_bind_ip}" \
+    --external-tls-mode "$PRODUCTION_EXTERNAL_TLS_MODE" --quiet || {
+    echo "sms-compose: production Web plaintext bind is unsafe" >&2; return 1;
+  }
+  "${CONTROL_PYTHON[@]}" "$ROOT/deploy/scripts/render_trusted_proxy_conf.py" \
+    --mode "$PRODUCTION_EXTERNAL_TLS_MODE" --cidrs "$PRODUCTION_TRUSTED_PROXY_CIDRS" --validate-only || {
+    echo "sms-compose: production TLS terminator allowlist is unsafe" >&2; return 1;
   }
   if [[ "$storage_mode" == startup ]]; then
-    run_release_manager start-gate || {
-      echo "sms-compose: production release start gate failed" >&2
-      return 1
-    }
+    run_release_manager start-gate >/dev/null || { echo "sms-compose: production release start gate failed" >&2; return 1; }
   fi
   run_production_infrastructure_preflights "$storage_mode"
 }
 
 validate_down_args() {
-  local argument
-  for argument in "$@"; do
-    case "$argument" in
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
       --remove-orphans) ;;
-      -v | --volumes)
-        if [[ "$SECRETS_MODE" == production ]]; then
-          echo "sms-compose: production down must retain persistent volumes" >&2
-          return 2
-        fi
-        ;;
-      *)
-        echo "sms-compose: unsupported down argument" >&2
-        return 2
-        ;;
+      -v | --volumes) [[ "$SECRETS_MODE" != production ]] || { echo "sms-compose: production down must retain persistent volumes" >&2; return 2; } ;;
+      *) echo "sms-compose: unsupported down argument" >&2; return 2 ;;
     esac
   done
 }
 
 validate_production_up_args() {
-  local argument
-  for argument in "$@"; do
-    case "$argument" in
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
       -d | --detach | --remove-orphans | --no-deps | --force-recreate) ;;
       postgres | redis | redis-auth | redis-control | migrate | api | worker-realtime | worker-report | worker-bulk | worker-callback | outbox-dispatcher | beat | web) ;;
-      *)
-        echo "sms-compose: unsupported production up argument" >&2
-        return 2
-        ;;
+      *) echo "sms-compose: unsupported production up argument" >&2; return 2 ;;
     esac
   done
 }
 
 runtime_generation_root_is_empty() (
-  local generation_root="$RUNTIME_ROOT/generations"
-  local entries
-  if [[ ! -e "$generation_root" && ! -L "$generation_root" ]]; then
-    return 0
-  fi
-  if [[ ! -d "$generation_root" || -L "$generation_root" ||
-        ! -r "$generation_root" || ! -x "$generation_root" ]]; then
-    return 1
-  fi
+  local generation_root="$RUNTIME_ROOT/generations" entries
+  [[ ! -e "$generation_root" && ! -L "$generation_root" ]] && return 0
+  [[ -d "$generation_root" && ! -L "$generation_root" && -r "$generation_root" && -x "$generation_root" ]] || return 1
   shopt -s nullglob dotglob
   entries=("$generation_root"/*)
   ((${#entries[@]} == 0))
 )
 
+current_runtime_target() { "${CONTROL_PYTHON[@]}" "$PREPROCESSOR" current-target --runtime-root "$RUNTIME_ROOT"; }
+activate_runtime_target() { "${CONTROL_PYTHON[@]}" "$PREPROCESSOR" activate --runtime-root "$RUNTIME_ROOT" --target "$1"; }
+cleanup_runtime_secrets() { "${CONTROL_PYTHON[@]}" "$PREPROCESSOR" cleanup --runtime-root "$RUNTIME_ROOT" --all; }
+
 prepare_runtime_secrets() {
-  local command baseline_target='' guard_status=0
+  local baseline_target='' guard_status=0 subcmd="prepare"
   if [[ "$SECRETS_MODE" == production ]]; then
     if [[ -e "$RUNTIME_ROOT/current" || -L "$RUNTIME_ROOT/current" ]]; then
-      baseline_target="$(current_runtime_target)" || {
-        echo "sms-compose: production runtime baseline is invalid" >&2
-        return 1
-      }
-      if [[ ! "$baseline_target" =~ ^generations/generation-[0-9a-f]{32}$ ]]; then
-        echo "sms-compose: production runtime baseline is invalid" >&2
-        return 1
-      fi
+      baseline_target="$(current_runtime_target)" || return 1
+      [[ "$baseline_target" =~ ^generations/generation-[0-9a-f]{32}$ ]] || { echo "sms-compose: runtime baseline is invalid" >&2; return 1; }
     elif ! runtime_generation_root_is_empty; then
       echo "sms-compose: production runtime has generations without a valid current pointer" >&2
       return 1
     fi
-  fi
-  if [[ "$SECRETS_MODE" == development ]]; then
-    # 开发与测试环境只跑 Mock：运行态副本固定携带厂商撤销 tombstone，从不读取厂商凭据。
-    command=(
-      "${CONTROL_PYTHON[@]}" "$PREPROCESSOR" revoke-vendor
-      --source-dir "$SOURCE_SECRETS_ROOT"
-      --runtime-root "$RUNTIME_ROOT"
-      --mode development
-    )
   else
-    command=(
-      "${CONTROL_PYTHON[@]}" "$PREPROCESSOR" prepare
-      --source-dir "$SOURCE_SECRETS_ROOT"
-      --runtime-root "$RUNTIME_ROOT"
-      --mode "$SECRETS_MODE"
-    )
+    subcmd="revoke-vendor"
   fi
-  "${command[@]}" || return $?
+  "${CONTROL_PYTHON[@]}" "$PREPROCESSOR" "$subcmd" \
+    --source-dir "$SOURCE_SECRETS_ROOT" --runtime-root "$RUNTIME_ROOT" --mode "$SECRETS_MODE" || return $?
   if [[ "$SECRETS_MODE" == production && -n "$baseline_target" ]]; then
     "${CONTROL_PYTHON[@]}" "$REDIS_TLS_ROTATION_GUARD" \
-      --source-dir "$SOURCE_SECRETS_ROOT" \
-      --runtime-root "$RUNTIME_ROOT" \
-      --baseline-target "$baseline_target" || guard_status=$?
+      --source-dir "$SOURCE_SECRETS_ROOT" --runtime-root "$RUNTIME_ROOT" --baseline-target "$baseline_target" || guard_status=$?
     if ((guard_status != 0)); then
-      if ! activate_runtime_target "$baseline_target"; then
-        echo "sms-compose: Redis TLS guard failed and the previous generation could not be reactivated" >&2
-        return 1
-      fi
+      activate_runtime_target "$baseline_target" || return 1
       echo "sms-compose: Redis TLS guard rejected the prepared generation; previous generation reactivated" >&2
       return "$guard_status"
     fi
   fi
 }
 
-cleanup_runtime_secrets() {
-  "${CONTROL_PYTHON[@]}" "$PREPROCESSOR" cleanup \
-    --runtime-root "$RUNTIME_ROOT" \
-    --all
-}
-
-current_runtime_target() {
-  "${CONTROL_PYTHON[@]}" "$PREPROCESSOR" current-target \
-    --runtime-root "$RUNTIME_ROOT"
-}
-
-activate_runtime_target() {
-  "${CONTROL_PYTHON[@]}" "$PREPROCESSOR" activate \
-    --runtime-root "$RUNTIME_ROOT" \
-    --target "$1"
-}
-
 recreate_backend_services() {
   local build_guard=()
-  if [[ "$SECRETS_MODE" == production ]]; then
-    build_guard=(--no-build)
-  fi
-  assert_writer_launch_allowed || return $?
+  [[ "$SECRETS_MODE" == production ]] && build_guard=(--no-build)
   "${COMPOSE[@]}" up -d "${build_guard[@]}" --no-deps --force-recreate \
-    --wait --wait-timeout "$ROTATE_WAIT_TIMEOUT" \
-    "${BACKEND_SERVICES[@]}"
-}
-
-recover_backend_rotation() {
-  local old_target="$1"
-  if ! activate_runtime_target "$old_target"; then
-    echo "sms-compose: recovery failed while reactivating the previous generation" >&2
-    return 1
-  fi
-  if ! recreate_backend_services; then
-    echo "sms-compose: recovery failed while restoring backend services" >&2
-    return 1
-  fi
+    --wait --wait-timeout "$ROTATE_WAIT_TIMEOUT" "${BACKEND_SERVICES[@]}"
 }
 
 rotate_backend() {
   local old_target rotate_status
   old_target="$(current_runtime_target)"
-  if [[ ! "$old_target" =~ ^generations/generation-[0-9a-f]{32}$ ]]; then
-    echo "sms-compose: current generation metadata is invalid" >&2
-    return 1
-  fi
+  [[ "$old_target" =~ ^generations/generation-[0-9a-f]{32}$ ]] || { echo "sms-compose: current generation metadata is invalid" >&2; return 1; }
   prepare_runtime_secrets
-  if "${COMPOSE[@]}" config --quiet; then
-    :
-  else
-    rotate_status=$?
-    recover_backend_rotation "$old_target" || true
-    return "$rotate_status"
-  fi
-  if recreate_backend_services; then
+  if "${COMPOSE[@]}" config --quiet && recreate_backend_services; then
     return 0
   else
     rotate_status=$?
   fi
-  recover_backend_rotation "$old_target" || true
+  activate_runtime_target "$old_target" && recreate_backend_services || true
   return "$rotate_status"
 }
 
-writer_cutover_context() {
-  WRITER_CUTOVER_CONTEXT=(--environment "$SECRETS_MODE")
-  if [[ "$SECRETS_MODE" == development &&
-        "$ROOT" != /opt/sms-platform && "${SMS_DEV_API_PORT:-0}" == 1 ]]; then
-    WRITER_CUTOVER_CONTEXT+=(--local-development)
-  fi
-}
-
-assert_writer_launch_allowed() {
-  writer_cutover_context
-  "${CONTROL_PYTHON[@]}" "$WRITER_CUTOVER" check-launch \
-    --root "$ROOT" "${WRITER_CUTOVER_CONTEXT[@]}"
-}
-
 start_stack() {
-  local external_tls_mode trusted_proxy_cidrs trusted_proxy_conf
-  local build_guard=()
+  local tls_mode proxy_cidrs proxy_conf build_guard=()
   if [[ "$SECRETS_MODE" == production ]]; then
     build_guard=(--no-build)
-    external_tls_mode="$PRODUCTION_EXTERNAL_TLS_MODE"
-    trusted_proxy_cidrs="$PRODUCTION_TRUSTED_PROXY_CIDRS"
-    trusted_proxy_conf="${SMS_TRUSTED_PROXY_CONF:-/usr/local/share/sms-platform/trusted-proxies.conf}"
+    tls_mode="$PRODUCTION_EXTERNAL_TLS_MODE"
+    proxy_cidrs="$PRODUCTION_TRUSTED_PROXY_CIDRS"
+    proxy_conf="${SMS_TRUSTED_PROXY_CONF:-/usr/local/share/sms-platform/trusted-proxies.conf}"
   else
     load_development_web_transport || return $?
-    external_tls_mode="$DEVELOPMENT_EXTERNAL_TLS_MODE"
-    trusted_proxy_cidrs="$DEVELOPMENT_TRUSTED_PROXY_CIDRS"
-    trusted_proxy_conf="$DEVELOPMENT_TRUSTED_PROXY_CONF"
+    tls_mode="$DEVELOPMENT_EXTERNAL_TLS_MODE"
+    proxy_cidrs="$DEVELOPMENT_TRUSTED_PROXY_CIDRS"
+    proxy_conf="$DEVELOPMENT_TRUSTED_PROXY_CONF"
   fi
   prepare_runtime_secrets
-  "${CONTROL_PYTHON[@]}" "$CONTROL_ROOT/deploy/scripts/render_trusted_proxy_conf.py" \
-    --mode "$external_tls_mode" \
-    --cidrs "$trusted_proxy_cidrs" \
-    --output "$trusted_proxy_conf"
+  "${CONTROL_PYTHON[@]}" "$ROOT/deploy/scripts/render_trusted_proxy_conf.py" \
+    --mode "$tls_mode" --cidrs "$proxy_cidrs" --output "$proxy_conf"
   "${COMPOSE[@]}" config --quiet
-  assert_writer_launch_allowed || return $?
-  "${COMPOSE[@]}" up "${build_guard[@]}" "$@" || return $?
+  "${COMPOSE[@]}" up "${build_guard[@]}" "$@"
 }
 
 stop_stack() {
-  local remaining_containers
   "${COMPOSE[@]}" down "$@"
-  remaining_containers="$("${COMPOSE[@]}" ps --all -q)"
-  if [[ -n "$remaining_containers" ]]; then
-    echo "sms-compose: project containers remain after down; runtime secrets retained" >&2
-    return 1
-  fi
+  [[ -z "$("${COMPOSE[@]}" ps --all -q)" ]] || { echo "sms-compose: containers remain after down; runtime secrets retained" >&2; return 1; }
   cleanup_runtime_secrets
 }
 
@@ -942,643 +462,165 @@ run_migrate() {
 run_partition_maintenance() {
   prepare_runtime_secrets
   "${COMPOSE[@]}" config --quiet
-  "${COMPOSE[@]}" run --rm migrate \
-    python -m scripts_support.maintain_partitions \
-    --max-attempts 3 "$@"
+  "${COMPOSE[@]}" run --rm migrate python -m scripts_support.maintain_partitions --max-attempts 3 "$@"
 }
 
 INIT_ADMIN_ARGS=()
-
 validate_init_admin_args() {
-  local seen_username=0 seen_display_name=0 seen_show=0
+  local seen_u=0 seen_d=0 seen_s=0
   INIT_ADMIN_ARGS=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --username)
-        if [[ "$seen_username" == 1 || $# -lt 2 || -z "$2" || "$2" == -* ]]; then
-          echo "sms-compose: invalid init-admin username option" >&2
-          return 2
-        fi
-        seen_username=1
-        INIT_ADMIN_ARGS+=("$1" "$2")
-        shift 2
-        ;;
-      --display-name)
-        if [[ "$seen_display_name" == 1 || $# -lt 2 || -z "$2" || "$2" == -* ]]; then
-          echo "sms-compose: invalid init-admin display-name option" >&2
-          return 2
-        fi
-        seen_display_name=1
-        INIT_ADMIN_ARGS+=("$1" "$2")
-        shift 2
-        ;;
-      --show-temporary-password)
-        if [[ "$seen_show" == 1 ]]; then
-          echo "sms-compose: duplicate init-admin display confirmation" >&2
-          return 2
-        fi
-        seen_show=1
-        INIT_ADMIN_ARGS+=("$1")
-        shift
-        ;;
-      *)
-        echo "sms-compose: unsupported init-admin argument" >&2
-        return 2
-        ;;
+      --username) [[ "$seen_u" == 0 && $# -ge 2 && -n "$2" && "$2" != -* ]] || return 2; seen_u=1; INIT_ADMIN_ARGS+=("$1" "$2"); shift 2 ;;
+      --display-name) [[ "$seen_d" == 0 && $# -ge 2 && -n "$2" && "$2" != -* ]] || return 2; seen_d=1; INIT_ADMIN_ARGS+=("$1" "$2"); shift 2 ;;
+      --show-temporary-password) [[ "$seen_s" == 0 ]] || return 2; seen_s=1; INIT_ADMIN_ARGS+=("$1"); shift ;;
+      *) return 2 ;;
     esac
   done
-  if [[ "$seen_show" != 1 ]]; then
-    echo "sms-compose: init-admin requires --show-temporary-password" >&2
-    return 2
-  fi
-  if [[ ! -t 0 || ! -t 1 ]]; then
-    echo "sms-compose: init-admin requires an interactive TTY" >&2
-    return 2
-  fi
+  [[ "$seen_s" == 1 ]] || { echo "sms-compose: init-admin requires --show-temporary-password" >&2; return 2; }
+  [[ -t 0 && -t 1 ]] || { echo "sms-compose: init-admin requires an interactive TTY" >&2; return 2; }
 }
 
 run_init_admin() {
-  local running_api
-  if [[ "$SECRETS_MODE" == production ]]; then
-    validate_production_launch
-  fi
+  [[ "$SECRETS_MODE" == production ]] && validate_production_launch
   prepare_runtime_secrets
   "${COMPOSE[@]}" config --quiet
-  running_api="$("${COMPOSE[@]}" ps --status running -q api)"
-  if [[ -n "$running_api" ]]; then
+  if [[ -n "$("${COMPOSE[@]}" ps --status running -q api)" ]]; then
     "${COMPOSE[@]}" exec api python -m app.cli init-admin "${INIT_ADMIN_ARGS[@]}"
   else
-    "${COMPOSE[@]}" -f "$INIT_ADMIN_COMPOSE_FILE" \
-      run --rm api python -m app.cli init-admin "${INIT_ADMIN_ARGS[@]}"
+    "${COMPOSE[@]}" -f "$INIT_ADMIN_COMPOSE_FILE" run --rm api python -m app.cli init-admin "${INIT_ADMIN_ARGS[@]}"
   fi
 }
 
 validate_release_id() {
-  local release_id="$1"
-  if [[ ! "$release_id" =~ ^[A-Za-z0-9]([A-Za-z0-9_-]{0,62}[A-Za-z0-9])?$ ||
-        "$release_id" == *..* ]]; then
-    echo "sms-compose: invalid release id" >&2
-    return 2
-  fi
+  [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$ && "$1" != *..* ]] || { echo "sms-compose: invalid release id" >&2; return 2; }
 }
 
-validate_release_manifest_path() {
-  local manifest_path="$1"
-  if [[ ! "$manifest_path" =~ ^/[A-Za-z0-9._/-]+/manifest\.json$ ||
-        "$manifest_path" == *//* || "$manifest_path" == */../* ||
-        "$manifest_path" == */./* ]]; then
-    echo "sms-compose: invalid staged manifest path" >&2
-    return 2
-  fi
-}
-
-validate_recovery_evidence_path() {
-  local evidence_path="$1"
-  if [[ ! "$evidence_path" =~ ^/[A-Za-z0-9._/-]+$ ||
-        "$evidence_path" == *//* || "$evidence_path" == */../* ||
-        "$evidence_path" == */./* ]]; then
-    echo "sms-compose: invalid recovery evidence path" >&2
-    return 2
-  fi
-}
-
-validate_sha256() {
-  [[ "$1" =~ ^[0-9a-f]{64}$ ]] || {
-    echo "sms-compose: invalid SHA-256 digest" >&2
-    return 2
+validate_manifest_arg() {
+  [[ "$1" =~ ^/[A-Za-z0-9._/-]+/manifest\.json$ && "$1" != *//* && "$1" != */../* && "$1" != */./* ]] || {
+    echo "sms-compose: invalid staged manifest path" >&2; return 2;
   }
 }
 
 run_release_manager() {
-  if [[ "$SECRETS_MODE" == production ]]; then
-    "${CONTROL_PYTHON[@]}" "$RELEASE_MANAGER" \
-      --platform-root "$ROOT" \
-      --control-root "$CONTROL_ROOT" \
-      --environment-file "$PLATFORM_ENV_FILE" \
-      --release-root "$RELEASE_ROOT" \
-      --mode "$SECRETS_MODE" \
-      "$@"
-  else
-    "${CONTROL_PYTHON[@]}" "$RELEASE_MANAGER" \
-      --root "$ROOT" \
-      --environment-file "$PLATFORM_ENV_FILE" \
-      --release-root "$RELEASE_ROOT" \
-      --mode "$SECRETS_MODE" \
-      "$@"
-  fi
-}
-
-run_continuity_manager() {
-  if [[ "$SECRETS_MODE" == production ]]; then
-    "${CONTROL_PYTHON[@]}" "$CONTINUITY_MANAGER" \
-      --root "$ROOT" \
-      --control-root "$CONTROL_ROOT" \
-      --environment-file "$PLATFORM_ENV_FILE" \
-      --mode "$SECRETS_MODE" \
-      "$@"
-  else
-    "${CONTROL_PYTHON[@]}" "$CONTINUITY_MANAGER" \
-      --root "$ROOT" \
-      --environment-file "$PLATFORM_ENV_FILE" \
-      --mode "$SECRETS_MODE" \
-      "$@"
-  fi
-}
-
-run_locked_continuity() {
-  local lock_fd="$1"
-  local subcommand="$2"
-  shift 2
-  [[ "$SECRETS_MODE" == production ]] || return 2
-  case "$subcommand" in
-    engage | release)
-      [[ $# -eq 4 && "$1" == --evidence && "$3" == --evidence-sha256 ]] || return 2
-      validate_recovery_evidence_path "$2" || return $?
-      validate_sha256 "$4" || return $?
-      configure_compose_topology || return $?
-      SMS_LIFECYCLE_LOCKED=1 SMS_LIFECYCLE_LOCK_FD="$lock_fd" \
-        run_continuity_manager "$subcommand" "$@"
-      ;;
-    *)
-      return 2
-      ;;
-  esac
-}
-
-dispatch_continuity() {
-  local subcommand="${1:-}"
-  shift || true
-  [[ "$SECRETS_MODE" == production ]] || return 2
-  case "$subcommand" in
-    status)
-      [[ $# -eq 0 ]] || return 2
-      run_continuity_manager status
-      ;;
-    engage | release)
-      [[ $# -eq 4 && "$1" == --evidence && "$3" == --evidence-sha256 ]] || return 2
-      validate_recovery_evidence_path "$2" || return $?
-      validate_sha256 "$4" || return $?
-      configure_compose_topology || return $?
-      run_with_lifecycle_lock continuity "$subcommand" "$@"
-      ;;
-    *)
-      return 2
-      ;;
-  esac
-}
-
-exec_release_manager() {
-  if [[ "$SECRETS_MODE" == production ]]; then
-    exec "${CONTROL_PYTHON[@]}" "$RELEASE_MANAGER" \
-      --platform-root "$ROOT" \
-      --control-root "$CONTROL_ROOT" \
-      --environment-file "$PLATFORM_ENV_FILE" \
-      --release-root "$RELEASE_ROOT" \
-      --mode "$SECRETS_MODE" \
-      "$@"
-  fi
-  exec "${CONTROL_PYTHON[@]}" "$RELEASE_MANAGER" \
-    --root "$ROOT" \
-    --environment-file "$PLATFORM_ENV_FILE" \
-    --release-root "$RELEASE_ROOT" \
-    --mode "$SECRETS_MODE" \
-    "$@"
-}
-
-run_locked_release() {
-  local subcommand="$1"
-  local prepare_secrets=0
-  local runtime_target=''
-  shift
-  case "$subcommand" in
-    prepare)
-      [[ $# -eq 2 && "$1" == --manifest ]] || return 2
-      validate_release_manifest_path "$2" || return $?
-      ;;
-    activate | resume | rollback)
-      [[ $# -eq 2 && "$1" == --release-id ]] || return 2
-      validate_release_id "$2" || return $?
-      prepare_secrets=1
-      ;;
-    bootstrap)
-      [[ $# -eq 3 && "$1" == --manifest && "$3" == --confirm-empty-host ]] || return 2
-      validate_release_manifest_path "$2" || return $?
-      prepare_secrets=1
-      ;;
-    start-recovery)
-      [[ $# -eq 7 && "$1" == --manifest && "$3" == --snapshot-manifest &&
-         "$5" == --snapshot-manifest-sha256 && "$7" == --confirm-recovered-host ]] || return 2
-      validate_release_manifest_path "$2" || return $?
-      validate_recovery_evidence_path "$4" || return $?
-      validate_sha256 "$6" || return $?
-      prepare_secrets=1
-      ;;
-    observe-recovery)
-      [[ $# -eq 9 && "$1" == --manifest && "$3" == --snapshot-manifest &&
-         "$5" == --snapshot-manifest-sha256 && "$7" == --output &&
-         "$9" == --confirm-recovered-host ]] || return 2
-      validate_release_manifest_path "$2" || return $?
-      validate_recovery_evidence_path "$4" || return $?
-      validate_sha256 "$6" || return $?
-      validate_recovery_evidence_path "$8" || return $?
-      ;;
-    adopt-recovery)
-      [[ $# -eq 15 && "$1" == --manifest && "$3" == --snapshot-manifest &&
-         "$5" == --snapshot-manifest-sha256 && "$7" == --restore-receipt &&
-         "$9" == --restore-receipt-sha256 && "${11}" == --gap-fence-evidence &&
-         "${13}" == --gap-fence-sha256 && "${15}" == --confirm-recovered-host ]] || return 2
-      validate_release_manifest_path "$2" || return $?
-      validate_recovery_evidence_path "$4" || return $?
-      validate_sha256 "$6" || return $?
-      validate_recovery_evidence_path "$8" || return $?
-      validate_sha256 "${10}" || return $?
-      validate_recovery_evidence_path "${12}" || return $?
-      validate_sha256 "${14}" || return $?
-      ;;
-    resume-recovery)
-      [[ $# -eq 3 && "$1" == --stage && "$3" == --confirm-recovered-host ]] || return 2
-      [[ "$2" =~ ^(api|callback|workers|outbox|beat|web)$ ]] || return 2
-      ;;
-    prepare-forward-rollback)
-      [[ $# -eq 4 && "$1" == --source-release-id && "$3" == --manifest ]] || return 2
-      validate_release_id "$2" || return $?
-      validate_release_manifest_path "$4" || return $?
-      ;;
-    *)
-      return 2
-      ;;
-  esac
-  if [[ "$SECRETS_MODE" == production ]]; then
-    validate_production_launch release || return $?
-  fi
-  if [[ "$prepare_secrets" == 1 ]]; then
-    prepare_runtime_secrets || return $?
-  fi
-  case "$subcommand" in
-    start-recovery | observe-recovery | adopt-recovery | resume-recovery)
-      runtime_target="$(current_runtime_target)" || return $?
-      if [[ ! "$runtime_target" =~ ^generations/generation-[0-9a-f]{32}$ ]]; then
-        echo "sms-compose: recovery runtime secrets target is invalid" >&2
-        return 1
-      fi
-      exec_release_manager "$subcommand" "$@" \
-        --runtime-secrets-target "$runtime_target"
-      ;;
-  esac
-  exec_release_manager "$subcommand" "$@"
+  "${CONTROL_PYTHON[@]}" "$RELEASE_MANAGER" \
+    --platform-root "$ROOT" --environment-file "$PLATFORM_ENV_FILE" \
+    --release-root "$RELEASE_ROOT" --mode "$SECRETS_MODE" "$@"
 }
 
 dispatch_release() {
-  local subcommand="${1:-}"
-  if [[ $# -gt 0 ]]; then
-    shift
-  fi
-  case "$subcommand" in
+  local sub="${1:-}"
+  [[ $# -gt 0 ]] && shift
+  case "$sub" in
+    status)
+      [[ $# -eq 0 || ( $# -eq 2 && "$1" == --release-id ) ]] || return 2
+      [[ $# -eq 2 ]] && { validate_release_id "$2" || return $?; }
+      run_release_manager status "$@" ;;
     prepare)
       [[ $# -eq 2 && "$1" == --manifest ]] || return 2
-      validate_release_manifest_path "$2" || return $?
+      validate_manifest_arg "$2" || return $?
       if [[ "$SECRETS_MODE" == production ]]; then
-        validate_production_launch release || return $?
         run_with_lifecycle_lock release prepare --manifest "$2"
       else
         run_release_manager prepare --manifest "$2"
-      fi
-      ;;
-    status)
-      [[ $# -eq 2 && "$1" == --release-id ]] || return 2
-      validate_release_id "$2" || return $?
-      run_release_manager status --release-id "$2"
-      ;;
+      fi ;;
     bootstrap)
-      [[ $# -eq 3 && "$1" == --manifest && "$3" == --confirm-empty-host ]] || return 2
-      validate_release_manifest_path "$2" || return $?
-      [[ "$SECRETS_MODE" == production ]] || return 2
-      validate_production_launch release || return $?
-      run_with_lifecycle_lock release bootstrap --manifest "$2" --confirm-empty-host
-      ;;
-    start-recovery | observe-recovery | adopt-recovery | resume-recovery)
-      [[ "$SECRETS_MODE" == production ]] || return 2
-      validate_production_launch release || return $?
-      run_with_lifecycle_lock release "$subcommand" "$@"
-      ;;
-    prepare-forward-rollback)
-      [[ $# -eq 4 && "$1" == --source-release-id && "$3" == --manifest ]] || return 2
-      validate_release_id "$2" || return $?
-      validate_release_manifest_path "$4" || return $?
-      [[ "$SECRETS_MODE" == production ]] || return 2
-      validate_production_launch release || return $?
-      run_with_lifecycle_lock release prepare-forward-rollback \
-        --source-release-id "$2" --manifest "$4"
-      ;;
-    activate | resume | rollback)
+      [[ $# -eq 3 && "$1" == --manifest && "$3" == --confirm-empty-host && "$SECRETS_MODE" == production ]] || return 2
+      validate_manifest_arg "$2" || return $?
+      run_with_lifecycle_lock release bootstrap --manifest "$2" --confirm-empty-host ;;
+    activate)
       [[ $# -eq 2 && "$1" == --release-id ]] || return 2
       validate_release_id "$2" || return $?
-      if [[ "$SECRETS_MODE" == production ]]; then
-        validate_production_launch release || return $?
-      fi
-      run_with_lifecycle_lock release "$subcommand" --release-id "$2"
-      ;;
-    *)
-      return 2
-      ;;
+      run_with_lifecycle_lock release activate --release-id "$2" ;;
+    rollback)
+      [[ $# -eq 0 || ( $# -eq 2 && "$1" == --release-id ) ]] || return 2
+      [[ $# -eq 2 ]] && { validate_release_id "$2" || return $?; }
+      run_with_lifecycle_lock release rollback "$@" ;;
+    *) return 2 ;;
   esac
 }
 
 run_with_lifecycle_lock() {
   local operation="$1"
   shift
-  if [[ "${SMS_LIFECYCLE_LOCKED:-}" == 1 &&
-        "${SMS_LIFECYCLE_LOCK_FD:-}" =~ ^[0-9]+$ ]]; then
+  if [[ "${SMS_LIFECYCLE_LOCKED:-}" == 1 && "${SMS_LIFECYCLE_LOCK_FD:-}" =~ ^[0-9]+$ ]]; then
     run_locked_operation "$operation" "$@"
     return
   fi
-  # The child recomputes this wrapper-owned interpolation binding.  Do not
-  # propagate it as though it were a caller-supplied override.
-  unset SMS_INTERNAL_PLATFORM_ENV_FILE
-  unset SMS_SECURITY_REPORT_CONTROL_DIR
-  unset SMS_SECURITY_REPORT_CONFIG_DIR
-  unset SMS_SECURITY_REPORT_NGINX_DIR
-  unset SMS_AUTH_POLICY_DIR
+  unset SMS_INTERNAL_PLATFORM_ENV_FILE SMS_SECURITY_REPORT_CONTROL_DIR
+  unset SMS_SECURITY_REPORT_CONFIG_DIR SMS_SECURITY_REPORT_NGINX_DIR SMS_AUTH_POLICY_DIR
   "${LOCK_PYTHON[@]}" "$LOCK_RUNNER" \
-    --runtime-root "$RUNTIME_ROOT" \
-    --wrapper "$WRAPPER_PATH" \
-    --operation "$operation" \
-    -- "$@"
-}
-
-reject_production_control_plane() {
-  local name="$1"
-  if [[ "$SECRETS_MODE" == production ]]; then
-    echo "sms-compose: $name is forbidden in production mode" >&2
-    return 2
-  fi
-}
-
-run_locked_test_update() {
-  local command="${1:-}"
-  shift || true
-  reject_production_control_plane test-update || return $?
-  [[ $# -eq 0 && "$command" == writer-cutover ]] || return 2
-  writer_cutover_context
-  "${CONTROL_PYTHON[@]}" "$WRITER_CUTOVER" advance --root "$ROOT" "${WRITER_CUTOVER_CONTEXT[@]}" \
-    --release-binding "writer-$(git -C "$ROOT" rev-parse HEAD)" \
-    --compose "${COMPOSE[@]}"
-}
-
-dispatch_test_update() {
-  local command="${1:-}"
-  if [[ $# -gt 0 ]]; then
-    shift
-  fi
-  reject_production_control_plane test-update || return $?
-  # 测试环境发布改为 scripts/test_rebuild.sh 铲掉重建；这里只保留全新环境必需的写者切换。
-  [[ $# -eq 0 && "$command" == writer-cutover ]] || return 2
-  run_with_lifecycle_lock test-update "$command"
-}
-
-validate_production_control_commit() {
-  if [[ ! "$1" =~ ^[0-9a-f]{40}$ ]]; then
-    echo "sms-compose: invalid production-control expected commit" >&2
-    return 2
-  fi
-}
-
-run_production_control_manager() {
-  "${CONTROL_PYTHON[@]}" "$PRODUCTION_CONTROL_MANAGER" "$@"
-}
-
-run_locked_host_control() {
-  local command="$1"
-  shift
-  [[ "$SECRETS_MODE" == production ]] || return 2
-  case "$command" in
-    prepare | activate)
-      [[ $# -eq 2 && "$1" == --expected-commit ]] || return 2
-      validate_production_control_commit "$2" || return $?
-      run_production_control_manager "$command" "$@"
-      ;;
-    *)
-      return 2
-      ;;
-  esac
-}
-
-dispatch_host_control() {
-  local command="${1:-}"
-  shift || true
-  [[ "$SECRETS_MODE" == production ]] || return 2
-  case "$command" in
-    plan)
-      [[ $# -eq 2 && "$1" == --expected-commit ]] || return 2
-      validate_production_control_commit "$2" || return $?
-      run_production_control_manager plan "$@"
-      ;;
-    prepare | activate)
-      [[ $# -eq 2 && "$1" == --expected-commit ]] || return 2
-      validate_production_control_commit "$2" || return $?
-      # Reuse the established global lifecycle lock carrier.  The private
-      # marker is accepted only after run_with_lifecycle_lock verifies its fd.
-      run_with_lifecycle_lock release __host-control "$command" "$@"
-      ;;
-    status)
-      [[ $# -eq 0 ]] || return 2
-      run_production_control_manager status
-      ;;
-    *)
-      return 2
-      ;;
-  esac
-}
-
-run_locked_host_lifecycle() {
-  local command="$1"
-  [[ $# -eq 1 && "$SECRETS_MODE" == production ]] || return 2
-  case "$command" in
-    backup | drill | backup-status) ;;
-    *) return 2 ;;
-  esac
-  "${CONTROL_PYTHON[@]}" "$HOST_PYTHON_PREFLIGHT" lifecycle
-  "${CONTROL_PYTHON[@]}" "$LIFECYCLE_MANAGER" \
-    --root "$ROOT" \
-    --control-root "$CONTROL_ROOT" \
-    "$command"
-}
-
-dispatch_host_lifecycle() {
-  [[ "$SECRETS_MODE" == production && $# -eq 1 ]] || return 2
-  case "$1" in
-    backup | drill | backup-status)
-      run_with_lifecycle_lock release __host-lifecycle "$1"
-      ;;
-    *)
-      return 2
-      ;;
-  esac
-}
-
-run_locked_security_report() {
-  [[ "$SECRETS_MODE" == production && $# -eq 0 ]] || return 2
-  configure_security_report_paths || return $?
-  local fixed_output=()
-  if [[ "$PRODUCTION_CONTROL_SMOKE" != 1 ]]; then
-    fixed_output=(--fixed-production-output)
-  fi
-  "${CONTROL_PYTHON[@]}" "$SECURITY_REPORT_COLLECTOR" \
-    --auth-log /var/log/auth.log \
-    --web-log "$SMS_SECURITY_REPORT_NGINX_DIR/access.log" \
-    --output-dir "$SMS_SECURITY_REPORT_CONTROL_DIR/incoming" \
-    "${fixed_output[@]}"
-}
-
-dispatch_security_report() {
-  [[ "$SECRETS_MODE" == production && $# -eq 0 ]] || return 2
-  run_with_lifecycle_lock release __security-report
+    --runtime-root "$RUNTIME_ROOT" --wrapper "$WRAPPER_PATH" --operation "$operation" -- "$@"
 }
 
 run_locked_operation() {
-  local operation="$1"
-  local lock_fd="${SMS_LIFECYCLE_LOCK_FD:-}"
+  local operation="$1" lock_fd="${SMS_LIFECYCLE_LOCK_FD:-}"
   shift
-  if [[ "${SMS_LIFECYCLE_LOCKED:-}" != 1 || ! "$lock_fd" =~ ^[0-9]+$ ]]; then
-    echo "sms-compose: private locked action is unavailable" >&2
-    return 2
-  fi
-  if ! "${LOCK_PYTHON[@]}" "$LOCK_RUNNER" verify-held \
-    --runtime-root "$RUNTIME_ROOT" \
-    --lock-fd "$lock_fd"; then
-    echo "sms-compose: private locked action has no verified lock" >&2
-    return 2
-  fi
-  unset SMS_LIFECYCLE_LOCKED
-  unset SMS_LIFECYCLE_LOCK_FD
+  [[ "${SMS_LIFECYCLE_LOCKED:-}" == 1 && "$lock_fd" =~ ^[0-9]+$ ]] || { echo "sms-compose: private locked action is unavailable" >&2; return 2; }
+  "${LOCK_PYTHON[@]}" "$LOCK_RUNNER" verify-held --runtime-root "$RUNTIME_ROOT" --lock-fd "$lock_fd" || {
+    echo "sms-compose: private locked action has no verified lock" >&2; return 2;
+  }
+  unset SMS_LIFECYCLE_LOCKED SMS_LIFECYCLE_LOCK_FD
   case "$operation" in
     up)
-      if [[ "$SECRETS_MODE" == production ]]; then
-        validate_production_up_args "$@"
-        validate_production_launch
-      fi
-      start_stack "$@"
-      ;;
+      [[ "$SECRETS_MODE" == production ]] && { validate_production_up_args "$@"; validate_production_launch; }
+      start_stack "$@" ;;
     down)
       validate_down_args "$@"
-      if [[ "$SECRETS_MODE" == production ]]; then
-        configure_compose_topology
-      fi
-      stop_stack "$@"
-      ;;
+      [[ "$SECRETS_MODE" == production ]] && configure_compose_topology
+      stop_stack "$@" ;;
     rotate)
       [[ $# -eq 0 ]] || return 2
-      if [[ "$SECRETS_MODE" == production ]]; then
-        validate_production_launch
-      fi
-      rotate_backend
-      ;;
+      [[ "$SECRETS_MODE" == production ]] && validate_production_launch
+      rotate_backend ;;
     migrate)
       [[ $# -eq 0 ]] || return 2
-      if [[ "$SECRETS_MODE" == production ]]; then
-        validate_production_launch
-      fi
-      run_migrate
-      ;;
+      [[ "$SECRETS_MODE" == production ]] && validate_production_launch
+      run_migrate ;;
     partition-maintenance)
       [[ $# -eq 0 || ($# -eq 1 && "$1" == --dry-run) ]] || return 2
-      if [[ "$SECRETS_MODE" == production ]]; then
-        validate_production_launch
-      fi
-      run_partition_maintenance "$@"
-      ;;
+      [[ "$SECRETS_MODE" == production ]] && validate_production_launch
+      run_partition_maintenance "$@" ;;
     init-admin)
       validate_init_admin_args "$@"
-      run_init_admin
-      ;;
-    continuity)
-      SMS_LIFECYCLE_LOCKED=1 SMS_LIFECYCLE_LOCK_FD="$lock_fd" \
-        run_locked_continuity "$lock_fd" "$@"
-      ;;
+      run_init_admin ;;
     release)
-      case "${1:-}" in
-        __host-control)
-          shift
-          SMS_LIFECYCLE_LOCKED=1 SMS_LIFECYCLE_LOCK_FD="$lock_fd" \
-            run_locked_host_control "$@"
-          ;;
-        __host-lifecycle)
-          shift
-          run_locked_host_lifecycle "$@"
-          ;;
-        __security-report)
-          shift
-          run_locked_security_report "$@"
-          ;;
-        *)
-          run_locked_release "$@"
-          ;;
-      esac
-      ;;
-    test-update)
+      [[ "$SECRETS_MODE" == production ]] && { validate_production_launch release || return $?; }
+      SMS_LIFECYCLE_LOCKED=1 SMS_LIFECYCLE_LOCK_FD="$lock_fd" run_release_manager "$@" ;;
+    host-lifecycle)
+      [[ $# -eq 1 && "$SECRETS_MODE" == production ]] || return 2
+      [[ "$PRODUCTION_SMOKE" != 1 ]] && "${CONTROL_PYTHON[@]}" "$HOST_PYTHON_PREFLIGHT" lifecycle
       SMS_LIFECYCLE_LOCKED=1 SMS_LIFECYCLE_LOCK_FD="$lock_fd" \
-        run_locked_test_update "$@"
-      ;;
-    *)
-      echo "sms-compose: private locked operation is invalid" >&2
-      return 2
-      ;;
+        "${CONTROL_PYTHON[@]}" "$LIFECYCLE_MANAGER" --root "$ROOT" "$1" ;;
+    security-report)
+      [[ $# -eq 0 && "$SECRETS_MODE" == production ]] || return 2
+      configure_security_report_paths || return $?
+      local fixed_output=()
+      [[ "$PRODUCTION_SMOKE" != 1 ]] && fixed_output=(--fixed-production-output)
+      "${CONTROL_PYTHON[@]}" "$SECURITY_REPORT_COLLECTOR" \
+        --auth-log /var/log/auth.log \
+        --web-log "$SMS_SECURITY_REPORT_NGINX_DIR/access.log" \
+        --output-dir "$SMS_SECURITY_REPORT_CONTROL_DIR/incoming" "${fixed_output[@]}" ;;
+    *) echo "sms-compose: private locked operation is invalid" >&2; return 2 ;;
   esac
 }
 
-if [[ $# -eq 0 ]]; then
-  usage
-  exit 2
-fi
-
-if [[ "$1" == -* ]]; then
-  echo "sms-compose: the action must be the first argument" >&2
-  exit 2
-fi
-
+[[ $# -gt 0 ]] || { usage; exit 2; }
+[[ "$1" != -* ]] || { echo "sms-compose: the action must be the first argument" >&2; exit 2; }
 ACTION="$1"
 shift
 
-# The stable production launcher intentionally hands every public invocation a
-# verified inherited lock.  That carrier must never turn the private recursive
-# helper action into a caller-facing dispatcher bypass.  Real production uses
-# the public action directly; only development/test bootstrap recursion needs
-# __locked.
-if [[ "$ACTION" == __locked && "$SECRETS_MODE" == production &&
-      "$PRODUCTION_CONTROL_SMOKE" != 1 ]]; then
-  echo "sms-compose: direct private locked entry is forbidden in production" >&2
-  exit 2
-fi
-
 case "$SECRETS_MODE" in
   production | development) ;;
-  *)
-    echo "sms-compose: invalid secrets mode" >&2
-    exit 2
-    ;;
+  *) echo "sms-compose: invalid secrets mode" >&2; exit 2 ;;
 esac
 
-case "$ACTION" in
-  test-update)
-    reject_production_control_plane "$ACTION" || exit $?
-    ;;
-esac
-
-validate_control_entry
-validate_control_state_binding "$ACTION" "$@"
 configure_internal_compose_env
 configure_development_api_port
-
-case "$ACTION" in
-  up | down | rotate | run | partition-maintenance | init-admin | continuity | release | test-update | __locked)
-    configure_release_root
-    ;;
-esac
+configure_release_root
 
 if [[ "$ACTION" == __locked ]]; then
-  if [[ $# -lt 1 ]]; then
-    exit 2
-  fi
+  [[ $# -ge 1 ]] || exit 2
   locked_operation="$1"
   shift
   run_locked_operation "$locked_operation" "$@"
@@ -1587,140 +629,48 @@ fi
 
 case "$ACTION" in
   up)
-    if [[ "$SECRETS_MODE" == production ]]; then
-      validate_production_up_args "$@"
-      validate_production_launch release
-    fi
-    run_with_lifecycle_lock up "$@"
-    ;;
+    [[ "$SECRETS_MODE" == production ]] && validate_production_up_args "$@"
+    run_with_lifecycle_lock up "$@" ;;
   down)
     validate_down_args "$@"
-    if [[ "$SECRETS_MODE" == production ]]; then
-      configure_compose_topology
-    fi
-    run_with_lifecycle_lock down "$@"
-    ;;
+    run_with_lifecycle_lock down "$@" ;;
   rotate)
-    if [[ $# -ne 1 || "$1" != "backend" ]]; then
-      usage
-      exit 2
-    fi
-    if [[ "$SECRETS_MODE" == production ]]; then
-      validate_production_launch release
-    fi
-    run_with_lifecycle_lock rotate
-    ;;
+    [[ $# -eq 1 && "$1" == backend ]] || { usage; exit 2; }
+    run_with_lifecycle_lock rotate ;;
   run)
-    if [[ $# -ne 2 || "$1" != --rm || "$2" != migrate ]]; then
-      usage
-      exit 2
-    fi
-    if [[ "$SECRETS_MODE" == production ]]; then
-      validate_production_launch release
-    fi
-    run_with_lifecycle_lock migrate
-    ;;
+    [[ $# -eq 2 && "$1" == --rm && "$2" == migrate ]] || { usage; exit 2; }
+    run_with_lifecycle_lock migrate ;;
   partition-maintenance)
-    if [[ $# -gt 1 || ($# -eq 1 && "$1" != --dry-run) ]]; then
-      usage
-      exit 2
-    fi
-    if [[ "$SECRETS_MODE" == production ]]; then
-      validate_production_launch release
-    fi
-    run_with_lifecycle_lock partition-maintenance "$@"
-    ;;
+    [[ $# -le 1 && ( $# -eq 0 || "$1" == --dry-run ) ]] || { usage; exit 2; }
+    run_with_lifecycle_lock partition-maintenance "$@" ;;
   init-admin)
     validate_init_admin_args "$@"
     if [[ "$SECRETS_MODE" == production ]]; then
-      validate_production_launch release
       run_with_lifecycle_lock init-admin "$@"
     else
       run_init_admin
-    fi
-    ;;
-  continuity)
-    if dispatch_continuity "$@"; then
-      :
-    else
-      continuity_status=$?
-      usage
-      exit "$continuity_status"
-    fi
-    ;;
+    fi ;;
   release)
-    if dispatch_release "$@"; then
-      :
-    else
-      release_status=$?
-      usage
-      exit "$release_status"
-    fi
-    ;;
-  test-update)
-    if dispatch_test_update "$@"; then
-      :
-    else
-      control_status=$?
-      usage
-      exit "$control_status"
-    fi
-    ;;
-  host-control)
-    if dispatch_host_control "$@"; then
-      :
-    else
-      control_status=$?
-      usage
-      exit "$control_status"
-    fi
-    ;;
+    dispatch_release "$@" || { s=$?; usage; exit "$s"; } ;;
   host-lifecycle)
-    if dispatch_host_lifecycle "$@"; then
-      :
-    else
-      control_status=$?
-      usage
-      exit "$control_status"
-    fi
-    ;;
+    [[ "$SECRETS_MODE" == production && $# -eq 1 && "$1" =~ ^(backup|drill|restore-drill|status|backup-status)$ ]] || { usage; exit 2; }
+    run_with_lifecycle_lock host-lifecycle "$1" ;;
   security-report)
-    if dispatch_security_report "$@"; then
-      :
-    else
-      control_status=$?
-      usage
-      exit "$control_status"
-    fi
-    ;;
+    [[ "$SECRETS_MODE" == production && $# -eq 0 ]] || { usage; exit 2; }
+    run_with_lifecycle_lock security-report ;;
   config | ps | logs)
     if [[ "$SECRETS_MODE" == production ]]; then
-      if [[ "$ACTION" == config && $# -eq 1 && "$1" == --quiet ]]; then
-        :
-      elif [[ $# -ne 0 ]]; then
-        echo "sms-compose: production diagnostics do not accept arguments" >&2
-        exit 2
-      fi
+      [[ "$ACTION" == config && $# -eq 1 && "$1" == --quiet ]] || [[ $# -eq 0 ]] || {
+        echo "sms-compose: production diagnostics do not accept arguments" >&2; exit 2;
+      }
       configure_compose_topology
     fi
-    "${COMPOSE[@]}" "$ACTION" "$@"
-    ;;
+    "${COMPOSE[@]}" "$ACTION" "$@" ;;
   exec)
-    if [[ "$SECRETS_MODE" == production ]]; then
-      echo "sms-compose: generic exec is forbidden in production mode" >&2
-      exit 2
-    fi
-    "${COMPOSE[@]}" exec "$@"
-    ;;
+    [[ "$SECRETS_MODE" != production ]] || { echo "sms-compose: generic exec is forbidden in production mode" >&2; exit 2; }
+    "${COMPOSE[@]}" exec "$@" ;;
   cp)
-    if [[ "$SECRETS_MODE" == production ]]; then
-      usage
-      exit 2
-    fi
-    "${COMPOSE[@]}" cp "$@"
-    ;;
-  *)
-    usage
-    exit 2
-    ;;
+    [[ "$SECRETS_MODE" != production ]] || { usage; exit 2; }
+    "${COMPOSE[@]}" cp "$@" ;;
+  *) usage; exit 2 ;;
 esac

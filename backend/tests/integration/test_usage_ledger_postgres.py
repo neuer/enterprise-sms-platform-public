@@ -28,18 +28,18 @@ from app.services.usage_ledger import (
     request_usage_release_for_batch,
     shanghai_day,
 )
-from app.services.usage_ledger_common import (
+from app.services.usage_ledger.common import (
     FREQUENCY_DECISION_CHUNK,
 )
-from app.services.usage_ledger_frequency_merge import (
+from app.services.usage_ledger.frequency_merge import (
     _ACTIVE_RESERVATION_STATES,
     FREQUENCY_MERGE_FUTURE_DAY_SKEW,
     FREQUENCY_MERGE_FUTURE_MINUTE_SKEW,
 )
-from app.services.usage_ledger_frequency_subjects import (
+from app.services.usage_ledger.frequency_subjects import (
     _ensure_frequency_subject,
 )
-from app.services.usage_ledger_projection import (
+from app.services.usage_ledger.projection import (
     APPLY_PROJECTIONS_LUA,
     BEGIN_PROJECTION_REBUILD_LUA,
     PUBLISH_PROJECTION_READY_LUA,
@@ -2819,7 +2819,7 @@ async def test_projection_writer_and_rebuild_locks_exclude_each_other_until_tran
 ) -> None:
     """真实 PG 两会话验证写者提交/回滚与重建 session lock 的双向边界。"""
 
-    from app.services.usage_ledger_projection import (
+    from app.services.usage_ledger.projection import (
         PROJECTION_REBUILD_KEY,
         _lock_projection_writer,
     )

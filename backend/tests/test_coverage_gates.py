@@ -19,9 +19,9 @@ def _report(*, auth_covered: int = 90) -> dict[str, object]:
     return {
         "files": {
             "app/core/auth/runtime.py": _entry(100, auth_covered),
-            "app/services/pipeline.py": _entry(100, 90),
+            "app/services/pipeline/__init__.py": _entry(100, 90),
             "app/services/export_worker.py": _entry(100, 85),
-            "app/tasks/send.py": _entry(100, 80),
+            "app/tasks/send/__init__.py": _entry(100, 80),
             "app/api/messages.py": _entry(100, 80),
         }
     }
@@ -54,18 +54,9 @@ def test_high_percent_partial_app_inventory_is_rejected() -> None:
         evaluate_coverage(_report(), expected_files={"app/missing.py"})
 
 
-def test_registered_split_parts_stay_in_pipeline_threshold(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import gate_policy
-
-    monkeypatch.setattr(
-        gate_policy,
-        "SPLIT_MODULE_PARTS",
-        {"services/pipeline.py": ("services/pipeline_contracts.py",)},
-    )
+def test_subpackage_modules_stay_in_pipeline_threshold() -> None:
     report = _report()
-    report["files"]["app/services/pipeline_contracts.py"] = _entry(100, 70)  # type: ignore[index]
+    report["files"]["app/services/pipeline/contracts.py"] = _entry(100, 70)  # type: ignore[index]
 
     with pytest.raises(CoverageGateError, match=r"pipeline=80.00%<85.00%"):
         evaluate_coverage(report)

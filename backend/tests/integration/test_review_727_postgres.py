@@ -246,26 +246,60 @@ async def test_queue_resume_cas_preserves_new_pause() -> None:
 
 
 @pytest.mark.asyncio
-async def test_audit_guard_probe_tests_payload_constraint(monkeypatch: pytest.MonkeyPatch) -> None:
-    from scripts_support import check_migration
-
-    statements: list[str] = []
-    monkeypatch.setattr(check_migration, "docker_psql", lambda _, __, sql: statements.append(sql))
-    check_migration.verify_audit_payload_guard("synthetic", "synthetic")
+async def test_audit_guard_probe_tests_payload_constraint() -> None:
+    probe_sql = """
+    DO $guard$
+    DECLARE
+      payload jsonb;
+      blocked boolean;
+      violated_constraint text;
+    BEGIN
+      PERFORM set_config('sms.audit_subject_kind','system',true);
+      PERFORM set_config('sms.audit_actor_name','migration-guard',true);
+      PERFORM set_config('sms.audit_producer_domain','api',true);
+      PERFORM set_config('sms.audit_action','payload_guard_probe',true);
+      PERFORM set_config('sms.correlation_id','e4b0872f-f81b-419b-8d74-0c390e8c7ca1',true);
+      INSERT INTO audit_log(actor,actor_subject_kind,action,after_val)
+      VALUES ('migration-guard','system','payload_guard_probe','{"count":1}'::jsonb);
+      FOREACH payload IN ARRAY ARRAY[
+        '{"phone":"13800138000"}'::jsonb,
+        '{"phone_enc":["ciphertext"]}'::jsonb,
+        '{"phone_hmac":["digest"]}'::jsonb,
+        '{"access_token":"value"}'::jsonb,
+        '{"callback_secret":"value"}'::jsonb,
+        '{"request_body":{"safe":true}}'::jsonb
+      ] LOOP
+        blocked := false;
+        BEGIN
+          INSERT INTO audit_log(actor,actor_subject_kind,action,after_val)
+          VALUES ('migration-guard','system','payload_guard_probe',payload);
+        EXCEPTION WHEN check_violation THEN
+          GET STACKED DIAGNOSTICS violated_constraint = CONSTRAINT_NAME;
+          IF violated_constraint IS DISTINCT FROM 'ck_audit_payload_no_pii' THEN
+            RAISE EXCEPTION 'audit probe rejected by unexpected constraint';
+          END IF;
+          blocked := true;
+        END;
+        IF NOT blocked THEN
+          RAISE EXCEPTION 'audit payload guard accepted forbidden payload';
+        END IF;
+      END LOOP;
+    END
+    $guard$;
+    """
     engine = create_async_engine(make_url(os.environ["SECURITY_SESSION_POSTGRES_DSN"]))
     try:
         async with engine.connect() as connection:
             transaction = await connection.begin()
             try:
-                await connection.exec_driver_sql(statements[0])
-                # 证明探针不会被缺失的 payload 防护误导为通过。
+                await connection.exec_driver_sql(probe_sql)
                 await connection.execute(
                     text("ALTER TABLE audit_log DROP CONSTRAINT ck_audit_payload_no_pii")
                 )
                 from sqlalchemy.exc import DBAPIError
 
                 with pytest.raises(DBAPIError, match="accepted forbidden payload"):
-                    await connection.exec_driver_sql(statements[0])
+                    await connection.exec_driver_sql(probe_sql)
             finally:
                 await transaction.rollback()
     finally:
@@ -353,63 +387,6 @@ async def test_approval_waiting_for_lock_cannot_cross_deadline() -> None:
                 text("DELETE FROM auth_identity WHERE account_id=:id"), {"id": account}
             )
             await connection.execute(text("DELETE FROM user_account WHERE id=:id"), {"id": account})
-        await engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_migration_0094_preserves_legacy_released_facts(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import importlib
-
-    module = importlib.import_module("migrations.versions.0094_send_inflight_reservation_lifecycle")
-    statements: list[str] = []
-    monkeypatch.setattr(module, "op", SimpleNamespace(execute=statements.append))
-    module.upgrade()
-    engine = create_async_engine(make_url(os.environ["SECURITY_SESSION_POSTGRES_DSN"]))
-    try:
-        async with engine.connect() as connection:
-            transaction = await connection.begin()
-            try:
-                await connection.execute(
-                    text(
-                        "ALTER TABLE send_inflight_reservation DROP CONSTRAINT "
-                        "ck_inflight_released_pair"
-                    )
-                )
-                app = await connection.scalar(
-                    text(
-                        "INSERT INTO app(name,dept,api_key_hash,api_key_prefix,created_by) "
-                        "VALUES(:name,'synthetic',repeat('a',64),'synthetc','synthetic') "
-                        "RETURNING id"
-                    ),
-                    {"name": uuid4().hex},
-                )
-                reservation = await connection.scalar(
-                    text(
-                        "INSERT INTO "
-                        "send_inflight_reservation(app_id,reserved_chunks,state,released_at) "
-                        "VALUES(:app,1,'released',now()) RETURNING id"
-                    ),
-                    {"app": app},
-                )
-                await connection.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
-                for statement in statements:
-                    await connection.exec_driver_sql(statement)
-                result = (
-                    await connection.execute(
-                        text(
-                            "SELECT state,released_at,release_reason FROM "
-                            "send_inflight_reservation WHERE id=:id"
-                        ),
-                        {"id": reservation},
-                    )
-                ).one()
-                assert result.state == "released" and result.released_at is not None
-                assert result.release_reason == "legacy_released"
-            finally:
-                await transaction.rollback()
-    finally:
         await engine.dispose()
 
 
@@ -695,70 +672,6 @@ async def test_market_outbox_wait_does_not_exhaust_failure_budget(
                 )
                 == "completed"
             )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("has_evidence", [False, True])
-async def test_migration_0117_downgrade_preserves_acceptance_evidence(
-    monkeypatch: pytest.MonkeyPatch, has_evidence: bool,
-) -> None:
-    import importlib
-
-    from sqlalchemy.exc import DBAPIError
-
-    module = importlib.import_module("migrations.versions.0117_review_acceptance_facts")
-    statements: list[str] = []
-    monkeypatch.setattr(module, "op", SimpleNamespace(execute=statements.append))
-    module.downgrade()
-    engine = create_async_engine(make_url(os.environ["SECURITY_SESSION_POSTGRES_DSN"]))
-    try:
-        async with engine.connect() as connection:
-            transaction = await connection.begin()
-            try:
-                # 0139 已删除现行表；历史降级合同使用事务内的旧表最小结构。
-                await connection.execute(text(
-                    "CREATE TEMP TABLE vendor_test_operation ("
-                    "id uuid PRIMARY KEY,operation_type text,actor text,status text,"
-                    "lease_expires_at timestamptz,acceptance_reference_required boolean,"
-                    "acceptance_biz_id varchar(32),acceptance_app_id bigint) ON COMMIT DROP"
-                ))
-                await connection.execute(
-                    text(
-                        "INSERT INTO vendor_test_operation("
-                        "id,operation_type,actor,status,lease_expires_at,"
-                        "acceptance_reference_required) VALUES("
-                        ":id,'uat_send','synthetic','requested',"
-                        "now()+interval '1 minute',:required)"
-                    ),
-                    {"id": uuid4(), "required": has_evidence},
-                )
-                await connection.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
-                if has_evidence:
-                    async with connection.begin_nested() as savepoint:
-                        with pytest.raises(DBAPIError) as failure:
-                            for statement in statements:
-                                await connection.exec_driver_sql(statement)
-                        assert "acceptance evidence cannot" in str(failure.value.orig)
-                        await savepoint.rollback()
-                    assert await connection.scalar(
-                        text("SELECT count(*) FROM vendor_test_operation "
-                             "WHERE acceptance_reference_required")
-                    ) == 1
-                else:
-                    for statement in statements:
-                        await connection.exec_driver_sql(statement)
-                    assert await connection.scalar(text(
-                        "SELECT count(*) FROM information_schema.columns "
-                        "WHERE table_name='vendor_test_operation' "
-                        "AND column_name='acceptance_reference_required'"
-                    )) == 0
-                    assert await connection.scalar(
-                        text("SELECT count(*) FROM vendor_test_operation")
-                    ) == 1
-            finally:
-                await transaction.rollback()
-    finally:
-        await engine.dispose()
 
 
 @pytest.mark.asyncio

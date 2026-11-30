@@ -292,7 +292,7 @@ def test_ci_workflow_runs_selected_checks_and_g2_in_parallel_before_gate() -> No
     assert "--include-release-control" not in g2_commands
     assert "needs.changes.outputs.release_control" in jobs["g2-release-control"]["if"]
     assert jobs["g2-release-control"]["needs"] == ["changes"]
-    assert "scripts/verify_release_control.sh" in job_commands(jobs["g2-release-control"])
+    assert "scripts/verify_data_images.sh" in job_commands(jobs["g2-release-control"])
     verify_all = (ROOT / "scripts/verify_all.sh").read_text(encoding="utf-8")
     assert "verify_vendor_live_test.sh" not in verify_all
     assert "python3 scripts/check_invariants.py" in verify_all
@@ -436,20 +436,17 @@ def test_release_workflow_is_manual_or_tag_only_and_fail_closed() -> None:
     }
 
     jobs = workflow["jobs"]
-    assert set(jobs) == {"build-scan", "close-release"}
+    assert set(jobs) == {"build-scan"}
     build_job = jobs["build-scan"]
-    close_job = jobs["close-release"]
     assert build_job["name"] == "build-scan"
     assert build_job["timeout-minutes"] == 120
-    assert close_job["name"] == "close-release"
-    assert close_job["needs"] == "build-scan"
-    assert close_job["timeout-minutes"] == 30
 
     build_commands = job_commands(build_job)
     for command in (
         'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"',
         "scripts/release_metadata.py",
         "bash scripts/verify_release.sh",
+        "scripts/verify_image_security.py --scope mailer",
         "release-evidence/images",
         "release-evidence/scans",
         "--sbom-dir",
@@ -459,15 +456,6 @@ def test_release_workflow_is_manual_or_tag_only_and_fail_closed() -> None:
         'git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main',
     ):
         assert command in build_commands
-
-    close_commands = job_commands(close_job)
-    for command in (
-        "chmod 0700",
-        "chmod 0600",
-        "scripts/create_offline_image_index.py",
-        "offline-image-index.json",
-    ):
-        assert command in close_commands
 
     source = RELEASE_WORKFLOW.read_text(encoding="utf-8")
     assert source.count("bash scripts/verify_release.sh") == 1
@@ -487,31 +475,14 @@ def test_release_workflow_is_manual_or_tag_only_and_fail_closed() -> None:
     assert_actions_are_immutable(workflow)
 
     build_steps = {step["name"]: step for step in build_job["steps"]}
-    checkpoint = build_steps["Save the single-build release checkpoint"]
-    assert checkpoint["with"] == {
-        "name": "release-checkpoint-${{ github.sha }}",
-        "path": "${{ runner.temp }}/release-evidence",
-        "if-no-files-found": "error",
-        "retention-days": 7,
-        "compression-level": 0,
-        "overwrite": True,
-    }
-
-    close_steps = {step["name"]: step for step in close_job["steps"]}
-    downloaded = close_steps["Download the single-build release checkpoint"]
-    assert downloaded["with"] == {
-        "name": "release-checkpoint-${{ github.sha }}",
-        "path": "${{ runner.temp }}/release-evidence",
-    }
     assert "actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35" in source
     assert "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" in source
-    assert "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" in source
     assert (
-        "subject-path: ${{ runner.temp }}/release-evidence/offline-image-index.json"
+        "subject-path: ${{ runner.temp }}/release-evidence/release-gate.json"
         in source
     )
     assert "path: ${{ runner.temp }}/release-evidence" in source
-    final_upload = close_steps["Upload the closed offline release evidence directory"]
+    final_upload = build_steps["Upload release evidence"]
     assert final_upload["with"]["name"] == (
         "release-evidence-${{ github.sha }}-${{ github.run_attempt }}"
     )

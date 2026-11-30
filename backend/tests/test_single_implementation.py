@@ -70,7 +70,7 @@ def test_repository_schedule_is_fully_resolved_and_tracked() -> None:
     app = ROOT / "backend" / "app"
     scheduled = scheduled_task_names((app / "tasks" / "scheduler.py").read_text(encoding="utf-8"))
     tasks: dict[str, tuple[int, bool]] = {}
-    for path in sorted((app / "tasks").glob("*.py")):
+    for path in sorted((app / "tasks").rglob("*.py")):
         tasks.update(celery_task_tracking(path.read_text(encoding="utf-8")))
 
     assert len(scheduled) >= 18

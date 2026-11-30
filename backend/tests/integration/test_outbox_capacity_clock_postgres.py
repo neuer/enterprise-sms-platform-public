@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import os
 from types import SimpleNamespace
 from typing import Any, cast
@@ -33,7 +32,6 @@ pytestmark = pytest.mark.skipif(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("retry_count", "delay_s"), list(enumerate(RETRY_DELAYS_S)))
 async def test_callback_planned_retry_is_counted_but_not_aged_before_due(
-    monkeypatch: pytest.MonkeyPatch,
     retry_count: int,
     delay_s: int,
 ) -> None:
@@ -84,35 +82,6 @@ async def test_callback_planned_retry_is_counted_but_not_aged_before_due(
                 http_code=503,
                 error="SyntheticDeliveryFailure",
             )
-            # 真实旧行升级：只有完整业务证明才补锚点，基础设施失败不得获豁免。
-            migration = importlib.import_module("migrations.versions.0125_outbox_capacity_clock")
-            statements: list[str] = []
-            monkeypatch.setattr(migration, "op", SimpleNamespace(execute=statements.append))
-            migration.upgrade()
-            async with engine.begin() as connection:
-                expected = await connection.scalar(
-                    text("SELECT capacity_eligible_at FROM outbox_event")
-                )
-                await connection.execute(text("UPDATE outbox_event SET capacity_eligible_at=NULL"))
-                for statement in statements:
-                    await connection.execute(text(statement))
-                assert (
-                    await connection.scalar(text("SELECT capacity_eligible_at FROM outbox_event"))
-                    == expected
-                )
-                await connection.execute(
-                    text("UPDATE outbox_event SET capacity_eligible_at=NULL,failure_count=1")
-                )
-                for statement in statements:
-                    await connection.execute(text(statement))
-                assert (
-                    await connection.scalar(text("SELECT capacity_eligible_at FROM outbox_event"))
-                    is None
-                )
-                await connection.execute(
-                    text("UPDATE outbox_event SET capacity_eligible_at=:anchor,failure_count=0"),
-                    {"anchor": expected},
-                )
             async with engine.begin() as connection:
                 # 同步平移所有时间，模拟已等待但尚未到期，不缩短合同退避长度。
                 await connection.execute(

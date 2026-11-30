@@ -1,9 +1,9 @@
-# 宿主零依赖 IaC 基线、密钥引导与单盘可选存储手册
+# 宿主零依赖 IaC 基线、密钥引导与持久化存储初始化手册
 
 本手册定义宿主层零第三方依赖（纯 Python 3.12 标准库）的三项受控初始化入口：
 
 1. **权威 Secret 零泄漏引导器**：`deploy/scripts/bootstrap_authority_secrets.py`
-2. **单盘标准存储可选初始化器**：`deploy/scripts/initialize_standard_single_disk.py`
+2. **单机持久化存储目录初始化器**：`deploy/scripts/initialize_production_storage.py`
 3. **声明式宿主网络与外部 TLS 基线编排器**：`deploy/provision-host.sh`（委托 `deploy/scripts/provision_host_baseline.py`）
 
 ---
@@ -13,10 +13,10 @@
 | 拓扑档位 | 存储初始化入口 | 状态回执 | 适用边界 |
 |---|---|---|---|
 | `enterprise-5vmdk` | `deploy/scripts/initialize_production_storage.py` | `/etc/sms-platform/production-storage-state.json` | 专用 VMware 生产五块独立 VMDK 认证形态 |
-| `single-disk-standard` | `deploy/scripts/initialize_standard_single_disk.py` | `/etc/sms-platform/standard-storage-state.json` | 预生产、POC 或经风险签收的单盘标准形态（`production_five_vmdk_certified=false`） |
+| `single-disk-standard` | `deploy/scripts/initialize_production_storage.py` | `/etc/sms-platform/production-storage-state.json` | 预生产或经风险签收的单机标准目录布局 |
 
 > [!IMPORTANT]
-> **生产防降级硬围栏**：只要 `/etc/sms-platform/production-storage-state.json` 或 `/etc/sms-platform/production-host-assets.json` 存在，`initialize_standard_single_disk.py` 与 `topology_profile="single-disk-standard"` 的宿主编排均立即失败关闭，绝不允许将五盘生产主机降级为单文件系统模式。
+> **生产防降级硬围栏**：只要 `/etc/sms-platform/production-storage-state.json` 存在，`topology_profile="single-disk-standard"` 的宿主编排立即失败关闭，绝不允许将已认证五盘生产主机降级为单盘配置。
 
 ---
 
@@ -56,17 +56,16 @@ sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/bootstrap_authority_secre
 
 ---
 
-## 3. 单盘标准存储初始化（可选形态）
+## 3. 生产持久化目录初始化
 
-仅用于未安装五盘 VMDK 生产资产的单盘主机。默认校验目标文件系统可用空间 `>= 80 GiB`，并按与 `deploy/docker-compose.production-storage.yml` 完全一致的路径、属主（`70:70`、`999:1000`、`10001:10001`、`0:0`）和 `0700` 权限创建八个子目录：
+在挂载核对完成后，使用 `initialize_production_storage.py` 校验最小可用空间，并按与 `deploy/docker-compose.production-storage.yml` 完全一致的路径、属主（`70:70`、`999:1000`、`10001:10001`、`0:0`）和 `0700` 权限幂等创建全部子目录与 `/etc/sms-platform/production-storage-state.json` 回执：
 
 ```bash
-sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/initialize_standard_single_disk.py plan
+sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/initialize_production_storage.py plan
 
-sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/initialize_standard_single_disk.py apply \
-  --accept-single-filesystem-risk
+sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/initialize_production_storage.py apply
 
-sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/initialize_standard_single_disk.py verify
+sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/initialize_production_storage.py verify
 ```
 
 ---

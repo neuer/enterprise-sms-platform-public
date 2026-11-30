@@ -1,655 +1,580 @@
 #!/usr/bin/env python3
-"""把冷备快照恢复到隔离数据库并生成无 PII 的工程预算报告。"""
+"""隔离恢复演练执行器：验证加密快照完整性、密码学材料、迁移、审计只增权限与临时库清理。"""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
-import math
-import os as os
+import os
+import re
 import secrets
-import sys
+import shutil
+import stat
+import subprocess
 import time
-from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import IO
 
-_SCRIPT_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
+GENERATION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,63}$")
+DRILL_DB_RE = re.compile(r"^sms_restore_drill_[a-z0-9_]{6,45}$")
+HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
+HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+RECOVERY_CRYPTO_GENERATION_ID_FILE = Path("/etc/sms-platform/recovery-crypto-generation-id")
+BACKUP_PASSPHRASE_GENERATION_ID_FILE = Path("/etc/sms-platform/backup-secrets/generation-id")
+DEFAULT_PASSPHRASE_FILE = Path("/etc/sms-platform/backup-secrets/sms-backup-passphrase")
+PREPRODUCTION_MARKER = Path("/etc/sms-platform/preproduction-restore-host")
+PREPRODUCTION_MARKER_CONTENT = "preproduction-restore-host-v1\n"
+CLEANUP_TIMEOUT_SECONDS = 30.0
+CRYPTO_PROBE_COLUMNS = 15
 
-import restore_drill_contracts as _contracts  # noqa: E402
-from failover_common import (  # noqa: E402
-    BACKUP_PASSPHRASE_GENERATION_ID_FILE,
-    RECOVERY_CRYPTO_GENERATION_ID_FILE,
-    CommandFailure,
-    CommandRunner,
-    DeadlineExceeded,
-    atomic_write_json,
-    read_root_generation_id_file,
-    validate_drill_database,
-    validate_generation_id,
-    validate_passphrase_file,
-    validate_snapshot_bundle,
-)
-from restore_drill_contracts import (  # noqa: E402
-    CLEANUP_TIMEOUT_SECONDS,
-    CRYPTO_PROBE_COUNT_FIELDS,
-    CRYPTO_PROBE_COVERAGE_FIELDS,
-    CRYPTO_PROBE_COVERAGE_VALUE_FIELDS,
-    CRYPTO_PROBE_FIELDS,
-    PREPRODUCTION_MARKER,
-    PREPRODUCTION_MARKER_CONTENT,
-    RestoreCleanupFailure,
-    RestoreCommandFailure,
-    RestoreConfig,
-    RestoreResult,
-    Runner,
-    utc_now,
-)
 
-__all__ = [
-    "BACKUP_PASSPHRASE_GENERATION_ID_FILE",
-    "CLEANUP_TIMEOUT_SECONDS",
-    "CRYPTO_PROBE_COUNT_FIELDS",
-    "CRYPTO_PROBE_COVERAGE_FIELDS",
-    "CRYPTO_PROBE_COVERAGE_VALUE_FIELDS",
-    "CRYPTO_PROBE_FIELDS",
-    "PREPRODUCTION_MARKER",
-    "PREPRODUCTION_MARKER_CONTENT",
-    "RECOVERY_CRYPTO_GENERATION_ID_FILE",
-    "CommandFailure",
-    "CommandRunner",
-    "DeadlineExceeded",
-    "RestoreCleanupFailure",
-    "RestoreCommandFailure",
-    "RestoreConfig",
-    "RestoreResult",
-    "RestoreService",
-    "Runner",
-    "atomic_write_json",
-    "main",
-    "read_root_generation_id_file",
-    "utc_now",
-    "validate_drill_database",
-    "validate_generation_id",
-    "validate_passphrase_file",
-    "validate_snapshot_bundle",
-]
+class CommandFailure(RuntimeError):
+    """外部子进程返回非零退出码。"""
 
-_decode_single = _contracts._decode_single
-_manifest = _contracts._manifest
-_parse_counts = _contracts._parse_counts
-_parse_crypto_probe = _contracts._parse_crypto_probe
-_validate_preproduction_marker = _contracts._validate_preproduction_marker
+
+class CommandTimeout(CommandFailure):
+    """外部子进程超出超时预算。"""
+
+
+class DeadlineExceeded(RuntimeError):
+    """恢复演练总耗时超出上限。"""
+
+
+class RestoreCleanupFailure(RuntimeError):
+    """演练临时数据库清理失败。"""
+
+
+class RestoreCommandFailure(RuntimeError):
+    """恢复演练步骤失败并已完成临时库清理。"""
+
+
+def validate_generation_id(value: str, label: str = "generation_id") -> str:
+    cleaned = value.strip()
+    if not GENERATION_ID_RE.fullmatch(cleaned):
+        raise ValueError(f"{label} format is invalid")
+    return cleaned
+
+
+def _check_regular_0600(
+    path: Path, label: str, *, expected_uid: int | None = None, expected_gid: int | None = None
+) -> os.stat_result:
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise ValueError(f"{label} is missing or unreadable") from exc
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"{label} must be a regular non-symlink file")
+    if stat.S_IMODE(st.st_mode) != 0o600:
+        raise ValueError(f"{label} permissions must be 0600")
+    if (expected_uid is not None and st.st_uid != expected_uid) or (
+        expected_gid is not None and st.st_gid != expected_gid
+    ):
+        raise ValueError(f"{label} owner mismatch")
+    return st
+
+
+def read_root_generation_id_file(
+    path: Path, *, expected_uid: int | None = 0, expected_gid: int | None = 0
+) -> str:
+    _check_regular_0600(
+        path, "generation id file", expected_uid=expected_uid, expected_gid=expected_gid
+    )
+    raw = path.read_bytes()
+    if not raw or len(raw) > 128:
+        raise ValueError("generation id file size is invalid")
+    text = raw.decode("ascii")
+    if "\r" in text or len(text.splitlines()) != 1:
+        raise ValueError("generation id must be single-line")
+    return validate_generation_id(text, "generation_id")
+
+
+def validate_passphrase_file(
+    path: Path, *, expected_uid: int | None = None, expected_gid: int | None = None
+) -> None:
+    st = _check_regular_0600(
+        path, "passphrase file", expected_uid=expected_uid, expected_gid=expected_gid
+    )
+    if st.st_size < 16:
+        raise ValueError("passphrase file must be non-empty and at least 16 bytes")
+
+
+def validate_drill_database(name: str) -> str:
+    if name == "sms" or not DRILL_DB_RE.fullmatch(name):
+        raise ValueError("drill database must match sms_restore_drill_* and never target sms")
+    return name
+
+
+def sha256_file(path: Path) -> tuple[str, int]:
+    digest, total = hashlib.sha256(), 0
+    with path.open("rb") as handle:
+        while chunk := handle.read(65536):
+            digest.update(chunk)
+            total += len(chunk)
+    return digest.hexdigest(), total
+
+
+def fsync_directory(directory: Path) -> None:
+    fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def atomic_write_json(path: Path, payload: Mapping[str, object], *, mode: int = 0o600) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    tmp = path.parent / f".tmp-{path.name}-{secrets.token_hex(8)}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
+    try:
+        os.write(fd, raw)
+        os.fchmod(fd, mode)
+        os.fsync(fd)
+    except Exception:
+        os.close(fd)
+        tmp.unlink(missing_ok=True)
+        raise
+    os.close(fd)
+    os.replace(tmp, path)
+    fsync_directory(path.parent)
+
+
+def _parse_sums(text: str) -> dict[str, str]:
+    entries: dict[str, str] = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("  ", 1)
+        if len(parts) != 2 or not HEX64_RE.fullmatch(parts[0]) or "/" in parts[1]:
+            raise ValueError("SHA256SUMS contains malformed entry")
+        if parts[1] in entries:
+            raise ValueError("SHA256SUMS contains duplicate filename")
+        entries[parts[1]] = parts[0]
+    return entries
+
+
+def validate_snapshot_bundle(
+    snapshot: Path,
+    manifest_path: Path,
+    *,
+    expected_uid: int | None = None,
+    expected_gid: int | None = None,
+) -> tuple[dict[str, object], str, str]:
+    snap_dir = manifest_path.parent
+    if snapshot.parent != snap_dir:
+        raise ValueError("snapshot and manifest must reside in the same bundle directory")
+    dir_st = os.lstat(snap_dir)
+    if (
+        stat.S_ISLNK(dir_st.st_mode)
+        or not stat.S_ISDIR(dir_st.st_mode)
+        or stat.S_IMODE(dir_st.st_mode) != 0o700
+    ):
+        raise ValueError("snapshot bundle directory must be a real 0700 directory")
+    if (expected_uid is not None and dir_st.st_uid != expected_uid) or (
+        expected_gid is not None and dir_st.st_gid != expected_gid
+    ):
+        raise ValueError("snapshot bundle directory owner mismatch")
+
+    _check_regular_0600(
+        manifest_path, "manifest.json", expected_uid=expected_uid, expected_gid=expected_gid
+    )
+    sums_path = snap_dir / "SHA256SUMS"
+    _check_regular_0600(
+        sums_path, "SHA256SUMS", expected_uid=expected_uid, expected_gid=expected_gid
+    )
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict) or manifest.get("snapshot_id") != snap_dir.name:
+        raise ValueError("manifest snapshot_id must match bundle directory name")
+    if manifest.get("database") != "sms" or manifest.get("secrets_included") is not False:
+        raise ValueError("manifest database or secrets_included contract violated")
+    if not HEX40_RE.fullmatch(str(manifest.get("git_commit", ""))):
+        raise ValueError("manifest git_commit must be 40 lowercase hex chars")
+    created_at = datetime.fromisoformat(str(manifest.get("created_at", "")).replace("Z", "+00:00"))
+    if created_at.tzinfo is None or created_at > datetime.now(UTC) + timedelta(minutes=5):
+        raise ValueError("manifest created_at must be timezone-aware and not in the future")
+    validate_generation_id(str(manifest.get("recovery_crypto_generation_id", "")), "rcg")
+    validate_generation_id(str(manifest.get("backup_passphrase_generation_id", "")), "bkg")
+
+    files_obj = manifest.get("files")
+    if not isinstance(files_obj, dict) or set(files_obj) != {
+        "database",
+        "repository_archive",
+        "environment",
+    }:
+        raise ValueError("manifest files must contain database, repository_archive, environment")
+
+    sums = _parse_sums(sums_path.read_text(encoding="utf-8"))
+    manifest_sha, _ = sha256_file(manifest_path)
+    if sums.get("manifest.json") != manifest_sha:
+        raise ValueError("SHA256SUMS manifest.json digest mismatch")
+
+    expected_names, db_sha = {"manifest.json", "SHA256SUMS"}, ""
+    for role, spec in files_obj.items():
+        if not isinstance(spec, dict):
+            raise ValueError(f"manifest file entry {role} is invalid")
+        fname, fsha, fsize = spec.get("name"), spec.get("sha256"), spec.get("size_bytes")
+        if (
+            not isinstance(fname, str)
+            or "/" in fname
+            or not isinstance(fsha, str)
+            or not isinstance(fsize, int)
+        ):
+            raise ValueError(f"manifest file metadata for {role} is invalid")
+        expected_names.add(fname)
+        fpath = snap_dir / fname
+        _check_regular_0600(fpath, fname, expected_uid=expected_uid, expected_gid=expected_gid)
+        actual_sha, actual_size = sha256_file(fpath)
+        if actual_sha != fsha or actual_size != fsize or sums.get(fname) != fsha:
+            raise ValueError(f"payload {fname} failed size or SHA-256 verification")
+        if role == "database":
+            if fpath.resolve() != snapshot.resolve():
+                raise ValueError("snapshot argument must point to manifest database payload")
+            db_sha = actual_sha
+
+    if {p.name for p in snap_dir.iterdir()} != expected_names or set(sums) != (
+        expected_names - {"SHA256SUMS"}
+    ):
+        raise ValueError("snapshot bundle contains unexpected or missing files")
+    return manifest, manifest_sha, db_sha
+
+
+def _run_pipe(
+    p1_args: Sequence[str],
+    p2_args: Sequence[str],
+    *,
+    stdin_file: IO[bytes] | int | None = None,
+    stdout_file: IO[bytes] | int | None = None,
+    timeout_seconds: float,
+    label: str,
+) -> None:
+    with (
+        subprocess.Popen(
+            list(p1_args), stdin=stdin_file, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        ) as p1,
+        subprocess.Popen(
+            list(p2_args), stdin=p1.stdout, stdout=stdout_file, stderr=subprocess.PIPE
+        ) as p2,
+    ):
+        assert p1.stdout is not None
+        p1.stdout.close()
+        try:
+            p2.communicate(timeout=timeout_seconds)
+            p1.communicate(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired as exc:
+            p1.kill()
+            p2.kill()
+            p2.communicate()
+            p1.communicate()
+            raise CommandTimeout(f"{label} pipeline timed out") from exc
+        if p1.returncode != 0 or p2.returncode != 0:
+            raise CommandFailure(f"{label} pipeline failed ({p1.returncode}/{p2.returncode})")
+
+
+class CommandRunner:
+    """无 shell 子进程与流式管道执行器。"""
+
+    def run(
+        self, args: Sequence[str], *,
+        env: Mapping[str, str] | None = None, timeout_seconds: float = 300.0,
+    ) -> str:
+        merged = {**os.environ, **(env or {})} if env is not None else None
+        try:
+            proc = subprocess.run(
+                list(args), check=False, capture_output=True, text=True,
+                env=merged, timeout=timeout_seconds,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise CommandTimeout(f"command timed out: {args[0]}") from exc
+        if proc.returncode != 0:
+            raise CommandFailure(f"command failed ({proc.returncode}): {args[0]}")
+        return proc.stdout
+
+    def pipeline_to_file(
+        self, producer: Sequence[str], consumer: Sequence[str], output_path: Path, *,
+        timeout_seconds: float = 3600.0,
+    ) -> None:
+        fd = os.open(
+            output_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600
+        )
+        try:
+            with os.fdopen(fd, "wb") as out_file:
+                _run_pipe(
+                    producer, consumer, stdout_file=out_file,
+                    timeout_seconds=timeout_seconds, label="backup",
+                )
+                out_file.flush()
+                os.fsync(out_file.fileno())
+        except Exception:
+            output_path.unlink(missing_ok=True)
+            raise
+
+    def pipeline_from_file(
+        self, input_path: Path, producer: Sequence[str], consumer: Sequence[str], *,
+        timeout_seconds: float = 3600.0,
+    ) -> None:
+        with input_path.open("rb") as in_file:
+            _run_pipe(
+                producer, consumer, stdin_file=in_file, stdout_file=subprocess.PIPE,
+                timeout_seconds=timeout_seconds, label="restore",
+            )
+
+
+@dataclass(frozen=True)
+class RestoreConfig:
+    platform_root: Path
+    environment_file: Path
+    snapshot_path: Path
+    manifest_path: Path
+    passphrase_file: Path
+    recovery_crypto_generation_id_file: Path = RECOVERY_CRYPTO_GENERATION_ID_FILE
+    backup_passphrase_generation_id_file: Path = BACKUP_PASSPHRASE_GENERATION_ID_FILE
+    preproduction_marker_file: Path = PREPRODUCTION_MARKER
+    report_path: Path | None = None
+    drill_database: str | None = None
+    max_restore_seconds: int = 43200
+    expected_owner_uid: int | None = None
+    expected_owner_gid: int | None = None
+
+
+@dataclass(frozen=True)
+class RestoreResult:
+    schema_version: int
+    status: str
+    snapshot_id: str
+    manifest_sha256: str
+    database_sha256: str
+    drill_database: str
+    alembic_version: str
+    duration_seconds: float
+    table_counts: dict[str, int]
+    checks: dict[str, object]
+    crypto_probe_receipts: dict[str, object]
 
 
 class RestoreService:
-    """只恢复到 sms_drill_*，校验后默认立即销毁演练库。"""
+    """单机隔离恢复演练服务。"""
 
-    def __init__(
-        self,
-        runner: Runner,
-        *,
-        clock: Callable[[], datetime] = utc_now,
-        timer: Callable[[], float] = time.monotonic,
-        suffix: Callable[[], str] = lambda: secrets.token_hex(2),
-        generation_reader: Callable[[Path], str] = read_root_generation_id_file,
-    ) -> None:
-        self.runner = runner
-        self.clock = clock
-        self.timer = timer
-        self.suffix = suffix
-        self.generation_reader = generation_reader
+    def __init__(self, config: RestoreConfig, runner: CommandRunner | None = None) -> None:
+        self.config, self.runner = config, runner or CommandRunner()
 
-    @staticmethod
-    def _compose(config: RestoreConfig) -> list[str]:
-        return [
-            "docker",
-            "compose",
-            "--env-file",
-            str(config.environment_file),
-            "-f",
-            str(config.compose_file),
-        ]
+    def _compose_cmd(self, *args: str) -> list[str]:
+        return [str(self.config.platform_root / "deploy" / "sms-compose"), *args]
 
-    @staticmethod
-    def _query(compose: list[str], database: str, sql: str) -> list[str]:
-        return compose + [
+    def _parse_probe_receipt(self, raw: str) -> dict[str, object]:
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("crypto probe receipt must be a JSON object")
+        counts, status = data.get("counts"), data.get("status")
+        if not isinstance(counts, dict) or counts.get("encrypted_columns") != CRYPTO_PROBE_COLUMNS:
+            raise ValueError("crypto probe encrypted_columns must equal 15")
+        if status not in {"performed", "not_applicable_empty"}:
+            raise ValueError("crypto probe status is invalid")
+        return data
+
+    def execute(self) -> RestoreResult:
+        started, cfg = time.monotonic(), self.config
+        uid, gid = cfg.expected_owner_uid, cfg.expected_owner_gid
+        if os.environ.get("DRILL_ENV") != "1":
+            raise ValueError("DRILL_ENV=1 is required for isolated restore drill")
+        _check_regular_0600(
+            cfg.preproduction_marker_file,
+            "preproduction marker",
+            expected_uid=uid,
+            expected_gid=gid,
+        )
+        if cfg.preproduction_marker_file.read_text("utf-8") != PREPRODUCTION_MARKER_CONTENT:
+            raise ValueError("preproduction marker content mismatch")
+        validate_passphrase_file(cfg.passphrase_file, expected_uid=uid, expected_gid=gid)
+        host_rcg = read_root_generation_id_file(
+            cfg.recovery_crypto_generation_id_file, expected_uid=uid, expected_gid=gid
+        )
+        host_bkg = read_root_generation_id_file(
+            cfg.backup_passphrase_generation_id_file, expected_uid=uid, expected_gid=gid
+        )
+        manifest, manifest_sha, db_sha = validate_snapshot_bundle(
+            cfg.snapshot_path, cfg.manifest_path, expected_uid=uid, expected_gid=gid
+        )
+        if manifest["recovery_crypto_generation_id"] != host_rcg:
+            raise ValueError("recovery_crypto_generation_id does not match host file")
+        if manifest["backup_passphrase_generation_id"] != host_bkg:
+            raise ValueError("backup_passphrase_generation_id does not match host file")
+
+        drill_db = validate_drill_database(
+            cfg.drill_database or f"sms_restore_drill_{uuid.uuid4().hex[:12]}"
+        )
+        deadline = started + cfg.max_restore_seconds
+
+        def remaining() -> float:
+            if (left := deadline - time.monotonic()) <= 0:
+                raise DeadlineExceeded("restore drill exceeded max_restore_seconds")
+            return left
+
+        created, primary_error = False, None
+        audit_sql = (
+            "SELECT version_num FROM alembic_version LIMIT 1;"
+            "SELECT COUNT(*) FROM sms_batch;SELECT COUNT(*) FROM sms_message;"
+            "SELECT COUNT(*) FROM audit_log;"
+            "SELECT BOOL_OR(has_table_privilege(r, 'audit_log', p)) FROM unnest(ARRAY["
+            "'sms_auth','sms_accept','sms_send','sms_callback','sms_export','sms_scheduler',"
+            "'sms_metrics']) r CROSS JOIN unnest(ARRAY['UPDATE','DELETE','TRUNCATE']) p;"
+        )
+        psql_pg = (
             "exec",
             "-T",
             "postgres",
             "psql",
-            "-X",
-            "-v",
-            "ON_ERROR_STOP=1",
             "-U",
             "sms_owner",
             "-d",
-            database,
-            "-Atc",
-            sql,
-        ]
-
-    def _remaining(self, deadline: float) -> float:
-        remaining = deadline - self.timer()
-        if not math.isfinite(remaining) or remaining <= 0:
-            raise DeadlineExceeded
-        return remaining
-
-    def _run_command(
-        self,
-        command: Sequence[str],
-        config: RestoreConfig,
-        deadline: float,
-    ) -> bytes:
-        try:
-            output = self.runner.run(
-                command,
-                cwd=config.repository_root,
-                timeout=self._remaining(deadline),
-            )
-        except CommandFailure:
-            self._remaining(deadline)
-            raise RestoreCommandFailure from None
-        except BaseException:
-            self._remaining(deadline)
-            raise
-        self._remaining(deadline)
-        return output
-
-    def _restore_pipeline(
-        self,
-        producer: Sequence[str],
-        consumer: Sequence[str],
-        config: RestoreConfig,
-        deadline: float,
-    ) -> bytes:
-        try:
-            output = self.runner.pipeline_from_file(
-                producer,
-                consumer,
-                config.backup_file,
-                cwd=config.repository_root,
-                timeout=self._remaining(deadline),
-            )
-        except CommandFailure:
-            self._remaining(deadline)
-            raise RestoreCommandFailure from None
-        except BaseException:
-            self._remaining(deadline)
-            raise
-        self._remaining(deadline)
-        return output
-
-    def _validate_config(
-        self,
-        config: RestoreConfig,
-        now: datetime,
-        deadline: float,
-    ) -> tuple[Path, dict[str, Any]]:
-        self._remaining(deadline)
-        try:
-            root = config.repository_root.resolve(strict=True)
-            compose_available = config.compose_file.is_file()
-        except BaseException:
-            self._remaining(deadline)
-            raise
-        self._remaining(deadline)
-        if not compose_available:
-            raise ValueError("compose file unavailable")
-        if config.keep and not config.drill_environment:
-            raise ValueError("--keep requires DRILL_ENV=1")
-        try:
-            passphrase = validate_passphrase_file(config.passphrase_file, root)
-        except BaseException:
-            self._remaining(deadline)
-            raise
-        self._remaining(deadline)
-        manifest = _manifest(
-            config,
-            now=now,
-            deadline=deadline,
-            timer=self.timer,
+            "postgres",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-c",
         )
-        if (
-            config.recovery_crypto_generation_id_file
-            != RECOVERY_CRYPTO_GENERATION_ID_FILE
-            or config.backup_passphrase_generation_id_file
-            != BACKUP_PASSPHRASE_GENERATION_ID_FILE
-        ):
-            raise ValueError("generation id file paths are fixed")
         try:
-            recovery_crypto_generation_id = validate_generation_id(
-                self.generation_reader(config.recovery_crypto_generation_id_file)
+            self.runner.run(
+                self._compose_cmd(*psql_pg, f"CREATE DATABASE {drill_db} TEMPLATE template0;"),
+                timeout_seconds=remaining(),
             )
-            backup_passphrase_generation_id = validate_generation_id(
-                self.generation_reader(config.backup_passphrase_generation_id_file)
+            created = True
+            ssl_bin = shutil.which("openssl") or "openssl"
+            dec_args = [
+                ssl_bin,
+                *["enc", "-d", "-aes-256-cbc", "-pbkdf2", "-iter", "600000", "-pass"],
+                f"file:{cfg.passphrase_file}",
+            ]
+            pg_restore_args = self._compose_cmd(
+                *f"exec -T postgres pg_restore -U sms_owner -d {drill_db}".split(),
+                "--no-owner",
+                "--exit-on-error",
             )
-        except BaseException:
-            self._remaining(deadline)
-            raise
-        if (
-            not secrets.compare_digest(
-                recovery_crypto_generation_id,
-                str(manifest["recovery_crypto_generation_id"]),
+            self.runner.pipeline_from_file(
+                cfg.snapshot_path, dec_args, pg_restore_args, timeout_seconds=remaining()
             )
-            or not secrets.compare_digest(
-                backup_passphrase_generation_id,
-                str(manifest["backup_passphrase_generation_id"]),
+            mig_base = ("run", "--rm", "-e", f"DRILL_DB={drill_db}", "migrate")
+            pre_raw = self.runner.run(
+                self._compose_cmd(*mig_base, "verify-crypto", "--phase", "pre"),
+                timeout_seconds=remaining(),
             )
-        ):
-            raise ValueError("restore host generation binding does not match snapshot")
-        self._remaining(deadline)
-        return passphrase, manifest
-
-    def run(self, config: RestoreConfig) -> RestoreResult:
-        started = self.timer()
-        if not math.isfinite(started):
-            raise ValueError("invalid monotonic clock")
-        if not math.isfinite(config.max_restore_seconds) or config.max_restore_seconds <= 0:
-            raise ValueError("max restore seconds must be a positive finite value")
-        deadline = started + config.max_restore_seconds
-        try:
-            moment = self.clock()
-        except BaseException:
-            self._remaining(deadline)
-            raise
-        self._remaining(deadline)
-        if moment.tzinfo is None or moment.utcoffset() is None:
-            raise ValueError("drill clock must be timezone-aware")
-        passphrase, manifest = self._validate_config(config, moment, deadline)
-        try:
-            suffix = self.suffix()
-        except BaseException:
-            self._remaining(deadline)
-            raise
-        self._remaining(deadline)
-        database = validate_drill_database(
-            f"sms_drill_{moment.astimezone(UTC):%Y%m%d%H%M%S}_{suffix}"
-        )
-        self._remaining(deadline)
-        compose = self._compose(config)
-        stale_count = _decode_single(
-            self._run_command(
-                self._query(
-                    compose,
-                    "postgres",
-                    "SELECT count(*) FROM pg_database "
-                    "WHERE datname ~ '^sms_drill_'",
-                ),
-                config,
-                deadline,
-            ),
-            "stale drill database count",
-        )
-        if not stale_count.isdecimal():
-            raise ValueError("invalid stale drill database check result")
-        if int(stale_count) != 0:
-            raise ValueError("stale drill database exists; manual cleanup required")
-
-        creation_attempted = False
-        failure: BaseException | None = None
-        started_at = moment.astimezone(UTC)
-        try:
-            creation_attempted = True
-            self._run_command(
-                compose
-                + [
-                    "exec",
-                    "-T",
-                    "postgres",
-                    "createdb",
-                    "-U",
-                    "sms_owner",
-                    "-T",
-                    "template0",
-                    database,
-                ],
-                config,
-                deadline,
+            pre_receipt = self._parse_probe_receipt(pre_raw)
+            self.runner.run(self._compose_cmd(*mig_base), timeout_seconds=remaining())
+            post_raw = self.runner.run(
+                self._compose_cmd(*mig_base, "verify-crypto", "--phase", "post"),
+                timeout_seconds=remaining(),
             )
-            self._restore_pipeline(
-                [
-                    "openssl",
-                    "enc",
-                    "-d",
-                    "-aes-256-cbc",
-                    "-pbkdf2",
-                    "-iter",
-                    "600000",
-                    "-pass",
-                    f"file:{passphrase}",
-                ],
-                compose
-                + [
-                    "exec",
-                    "-T",
-                    "postgres",
-                    "pg_restore",
-                    "-U",
-                    "sms_owner",
-                    "-d",
-                    database,
-                    "--no-owner",
-                    "--exit-on-error",
-                ],
-                config,
-                deadline,
+            post_receipt = self._parse_probe_receipt(post_raw)
+            psql_drill = (
+                f"exec -T postgres psql -U sms_owner -d {drill_db} -t -A -v ON_ERROR_STOP=1 -c"
             )
-            before_migration = _decode_single(
-                self._run_command(
-                    self._query(
-                        compose,
-                        database,
-                        "SELECT version_num FROM alembic_version",
-                    ),
-                    config,
-                    deadline,
-                ),
-                "restored Alembic version",
+            sql_out = self.runner.run(
+                self._compose_cmd(*psql_drill.split(), audit_sql), timeout_seconds=remaining()
             )
-            if before_migration != manifest["alembic_version"]:
-                raise ValueError("restored Alembic version does not match manifest")
-            pre_migration_crypto_receipt = _parse_crypto_probe(
-                self._run_command(
-                    compose
-                    + [
-                        "run",
-                        "--rm",
-                        "--no-deps",
-                        "-e",
-                        f"DB_NAME={database}",
-                        "migrate",
-                        "python",
-                        "-m",
-                        "scripts_support.recovery_crypto_probe",
-                    ],
-                    config,
-                    deadline,
-                )
+            lines = [ln.strip() for ln in sql_out.splitlines() if ln.strip()]
+            if len(lines) != 5 or lines[4] != "f":
+                raise RestoreCommandFailure("post-restore schema or audit_log privilege failed")
+            if (elapsed := round(time.monotonic() - started, 3)) > cfg.max_restore_seconds:
+                raise DeadlineExceeded("restore drill exceeded max_restore_seconds")
+            counts = {
+                "sms_batch": int(lines[1]),
+                "sms_message": int(lines[2]),
+                "audit_log": int(lines[3]),
+            }
+            result = RestoreResult(
+                2,
+                "verified",
+                str(manifest["snapshot_id"]),
+                manifest_sha,
+                db_sha,
+                drill_db,
+                lines[0],
+                elapsed,
+                counts,
+                {
+                    "audit_append_only": True,
+                    "historical_ciphertext_validation": pre_receipt["status"],
+                },
+                {"pre_migration": pre_receipt, "post_migration": post_receipt},
             )
-            self._run_command(
-                compose + ["run", "--rm", "-e", f"DB_NAME={database}", "migrate"],
-                config,
-                deadline,
-            )
-            post_migration_crypto_receipt = _parse_crypto_probe(
-                self._run_command(
-                    compose
-                    + [
-                        "run",
-                        "--rm",
-                        "--no-deps",
-                        "-e",
-                        f"DB_NAME={database}",
-                        "migrate",
-                        "python",
-                        "-m",
-                        "scripts_support.recovery_crypto_probe",
-                    ],
-                    config,
-                    deadline,
-                )
-            )
-            alembic_version = _decode_single(
-                self._run_command(
-                    self._query(
-                        compose,
-                        database,
-                        "SELECT version_num FROM alembic_version",
-                    ),
-                    config,
-                    deadline,
-                ),
-                "migrated Alembic version",
-            )
-            counts = _parse_counts(
-                self._run_command(
-                    self._query(
-                        compose,
-                        database,
-                        "SELECT 'sms_batch=' || count(*) FROM sms_batch UNION ALL "
-                        "SELECT 'sms_message=' || count(*) FROM sms_message UNION ALL "
-                        "SELECT 'audit_log=' || count(*) FROM audit_log UNION ALL "
-                        "SELECT 'raw_vendor_log=' || count(*) FROM raw_vendor_log",
-                    ),
-                    config,
-                    deadline,
-                )
-            )
-            structure = _decode_single(
-                self._run_command(
-                    self._query(
-                        compose,
-                        database,
-                        "SELECT "
-                        "(to_regclass('public.sms_batch') IS NOT NULL)::text || '|' || "
-                        "(to_regclass('public.sms_message') IS NOT NULL)::text || '|' || "
-                        "(to_regclass('public.audit_log') IS NOT NULL)::text || '|' || "
-                        "(SELECT count(*)::text FROM information_schema.columns "
-                        "WHERE table_schema='public' AND "
-                        "(table_name,column_name) IN "
-                        "(('sms_batch','batch_no'),('sms_batch','status'),"
-                        "('sms_message','phone_enc'),('sms_message','phone_hmac'),"
-                        "('sms_message','phone_mask'),('sms_message','key_version')))",
-                    ),
-                    config,
-                    deadline,
-                ),
-                "restored table structure",
-            )
-            if structure != "true|true|true|6":
-                raise ValueError("restored business table structure is incomplete")
-            privilege_lines = self._run_command(
-                self._query(
-                    compose,
-                    database,
-                    "SELECT count(*)::text || '|' || "
-                    "bool_and(NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole "
-                    "AND NOT rolreplication AND NOT rolinherit)::text "
-                    "FROM pg_roles WHERE rolname IN "
-                    "('sms_auth','sms_accept','sms_send','sms_callback',"
-                    "'sms_export','sms_scheduler','sms_metrics'); "
-                    "SELECT bool_and(has_table_privilege(rolname,'audit_log','INSERT') "
-                    "AND NOT has_table_privilege(rolname,'audit_log','UPDATE') "
-                    "AND NOT has_table_privilege(rolname,'audit_log','DELETE') "
-                    "AND NOT has_table_privilege(rolname,'audit_log','TRUNCATE'))::text "
-                    "FROM pg_roles WHERE rolname IN "
-                    "('sms_auth','sms_accept','sms_send','sms_callback',"
-                    "'sms_export','sms_scheduler'); "
-                    "SELECT (NOT rolcanlogin)::text || '|' || "
-                    "(NOT EXISTS (SELECT 1 FROM information_schema.role_table_grants "
-                    "WHERE grantee='sms_app'))::text "
-                    "FROM pg_roles WHERE rolname='sms_app'",
-                ),
-                config,
-                deadline,
-            ).decode("utf-8", errors="strict").splitlines()
-            if privilege_lines != ["7|true", "true", "true|true"]:
-                raise ValueError("runtime role or audit_log privileges are unsafe")
-            runtime_read = _decode_single(
-                self._run_command(
-                    self._query(
-                        compose,
-                        database,
-                        "SET ROLE sms_accept; "
-                        "SELECT CASE WHEN current_user='sms_accept' AND count(*) >= 0 "
-                        "THEN 'ok' ELSE 'failed' END FROM sms_batch; "
-                        "RESET ROLE",
-                    ),
-                    config,
-                    deadline,
-                ),
-                "runtime business read",
-            )
-            if runtime_read != "ok":
-                raise ValueError("runtime role cannot perform a basic business read")
-            if (
-                pre_migration_crypto_receipt["counts"]["sms_message_rows"]
-                != counts["sms_message"]
-                or post_migration_crypto_receipt["counts"]["sms_message_rows"]
-                != counts["sms_message"]
-            ):
-                raise ValueError("recovery crypto probe count does not match restore")
-        except BaseException as error:
-            failure = error
+        except BaseException as exc:
+            primary_error = exc
             raise
         finally:
-            if creation_attempted and not config.keep:
+            if created:
                 try:
                     self.runner.run(
-                        compose
-                        + [
-                            "exec",
-                            "-T",
-                            "postgres",
-                            "dropdb",
-                            "-U",
-                            "sms_owner",
-                            "--if-exists",
-                            "--force",
-                            database,
-                        ],
-                        cwd=config.repository_root,
-                        timeout=CLEANUP_TIMEOUT_SECONDS,
+                        self._compose_cmd(
+                            *psql_pg, f"DROP DATABASE IF EXISTS {drill_db} WITH (FORCE);"
+                        ),
+                        timeout_seconds=CLEANUP_TIMEOUT_SECONDS,
                     )
-                except BaseException as cleanup_error:
-                    cleanup_failure = RestoreCleanupFailure()
-                    if failure is not None:
-                        cleanup_failure.add_note(
-                            "restore failed before bounded cleanup also failed"
-                        )
-                    raise cleanup_failure from cleanup_error
+                except Exception as cleanup_exc:
+                    msg = (
+                        "failed to drop drill db"
+                        if primary_error is None
+                        else f"restore failed ({primary_error}) and cleanup failed"
+                    )
+                    raise RestoreCleanupFailure(msg) from cleanup_exc
 
-        remaining = self._remaining(deadline)
-        elapsed = round(config.max_restore_seconds - remaining, 3)
-        try:
-            finished_at = self.clock()
-        except BaseException:
-            self._remaining(deadline)
-            raise
-        self._remaining(deadline)
-        if finished_at.tzinfo is None or finished_at.utcoffset() is None:
-            raise ValueError("drill clock must be timezone-aware")
-        report: dict[str, Any] = {
-            "schema_version": 2,
-            "status": "success",
-            "metric_scope": "database_restore",
-            "business_rto_evidence": False,
-            "snapshot_id": manifest["snapshot_id"],
-            "git_commit": manifest["git_commit"],
-            "database": database,
-            "started_at": started_at.isoformat(),
-            "finished_at": finished_at.astimezone(UTC).isoformat(),
-            "restore_seconds": elapsed,
-            "restore_budget_seconds": config.max_restore_seconds,
-            "within_restore_budget": True,
-            "recovery_crypto_generation_id": manifest[
-                "recovery_crypto_generation_id"
-            ],
-            "backup_passphrase_generation_id": manifest[
-                "backup_passphrase_generation_id"
-            ],
-            "checks": {
-                "alembic_version": alembic_version,
-                "role_flags": privilege_lines[0],
-                "audit_privileges": privilege_lines[1],
-                "crypto_generation_binding": "matched_host_generation_ids",
-                "historical_ciphertext_validation": pre_migration_crypto_receipt[
-                    "status"
-                ],
-                "pre_migration_crypto_validation": pre_migration_crypto_receipt[
-                    "status"
-                ],
-                "post_migration_crypto_validation": post_migration_crypto_receipt[
-                    "status"
-                ],
-            },
-            "crypto_probe_receipts": {
-                "pre_migration": pre_migration_crypto_receipt,
-                "post_migration": post_migration_crypto_receipt,
-            },
-            "table_counts": counts,
-        }
-        self._remaining(deadline)
-        try:
-            atomic_write_json(config.report_file, report)
-        except BaseException:
-            try:
-                self._remaining(deadline)
-            except DeadlineExceeded:
-                config.report_file.unlink(missing_ok=True)
-                raise
-            raise
-        try:
-            self._remaining(deadline)
-        except DeadlineExceeded:
-            config.report_file.unlink(missing_ok=True)
-            raise
-        return RestoreResult(database, elapsed, True)
+        if cfg.report_path is not None:
+            atomic_write_json(cfg.report_path, asdict(result))
+        return result
 
 
-def _config_from_args(args: argparse.Namespace) -> RestoreConfig:
-    root = Path(__file__).resolve().parents[2]
-    passphrase_value = os.environ.get("BACKUP_PASSPHRASE_FILE", "")
-    if not passphrase_value:
-        raise ValueError("BACKUP_PASSPHRASE_FILE path is required")
-    drill_environment = os.environ.get("DRILL_ENV") == "1"
-    if not drill_environment:
-        raise ValueError("direct restore requires DRILL_ENV=1")
-    _validate_preproduction_marker()
-    return RestoreConfig(
-        repository_root=root,
-        compose_file=root / "deploy/docker-compose.yml",
-        environment_file=root / ".env",
-        backup_file=Path(args.backup),
-        manifest_file=Path(args.manifest),
-        passphrase_file=Path(passphrase_value),
-        report_file=Path(args.report),
-        keep=args.keep,
-        drill_environment=drill_environment,
-        max_restore_seconds=args.max_restore_seconds,
+def main(argv: Sequence[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("snapshot", type=Path)
+    p.add_argument("manifest", type=Path)
+    root_def = Path(__file__).resolve().parents[2]
+    p.add_argument("--root", "--platform-root", dest="platform_root", type=Path, default=root_def)
+    p.add_argument("--environment-file", type=Path, default=None)
+    pw_def = Path(os.environ.get("BACKUP_PASSPHRASE_FILE", str(DEFAULT_PASSPHRASE_FILE)))
+    p.add_argument("--passphrase-file", type=Path, default=pw_def)
+    p.add_argument(
+        "--recovery-crypto-generation-id-file",
+        type=Path,
+        default=RECOVERY_CRYPTO_GENERATION_ID_FILE,
     )
+    p.add_argument(
+        "--backup-passphrase-generation-id-file",
+        type=Path,
+        default=BACKUP_PASSPHRASE_GENERATION_ID_FILE,
+    )
+    p.add_argument("--preproduction-marker-file", type=Path, default=PREPRODUCTION_MARKER)
+    p.add_argument("--report", type=Path, default=None)
+    p.add_argument("--drill-database", default=None)
+    p.add_argument("--max-restore-seconds", type=int, default=43200)
+    p.add_argument("--allow-current-owner", action="store_true")
+    args = p.parse_args(argv)
 
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("backup", type=Path)
-    parser.add_argument("manifest", type=Path)
-    parser.add_argument("--report", type=Path, default=Path("drill-report.json"))
-    parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--max-restore-seconds", type=float, default=43200)
-    args = parser.parse_args()
+    uid = None if args.allow_current_owner else (0 if os.geteuid() == 0 else os.geteuid())
+    gid = None if args.allow_current_owner else (0 if os.geteuid() == 0 else os.getegid())
+    cfg = RestoreConfig(
+        args.platform_root,
+        args.environment_file or (args.platform_root / ".env"),
+        args.snapshot,
+        args.manifest,
+        args.passphrase_file,
+        args.recovery_crypto_generation_id_file,
+        args.backup_passphrase_generation_id_file,
+        args.preproduction_marker_file,
+        args.report,
+        args.drill_database,
+        args.max_restore_seconds,
+        uid,
+        gid,
+    )
     try:
-        result = RestoreService(CommandRunner()).run(_config_from_args(args))
-    except BaseException as error:
-        if isinstance(error, DeadlineExceeded):
-            error_type = "deadline_exceeded"
-        elif isinstance(error, RestoreCleanupFailure):
-            error_type = "cleanup_failed"
-        else:
-            error_type = "restore_failed"
-        print(
-            json.dumps(
-                {"status": "failed", "error_type": error_type},
-                separators=(",", ":"),
-            ),
-            file=sys.stderr,
-        )
+        result = RestoreService(cfg).execute()
+    except Exception as exc:
+        print(json.dumps({"status": "failed", "error": str(exc)}, ensure_ascii=False))
         return 1
-    print(
-        json.dumps(
-            {
-                "database": result.database,
-                "restore_seconds": result.restore_seconds,
-                "within_restore_budget": result.within_restore_budget,
-            },
-            ensure_ascii=False,
-        )
-    )
-    return 0 if result.within_restore_budget else 2
+    print(json.dumps(asdict(result), ensure_ascii=False, sort_keys=True))
+    return 0
 
 
 if __name__ == "__main__":

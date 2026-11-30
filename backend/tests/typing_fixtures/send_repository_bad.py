@@ -2,7 +2,7 @@
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.runtime_resources import ManagedAsyncEngine
-from app.tasks.send_repository_contracts import SendAttemptDependencies, SendPayloadDependencies
+from app.tasks.send_repository.contracts import SendAttemptDependencies, SendPayloadDependencies
 
 
 def require_attempt(value: SendAttemptDependencies) -> None:

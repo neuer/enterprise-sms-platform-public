@@ -98,6 +98,7 @@ from app.services.raw_spill_format import (
     manage_raw_spill_stream,
     max_internal_frames,
     normalize_capture_state,
+    replay_forbidden_message,
     spill_file_identity_matches,
 )
 from app.services.raw_spill_inspect import StreamInspector
@@ -138,6 +139,7 @@ __all__ = [
     "max_internal_frames",
     "NON_REPLAYABLE_CAPTURE_STATES",
     "normalize_capture_state",
+    "replay_forbidden_message",
     "RawSpillDegraded",
     "RawSpillStore",
     "RawSpillStream",

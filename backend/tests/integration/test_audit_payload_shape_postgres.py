@@ -2,15 +2,11 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -164,60 +160,5 @@ async def test_legal_values_preserve_meaning(accept_runtime, live_audit_principa
             async with engine.begin() as connection:
                 await _bind(connection, live_audit_principal)
                 await _direct(connection, live_audit_principal, "null", "after_val")
-    finally:
-        await engine.dispose()
-
-
-async def test_upgrade_preserves_legacy_null_batch_evidence(
-    accept_runtime,
-    live_audit_principal,
-):
-    """仅测试建模旧 writer：历史缺省不改写，新写入仍由触发器拒绝。"""
-    owner, url = accept_runtime
-    principal = live_audit_principal
-    engine = create_async_engine(url)
-    try:
-        async with owner.begin() as connection:
-            await connection.execute(text("DROP TRIGGER trg_audit_payload_shape ON audit_log"))
-        async with engine.begin() as connection:
-            await _bind(connection, principal)
-            await _direct(connection, principal, '{"batch_no":null}', "after_val")
-        async with owner.begin() as connection:
-            original = (
-                await connection.execute(
-                    text(
-                        "SELECT id,created_at,after_val FROM audit_log WHERE actor_account_id=:id"
-                    ),
-                    {"id": principal.account_id},
-                )
-            ).one()
-
-            def migrate(sync_connection):
-                path = (
-                    Path(__file__).resolve().parents[2]
-                    / "migrations/versions/0121_audit_payload_shape.py"
-                )
-                spec = importlib.util.spec_from_file_location("audit_shape_migration", path)
-                assert spec is not None and spec.loader is not None
-                migration = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(migration)
-                with Operations.context(MigrationContext.configure(sync_connection)):
-                    migration.upgrade()
-                    migration.downgrade()  # 回退版本标记不得撤销安全保护。
-
-            await connection.run_sync(migrate)
-            current = (
-                await connection.execute(
-                    text(
-                        "SELECT id,created_at,after_val FROM audit_log WHERE actor_account_id=:id"
-                    ),
-                    {"id": principal.account_id},
-                )
-            ).one()
-            assert current == original
-        with pytest.raises(DBAPIError, match="invalid audit batch reference"):
-            async with engine.begin() as connection:
-                await _bind(connection, principal)
-                await _direct(connection, principal, '{"batch_no":null}', "after_val")
     finally:
         await engine.dispose()

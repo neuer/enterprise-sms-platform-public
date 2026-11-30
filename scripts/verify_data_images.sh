@@ -184,13 +184,54 @@ if [ -n "$report_path" ]; then
   redis_id="$(docker image inspect --format '{{.Id}}' "$redis_image")"
   postgres_platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$postgres_image")"
   redis_platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$redis_image")"
-  python3 "$root/scripts/render_release_evidence.py" data-images \
-    --output "$report_path" \
-    --commit "$candidate" \
-    --image postgres "$postgres_image" "$postgres_id" "$postgres_platform" \
-      "$postgres_version_output" \
-    --image redis "$redis_image" "$redis_id" "$redis_platform" \
-      "$redis_version_output"
+  REPORT_OUT="$report_path" \
+  CANDIDATE_SHA="$candidate" \
+  PG_IMAGE="$postgres_image" PG_ID="$postgres_id" PG_PLAT="$postgres_platform" PG_VER="$postgres_version_output" \
+  REDIS_IMAGE_REF="$redis_image" REDIS_ID="$redis_id" REDIS_PLAT="$redis_platform" REDIS_VER="$redis_version_output" \
+  python3 - <<'PY'
+import json, os, re, secrets, sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+pg_ver = os.environ["PG_VER"].strip()
+redis_ver = os.environ["REDIS_VER"].strip()
+if not re.match(r"^postgres \(PostgreSQL\) 16\.\d+", pg_ver):
+    sys.stderr.write(f"unexpected PostgreSQL version output: {pg_ver}\n")
+    raise SystemExit(1)
+if not re.match(r"^Redis server v=7\.\d+\.\d+", redis_ver):
+    sys.stderr.write(f"unexpected Redis version output: {redis_ver}\n")
+    raise SystemExit(1)
+out = Path(os.environ["REPORT_OUT"])
+payload = {
+    "schema_version": 1,
+    "gate_type": "data_images",
+    "candidate_commit": os.environ["CANDIDATE_SHA"],
+    "generated_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+    "images": {
+        "postgres": {
+            "ref": os.environ["PG_IMAGE"],
+            "image_id": os.environ["PG_ID"],
+            "platform": os.environ["PG_PLAT"],
+            "version": pg_ver,
+        },
+        "redis": {
+            "ref": os.environ["REDIS_IMAGE_REF"],
+            "image_id": os.environ["REDIS_ID"],
+            "platform": os.environ["REDIS_PLAT"],
+            "version": redis_ver,
+        },
+    },
+    "passed": True,
+}
+out.parent.mkdir(parents=True, exist_ok=True)
+tmp = out.parent / f".tmp-{out.name}-{secrets.token_hex(8)}"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    json.dump(payload, fh, ensure_ascii=False, indent=2, sort_keys=True)
+    fh.write("\n")
+os.chmod(tmp, 0o600)
+os.replace(tmp, out)
+PY
 fi
 
 echo "数据镜像验证通过: PostgreSQL 角色/重启持久化, Redis AOF 重启持久化"

@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
-import importlib
 import os
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.auth.backends import InvalidCredentials
@@ -118,78 +115,6 @@ async def test_shared_deadline_uses_database_policy_and_normal_password_is_uncha
                         )
                     ).one()
                     assert hours * 3600 - 1 < (deadline - now).total_seconds() <= hours * 3600
-            finally:
-                await transaction.rollback()
-    finally:
-        await engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_migration_grants_historical_password_one_grace_without_extending_existing(
-    monkeypatch,
-) -> None:
-    engine = create_async_engine(make_url(os.environ["SECURITY_SESSION_POSTGRES_DSN"]))
-    name = _name()
-    _, identity_id, _, _ = await _create_local(engine, name, must_change=True)
-    migration = importlib.import_module("migrations.versions.0119_temporary_password_expiry")
-    try:
-        async with engine.connect() as connection:
-            transaction = await connection.begin()
-            try:
-                await connection.execute(
-                    text(
-                        "ALTER TABLE local_credential DROP CONSTRAINT "
-                        "ck_local_temporary_password_expiry"
-                    )
-                )
-                await connection.execute(
-                    text(
-                        "UPDATE local_credential SET temporary_password_expires_at=NULL "
-                        "WHERE identity_id=:id"
-                    ),
-                    {"id": identity_id},
-                )
-
-                def upgrade(sync):
-                    monkeypatch.setattr(
-                        migration,
-                        "op",
-                        SimpleNamespace(execute=lambda sql: sync.execute(text(sql))),
-                    )
-                    migration.upgrade()
-
-                await connection.run_sync(upgrade)
-                first, now = (
-                    await connection.execute(
-                        text(
-                            "SELECT temporary_password_expires_at,clock_timestamp() "
-                            "FROM local_credential WHERE identity_id=:id"
-                        ),
-                        {"id": identity_id},
-                    )
-                ).one()
-                assert 86390 < (first - now).total_seconds() <= 86400
-                await connection.run_sync(upgrade)
-                second = await connection.scalar(
-                    text(
-                        "SELECT temporary_password_expires_at "
-                        "FROM local_credential WHERE identity_id=:id"
-                    ),
-                    {"id": identity_id},
-                )
-                assert first == second
-
-                def downgrade(sync):
-                    monkeypatch.setattr(
-                        migration,
-                        "op",
-                        SimpleNamespace(execute=lambda sql: sync.execute(text(sql))),
-                    )
-                    migration.downgrade()
-
-                with pytest.raises(DBAPIError, match="temporary password downgrade unsafe"):
-                    async with connection.begin_nested():
-                        await connection.run_sync(downgrade)
             finally:
                 await transaction.rollback()
     finally:

@@ -141,7 +141,6 @@ wait_api_ready(){
   echo "readyz 超时" >&2
   return 1
 }
-source "$ROOT/scripts/lib/writer_cutover.sh"
 metrics_gate(){
   metrics_token="$(tr -d '\r\n' < deploy/secrets/metrics_scrape_token)"
   metrics_body="$(curl -sf -H "Authorization: Bearer ${metrics_token}" \
@@ -208,8 +207,6 @@ else
   compose up -d --build
 fi
 bash scripts/verify_redis_domains.sh
-activate_writer_cutover
-compose up -d api
 wait_api_ready
 metrics_gate
 compose exec -T api test ! -e /run/secrets/db_owner_password
@@ -238,29 +235,10 @@ frontend_gate
 }
 
 stage_9(){
-# Control-plane recovery smoke does not replace the Trivy release gate.
-local image platform
-local -a release_images=(
-  sms-platform-api:local
-  sms-platform-web:local
-  sms-platform-postgres:local
-  sms-platform-redis:local
-)
-for image in "${release_images[@]}"; do
-  platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image" 2>/dev/null || true)"
-  if [ "$platform" != "linux/amd64" ]; then
-    printf 'G2_RELEASE_CONTROL candidates=rebuild reason=platform image=%s observed=%s\n' \
-      "$image" "${platform:-unavailable}"
-    bash scripts/verify_release_control.sh
-    return
-  fi
-done
-printf 'G2_RELEASE_CONTROL candidates=reuse source=stage-5 platform=linux/amd64\n'
-SMS_RELEASE_CONTROL_API_IMAGE=sms-platform-api:local \
-SMS_RELEASE_CONTROL_WEB_IMAGE=sms-platform-web:local \
-SMS_RELEASE_CONTROL_POSTGRES_IMAGE=sms-platform-postgres:local \
-SMS_RELEASE_CONTROL_REDIS_IMAGE=sms-platform-redis:local \
-  bash scripts/verify_release_control.sh
+# Data image role/AOF persistence smoke does not replace the Trivy release gate.
+POSTGRES_IMAGE=sms-platform-postgres:local \
+REDIS_IMAGE=sms-platform-redis:local \
+  bash scripts/verify_data_images.sh
 }
 
 if [[ "$mode" == full ]]; then

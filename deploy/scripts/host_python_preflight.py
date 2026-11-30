@@ -19,12 +19,7 @@ def main() -> int:
     scripts = Path(__file__).resolve().parent
     sys.path.insert(0, str(scripts))
     try:
-        for module in (
-            "failover_common",
-            "sync_standby",
-            "restore_drill",
-            "lifecycle_manager",
-        ):
+        for module in ("restore_drill", "lifecycle_manager"):
             importlib.import_module(module)
     except Exception:
         print("host Python lifecycle imports are unavailable", file=sys.stderr)

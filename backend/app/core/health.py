@@ -167,7 +167,6 @@ class ApiKeyPepperReferenceCheck:
         from app.core.apikey import (
             API_KEY_ALGORITHMS,
             UnknownDigestAlgorithmError,
-            load_legacy_data_hmac_pepper,
             parse_unclassified_algorithms,
         )
 
@@ -190,7 +189,6 @@ class ApiKeyPepperReferenceCheck:
                 )
             )
             unclassified_active = 0
-            needs_legacy = False
             for row in inventory.mappings():
                 algorithm = row["algorithm"]
                 if algorithm is None:
@@ -199,8 +197,6 @@ class ApiKeyPepperReferenceCheck:
                     continue
                 if str(algorithm) not in API_KEY_ALGORITHMS:
                     raise RuntimeError("api key digest algorithm is unavailable")
-                if str(algorithm) == "legacy_data_hmac_pepper_v1":
-                    needs_legacy = True
             policy_row = await target.execute(
                 text(
                     """
@@ -216,10 +212,6 @@ class ApiKeyPepperReferenceCheck:
                 )
             except UnknownDigestAlgorithmError as exc:
                 raise RuntimeError("api key digest algorithm is unavailable") from exc
-            if "legacy_data_hmac_pepper_v1" in policy:
-                needs_legacy = True
-            if needs_legacy and load_legacy_data_hmac_pepper(self.settings) is None:
-                raise RuntimeError("api key legacy pepper is unavailable")
             if unclassified_active and not policy and self.settings.is_production:
                 raise RuntimeError("unclassified api key digests are present")
 

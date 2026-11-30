@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import os
 from datetime import UTC, date, datetime, timedelta
-from pathlib import Path
 
 import pytest
 from sqlalchemy import text
@@ -23,26 +21,8 @@ pytestmark = pytest.mark.skipif(
     reason="requires official isolated PostgreSQL",
 )
 
-_OLD_STAT_DAILY = """
-CREATE TABLE stat_daily (
-  stat_date date NOT NULL,
-  dim_type varchar(8) NOT NULL,
-  dim_value varchar(128) NOT NULL DEFAULT '',
-  category varchar(8) NOT NULL DEFAULT 'all',
-  total integer NOT NULL DEFAULT 0,
-  total_segments integer NOT NULL DEFAULT 0,
-  delivered integer NOT NULL DEFAULT 0,
-  failed integer NOT NULL DEFAULT 0,
-  unknown_cnt integer NOT NULL DEFAULT 0,
-  PRIMARY KEY (stat_date, dim_type, dim_value, category)
-)
-"""
-
 DAY = date(2026, 7, 12)
 START = datetime(2026, 7, 11, 16, tzinfo=UTC)
-MIGRATION = (
-    Path(__file__).resolve().parents[2] / "migrations/versions/0130_stat_daily_test_scope.py"
-)
 
 
 def _engine():
@@ -50,14 +30,6 @@ def _engine():
     assert url.host in {"127.0.0.1", "localhost"}
     assert url.database != "postgres"
     return create_async_engine(url)
-
-
-def _upgrade_statements() -> tuple[str, ...]:
-    spec = importlib.util.spec_from_file_location("stat_scope_migration", MIGRATION)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return tuple(module.UPGRADE_STATEMENTS)
 
 
 def _repositories(engine: AsyncEngine) -> tuple[SqlStatsRepository, ReportingService]:
@@ -125,11 +97,10 @@ async def _insert_messages(connection, batch_id: int, statuses: list[str], at: d
     )
 
 
-async def test_upgrade_keeps_mixed_rows_as_all_and_can_roll_forward() -> None:
-    """旧主键上的混合行升级后仍是 all；中断回滚后再次执行得到同一结果。"""
+async def test_stat_daily_schema_defaults_privileges_and_primary_key() -> None:
+    """基线 schema 上 stat_daily 默认口径为 all，权限与复合主键符合合同。"""
 
     engine = _engine()
-    upgrade_statements = _upgrade_statements()
     try:
         async with engine.connect() as connection:
             public = (
@@ -157,85 +128,6 @@ async def test_upgrade_keeps_mixed_rows_as_all_and_can_roll_forward() -> None:
         assert "all" in str(public[0]) and "normal" not in str(public[0])
         assert tuple(public[1:7]) == (True, False, True, True, True, False)
         assert "test_scope" in str(public[7])
-
-        async with engine.connect() as connection:
-            transaction = await connection.begin()
-            try:
-                await connection.execute(text("SAVEPOINT before_upgrade"))
-                await connection.execute(text("CREATE SCHEMA stat_scope_mig"))
-                await connection.execute(text("SET LOCAL search_path TO stat_scope_mig"))
-                await connection.execute(text(_OLD_STAT_DAILY))
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO stat_daily(
-                          stat_date,dim_type,dim_value,category,total
-                        ) VALUES ('2020-01-03','dept','合成部门','all',11)
-                        """
-                    )
-                )
-                for statement in upgrade_statements:
-                    await connection.execute(text(statement))
-                await connection.execute(text("ROLLBACK TO SAVEPOINT before_upgrade"))
-                await connection.execute(text("CREATE SCHEMA stat_scope_mig"))
-                await connection.execute(text("SET LOCAL search_path TO stat_scope_mig"))
-                await connection.execute(text(_OLD_STAT_DAILY))
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO stat_daily(
-                          stat_date,dim_type,dim_value,category,total
-                        ) VALUES ('2020-01-03','dept','合成部门','all',11)
-                        """
-                    )
-                )
-                for statement in upgrade_statements:
-                    await connection.execute(text(statement))
-                for statement in upgrade_statements:
-                    await connection.execute(text(statement))
-                row = (
-                    await connection.execute(
-                        text(
-                            """
-                            SELECT snapshot.test_scope, snapshot.total, columns.column_default
-                            FROM stat_daily snapshot
-                            JOIN information_schema.columns AS columns
-                              ON columns.table_schema=current_schema()
-                             AND columns.table_name='stat_daily'
-                             AND columns.column_name='test_scope'
-                            """
-                        )
-                    )
-                ).one()
-                assert (row[0], row[1]) == ("all", 11)
-                assert "all" in str(row[2]) and "normal" not in str(row[2])
-                assert (
-                    await connection.scalar(
-                        text("SELECT count(*) FROM stat_daily WHERE test_scope<>'all'")
-                    )
-                    == 0
-                )
-                definition = await connection.scalar(
-                    text(
-                        """
-                        SELECT pg_get_constraintdef(oid) FROM pg_constraint
-                        WHERE conrelid='stat_daily'::regclass AND contype='p'
-                        """
-                    )
-                )
-                assert "test_scope" in str(definition)
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO stat_scope_day(
-                          stat_date,aggregation_version,completed_at
-                        ) VALUES ('2020-01-01',1,clock_timestamp())
-                        """
-                    )
-                )
-                assert await connection.scalar(text("SELECT count(*) FROM stat_scope_day")) == 1
-            finally:
-                await transaction.rollback()
     finally:
         await engine.dispose()
 

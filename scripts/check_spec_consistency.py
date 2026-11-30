@@ -39,7 +39,6 @@ required_files = [
     "docs/TRACEABILITY.md",
     "docs/UAT.md",
     "docs/runbooks/usage-ledger-recovery.md",
-    "docs/runbooks/api-key-pepper-upgrade.md",
     "docs/ui-design.md",
     "docs/sms-ui-prototype.html",
     "docs/vendor-api.md",

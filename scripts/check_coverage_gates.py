@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from check_operations_coverage import app_document, evaluate, normalize
-from gate_policy import CRITICAL_MARKERS, logical_module_files, partition_index, partition_name
+from gate_policy import CRITICAL_MARKERS, partition_index, partition_name
 
 THRESHOLDS: Mapping[str, float] = {
     "application": 75.0,
@@ -37,18 +37,16 @@ def _matches(group: str) -> Callable[[str], bool]:
             or path.startswith("app/services/auth_provider")
         )
     if group == "pipeline":
-        # 发送受理与用量账本按逻辑模块计入：拆出的文件不得落回较低的 services 门槛。
-        pipeline_files = {
-            f"app/{relative}"
-            for relative in (
-                "services/idempotency.py",
-                *logical_module_files("services/pipeline.py"),
-                *logical_module_files("services/pipeline_repository.py"),
-                "services/quota.py",
-                *logical_module_files("services/usage_ledger.py"),
-            )
+        # 发送受理与用量账本子包整体计入 pipeline 门槛，不得落回较低的 services 门槛。
+        pipeline_exact = {
+            "app/services/idempotency.py",
+            "app/services/pipeline_repository.py",
+            "app/services/quota.py",
         }
-        return lambda path: path in pipeline_files
+        return lambda path: (
+            path in pipeline_exact
+            or path.startswith(("app/services/pipeline/", "app/services/usage_ledger/"))
+        )
     if group == "export":
         return lambda path: (
             path.startswith("app/services/export") or path.startswith("app/tasks/export")

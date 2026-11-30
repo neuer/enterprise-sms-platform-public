@@ -10,12 +10,13 @@ from coverage_runtime import source_files
 
 # 以实测完整分母为首轮 ratchet，不改变 app 的既有门槛。
 THRESHOLDS: Mapping[str, tuple[int, int]] = MappingProxyType({
-    "scripts": (63, 53), "deploy": (77, 65),
-    "release": (82, 72), "restore": (76, 60), "secrets": (83, 72),
-    "secrets_bootstrap": (83, 72),
-    "storage_initialize": (87, 80), "storage_preflight": (78, 72),
+    "scripts": (63, 53), "deploy": (80, 72),
+    "lifecycle": (88, 80), "release": (88, 80), "restore": (88, 80),
+    "secrets": (83, 72), "secrets_bootstrap": (83, 72),
+    "storage_initialize": (88, 80), "storage_preflight": (88, 80),
 })
 CRITICAL_FILES = {
+    "lifecycle": "deploy/scripts/lifecycle_manager.py",
     "release": "deploy/scripts/release_manager.py",
     "restore": "deploy/scripts/restore_drill.py",
     "secrets": "deploy/scripts/prepare_runtime_secrets.py",
@@ -23,24 +24,6 @@ CRITICAL_FILES = {
     "storage_initialize": "deploy/scripts/initialize_production_storage.py",
     "storage_preflight": "deploy/scripts/storage_preflight.py",
 }
-CRITICAL_MODULE_PREFIXES: Mapping[str, str] = MappingProxyType({
-    "release": "deploy/scripts/release_manager_",
-    "restore": "deploy/scripts/restore_drill_",
-    "secrets": "deploy/scripts/prepare_runtime_secrets_",
-    "storage_initialize": "deploy/scripts/initialize_production_storage_",
-})
-
-
-def critical_group_paths(files: Mapping[str, Any], group: str) -> list[str]:
-    """返回高风险入口及其同前缀拆分子模块，防止拆分稀释关键覆盖门槛。"""
-    entry = CRITICAL_FILES[group]
-    prefix = CRITICAL_MODULE_PREFIXES.get(group)
-    if prefix is None:
-        return [entry]
-    extras = sorted(
-        name for name in files if name != entry and name.startswith(prefix) and name.endswith(".py")
-    )
-    return [entry, *extras]
 
 
 def normalize(
@@ -91,8 +74,7 @@ def evaluate(document: dict[str, Any]) -> dict[str, dict[str, float]]:
     totals: dict[str, dict[str, float]] = {}
     for group, floors in THRESHOLDS.items():
         if group in CRITICAL_FILES:
-            paths = critical_group_paths(document["files"], group)
-            selected = [document["files"][name] for name in paths]
+            selected = [document["files"][CRITICAL_FILES[group]]]
         else:
             prefix = "scripts/" if group == "scripts" else "deploy/scripts/"
             selected = [value for name, value in document["files"].items()

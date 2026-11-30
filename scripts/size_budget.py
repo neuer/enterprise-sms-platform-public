@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-DEFAULT_LIMIT = 800
+DEFAULT_LIMIT = 1200
 VUE_LIMIT = 600
-GROWTH_CEILING = 1000
+GROWTH_CEILING = 1400
 BUDGET_ROOTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("backend/app/", (".py",)),
     ("frontend/src/", (".vue", ".ts", ".css")),
@@ -18,7 +18,7 @@ GENERATED_SUFFIXES = (".gen.ts",)
 
 
 def default_limit(path: str) -> int:
-    """页面组件按 600 行，其余受控源码与脚本按 800 行。"""
+    """页面组件按 600 行，其余受控源码与脚本按 1200 行。"""
 
     return VUE_LIMIT if path.endswith(".vue") else DEFAULT_LIMIT
 

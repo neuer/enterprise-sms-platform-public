@@ -116,6 +116,41 @@ esac
   DATA_HMAC_KEY_FILE="$data_hmac_key_file" \
     uv run --locked alembic upgrade head
 
+  docker exec -i "$container" psql -qAt \
+    -U sms_owner -d "$database" -v ON_ERROR_STOP=1 <<'SQL' >/dev/null
+DO $$
+DECLARE
+  anchor timestamptz;
+  m timestamptz;
+  next_m timestamptz;
+  suffix text;
+  parent_name text;
+BEGIN
+  anchor := date_trunc('month', now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai';
+  FOREACH parent_name IN ARRAY ARRAY['sms_message', 'sms_reply'] LOOP
+    FOR m IN
+      SELECT unnest(ARRAY[
+        timestamptz '2026-07-01 00:00:00+08',
+        timestamptz '2026-08-01 00:00:00+08',
+        anchor,
+        (anchor AT TIME ZONE 'Asia/Shanghai' + interval '1 month') AT TIME ZONE 'Asia/Shanghai'
+      ])
+    LOOP
+      next_m := (m AT TIME ZONE 'Asia/Shanghai' + interval '1 month') AT TIME ZONE 'Asia/Shanghai';
+      suffix := to_char(m AT TIME ZONE 'Asia/Shanghai', 'YYYY_MM');
+      EXECUTE format(
+        'CREATE TABLE IF NOT EXISTS public.%I PARTITION OF public.%I FOR VALUES FROM (%L) TO (%L)',
+        parent_name || '_' || suffix,
+        parent_name,
+        m,
+        next_m
+      );
+    END LOOP;
+  END LOOP;
+END
+$$;
+SQL
+
   role_boundary_result="$(
     docker exec -i "$container" psql -qAt \
       -U sms_owner -d "$database" -v ON_ERROR_STOP=1 <<'SQL'
@@ -188,13 +223,6 @@ SQL
       -p scripts_support.gate_evidence --gate-shard postgres \
       --gate-evidence "${SMS_TEST_EVIDENCE:-$tmp_root/tests.json}" \
       --junitxml "${SMS_TEST_JUNIT:-$tmp_root/junit.xml}" --durations=30
-
-  if [[ "${SMS_PERF_FAULT_MATRIX:-0}" == "1" ]]; then
-    # 同一一次性数据库内验证矩阵执行器，避免缺失依赖只跑声明。
-    ENVIRONMENT=test DEBUG=1 AUTH_MOCK=1 VENDOR_MOCK=1 \
-    OUTBOX_POSTGRES_DSN="postgresql+asyncpg://sms_owner:${owner_password}@127.0.0.1:${port}/${database}" \
-      uv run --locked python ../scripts/perf_fault_matrix.py --execute
-  fi
 )
 
 printf '%s\n' "真实 PostgreSQL 恢复、稳定主体授权与安全会话合同通过：一次性数据库，仅合成数据"

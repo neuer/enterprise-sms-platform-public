@@ -231,16 +231,6 @@ def test_dev_check_avoids_duplicate_frontend_typecheck_and_classifies_shell() ->
     assert "scripts/local_test.sh prepare" in source.split("run_contract() {", maxsplit=1)[1]
 
 
-def test_release_control_terms_the_lifecycle_lock_holder_directly() -> None:
-    control = (ROOT / "scripts/verify_release_control.sh").read_text(encoding="utf-8")
-
-    assert "release_activate_interruptibly()" in control
-    assert 'exec python3 "$PLATFORM/deploy/scripts/run_with_lifecycle_lock.py"' in control
-    assert "--operation release" in control
-    assert "release_activate_interruptibly term-resume &" in control
-    assert "release_activate term-resume &" not in control
-
-
 def test_g2_gate_scrapes_required_prometheus_families() -> None:
     all_gate = (ROOT / "scripts/verify_all.sh").read_text(encoding="utf-8")
 
@@ -304,11 +294,6 @@ def test_g2_gate_does_not_execute_performance_loads() -> None:
         line.startswith("uv run --project backend python scripts/perf_smoke.py")
         for line in all_gate.splitlines()
     )
-
-
-def test_g2_does_not_invoke_shared_test_vendor_scale() -> None:
-    all_gate = (ROOT / "scripts/verify_all.sh").read_text(encoding="utf-8")
-    assert "perf_vendor_scale.py" not in all_gate
 
 
 def test_release_gate_is_pinned_fail_closed_and_scans_all_release_images() -> None:
@@ -395,12 +380,12 @@ def test_release_gate_binds_evidence_to_machine_readable_trivy_results() -> None
     assert "mktemp -d" in release
     assert "--format json" in release
     assert 'scan_path="$scan_work_dir/$name.json"' in release
-    assert release.index("--format json") < release.index('render_release_evidence.py" release')
+    assert release.index("--format json") < release.index('REPORT_OUT="$report_path"')
     assert "--format cyclonedx" in release
     assert "scripts/canonicalize_sbom.py" in release
     assert "SOURCE_DATE_EPOCH=0" in release
-    assert "--sbom api" in release
-    assert "--workflow-repository" in release
+    assert "SBOM_DIR=" in release
+    assert "GITHUB_REPOSITORY" in release
 
 
 def test_reproducible_build_helper_is_not_in_the_temporary_release_workflow() -> None:
@@ -464,8 +449,7 @@ def test_release_gate_promotes_same_image_ids_without_repeating_trivy() -> None:
     assert "docker pull --platform linux/amd64" in release
     assert "@sha256:" in release
     assert "RELEASE_SOURCE_REPORT" in release
-    assert "--promotion-source" in release
-    assert 'render_release_evidence.py" promote' in release
+    assert "promotion source image ID mismatch" in release
     promoted_branch = release.split("else\n  printf '\\n复用候选 commit", maxsplit=1)[1]
     assert "docker run --rm" not in promoted_branch
 
@@ -665,50 +649,29 @@ def test_release_and_data_gates_accept_only_optional_absolute_report_path() -> N
         'for absolute_path in "$report_path" "$sbom_dir" "$archive_dir" "$scan_dir"; do' in release
     )
     assert 'rm -f -- "$report_path"' in release
-    assert "render_release_evidence.py" in release
+    assert 'REPORT_OUT="$report_path"' in release
 
     assert 'report_path=""' in data
     assert 'if [ "$#" -eq 0 ]; then' in data
     assert 'elif [ "$#" -eq 2 ] && [ "$1" = "--report" ]; then' in data
     assert 'case "$report_path" in' in data
     assert 'rm -f -- "$report_path"' in data
-    assert "render_release_evidence.py" in data
+    assert 'REPORT_OUT="$report_path"' in data
 
-    assert release.index('exit "$scan_status"') < release.index(
-        'render_release_evidence.py" release'
-    )
+    assert release.index('exit "$scan_status"') < release.index('REPORT_OUT="$report_path"')
     assert data.index('if [ "$redis_marker" != "persisted" ]; then') < data.index(
-        'render_release_evidence.py" data-images'
+        'REPORT_OUT="$report_path"'
     )
 
 
-def test_g2_runs_release_control_smoke_as_a_non_substitute_control_plane_check() -> None:
-    all_gate = (ROOT / "scripts/verify_all.sh").read_text(encoding="utf-8")
-
-    assert "verify_release_control.sh" in all_gate
-    assert "does not replace the Trivy release gate" in all_gate
-
-
-def test_g2_release_control_reuses_stage_five_amd64_images() -> None:
+def test_g2_runs_data_image_smoke_as_a_non_substitute_control_plane_check() -> None:
     all_gate = (ROOT / "scripts/verify_all.sh").read_text(encoding="utf-8")
     stage_nine = all_gate.split("stage_9(){", maxsplit=1)[1].split("\n}", maxsplit=1)[0]
 
-    for image in (
-        "sms-platform-api:local",
-        "sms-platform-web:local",
-        "sms-platform-postgres:local",
-        "sms-platform-redis:local",
-    ):
-        assert image in stage_nine
-    assert "docker image inspect" in stage_nine
-    assert "linux/amd64" in stage_nine
-    for variable in (
-        "SMS_RELEASE_CONTROL_API_IMAGE",
-        "SMS_RELEASE_CONTROL_WEB_IMAGE",
-        "SMS_RELEASE_CONTROL_POSTGRES_IMAGE",
-        "SMS_RELEASE_CONTROL_REDIS_IMAGE",
-    ):
-        assert variable in stage_nine
+    assert "verify_data_images.sh" in stage_nine
+    assert "does not replace the Trivy release gate" in stage_nine
+    assert "POSTGRES_IMAGE=sms-platform-postgres:local" in stage_nine
+    assert "REDIS_IMAGE=sms-platform-redis:local" in stage_nine
 
 
 def _write_fake_gate_tools(tmp_path: Path) -> Path:
