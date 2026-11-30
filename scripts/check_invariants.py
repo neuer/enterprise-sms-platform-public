@@ -55,6 +55,13 @@ def read_logical_module(path: Path) -> str:
     if path == release_entry:
         parts = [release_entry, *sorted(release_entry.parent.glob("release_manager_*.py"))]
         return "\n".join(part.read_text(encoding="utf-8") for part in parts if part.is_file())
+    storage_entry = ROOT / "deploy" / "scripts" / "initialize_production_storage.py"
+    if path == storage_entry:
+        parts = [
+            storage_entry,
+            *sorted(storage_entry.parent.glob("initialize_production_storage_*.py")),
+        ]
+        return "\n".join(part.read_text(encoding="utf-8") for part in parts if part.is_file())
     if not path.is_relative_to(APP):
         return path.read_text(encoding="utf-8")
     entry = path.relative_to(APP).as_posix()

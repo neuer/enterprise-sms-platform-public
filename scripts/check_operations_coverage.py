@@ -13,7 +13,7 @@ THRESHOLDS: Mapping[str, tuple[int, int]] = MappingProxyType({
     "scripts": (63, 53), "deploy": (77, 65),
     "release": (82, 72), "restore": (76, 60), "secrets": (83, 72),
     "secrets_bootstrap": (83, 72),
-    "storage_initialize": (46, 35), "storage_preflight": (78, 72),
+    "storage_initialize": (87, 80), "storage_preflight": (78, 72),
 })
 CRITICAL_FILES = {
     "release": "deploy/scripts/release_manager.py",
@@ -25,6 +25,7 @@ CRITICAL_FILES = {
 }
 CRITICAL_MODULE_PREFIXES: Mapping[str, str] = MappingProxyType({
     "release": "deploy/scripts/release_manager_",
+    "storage_initialize": "deploy/scripts/initialize_production_storage_",
 })
 
 
