@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
 import pytest
 
@@ -19,6 +20,7 @@ from app.services.ops_dispatch import (
     TemplateSyncSender,
 )
 from app.services.ops_repository import SqlOpsRepository
+from app.services.outbox import PHONE_IN_TEXT, validate_spec
 
 NOW = datetime(2026, 7, 12, 8, 0, tzinfo=UTC)
 ADMIN = SecurityPrincipal(1, 10, "admin01", "平台部", "admin")
@@ -434,3 +436,39 @@ async def test_sign_adoption_rejects_active_external_intent(
 
     with pytest.raises(SignAdoptionConflict):
         await SignAdoptionSender._reserve_adoption(SequenceConnection(), 9)
+
+
+@pytest.mark.asyncio
+async def test_outbox_job_sender_skips_phone_shaped_uuid_for_db_no_pii_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """防止 uuid4 尾段偶发出现 1\\d{10} 触发 ck_outbox_refs_no_pii（UAT-16 500 根因）。"""
+
+    specs: list[Any] = []
+    candidates = iter(
+        (
+            UUID("00000000-0000-4000-8000-a13800138000"),
+            UUID("00000000-0000-4000-8000-13800138000a"),
+            UUID("00000000-0000-4000-8000-abcdefabcdef"),
+        )
+    )
+
+    async def enqueue(_connection: object, spec: Any) -> None:
+        specs.append(spec)
+
+    monkeypatch.setattr(ops_dispatch_module, "uuid4", lambda: next(candidates))
+    monkeypatch.setattr(
+        ops_dispatch_module,
+        "database_engine",
+        lambda _database_url: FakeTransactionEngine(),
+    )
+    monkeypatch.setattr(ops_dispatch_module, "enqueue_outbox", enqueue)
+    settings = type("SettingsStub", (), {"database_url": "postgresql://test"})()
+
+    await OutboxJobSender(settings).send("app.tasks.poll_balance", "realtime")
+
+    assert len(specs) == 1
+    spec = specs[0]
+    validate_spec(spec)
+    assert spec.dedup_key == "job.trigger:poll_balance:00000000-0000-4000-8000-abcdefabcdef"
+    assert PHONE_IN_TEXT.search(spec.dedup_key) is None
