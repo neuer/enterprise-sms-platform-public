@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Literal, cast, get_args
+from typing import Annotated, Literal, cast, get_args
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials
@@ -75,7 +75,7 @@ from app.services.usage_ledger import (
     UsageProjectionUnavailable,
     UsageReservationConflict,
 )
-from app.settings import get_settings
+from app.settings import Settings, get_settings
 
 RATE_LIMITED_RESPONSE = {
     **ERROR_RESPONSE,
@@ -84,7 +84,7 @@ RATE_LIMITED_RESPONSE = {
     },
 }
 UNAVAILABLE_RESPONSE = RATE_LIMITED_RESPONSE
-SEND_SUCCESS_RESPONSE: dict[int | str, Any] = {
+SEND_SUCCESS_RESPONSE: dict[int | str, dict[str, object]] = {
     200: {
         "headers": {
             "Idempotency-Expires-At": {
@@ -273,7 +273,7 @@ async def _pipeline(app: ApiAppContext) -> SendPipeline:
     store = SqlPipelineStore(settings)
     config = await store.load_config(app.dept)
     policy = RuntimePolicy.from_mapping(config)
-    redis: Any = redis_client(settings.redis_control_url)
+    redis = redis_client(settings.redis_control_url)
     crypto = CryptoService.from_settings(settings)
     return SendPipeline(
         store=store,
@@ -360,7 +360,7 @@ def get_resend_service(
 
 
 def _scheduling_service(
-    settings: Any,
+    settings: Settings,
     *,
     approval_expire_hours: int = 24,
 ) -> SchedulingService:

@@ -11,7 +11,7 @@ from contextlib import AbstractAsyncContextManager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache, wraps
-from typing import Any, ParamSpec, Protocol, TypeVar, cast
+from typing import ParamSpec, Protocol, TypeVar, cast
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -423,10 +423,10 @@ def tracked_job(
 
     def decorator(function: Callable[P, R]) -> Callable[P, R]:
         if inspect.iscoroutinefunction(function):
-            async_function = cast(Callable[P, Awaitable[Any]], function)
+            async_function = cast(Callable[P, Awaitable[object]], function)
 
             @wraps(function)
-            async def async_wrapper(*args: P.args, **kwargs: P.kwargs) -> Any:
+            async def async_wrapper(*args: P.args, **kwargs: P.kwargs) -> object:
                 selected = tracker or get_default_tracker()
                 return await selected.run_async(job_name, async_function, *args, **kwargs)
 

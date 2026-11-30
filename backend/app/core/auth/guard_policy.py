@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from time import monotonic
 
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.auth.backends import SessionStateUnavailable
 from app.core.auth.observability import (
@@ -119,7 +120,15 @@ class SqlAuthGuardPolicyLoader:
                 return cached
             try:
                 snapshot = await self._load_fresh()
-            except Exception:
+            except (
+                SQLAlchemyError,
+                OSError,
+                TimeoutError,
+                RuntimeError,
+                ValueError,
+                TypeError,
+                KeyError,
+            ):
                 observe_policy_load_failure()
                 if (
                     cached is not None

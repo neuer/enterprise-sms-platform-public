@@ -4,19 +4,22 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from threading import Lock
 from time import monotonic
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal, Protocol, cast, overload
 
 from redis.asyncio import Redis
+from redis.asyncio.client import Pipeline
+from redis.asyncio.lock import Lock as RedisLock
 from sqlalchemy import event, text
 from sqlalchemy.engine import URL, Connection
 from sqlalchemy.exc import TimeoutError as SqlAlchemyTimeoutError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
+from sqlalchemy.pool import Pool
 
 from app.core.audit_context import (
     decode_audit_context_key,
@@ -25,6 +28,7 @@ from app.core.audit_context import (
 )
 from app.core.auth.principal_context import current_audit_principal
 from app.core.correlation import current_correlation_id
+from app.core.redis_eval import RedisArg, RedisEval
 
 if TYPE_CHECKING:
     from app.settings import Settings
@@ -126,7 +130,7 @@ class ManagedAsyncEngine:
         self.budget = budget
 
     @property
-    def pool(self) -> Any:
+    def pool(self) -> Pool:
         return self._engine.pool
 
     def connect(self) -> _MeasuredConnectionContext:
@@ -152,7 +156,7 @@ class ManagedAsyncEngine:
 
 
 # 仅 fork 初始化追加父进程池；不按请求增长。由进程退出回收继承的 FD。
-_INHERITED_DATABASE_POOLS: list[Any] = []
+_INHERITED_DATABASE_POOLS: list[Pool] = []
 _DATABASE_ENGINES: dict[tuple[str, DatabaseUrl], ManagedAsyncEngine] = {}
 _DATABASE_METRICS: dict[str, _DatabaseMetrics] = {}
 _REDIS_CLIENTS: dict[str, Redis] = {}
@@ -465,16 +469,59 @@ def database_engine(
         return managed
 
 
-def redis_client(redis_url: str) -> Any:
+class AsyncRedisClient(RedisEval, Protocol):
+    """decode_responses=True 异步 Redis 客户端的共享静态协议。"""
+
+    @overload
+    async def get(self, name: str) -> str | None: ...
+
+    @overload
+    async def get(self, *, key: str) -> str | None: ...
+
+    async def set(self, *args: RedisArg, **kwargs: RedisArg | bool) -> bool | None: ...
+
+    @overload
+    async def delete(self, *keys: str) -> int: ...
+
+    @overload
+    async def delete(self, *, key: str) -> int: ...
+
+    @overload
+    async def mget(self, keys: Sequence[str], *args: str) -> list[str | None]: ...
+
+    @overload
+    async def mget(self, *keys: str) -> list[str | None]: ...
+
+    async def hget(self, name: str, key: str) -> str | None: ...
+
+    async def ping(self) -> bool: ...
+
+    async def aclose(self) -> None: ...
+
+    def lock(
+        self,
+        name: str,
+        timeout: float | None = None,
+        sleep: float = 0.1,
+        blocking: bool = True,
+        blocking_timeout: float | None = None,
+    ) -> RedisLock: ...
+
+    def pipeline(
+        self, transaction: bool = True, shard_hint: str | None = None
+    ) -> Pipeline: ...
+
+
+def redis_client(redis_url: str) -> AsyncRedisClient:
     """按 URL 复用异步 Redis 客户端及其连接池。"""
 
-    # redis-py 异步 stub 返回 Awaitable[T] | T 联合，调用方以各自的异步 Protocol 收窄。
+    # redis-py 异步 stub 返回 Awaitable[T] | T 联合，在此统一收敛为异步协议。
     with _RESOURCE_LOCK:
         client = _REDIS_CLIENTS.get(redis_url)
         if client is None:
             client = Redis.from_url(redis_url, decode_responses=True)
             _REDIS_CLIENTS[redis_url] = client
-        return client
+        return cast(AsyncRedisClient, client)
 
 
 def register_resource_lifecycle(
@@ -497,8 +544,18 @@ def _record_acquisition(component: str, waited: float, *, timed_out: bool) -> No
         metrics.timeouts += int(timed_out)
 
 
+class _CountablePool(Protocol):
+    def checkedout(self) -> int: ...
+
+    def checkedin(self) -> int: ...
+
+    def size(self) -> int: ...
+
+    def overflow(self) -> int: ...
+
+
 def _pool_counts(engine: ManagedAsyncEngine) -> tuple[int, int]:
-    pool = engine.pool
+    pool = cast(_CountablePool, engine.pool)
     try:
         checked_out = max(0, int(pool.checkedout()))
         try:

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Literal, Protocol
 
+from argon2.exceptions import Argon2Error
+
 from app.core.auth.accounts import LocalAccountRecord
 from app.core.auth.backends import (
     AuthenticatedIdentity,
@@ -105,7 +107,7 @@ class LocalPasswordProvider:
         except (ExecutorBackpressure, TimeoutError):
             # 参数维护不争用交互式登录池；容量不足时保留后续权威状态检查。
             return
-        except Exception:
+        except (Argon2Error, ValueError, TypeError, RuntimeError):
             raise ProviderUnavailable("本地凭据维护暂不可用") from None
         if not await self.repository.upgrade_local_password_hash(
             expected=record, password_hash=password_hash,

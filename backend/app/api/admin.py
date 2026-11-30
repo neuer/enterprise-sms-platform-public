@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -46,8 +46,8 @@ class AuditModel(BaseModel):
     action: str
     object_type: str | None
     object_id: str | None
-    before_val: dict[str, Any] | None
-    after_val: dict[str, Any] | None
+    before_val: dict[str, object] | None
+    after_val: dict[str, object] | None
     created_at: datetime
 
 

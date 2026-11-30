@@ -11,7 +11,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol, TextIO
+from typing import Protocol, TextIO
 from uuid import UUID
 
 from redis.asyncio import Redis
@@ -385,11 +385,11 @@ def load_or_generate_dev_app_tokens(source: Path) -> tuple[dict[str, str], bool]
         return generate_dev_app_tokens(), True
 
 
-def seed_commands(dev_tokens: Mapping[str, str]) -> tuple[tuple[str, dict[str, Any]], ...]:
+def seed_commands(dev_tokens: Mapping[str, str]) -> tuple[tuple[str, dict[str, object]], ...]:
     """生成幂等 seed SQL；数据库参数不包含任何明文 API Key。"""
 
     issued_tokens = validate_dev_app_tokens(dict(dev_tokens))
-    commands: list[tuple[str, dict[str, Any]]] = []
+    commands: list[tuple[str, dict[str, object]]] = []
     commands.append(
         (
             """
@@ -680,7 +680,7 @@ async def run_usage_ledger_explain(
     *,
     reservation_id: UUID | None,
     batch_no: str | None,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """返回无手机号/HMAC 的配额与频控计数解释。"""
 
     redis = Redis.from_url(settings.redis_control_url, decode_responses=True)

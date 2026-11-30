@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from threading import Lock
 from time import perf_counter
-from typing import Any, cast
+from typing import cast
 
 import httpx
 
@@ -146,16 +146,19 @@ class VendorApiError(VendorError):
         super().__init__(f"vendor error code={code}: {self.policy.description}")
 
 
+type JsonValue = None | bool | int | float | str | list[JsonValue] | dict[str, JsonValue]
+
+
 @dataclass(frozen=True, slots=True)
 class _VendorPayload:
-    data: Any
+    data: JsonValue
     raw_body: bytes
 
 
-class PulledRecords(list[dict[str, Any]]):
+class PulledRecords(list[dict[str, object]]):
     """拉取记录及必须先加密持久化的完整原始响应字节。"""
 
-    def __init__(self, records: list[dict[str, Any]], raw_payload: bytes) -> None:
+    def __init__(self, records: list[dict[str, object]], raw_payload: bytes) -> None:
         super().__init__(records)
         self.raw_payload = raw_payload
 
@@ -185,10 +188,10 @@ class _HeaderLimitResult:
     protocol_invalid: bool = False
 
 
-def _strict_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+def _strict_json_object(pairs: list[tuple[str, JsonValue]]) -> dict[str, JsonValue]:
     """拒绝原始重复键及 strip 后冲突键，同时兼容单独的尾随空格笔误。"""
 
-    result: dict[str, Any] = {}
+    result: dict[str, JsonValue] = {}
     raw_keys: set[str] = set()
     normalized_keys: set[str] = set()
     for raw_key, item in pairs:
@@ -207,7 +210,7 @@ def _decode_vendor_envelope(
     status_code: int,
     operation: str,
     content_encoding: str = "identity",
-) -> Any:
+) -> JsonValue:
     """解释已完整取得的响应；调用者可在此之前先提交原始密文。"""
 
     if content_encoding != "identity":
@@ -240,7 +243,7 @@ def _decode_vendor_envelope(
             policy_for(code).description,
         )
         raise error
-    return envelope["data"]
+    return cast(JsonValue, envelope["data"])
 
 
 def _wire_content_encoding(response: httpx.Response) -> str:
@@ -248,8 +251,15 @@ def _wire_content_encoding(response: httpx.Response) -> str:
     return "identity" if raw in {"", "identity"} else "unsupported"
 
 
+def _feed_body_sink(body_sink: object, chunk: bytes) -> bool:
+    feed = getattr(body_sink, "feed", None)
+    if not callable(feed):
+        raise AttributeError("body_sink has no callable feed")
+    return feed(chunk) is not False
+
+
 def _announce_body_sink(
-    body_sink: Any,
+    body_sink: object,
     *,
     http_status: int,
     content_encoding: str,
@@ -264,7 +274,7 @@ def _announce_body_sink(
         )
 
 
-def _flush_body_sink(body_sink: Any | None) -> None:
+def _flush_body_sink(body_sink: object | None) -> None:
     """异常边界把不足一帧的内部缓冲加密落盘；未 announce 或已 finish 则为空操作。"""
 
     if body_sink is None:
@@ -274,7 +284,7 @@ def _flush_body_sink(body_sink: Any | None) -> None:
         return
     try:
         flush()
-    except Exception as exc:
+    except (OSError, RuntimeError, ValueError, TypeError) as exc:
         LOGGER.warning(
             "vendor raw body sink flush failed",
             extra={"error_type": type(exc).__name__},
@@ -282,7 +292,7 @@ def _flush_body_sink(body_sink: Any | None) -> None:
 
 
 def _finish_body_sink(
-    body_sink: Any,
+    body_sink: object,
     *,
     complete: bool,
     too_large: bool = False,
@@ -301,7 +311,7 @@ def _finish_body_sink(
         )
 
 
-def decode_pulled_payload(pulled: RawPulledPayload, operation: str) -> Any:
+def decode_pulled_payload(pulled: RawPulledPayload, operation: str) -> JsonValue:
     """在 raw 已持久化后解释 GetReport/GetReply 的不可信响应。"""
 
     if operation not in {"GetReport", "GetReply"}:
@@ -404,9 +414,9 @@ class ZhihuiClient:
     async def _request_raw(
         self,
         path: str,
-        payload: Mapping[str, Any] | None = None,
+        payload: Mapping[str, object] | None = None,
         *,
-        body_sink: Any | None = None,
+        body_sink: object | None = None,
     ) -> _RawHttpResponse:
         with sensitive_http_request():
             body = {
@@ -461,7 +471,7 @@ class ZhihuiClient:
                                         capture.write(accepted)
                                         if (
                                             body_sink is not None
-                                            and body_sink.feed(accepted) is False
+                                            and not _feed_body_sink(body_sink, accepted)
                                         ):
                                             capture.seek(0)
                                             _finish_body_sink(
@@ -564,7 +574,7 @@ class ZhihuiClient:
     async def _post(
         self,
         path: str,
-        payload: Mapping[str, Any] | None = None,
+        payload: Mapping[str, object] | None = None,
     ) -> _VendorPayload:
         response = await self._request_raw(path, payload)
         if not 200 <= response.status_code < 300:
@@ -680,7 +690,7 @@ class ZhihuiClient:
             response.raw_payload,
         )
 
-    async def get_report_raw(self, body_sink: Any | None = None) -> RawPulledPayload:
+    async def get_report_raw(self, body_sink: object | None = None) -> RawPulledPayload:
         """返回完整原始字节，业务结构校验必须在持久化之后进行。"""
 
         response = await self._request_raw("/Sms/Api/GetReport", body_sink=body_sink)
@@ -700,7 +710,7 @@ class ZhihuiClient:
             response.raw_payload,
         )
 
-    async def get_reply_raw(self, body_sink: Any | None = None) -> RawPulledPayload:
+    async def get_reply_raw(self, body_sink: object | None = None) -> RawPulledPayload:
         """返回未校验的回复原始响应，支持同样的 raw-first 协议。"""
 
         response = await self._request_raw("/Sms/Api/GetReply", body_sink=body_sink)
@@ -728,7 +738,7 @@ class ZhihuiClient:
         )
         return self._integer_id(response.data, "BindTemplate")
 
-    async def get_template_state(self, template_ids: Sequence[int]) -> list[dict[str, Any]]:
+    async def get_template_state(self, template_ids: Sequence[int]) -> list[dict[str, object]]:
         """批量查询厂商模板审核状态。"""
 
         response = await self._post(
@@ -743,7 +753,7 @@ class ZhihuiClient:
         response = await self._post("/Sms/Api/BindSign", {"signName": sign_name})
         return self._integer_id(response.data, "BindSign")
 
-    async def get_sign_state(self, sign_ids: Sequence[int]) -> list[dict[str, Any]]:
+    async def get_sign_state(self, sign_ids: Sequence[int]) -> list[dict[str, object]]:
         """批量查询厂商签名审核状态。"""
 
         response = await self._post(
@@ -753,13 +763,13 @@ class ZhihuiClient:
         return self._object_list(response.data, "GetSignState")
 
     @staticmethod
-    def _object_list(data: Any, operation: str) -> list[dict[str, Any]]:
+    def _object_list(data: object, operation: str) -> list[dict[str, object]]:
         if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
             raise VendorProtocolError(f"{operation}.data must be an object array")
-        return cast(list[dict[str, Any]], data)
+        return cast(list[dict[str, object]], data)
 
     @staticmethod
-    def _integer_id(data: Any, operation: str) -> int:
+    def _integer_id(data: object, operation: str) -> int:
         if not isinstance(data, int) or isinstance(data, bool):
             raise VendorProtocolError(f"{operation}.data must be an integer")
         return data

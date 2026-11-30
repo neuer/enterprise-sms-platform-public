@@ -8,13 +8,95 @@ import logging
 import re
 import sys
 import time
+from collections.abc import Mapping
 from contextlib import suppress
-from typing import Any
+from typing import Protocol
 
 PROBE_TASK = "app.tasks.worker_probe"
 PROBE_TIMEOUT_SECONDS = 10
 PROBE_TTL_SECONDS = 30
 PROBE_QUEUES = frozenset({"realtime", "realtime-report", "bulk", "callback"})
+
+
+class _ProbeRedisClient(Protocol):
+    def setex(self, name: bytes | str, time: int, value: str) -> object: ...
+
+    def delete(self, *names: bytes | str) -> object: ...
+
+    def get(self, name: bytes | str) -> bytes | str | None: ...
+
+
+class ProbeBackend(Protocol):
+    @property
+    def client(self) -> _ProbeRedisClient: ...
+
+    def get_key_for_task(self, task_id: str) -> bytes | str: ...
+
+
+class _ProbeExchange(Protocol):
+    @property
+    def name(self) -> str: ...
+
+
+class _ProbeQueue(Protocol):
+    @property
+    def routing_key(self) -> str: ...
+
+    @property
+    def exchange(self) -> _ProbeExchange: ...
+
+
+class _ProbeQueues(Protocol):
+    @property
+    def consume_from(self) -> Mapping[str, _ProbeQueue]: ...
+
+
+class _ProbeAmqp(Protocol):
+    @property
+    def queues(self) -> _ProbeQueues: ...
+
+
+class _ProbeRequest(Protocol):
+    @property
+    def hostname(self) -> str: ...
+
+    @property
+    def delivery_info(self) -> Mapping[str, object] | None: ...
+
+
+class _ProbeTaskApp(Protocol):
+    @property
+    def backend(self) -> ProbeBackend: ...
+
+    @property
+    def amqp(self) -> _ProbeAmqp: ...
+
+
+class ProbeTask(Protocol):
+    @property
+    def request(self) -> _ProbeRequest: ...
+
+    @property
+    def app(self) -> _ProbeTaskApp: ...
+
+
+class ProbeCeleryApp(Protocol):
+    @property
+    def backend(self) -> ProbeBackend: ...
+
+    def send_task(
+        self,
+        name: str,
+        args: tuple[object, ...] | None = None,
+        *,
+        queue: str,
+        exchange: str,
+        routing_key: str,
+        expires: int,
+        ignore_result: bool,
+        retry: bool,
+        delivery_mode: int,
+    ) -> object: ...
 
 
 def expected_reply(queue: str, nonce: str, hostname: str) -> dict[str, object]:
@@ -37,7 +119,7 @@ def expected_reply(queue: str, nonce: str, hostname: str) -> dict[str, object]:
     }
 
 
-def probe_key(backend: Any, nonce: str) -> Any:
+def probe_key(backend: ProbeBackend, nonce: str) -> bytes | str:
     """沿用 Celery 按职责隔离的结果键前缀，禁止跨职责共享确认或响应。"""
 
     if re.fullmatch(r"[0-9a-f]{32}", nonce) is None:
@@ -45,7 +127,7 @@ def probe_key(backend: Any, nonce: str) -> Any:
     return backend.get_key_for_task("worker-probe-" + nonce)
 
 
-def consume_probe(task: Any, nonce: str, role: str) -> None:
+def consume_probe(task: ProbeTask, nonce: str, role: str) -> None:
     """由真实任务进程响应；核验当前消费配置，不把容器存活等同于可消费。"""
 
     from app.core.broker_authorization import WORKER_QUEUES
@@ -68,7 +150,9 @@ def consume_probe(task: Any, nonce: str, role: str) -> None:
     )
 
 
-def run_probe(app: Any, queue: str, nonce: str, hostname: str) -> dict[str, object]:
+def run_probe(
+    app: ProbeCeleryApp, queue: str, nonce: str, hostname: str
+) -> dict[str, object]:
     """固定十秒期限；发布、消费或响应异常均失败，绝不回显原始异常或连接凭据。"""
 
     expected = expected_reply(queue, nonce, hostname)

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Protocol, cast
+
+from redis.exceptions import RedisError
 
 from app.core.auth.backends import SessionStateUnavailable
 from app.core.auth.observability import (
@@ -219,15 +222,19 @@ def effective_ad_deadline(
     return min(token_deadline, auth_time + policy.ad_session_max_age_minutes * 60)
 
 
-async def _load_min_accepted_revision(store: Any) -> int:
+type _AsyncStoreCall = Callable[..., Awaitable[object]]
+_STORE_ERRORS = (RedisError, OSError, TimeoutError, RuntimeError, ValueError, TypeError)
+
+
+async def _load_min_accepted_revision(store: object) -> int:
     getter = getattr(store, "get", None)
-    if getter is None:
+    if not callable(getter):
         return 1
     try:
-        raw = await getter(MIN_ACCEPTED_POLICY_KEY)
+        raw = await cast(_AsyncStoreCall, getter)(MIN_ACCEPTED_POLICY_KEY)
     except SessionStateUnavailable:
         raise
-    except Exception:
+    except _STORE_ERRORS:
         raise SessionStateUnavailable("AD session policy unavailable") from None
     if raw is None or raw is False or raw == "" or raw == b"":
         return 1
@@ -237,19 +244,24 @@ async def _load_min_accepted_revision(store: Any) -> int:
         raise SessionStateUnavailable("AD session policy unavailable") from None
 
 
-async def load_auth_session_policy(store: Any) -> AuthSessionPolicy:
+async def load_auth_session_policy(store: object) -> AuthSessionPolicy:
     """读取当前策略；缺失、畸形或冲突一律失败关闭。"""
 
     eval_script = getattr(store, "eval", None)
     raw: object
     try:
-        if eval_script is not None:
-            raw = await eval_script(POLICY_LOAD_LUA, 1, AD_SESSION_POLICY_KEY)
+        if callable(eval_script):
+            raw = await cast(_AsyncStoreCall, eval_script)(
+                POLICY_LOAD_LUA, 1, AD_SESSION_POLICY_KEY
+            )
         else:
-            raw = await store.get(AD_SESSION_POLICY_KEY)
+            getter = getattr(store, "get", None)
+            if not callable(getter):
+                raise SessionStateUnavailable("AD session policy unavailable")
+            raw = await cast(_AsyncStoreCall, getter)(AD_SESSION_POLICY_KEY)
     except SessionStateUnavailable:
         raise
-    except Exception:
+    except _STORE_ERRORS:
         raise SessionStateUnavailable("AD session policy unavailable") from None
     if raw is None or raw is False or raw == "" or raw == b"" or raw == [] or raw == {}:
         raise SessionStateUnavailable("AD session policy unavailable")
@@ -282,7 +294,7 @@ def _cas_result(value: object) -> tuple[int, str]:
 
 
 def eval_memory_session_policy(
-    values: dict[str, Any],
+    values: dict[str, object],
     script: str,
     args: tuple[object, ...],
 ) -> object | None:
@@ -377,14 +389,14 @@ def compare_authoritative_policy(
     return "aligned"
 
 
-async def publish_auth_session_policy(store: Any, policy: AuthSessionPolicy) -> str:
+async def publish_auth_session_policy(store: object, policy: AuthSessionPolicy) -> str:
     """原子发布更高 revision；旧 revision 不能覆盖新值。"""
 
     eval_script = getattr(store, "eval", None)
-    if eval_script is None:
+    if not callable(eval_script):
         raise SessionStateUnavailable("AD session policy unavailable")
     try:
-        raw = await eval_script(
+        raw = await cast(_AsyncStoreCall, eval_script)(
             POLICY_CAS_LUA,
             1,
             AD_SESSION_POLICY_KEY,
@@ -395,7 +407,7 @@ async def publish_auth_session_policy(store: Any, policy: AuthSessionPolicy) -> 
     except SessionStateUnavailable:
         observe_session_policy_publish("unavailable")
         raise
-    except Exception:
+    except _STORE_ERRORS:
         observe_session_policy_publish("unavailable")
         raise SessionStateUnavailable("AD session policy unavailable") from None
     status, outcome = _cas_result(raw)
@@ -409,14 +421,14 @@ async def publish_auth_session_policy(store: Any, policy: AuthSessionPolicy) -> 
     raise AuthSessionPolicyConflict(outcome)
 
 
-async def _publish_min_accepted_revision(store: Any, revision: int) -> None:
+async def _publish_min_accepted_revision(store: object, revision: int) -> None:
     """独立键单调抬升最低签发世代，旧二进制 CAS 不会把它删掉。"""
 
     eval_script = getattr(store, "eval", None)
-    if eval_script is None:
+    if not callable(eval_script):
         raise SessionStateUnavailable("AD session policy unavailable")
     try:
-        raw = await eval_script(
+        raw = await cast(_AsyncStoreCall, eval_script)(
             POLICY_MIN_ACCEPTED_LUA,
             1,
             MIN_ACCEPTED_POLICY_KEY,
@@ -424,7 +436,7 @@ async def _publish_min_accepted_revision(store: Any, revision: int) -> None:
         )
     except SessionStateUnavailable:
         raise
-    except Exception:
+    except _STORE_ERRORS:
         raise SessionStateUnavailable("AD session policy unavailable") from None
     status, _outcome = _cas_result(raw)
     if status != 1:
@@ -434,7 +446,7 @@ async def _publish_min_accepted_revision(store: Any, revision: int) -> None:
 class RedisAuthSessionPolicyLoader:
     """只读 Redis 快照；缺失或损坏失败关闭，不发布策略。"""
 
-    def __init__(self, store: Any) -> None:
+    def __init__(self, store: object) -> None:
         self.store = store
 
     async def load(self) -> AuthSessionPolicy:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials
@@ -42,8 +42,8 @@ from app.services.callback_authority import CallbackAuthorityBusy
 from app.services.crypto import CryptoService
 from app.settings import get_settings
 
-APP_WRITE_ERRORS: dict[int | str, dict[str, Any]] = {
-    code: ERROR_RESPONSE for code in (400, 401, 403, 404, 409, 422, 503)
+APP_WRITE_ERRORS: dict[int | str, dict[str, object]] = {
+    code: dict(ERROR_RESPONSE) for code in (400, 401, 403, 404, 409, 422, 503)
 }
 
 router = APIRouter(prefix="/api/v1/web/admin/apps", tags=["admin"])

@@ -9,9 +9,10 @@ import ipaddress
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
 from uuid import uuid4
 from weakref import WeakSet
+
+from redis.exceptions import RedisError
 
 from app.core.auth.admission_policy import ACTIVE_KEY, POLICY_KEY, WORK_KEY, AdmissionPolicy
 from app.core.auth.backends import AuthenticationPurpose, SessionStateUnavailable
@@ -270,7 +271,7 @@ class LoginAdmission:
         self.policy_loader = policy_loader
         self.key = key
         self._finishing: set[asyncio.Task[None]] = set()
-        self._attempts: set[asyncio.Task[Any]] = set()
+        self._attempts: set[asyncio.Task[object]] = set()
         self._owners: dict[str, _AdmissionOwner] = {}
         self._stopping = False
         self._closed = False
@@ -341,7 +342,7 @@ class LoginAdmission:
             raise SessionStateUnavailable("auth admission recovery capacity unavailable")
         owner = _AdmissionOwner(reservation)
         self._owners[reservation.request_id] = owner
-        attempt = asyncio.create_task(self.store.eval(
+        attempt: asyncio.Task[object] = asyncio.create_task(self.store.eval(
             ADMIT_LUA, 6, POLICY_KEY, WORK_KEY, ACTIVE_KEY, *reservation.keys,
             *arguments, binding,
         ))
@@ -425,7 +426,15 @@ class LoginAdmission:
                 self._owners.pop(reservation.request_id, None)
                 observe_recovery("confirmed")
                 return
-            except Exception:
+            except (
+                SessionStateUnavailable,
+                RedisError,
+                OSError,
+                TimeoutError,
+                RuntimeError,
+                ValueError,
+                TypeError,
+            ):
                 observe_recovery("retry")
                 if attempt + 1 < RECOVERY_ATTEMPTS:
                     await asyncio.sleep(min(0.05 * 2**attempt, 0.4))

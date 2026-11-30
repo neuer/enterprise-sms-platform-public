@@ -5,11 +5,10 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import wraps
-from typing import Any, TypeVar, cast
 from uuid import UUID
 
 from sqlalchemy import text
@@ -19,7 +18,6 @@ from app.core.auth.accounts import ActorPrincipal
 from app.core.correlation import current_correlation_id
 from app.core.sensitive_text import PHONE_IN_TEXT
 
-F = TypeVar("F", bound=Callable[..., Any])
 FORBIDDEN_AUDIT_KEY = re.compile(
     r"(?:^|_)(?:phone|phones|mobile|mobiles|token|secret|password|"
     r"body|request|request_body|content|ciphertext|encrypted)(?:$|_)",
@@ -174,15 +172,22 @@ async def insert_audit(connection: AsyncConnection, event: AuditEvent) -> None:
     )
 
 
-def audited(action: str) -> Callable[[F], F]:
+def audited[**P, R](
+    action: str,
+) -> Callable[
+    [Callable[P, Coroutine[object, object, R]]],
+    Callable[P, Coroutine[object, object, R]],
+]:
     """标记写端点的审计动作且绝不拦截或吞掉业务异常。"""
 
-    def decorate(function: F) -> F:
+    def decorate(
+        function: Callable[P, Coroutine[object, object, R]],
+    ) -> Callable[P, Coroutine[object, object, R]]:
         @wraps(function)
-        async def wrapped(*args: Any, **kwargs: Any) -> Any:
+        async def wrapped(*args: P.args, **kwargs: P.kwargs) -> R:
             return await function(*args, **kwargs)
 
         wrapped.__audited_action__ = action  # type: ignore[attr-defined]
-        return cast(F, wrapped)
+        return wrapped
 
     return decorate
