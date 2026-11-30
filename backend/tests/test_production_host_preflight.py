@@ -571,6 +571,10 @@ def test_raw_probe_output_and_host_metadata_are_never_echoed() -> None:
 
 def test_source_contains_no_host_mutation_or_network_primitive() -> None:
     source = SCRIPT.read_text(encoding="utf-8")
+    all_sources = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted(SCRIPT.parent.glob("production_host_preflight*.py"))
+    )
 
     assert "subprocess.run(" in source
     assert "shell=False" in source
@@ -590,4 +594,4 @@ def test_source_contains_no_host_mutation_or_network_primitive() -> None:
         "requests.",
         "httpx.",
     ):
-        assert forbidden not in source.lower()
+        assert forbidden not in all_sources.lower()

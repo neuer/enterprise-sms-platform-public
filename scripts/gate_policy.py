@@ -153,21 +153,20 @@ SPLIT_MODULE_UNRELATED = frozenset(
 # 存量超限文件按 max(1000, D122 当时行数) 或纳管当时精确行数封顶；上限只许下调，
 # 文件回到默认上限内时必须删除条目。新增条目需要写明理由并经评审。
 _CSS_LAYER_CONTRACT = "样式分层契约：每页一个分片，跨页共享组只在 shared.css"
-_OPS_SCRIPT_OVERSIZE = "运维控制脚本存量超限，只许下调、回落即删"
+_STANDALONE_HOST_BINARY_CONTRACT = (
+    "宿主机单文件独立安装二进制契约：由 bootstrap/host-assets 单独投递，禁止多文件外挂依赖"
+)
 SIZE_BUDGET_EXCEPTIONS: Mapping[str, tuple[int, str]] = MappingProxyType(
     {
-        "deploy/scripts/storage_preflight.py": (1752, _OPS_SCRIPT_OVERSIZE),
-        "deploy/scripts/install_production_host_assets.py": (1657, _OPS_SCRIPT_OVERSIZE),
+        "deploy/scripts/storage_preflight.py": (1752, _STANDALONE_HOST_BINARY_CONTRACT),
         "frontend/src/styles/workspace/shared.css": (1612, _CSS_LAYER_CONTRACT),
-        "deploy/scripts/sync_standby.py": (1365, _OPS_SCRIPT_OVERSIZE),
-        "deploy/scripts/prepare_runtime_secrets.py": (1290, _OPS_SCRIPT_OVERSIZE),
-        "deploy/scripts/production_control_snapshot.py": (1222, _OPS_SCRIPT_OVERSIZE),
+        "deploy/scripts/production_control_snapshot.py": (
+            1222,
+            _STANDALONE_HOST_BINARY_CONTRACT,
+        ),
         "frontend/src/styles/theme/public-shell.css": (1216, _CSS_LAYER_CONTRACT),
-        "deploy/scripts/collect_security_daily_evidence.py": (1197, _OPS_SCRIPT_OVERSIZE),
         "frontend/src/styles/workspace/send.css": (1000, _CSS_LAYER_CONTRACT),
         "frontend/src/styles/workspace/message-batch.css": (1000, _CSS_LAYER_CONTRACT),
-        "deploy/scripts/restore_drill.py": (872, _OPS_SCRIPT_OVERSIZE),
-        "deploy/scripts/production_host_preflight.py": (860, _OPS_SCRIPT_OVERSIZE),
     }
 )
 

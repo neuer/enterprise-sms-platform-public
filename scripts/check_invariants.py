@@ -8,15 +8,20 @@ import re
 import sys
 from pathlib import Path
 
-from any_budget import ANY_ROOT, any_budget_violations, collect_any_counts
-from gate_policy import (
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+import check_invariants_domains as _domains  # noqa: E402
+from any_budget import ANY_ROOT, any_budget_violations, collect_any_counts  # noqa: E402
+from gate_policy import (  # noqa: E402
     EXPLICIT_ANY_BUDGET,
     SIZE_BUDGET_EXCEPTIONS,
     SPLIT_MODULE_PARTS,
     logical_module_files,
     unregistered_split_siblings,
 )
-from single_implementation import (
+from single_implementation import (  # noqa: E402
     billing_literal_lines,
     celery_task_tracking,
     scheduled_task_names,
@@ -24,11 +29,18 @@ from single_implementation import (
     template_placeholder_lines,
     untracked_scheduled_tasks,
 )
-from size_budget import BUDGET_ROOTS, collect_sizes, size_budget_violations
+from size_budget import BUDGET_ROOTS, collect_sizes, size_budget_violations  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "backend" / "app"
 errors: list[str] = []
+
+_DEPLOY_LOGICAL_GLOBS: dict[str, str] = {
+    "release_manager.py": "release_manager_*.py",
+    "initialize_production_storage.py": "initialize_production_storage_*.py",
+    "prepare_runtime_secrets.py": "prepare_runtime_secrets_*.py",
+    "restore_drill.py": "restore_drill_*.py",
+}
 
 
 def fail(path: Path, message: str, line: int | None = None) -> None:
@@ -51,16 +63,9 @@ def dotted_name(node: ast.AST) -> str:
 def read_logical_module(path: Path) -> str:
     """读取逻辑模块全文：已登记拆分的入口按入口 + 拆出文件拼接。"""
 
-    release_entry = ROOT / "deploy" / "scripts" / "release_manager.py"
-    if path == release_entry:
-        parts = [release_entry, *sorted(release_entry.parent.glob("release_manager_*.py"))]
-        return "\n".join(part.read_text(encoding="utf-8") for part in parts if part.is_file())
-    storage_entry = ROOT / "deploy" / "scripts" / "initialize_production_storage.py"
-    if path == storage_entry:
-        parts = [
-            storage_entry,
-            *sorted(storage_entry.parent.glob("initialize_production_storage_*.py")),
-        ]
+    deploy_scripts = ROOT / "deploy" / "scripts"
+    if path.parent == deploy_scripts and path.name in _DEPLOY_LOGICAL_GLOBS:
+        parts = [path, *sorted(deploy_scripts.glob(_DEPLOY_LOGICAL_GLOBS[path.name]))]
         return "\n".join(part.read_text(encoding="utf-8") for part in parts if part.is_file())
     if not path.is_relative_to(APP):
         return path.read_text(encoding="utf-8")
@@ -270,6 +275,7 @@ def check_vendor_live_invariants() -> None:
         "deploy/systemd/sms-platform-cloudflare-tunnel.service",
         "deploy/sms-compose",
         "scripts/check_invariants.py",
+        "scripts/check_invariants_domains.py",
         "scripts/classify_ci_changes.py",
         "frontend/src/api/admin.ts",
         "frontend/src/components/VendorCredentialDialog.vue",
@@ -339,336 +345,41 @@ def check_vendor_live_invariants() -> None:
     )
 
 
-def check_outbox_invariants() -> None:
-    """锁定事务性 Outbox 的原子写、租约、无 PII 与发布生命周期。"""
+_CTX = _domains.InvariantContext(
+    root=ROOT,
+    app=APP,
+    fail=fail,
+    require_fragments=require_fragments,
+    literal_string=literal_string,
+)
 
-    require_fragments(
-        APP / "services/outbox.py",
-        "spec.task_name not in TASK_NAMES",
-        '"app.tasks.outbox.deliver_alert"',
-        "asyncio.create_task(maintain_lease())",
-        'raise OutboxLeaseLost("outbox execution lease was lost")',
-    )
-    require_fragments(
-        APP / "services/outbox_repository.py",
-        "FOR UPDATE SKIP LOCKED",
-        "failure_count=failure_count+1",
-        'state not in {"processing", "completed"}',
-        "'outbox_retry','outbox_event'",
-    )
-    require_fragments(
-        APP / "services/outbox_queue.py",
-        "task_id=str(event.event_id)",
-        "args=[*event.args, str(event.event_id)]",
-    )
-    for relative in (
-        "services/pipeline_repository.py",
-        "services/approval_repository.py",
-        "services/scheduling_repository.py",
-        "services/callback_repository.py",
-        "services/alert_repository.py",
-    ):
-        require_fragments(
-            APP / relative,
-            "OutboxEventSpec",
-            "enqueue_outbox(",
-        )
-    require_fragments(
-        APP / "api/ops.py",
-        '"/outbox"',
-        '"/outbox/{event_id}/retry"',
-        "principal=claims.principal",
-    )
-    require_fragments(
-        ROOT / "backend/migrations/versions/0027_transactional_outbox.py",
-        "ck_outbox_args_scalar_refs",
-        "ck_outbox_args_no_pii",
-        "ck_outbox_refs_no_pii",
-        "'app.tasks.outbox.deliver_alert'",
-        "REVOKE DELETE,TRUNCATE ON outbox_event FROM sms_app",
-        "cannot downgrade transactional outbox with unfinished events",
-    )
-    compose = require_fragments(
-        ROOT / "deploy/docker-compose.yml",
-        "outbox-dispatcher:",
-        "command: python -m app.outbox_dispatcher",
-        "migrate: { condition: service_completed_successfully }",
-    )
-    dispatcher_section = compose.split("  outbox-dispatcher:", maxsplit=1)[-1].split(
-        "\n  mock-vendor:",
-        maxsplit=1,
-    )[0]
-    if "redis:" in dispatcher_section:
-        fail(
-            ROOT / "deploy/docker-compose.yml",
-            "Outbox dispatcher 不得依赖 broker 才能启动",
-        )
-    for relative in (
-        "deploy/sms-compose",
-        "deploy/scripts/release_manager.py",
-    ):
-        require_fragments(ROOT / relative, "outbox-dispatcher")
+
+def check_outbox_invariants() -> None:
+    _domains.check_outbox_invariants(_CTX)
 
 
 def check_usage_ledger_invariants() -> None:
-    """锁定用量事实、唯一释放、失败关闭和无 PII 恢复入口。"""
-
-    require_fragments(
-        APP / "services/usage_ledger.py",
-        "INSERT INTO usage_reservation",
-        "pg_advisory_xact_lock",
-        "state='release_requested'",
-        "APPLY_PROJECTION_LUA",
-        "current_version > incoming_version",
-        "usage_frequency_alias",
-        "'usage_projection_rebuild'",
-        '"subject_id": str(row["subject_id"])',
-        "_list_active_frequency_entry_refs",
-        "_write_expired_canonical_tombstone",
-        "_apply_release_projection_changes",
-        "if drift.mismatches:",
-        "RECONCILE_REBUILD_ACTOR",
-        "recover_orphans()",
-        "measure_drift()",
-    )
-    actor = literal_string(APP / "services/usage_ledger.py", "RECONCILE_REBUILD_ACTOR")
-    schema = require_fragments(ROOT / "schema.sql", "enforce_live_audit_principal")
-    start = schema.find("CREATE OR REPLACE FUNCTION enforce_live_audit_principal()")
-    end = schema.find("REVOKE ALL ON FUNCTION enforce_live_audit_principal()")
-    function = schema[start:end] if start >= 0 and end > start else ""
-    realtime = function.split("context_domain='realtime'", maxsplit=1)
-    bulk = function.split("context_domain='bulk'", maxsplit=1)
-    if actor and (
-        len(realtime) < 2
-        or actor not in realtime[1].split("context_domain='bulk'", maxsplit=1)[0]
-    ):
-        fail(
-            ROOT / "schema.sql",
-            "用量巡检重建 actor 未进入 realtime/sms_send 系统审计白名单",
-        )
-    if actor and (len(bulk) < 2 or actor not in bulk[1]):
-        fail(
-            ROOT / "schema.sql",
-            "用量巡检重建 actor 未进入 bulk/sms_send 系统审计白名单",
-        )
-    require_fragments(
-        APP / "services/pipeline.py",
-        "UsageLedgerPort",
-        "usage_reservation_id=acceptance.usage_reservation_id",
-        "hmac_aliases=frequency_aliases_by_active",
-        'await self._release_usage(acceptance, "idempotent-reuse")',
-    )
-    for relative in ("api/messages.py", "api/web_messages.py"):
-        require_fragments(APP / relative, "UsageLedgerService(")
-    require_fragments(
-        APP / "services/pipeline_repository.py",
-        "commit_usage_reservation(",
-        "usage_reservation_id",
-    )
-    for relative in ("services/approval_repository.py", "services/scheduling_repository.py"):
-        require_fragments(APP / relative, "request_usage_release_for_batch(")
-    require_fragments(
-        APP / "tasks/usage_projection.py",
-        '@tracked_job("reconcile_usage_projection", expect_interval_s=300)',
-        "reconcile_usage_facts(",
-    )
-    require_fragments(
-        ROOT / "backend/migrations/versions/0028_usage_fact_ledger.py",
-        "usage_projection_version_seq",
-        "uk_usage_reservation_active_request",
-        "ck_usage_request_key_no_pii",
-        "release_event_id VARCHAR(192) UNIQUE",
-        "cannot downgrade usage fact ledger with active reservations",
-    )
-    require_fragments(ROOT / "openapi.yaml", "USAGE_PROJECTION_UNAVAILABLE")
-    require_fragments(
-        ROOT / "docs/runbooks/usage-ledger-recovery.md",
-        "usage-projection-rebuild",
-        "不得扩展为手机号、密文、HMAC",
-        "确认漂移后按事实表执行版本化绝对覆盖",
-    )
+    _domains.check_usage_ledger_invariants(_CTX)
 
 
 def check_worker_fencing_invariants() -> None:
-    """callback/export 长任务必须由 UUID 租约和 CAS 保护。"""
-
-    require_fragments(
-        ROOT / "schema.sql",
-        "CREATE TABLE worker_lease_event",
-        "CONSTRAINT chk_cb_lease_pair",
-        "CONSTRAINT chk_export_lease_pair",
-        "uk_callback_task_event_id",
-    )
-    require_fragments(
-        APP / "services/callback_repository.py",
-        "lease_id=:lease_id AND lease_expires_at>now()",
-        '"heartbeat_lost"',
-        '"fencing_miss"',
-    )
-    require_fragments(
-        APP / "services/callback.py",
-        '"event_id": str(material.task.event_id)',
-        '"X-Sms-Event-Id": str(material.task.event_id)',
-    )
-    require_fragments(
-        APP / "services/export_repository.py",
-        "lease_id=:lease_id",
-        "lease_expires_at>now()",
-        "raise ExportLeaseLost",
-    )
-    require_fragments(
-        APP / "services/export_file.py",
-        'f"export-{task_id}-{token}.part"',
-        'f"export-{task_id}-{token}.smsx"',
-        "fsync_directory",
-        "verify_ready",
-    )
-    require_fragments(
-        APP / "services/file_durability.py",
-        "def fsync_directory",
-        "os.fsync",
-        "os.replace",
-        "mark_done",
-    )
-    require_fragments(
-        APP / "services/import_file.py",
-        "fsync_directory",
-    )
-    require_fragments(
-        APP / "services/export_reconcile.py",
-        "mark_unreadable",
-        "list_root_artifacts",
-        "clear_file",
-    )
-    require_fragments(
-        ROOT / "backend/migrations/versions/0029_worker_fencing_leases.py",
-        'revision = "0029_worker_fencing_leases"',
-        "cannot downgrade worker fencing with lease evidence",
-    )
+    _domains.check_worker_fencing_invariants(_CTX)
 
 
 def check_vendor_event_invariants() -> None:
-    """report/reply 事实必须由数据库去重且报告投影单调。"""
-
-    require_fragments(
-        ROOT / "schema.sql",
-        "CREATE TABLE report_event (",
-        "CREATE TABLE report_event_projection (",
-        "CREATE TABLE reply_event (",
-        "report_event, reply_event, worker_lease_event, audit_log",
-        "GRANT INSERT, DELETE ON callback_report_event TO sms_send",
-        "GRANT INSERT, UPDATE, DELETE ON callback_task TO sms_send",
-    )
-    require_fragments(
-        APP / "services/report_repository.py",
-        "ON CONFLICT(event_key) DO NOTHING",
-        "report_event_projection",
-        "report_event_key=CAST(:event_key AS char(64))",
-        "if not changed:",
-    )
-    require_fragments(
-        APP / "services/reply_repository.py",
-        "INSERT INTO reply_event",
-        "ON CONFLICT(event_key) DO NOTHING",
-        "FROM event_insert",
-    )
-    require_fragments(
-        APP / "services/reply_ingest.py",
-        "hmac_candidates[min(hmac_candidates)]",
-        "reply_time.astimezone(UTC)",
-    )
-    require_fragments(
-        ROOT / "backend/migrations/versions/0030_vendor_event_facts.py",
-        'revision = "0030_vendor_event_facts"',
-        "cannot downgrade vendor event facts with ingested evidence",
-    )
-    require_fragments(
-        APP / "services/vendor_event_audit.py",
-        "find_legacy_reply_duplicates",
-        "raw_id IS NULL",
-        "phone_masks",
-    )
-    require_fragments(
-        ROOT / "docs/runbooks/vendor-event-dedup-repair.md",
-        "vendor-event-duplicate-audit",
-        "DELETE FROM sms_reply",
-        "reply_event",
-        "ROLLBACK",
-    )
+    _domains.check_vendor_event_invariants(_CTX)
 
 
 def check_import_reservation_invariants() -> None:
-    """导入包必须先预留，并在批次事务内固化唯一消费批次。"""
-
-    require_fragments(
-        APP / "services/import_repository.py",
-        "class ImportReservation",
-        "FOR UPDATE OF t",
-        "state='reserved'",
-        "reservation_expires_at>now()",
-        "state='consumed'",
-        "consumed_batch_id=:batch_id",
-    )
-    require_fragments(
-        APP / "services/pipeline_repository.py",
-        "consume_import_reservation",
-        "command.import_reservation_id",
-    )
-    require_fragments(
-        ROOT / "backend/migrations/versions/0031_import_reservation_state.py",
-        'revision = "0031_import_reservation_state"',
-        "cannot downgrade import reservation state with active evidence",
-    )
-    require_fragments(
-        ROOT / "schema.sql",
-        "CONSTRAINT ck_import_task_reservation_state",
-        "CONSTRAINT uk_import_reservation_id",
-        "CONSTRAINT uk_import_consumed_batch",
-        "idx_import_reservation_expiry",
-        "payload_purged_at TIMESTAMPTZ",
-    )
+    _domains.check_import_reservation_invariants(_CTX)
 
 
 def check_async_import_invariants() -> None:
-    """上传只登记密文源，worker 以租约分块解析且可崩溃恢复。"""
-
-    require_fragments(
-        APP / "api/web_messages.py",
-        "status_code=202",
-        "parser.preflight",
-        "codec.stage",
-        "repository.attach_source",
-    )
-    require_fragments(
-        APP / "services/import_repository.py",
-        "parse_status='processing'",
-        "parse_lease_id=:lease_id",
-        "parse_lease_expires_at>now()",
-        "ON CONFLICT(import_task_id,phone_hmac) DO NOTHING",
-    )
-    require_fragments(
-        APP / "tasks/imports.py",
-        "run_bounded",
-        "append_parse_batch",
-        "release_parse",
-        'tracked_job("dispatch_imports", expect_interval_s=30)',
-    )
-    require_fragments(
-        ROOT / "backend/migrations/versions/0032_async_import_runtime.py",
-        'revision = "0032_async_import_runtime"',
-        "cannot downgrade async import runtime with staged evidence",
-    )
-    require_fragments(
-        ROOT / "schema.sql",
-        "CONSTRAINT ck_import_parse_status",
-        "CONSTRAINT ck_import_parse_source",
-        "CONSTRAINT ck_import_parse_lease",
-        "idx_import_parse_due",
-    )
+    _domains.check_async_import_invariants(_CTX)
 
 
 def check_size_budget() -> None:
-    """应用源码体积预算：新文件不得超限，登记的存量超限文件只许缩小。"""
+    """受控源码与脚本体积预算：新文件不得超限，登记的存量超限文件只许缩小。"""
 
     paths = [
         path.relative_to(ROOT).as_posix()

@@ -261,6 +261,7 @@ VENDOR_LIVE_PROTECTED_EXACT: frozenset[str] = frozenset(
         "deploy/systemd/sms-platform-test-secure-access.service",
         "deploy/sms-compose",
         "scripts/check_invariants.py",
+        "scripts/check_invariants_domains.py",
         "scripts/classify_ci_changes.py",
         "deploy/scripts/protected_path_policy.py",
         "scripts/test_update.sh",
