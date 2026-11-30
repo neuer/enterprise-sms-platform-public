@@ -114,16 +114,27 @@ git -C /opt/sms-platform rev-parse --verify HEAD
 git -C /opt/sms-platform status --short
 git -C /opt/sms-platform diff --quiet
 git -C /opt/sms-platform diff --cached --quiet
-sha256sum /opt/sms-platform/deploy/scripts/initialize_production_storage.py \
+sha256sum /opt/sms-platform/deploy/scripts/initialize_production_storage*.py \
   /opt/sms-platform/deploy/production-storage-manifest.example.json
 sudo /usr/bin/install -d -o root -g root -m 0700 /etc/sms-platform
+sudo /usr/bin/install -d -o root -g root -m 0755 \
+  /usr/local/libexec/sms-platform \
+  /usr/local/libexec/sms-platform/storage-init
+sudo /usr/bin/install -o root -g root -m 0644 \
+  /opt/sms-platform/deploy/scripts/initialize_production_storage_contracts.py \
+  /opt/sms-platform/deploy/scripts/initialize_production_storage_execution.py \
+  /opt/sms-platform/deploy/scripts/initialize_production_storage_io.py \
+  /opt/sms-platform/deploy/scripts/initialize_production_storage_preflight.py \
+  /opt/sms-platform/deploy/scripts/initialize_production_storage_state.py \
+  /usr/local/libexec/sms-platform/storage-init/
 sudo /usr/bin/install -o root -g root -m 0755 \
   /opt/sms-platform/deploy/scripts/initialize_production_storage.py \
   /usr/local/sbin/sms-production-storage-init
 sudo /usr/bin/install -o root -g root -m 0600 \
   /opt/sms-platform/deploy/production-storage-manifest.example.json \
   /etc/sms-platform/production-storage-manifest.json
-sudo /usr/bin/sha256sum /usr/local/sbin/sms-production-storage-init
+sudo /usr/bin/sha256sum /usr/local/sbin/sms-production-storage-init \
+  /usr/local/libexec/sms-platform/storage-init/initialize_production_storage_*.py
 ```
 
 `HEAD` 必须是变更单已批准的完整 40 位 commit，`status --short` 无输出，两个 `diff --quiet`

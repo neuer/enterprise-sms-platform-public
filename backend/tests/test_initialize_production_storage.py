@@ -1981,9 +1981,11 @@ def test_initializer_is_not_referenced_by_application_release_or_update_entrypoi
 
 
 def test_source_uses_no_shell_and_contains_no_signature_erasure_or_false_rollback() -> None:
-    source = SCRIPT.read_text(encoding="utf-8")
+    entry_source = SCRIPT.read_text(encoding="utf-8")
+    parts = [SCRIPT, *sorted(SCRIPT.parent.glob("initialize_production_storage_*.py"))]
+    source = "\n".join(path.read_text(encoding="utf-8") for path in parts)
 
-    assert source.startswith("#!/usr/bin/python3 -I\n")
+    assert entry_source.startswith("#!/usr/bin/python3 -I\n")
     assert "shell=False" in source
     assert 'WIPEFS_BINARY, "--no-act", "--json"' in source
     assert "MKFS_XFS_BINARY" in source

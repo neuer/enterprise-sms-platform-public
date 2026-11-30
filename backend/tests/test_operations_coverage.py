@@ -46,7 +46,7 @@ def test_complete_inventory_and_independent_groups_pass(source):
     assert set(document["files"]) == source_files(root)
     assert set(app_document(document)["files"]) == {"app/main.py"}
     assert set(evaluate(document)) == set(THRESHOLDS)
-    assert THRESHOLDS["storage_initialize"] == (46, 35)
+    assert THRESHOLDS["storage_initialize"] == (87, 80)
 
 
 @pytest.mark.parametrize("mutation", ["missing", "outside", "relative", "duplicate", "no-branches"])
@@ -193,4 +193,20 @@ def test_release_split_submodules_inherit_release_critical_threshold(source):
     report["files"][str(submodule)] = entry(10, 1000)
 
     with pytest.raises(ValueError, match="operations release statements below 82%"):
+        evaluate(normalize(report, root=root))
+
+
+def test_storage_initialize_split_submodules_inherit_critical_threshold(source):
+    root, report = source
+    helper = root / "deploy/scripts/other_helper.py"
+    helper.write_text("value = 1\n")
+    report["files"][str(helper)] = entry(100000, 100000)
+
+    submodule = root / "deploy/scripts/initialize_production_storage_execution.py"
+    submodule.write_text("value = 2\n")
+    report["files"][str(submodule)] = entry(10, 1000)
+
+    with pytest.raises(
+        ValueError, match="operations storage_initialize statements below 87%"
+    ):
         evaluate(normalize(report, root=root))

@@ -56,14 +56,16 @@ def test_stale_or_unexplained_exceptions_are_rejected() -> None:
 def test_scope_excludes_generated_tests_and_deploy_tooling() -> None:
     assert in_budget_scope("backend/app/settings.py")
     assert in_budget_scope("frontend/src/views/SendView.vue")
+    assert in_budget_scope("deploy/scripts/release_manager.py")
     assert not in_budget_scope("frontend/src/api/types.gen.ts")
     assert not in_budget_scope("backend/tests/test_settings.py")
-    assert not in_budget_scope("deploy/scripts/release_manager.py")
+    assert not in_budget_scope("deploy/sms-compose")
+    assert not in_budget_scope("scripts/check_invariants.py")
 
 
 def test_repository_respects_size_budget() -> None:
     paths = subprocess.run(
-        ["git", "ls-files", "backend/app", "frontend/src"],
+        ["git", "ls-files", "backend/app", "frontend/src", "deploy/scripts"],
         cwd=ROOT,
         check=True,
         capture_output=True,
