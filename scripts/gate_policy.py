@@ -43,19 +43,12 @@ ORDINARY_ROOT_DOCS = frozenset({"README.md", "CONTRIBUTING.md"})
 # 受控源码与运维脚本体积预算例外（size_budget.py）：新文件 .vue ≤600 行、其余 ≤1200 行。
 # 存量超限文件按 max(1200, D122 当时行数) 或纳管当时精确行数封顶；上限只许下调，
 # 文件回到默认上限内时必须删除条目。新增条目需要写明理由并经评审。
-_CSS_LAYER_CONTRACT = "样式分层契约：每页一个分片，跨页共享组只在 shared.css"
-SIZE_BUDGET_EXCEPTIONS: Mapping[str, tuple[int, str]] = MappingProxyType(
-    {
-        "frontend/src/styles/workspace/shared.css": (1612, _CSS_LAYER_CONTRACT),
-        "frontend/src/styles/theme/public-shell.css": (1216, _CSS_LAYER_CONTRACT),
-    }
-)
+SIZE_BUDGET_EXCEPTIONS: Mapping[str, tuple[int, str]] = MappingProxyType({})
 
 # backend/app 显式 Any 棘轮（any_budget.py，D123）：登记值必须等于当前计数，只许下调；
 # 清零即删除条目。新文件不得使用显式 Any，新增条目或上调需经评审并写明理由。
 EXPLICIT_ANY_BUDGET: Mapping[str, int] = MappingProxyType(
     {
-        "backend/app/core/apikey.py": 1,  # services 侧通过 pop + **policy 解包构造 ApiAppContext
         "backend/app/core/redis_eval.py": 1,  # Lua EVAL 返回形状由各脚本决定
     }
 )

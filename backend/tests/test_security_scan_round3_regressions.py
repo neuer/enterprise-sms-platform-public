@@ -16,9 +16,9 @@ from app.services.template_management import (
     TemplateManagementService,
     TemplateRecord,
 )
+from tests.support.crypto_fixtures import make_crypto
 from tests.test_blacklist import FakeCache as FakeBlacklistCache
 from tests.test_blacklist import FakeRepository as FakeBlacklistRepository
-from tests.test_blacklist import crypto as blacklist_crypto
 from tests.test_send_pipeline import (
     ADMIN,
     FakeIdempotency,
@@ -72,7 +72,7 @@ async def test_blacklist_and_approval_reject_phone_embedded_in_metadata() -> Non
     blacklist = BlacklistService(
         blacklist_repository,
         FakeBlacklistCache(),
-        blacklist_crypto(),
+        make_crypto(b"b"),
     )
     with pytest.raises(ValueError, match="不得包含手机号"):
         await blacklist.add(

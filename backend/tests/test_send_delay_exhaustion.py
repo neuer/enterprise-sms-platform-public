@@ -4,74 +4,25 @@ import pytest
 
 import app.tasks.send_repository as module  # noqa: E402
 from app.tasks.send_repository import SqlChunkStore  # noqa: E402
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 
-class FakeResult:
-    def __init__(
-        self,
-        *,
-        scalar: object = None,
-        row: dict[str, object] | None = None,
-        rowcount: int = 0,
-    ) -> None:
-        self.scalar = scalar
-        self.row = row
-        self.rowcount = rowcount
+def _connection(results: list[FakeResult]) -> FakeConnection:
+    remaining = list(results)
 
-    def scalar_one_or_none(self) -> object:
-        return self.scalar
-
-    def mappings(self) -> FakeResult:
-        return self
-
-    def one(self) -> dict[str, object]:
-        assert self.row is not None
-        return self.row
-
-    def one_or_none(self) -> dict[str, object] | None:
-        return self.row
-
-
-class FakeConnection:
-    def __init__(self, results: list[FakeResult]) -> None:
-        self.results = list(results)
-        self.calls: list[tuple[str, object]] = []
-
-    async def execute(self, statement: object, params: object = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        if "AND f.effect_generation=r.effect_generation" in str(statement):
+    def handle(sql: str, _params: object) -> FakeResult:
+        if "AND f.effect_generation=r.effect_generation" in sql:
             return FakeResult()  # 本夹具没有既有人工未受理确认。
-        if not self.results:
-            raise AssertionError(f"unexpected SQL: {statement}")
-        return self.results.pop(0)
+        if not remaining:
+            raise AssertionError(f"unexpected SQL: {sql}")
+        return remaining.pop(0)
 
-
-class Context:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class Engine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-        self.disposed = False
-
-    def begin(self) -> Context:
-        return Context(self.connection)
-
-    async def dispose(self) -> None:
-        self.disposed = True
+    return FakeConnection(handler=handle)
 
 
 def store_for(connection: FakeConnection) -> SqlChunkStore:
     store = object.__new__(SqlChunkStore)
-    store._engine = lambda: Engine(connection)  # type: ignore[method-assign]
+    store._engine = lambda: FakeEngine(connection)  # type: ignore[method-assign]
     return store
 
 
@@ -79,7 +30,7 @@ def store_for(connection: FakeConnection) -> SqlChunkStore:
 async def test_exhaustion_finalizes_messages_batch_and_callback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    connection = FakeConnection(
+    connection = _connection(
         [
             FakeResult(scalar=None),
             FakeResult(scalar=11),
@@ -110,7 +61,7 @@ async def test_exhaustion_finalizes_messages_batch_and_callback(
 
 @pytest.mark.asyncio
 async def test_race_loser_is_noop(monkeypatch: pytest.MonkeyPatch) -> None:
-    connection = FakeConnection([FakeResult(scalar=None), FakeResult(scalar=None)])
+    connection = _connection([FakeResult(scalar=None), FakeResult(scalar=None)])
     effects: list[object] = []
 
     async def unexpected(*args: object, **kwargs: object) -> int:
@@ -128,7 +79,7 @@ async def test_race_loser_is_noop(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_non_exhausted_retry_semantics_are_unchanged(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    connection = FakeConnection([FakeResult(scalar="market")])
+    connection = _connection([FakeResult(scalar="market")])
     enqueued: list[tuple[int, str, int]] = []
 
     async def enqueue(chunk_id: int, lane: str, countdown: int) -> None:
@@ -145,7 +96,7 @@ async def test_non_exhausted_retry_semantics_are_unchanged(
 async def test_race_after_batch_lock_does_not_duplicate_terminal_effects(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    connection = FakeConnection(
+    connection = _connection(
         [
             FakeResult(scalar=None),
             FakeResult(scalar=11),
@@ -170,7 +121,7 @@ async def test_race_after_batch_lock_does_not_duplicate_terminal_effects(
 async def test_exhaustion_keeps_batch_sending_when_other_messages_are_active(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    connection = FakeConnection(
+    connection = _connection(
         [
             FakeResult(scalar=None),
             FakeResult(scalar=11),

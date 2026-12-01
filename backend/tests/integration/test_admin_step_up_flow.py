@@ -43,7 +43,7 @@ from tests.integration.test_config_authorization_postgres import (  # noqa: F401
 )
 from tests.integration.test_daily_authorization_postgres import daily_context  # noqa: F401
 from tests.integration.test_security_session_postgres import claims as jwt_claims
-from tests.test_app_management import crypto
+from tests.support.crypto_fixtures import make_crypto
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 from admin_write_client import AdminWriteClient  # noqa: E402
@@ -139,7 +139,7 @@ async def flow(config_context, daily_context, tmp_path):  # noqa: F811
     app.dependency_overrides[admin_step_up.get_admin_step_up_service] = lambda: step
     app.dependency_overrides[admin.get_admin_service] = lambda: service
     app_service = AppManagementService(
-        SqlAppRepository(settings), crypto(), CallbackUrlValidator("10.0.0.0/8")
+        SqlAppRepository(settings), make_crypto(b"a"), CallbackUrlValidator("10.0.0.0/8")
     )
     app.dependency_overrides[apps.get_app_management_service] = lambda: app_service
     daily_repo = daily_context[2]

@@ -10,11 +10,11 @@ from app.core.redis_lock import LeaseUncertain
 from app.services.raw_spill import RawSpillStore
 from app.services.reply_ingest import ReplyIngestService
 from app.services.report_ingest import ReportIngestService
+from tests.support.crypto_fixtures import make_crypto
 from tests.test_raw_spill_artifact_state import (
     FakeAlerts,
     FakeRepository,
     RecordingGateway,
-    crypto,
     empty_payload,
 )
 
@@ -36,7 +36,9 @@ async def test_poll_checks_before_pull_and_after_persistence(
         if calls == fail_at:
             raise LeaseUncertain("synthetic loss")
 
-    service = service_type(gateway, repository, crypto(), alerts=FakeAlerts(), spill=store)
+    service = service_type(
+        gateway, repository, make_crypto(b"r"), alerts=FakeAlerts(), spill=store
+    )
     with pytest.raises(LeaseUncertain):
         await service.poll_once(check_lease=check)
     assert gateway.calls == fail_at - 1

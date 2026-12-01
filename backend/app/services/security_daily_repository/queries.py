@@ -21,7 +21,7 @@ from app.services.security_daily import (
     SecurityDailyReportRecord,
     SecurityDailyValidationError,
     SecurityStatus,
-    _next_schedule,
+    next_schedule,
     resolve_configuration_state,
     validate_security_daily_payload,
 )
@@ -110,7 +110,7 @@ class _SqlSecurityDailyQueriesMixin(SqlRepositoryBase):
             period_description="汇总前一自然日（北京时间）",
             last_generated_at=generated_result.scalar_one_or_none(),
             last_delivered_at=delivered_result.scalar_one_or_none(),
-            next_scheduled_at=_next_schedule(now) if enabled else None,
+            next_scheduled_at=next_schedule(now) if enabled else None,
             latest_failure=(
                 str(latest["last_error"])
                 if latest is not None and latest["last_error"] is not None

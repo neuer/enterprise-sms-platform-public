@@ -226,7 +226,7 @@ class AcceptanceIdempotencyMixin(SendAdmissionMixin):
         except TypeError:
             return await self.idempotency.claim(scope, biz_id)
 
-    async def _ensure_same_request(
+    async def ensure_same_request(
         self,
         scope: IdempotencyScope,
         biz_id: str,
@@ -283,6 +283,8 @@ class AcceptanceIdempotencyMixin(SendAdmissionMixin):
             "同一幂等键已用于不同请求，请先查询原批次，勿直接更换 biz_id 重发"
         )
 
+    _ensure_same_request = ensure_same_request
+
     async def _resolve_acceptance_commit(
         self,
         *,
@@ -326,8 +328,8 @@ class AcceptanceIdempotencyMixin(SendAdmissionMixin):
                 return AcceptCommitResolution("UNKNOWN")
             if existing is not None:
                 try:
-                    policy = self._resolve_policy(app, request)
-                    await self._ensure_same_request(
+                    policy = self.resolve_policy(app, request)
+                    await self.ensure_same_request(
                         idem_scope,
                         request.biz_id,
                         request,

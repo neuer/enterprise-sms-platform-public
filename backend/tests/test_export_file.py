@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import csv
 import io
 import os
@@ -11,15 +10,10 @@ from uuid import UUID
 import pytest
 from cryptography.exceptions import InvalidTag
 
-from app.services.crypto import CryptoService
 from app.services.export_file import ExportFileCodec, _csv_cell
+from tests.support.crypto_fixtures import make_crypto
 
 LEASE_ID = UUID("20000000-0000-4000-8000-000000000009")
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"e" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
 
 
 async def rows() -> AsyncIterator[tuple[object, ...]]:
@@ -31,7 +25,7 @@ async def rows() -> AsyncIterator[tuple[object, ...]]:
 async def test_chunked_export_is_always_ciphertext_and_streams_authenticated_csv(
     tmp_path: Path,
 ) -> None:
-    codec = ExportFileCodec(crypto(), tmp_path, frame_size=32)
+    codec = ExportFileCodec(make_crypto(b"e"), tmp_path, frame_size=32)
 
     path = await codec.write_csv(9, LEASE_ID, ("phone", "content", "status"), rows())
 
@@ -77,14 +71,14 @@ async def test_failed_write_removes_ciphertext_part_and_final_file(tmp_path: Pat
         yield ("13800138000",)
         raise RuntimeError("boom")
 
-    codec = ExportFileCodec(crypto(), tmp_path)
+    codec = ExportFileCodec(make_crypto(b"e"), tmp_path)
     with pytest.raises(RuntimeError, match="boom"):
         await codec.write_csv(7, LEASE_ID, ("phone",), broken())
     assert os.listdir(tmp_path) == []
 
 
 def test_smsx1_legacy_file_is_rejected_by_default(tmp_path: Path) -> None:
-    codec = ExportFileCodec(crypto(), tmp_path)
+    codec = ExportFileCodec(make_crypto(b"e"), tmp_path)
     path = tmp_path / f"export-1-{LEASE_ID}.smsx"
     path.write_bytes(b"SMSX1" + b"\x00\x01")
 
@@ -94,7 +88,7 @@ def test_smsx1_legacy_file_is_rejected_by_default(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_download_rejects_truncated_ciphertext_and_path_escape(tmp_path: Path) -> None:
-    codec = ExportFileCodec(crypto(), tmp_path, frame_size=32)
+    codec = ExportFileCodec(make_crypto(b"e"), tmp_path, frame_size=32)
     path = await codec.write_csv(9, LEASE_ID, ("phone", "content", "status"), rows())
     path.write_bytes(path.read_bytes()[:-3])
 
@@ -108,13 +102,13 @@ async def test_download_rejects_truncated_ciphertext_and_path_escape(tmp_path: P
 
 def test_storage_directory_is_private(tmp_path: Path) -> None:
     root = tmp_path / "exports"
-    ExportFileCodec(crypto(), root)
+    ExportFileCodec(make_crypto(b"e"), root)
     assert os.stat(root).st_mode & 0o777 == 0o700
 
 
 @pytest.mark.asyncio
 async def test_each_lease_has_isolated_part_and_final_paths(tmp_path: Path) -> None:
-    codec = ExportFileCodec(crypto(), tmp_path)
+    codec = ExportFileCodec(make_crypto(b"e"), tmp_path)
     other = UUID("30000000-0000-4000-8000-000000000009")
 
     first = await codec.write_csv(9, LEASE_ID, ("phone",), rows())
@@ -128,7 +122,7 @@ async def test_each_lease_has_isolated_part_and_final_paths(tmp_path: Path) -> N
 
 @pytest.mark.asyncio
 async def test_download_path_must_belong_to_authorized_export_task(tmp_path: Path) -> None:
-    codec = ExportFileCodec(crypto(), tmp_path)
+    codec = ExportFileCodec(make_crypto(b"e"), tmp_path)
     other_task_path = await codec.write_csv(10, LEASE_ID, ("phone",), rows())
 
     with pytest.raises(ValueError, match="authorized export task"):
@@ -139,7 +133,7 @@ async def test_download_path_must_belong_to_authorized_export_task(tmp_path: Pat
 
 @pytest.mark.asyncio
 async def test_export_detects_reordered_deleted_and_cross_file_frames(tmp_path: Path) -> None:
-    codec = ExportFileCodec(crypto(), tmp_path, frame_size=32)
+    codec = ExportFileCodec(make_crypto(b"e"), tmp_path, frame_size=32)
     first = await codec.write_csv(9, LEASE_ID, ("phone", "content", "status"), rows())
     other_lease = UUID("30000000-0000-4000-8000-000000000009")
     second = await codec.write_csv(9, other_lease, ("phone", "content", "status"), rows())
@@ -182,7 +176,7 @@ async def test_export_detects_reordered_deleted_and_cross_file_frames(tmp_path: 
 async def test_export_manifest_binds_task_lease_and_ciphertext_digest(
     tmp_path: Path,
 ) -> None:
-    codec = ExportFileCodec(crypto(), tmp_path, frame_size=32)
+    codec = ExportFileCodec(make_crypto(b"e"), tmp_path, frame_size=32)
     path = await codec.write_csv(9, LEASE_ID, ("phone", "content", "status"), rows())
     proof = codec.verify_ready(path, expected_task_id=9, expected_lease_id=LEASE_ID)
     assert proof.task_id == 9
@@ -210,7 +204,7 @@ async def test_export_manifest_binds_task_lease_and_ciphertext_digest(
 async def test_legacy_empty_terminal_still_decrypts_but_is_not_reusable(
     tmp_path: Path,
 ) -> None:
-    codec = ExportFileCodec(crypto(), tmp_path)
+    codec = ExportFileCodec(make_crypto(b"e"), tmp_path)
     path = tmp_path / f"export-9-{LEASE_ID}.smsx"
     version = codec.crypto.active_version
     with path.open("xb") as output:
@@ -245,7 +239,7 @@ async def test_legacy_empty_terminal_still_decrypts_but_is_not_reusable(
 
 @pytest.mark.asyncio
 async def test_manifest_digest_mismatch_is_rejected(tmp_path: Path) -> None:
-    codec = ExportFileCodec(crypto(), tmp_path, frame_size=32)
+    codec = ExportFileCodec(make_crypto(b"e"), tmp_path, frame_size=32)
     path = await codec.write_csv(9, LEASE_ID, ("phone", "content", "status"), rows())
     tampered = bytearray(path.read_bytes())
     tampered[-2] ^= 0x01

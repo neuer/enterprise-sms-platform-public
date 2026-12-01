@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import inspect
 import re
-from collections.abc import Iterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
@@ -15,98 +14,32 @@ from app.services.send_inflight import InFlightInvariantViolation
 from app.tasks import celery_app
 from app.tasks.send import ChunkPayload, SubmissionClaimStatus
 from app.tasks.send_repository import SqlChunkStore
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 
-class FakeResult:
-    def __init__(
-        self,
-        row: dict[str, object] | None = None,
-        *,
-        scalar: object = None,
-        scalars: list[object] | None = None,
-        rows: list[dict[str, object]] | None = None,
-        rowcount: int = 0,
-    ) -> None:
-        self.row = row
-        self.scalar = scalar
-        self.scalar_values = scalars or []
-        self.rows = rows or []
-        self.rowcount = rowcount
+def _non_queued_connection(status: str) -> FakeConnection:
+    calls = 0
 
-    def mappings(self) -> FakeResult:
-        return self
-
-    def one(self) -> dict[str, object]:
-        assert self.row is not None
-        return self.row
-
-    def one_or_none(self) -> dict[str, object] | None:
-        return self.row
-
-    def scalar_one_or_none(self) -> object:
-        return self.scalar
-
-    def scalar_one(self) -> object:
-        return self.scalar
-
-    def all(self) -> list[dict[str, object]]:
-        return list(self.rows)
-
-    def scalars(self) -> list[object]:
-        return self.scalar_values
-
-    def __iter__(self) -> Iterator[dict[str, object]]:
-        return iter(self.rows)
-
-
-class FakeConnection:
-    def __init__(self, status: str) -> None:
-        self.status = status
-        self.calls: list[str] = []
-
-    async def execute(self, statement: object, params: object = None) -> FakeResult:
-        self.calls.append(str(statement))
-        if len(self.calls) > 1:
+    def handle(_sql: str, _params: object) -> FakeResult:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
             raise AssertionError("非 queued 批次不得查询或创建分片")
-        return FakeResult({"id": 7, "category": "market", "status": self.status})
+        return FakeResult({"id": 7, "category": "market", "status": status})
+
+    return FakeConnection(handler=handle)
 
 
-class SequenceConnection:
-    def __init__(self, results: list[FakeResult]) -> None:
-        self.results = results
-        self.calls: list[tuple[str, object]] = []
+def _sequence_connection(results: list[FakeResult]) -> FakeConnection:
+    remaining = list(results)
 
-    async def execute(self, statement: object, params: object = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        if "AND f.effect_generation=r.effect_generation" in str(statement):
+    def handle(sql: str, _params: object) -> FakeResult:
+        if "AND f.effect_generation=r.effect_generation" in sql:
             return FakeResult()  # These fixtures have no prior manual confirmation.
-        return self.results.pop(0)
+        assert remaining, f"FakeConnection results exhausted for SQL: {sql}"
+        return remaining.pop(0)
 
-    async def scalar(self, statement: object, params: object = None) -> object:
-        self.calls.append((str(statement), params))
-        return self.results.pop(0).scalar
-
-
-class FakeContext:
-    def __init__(self, connection: Any) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> Any:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: Any) -> None:
-        self.connection = connection
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        return None
+    return FakeConnection(handler=handle)
 
 
 def chunk_store() -> SqlChunkStore:
@@ -170,7 +103,7 @@ async def test_payload_carries_persisted_retry_count(parent_chunk_id: int | None
         ),
         redis=object(),
     )
-    connection = SequenceConnection(
+    connection = _sequence_connection(
         [
             FakeResult(
                 {
@@ -231,7 +164,7 @@ async def test_payload_decrypts_pending_phones_without_recipient_filter() -> Non
         ),
         redis=object(),
     )
-    connection = SequenceConnection(
+    connection = _sequence_connection(
         [
             FakeResult(
                 {
@@ -271,7 +204,7 @@ async def test_prepare_chunks_rejects_batch_that_is_not_queued(
     status: str,
 ) -> None:
     store = chunk_store()
-    connection = FakeConnection(status)
+    connection = _non_queued_connection(status)
     monkeypatch.setattr(store, "_engine", lambda: FakeEngine(connection))
 
     with pytest.raises(RuntimeError, match="批次状态不允许发送"):
@@ -285,7 +218,7 @@ async def test_prepare_existing_chunks_atomically_moves_queued_batch_to_sending(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = chunk_store()
-    connection = SequenceConnection(
+    connection = _sequence_connection(
         [
             FakeResult({"id": 7, "category": "market", "status": "queued"}),
             FakeResult(scalars=[8]),
@@ -353,7 +286,7 @@ async def test_prepare_chunks_plans_ten_thousand_numbers_without_decrypt(
     results.append(FakeResult(scalar=200))
     results.append(FakeResult())
     results.extend(FakeResult() for _ in range(20))
-    connection = SequenceConnection(results)
+    connection = _sequence_connection(results)
     store = chunk_store()
     monkeypatch.setattr(store, "_engine", lambda: FakeEngine(connection))
     enqueued: list[Any] = []
@@ -380,25 +313,16 @@ async def test_prepare_chunks_plans_ten_thousand_numbers_without_decrypt(
     assert all("phone_hmac" not in sql for sql, _params in connection.calls)
 
 
-class StatusConnection:
-    def __init__(self, batch_status: str) -> None:
-        self.batch_status = batch_status
-        self.calls: list[str] = []
-
-    async def execute(self, statement: object, params: object = None) -> FakeResult:
-        self.calls.append(str(statement))
-        return FakeResult(
+def _status_connection(batch_status: str) -> FakeConnection:
+    return FakeConnection(
+        handler=lambda _sql, _params: FakeResult(
             {
                 "status": "retrying",
                 "category": "market",
-                "batch_status": self.batch_status,
+                "batch_status": batch_status,
             }
         )
-
-
-class StatusEngine(FakeEngine):
-    def connect(self) -> FakeContext:
-        return FakeContext(self.connection)
+    )
 
 
 @pytest.mark.asyncio
@@ -409,7 +333,7 @@ async def test_load_chunk_rejects_retry_when_batch_is_balance_blocked(
     monkeypatch.setattr(
         store,
         "_engine",
-        lambda: StatusEngine(StatusConnection("balance_blocked")),
+        lambda: FakeEngine(_status_connection("balance_blocked")),
     )
 
     async def unexpected_payload(*_args: object) -> object:
@@ -427,11 +351,11 @@ async def test_load_chunk_allows_sendable_batch_states(
     batch_status: str,
 ) -> None:
     store = chunk_store()
-    connection = StatusConnection(batch_status)
+    connection = _status_connection(batch_status)
     monkeypatch.setattr(
         store,
         "_engine",
-        lambda: StatusEngine(connection),
+        lambda: FakeEngine(connection),
     )
     payload = object()
 
@@ -441,30 +365,21 @@ async def test_load_chunk_allows_sendable_batch_states(
     monkeypatch.setattr(store, "_payload", loaded_payload)
 
     assert await store.load_chunk(7) == (payload, "bulk")
-    assert "retry_not_before<=now()" in connection.calls[0]
+    assert "retry_not_before<=now()" in connection.calls[0][0]
 
 
-class AtomicGateResult:
-    def __init__(self, rowcount: int) -> None:
-        self.rowcount = rowcount
-
-
-class AtomicGateConnection:
-    def __init__(self, batch_status: str) -> None:
-        self.batch_status = batch_status
-        self.calls: list[str] = []
-
-    async def execute(self, statement: object, params: object = None) -> AtomicGateResult:
-        sql = str(statement)
-        self.calls.append(sql)
+def _atomic_gate_connection(batch_status: str) -> FakeConnection:
+    def handle(sql: str, _params: object) -> FakeResult:
         has_batch_gate = (
             "EXISTS" in sql
             and "sms_batch" in sql
             and "b.status IN ('queued','sending')" in sql
         )
         if not has_batch_gate:
-            return AtomicGateResult(1)
-        return AtomicGateResult(1 if self.batch_status in {"queued", "sending"} else 0)
+            return FakeResult(rowcount=1)
+        return FakeResult(rowcount=1 if batch_status in {"queued", "sending"} else 0)
+
+    return FakeConnection(handler=handle)
 
 
 @pytest.mark.asyncio
@@ -475,7 +390,7 @@ async def test_mark_submitting_atomically_rejects_balance_blocked_batch(
     monkeypatch.setattr(
         store,
         "_engine",
-        lambda: FakeEngine(AtomicGateConnection("balance_blocked")),
+        lambda: FakeEngine(_atomic_gate_connection("balance_blocked")),
     )
 
     assert await store.mark_submitting(7, 4) is False
@@ -488,7 +403,7 @@ async def test_mark_submitting_allows_sendable_batch_states(
     batch_status: str,
 ) -> None:
     store = chunk_store()
-    connection = AtomicGateConnection(batch_status)
+    connection = _atomic_gate_connection(batch_status)
     monkeypatch.setattr(
         store,
         "_engine",
@@ -496,11 +411,11 @@ async def test_mark_submitting_allows_sendable_batch_states(
     )
 
     assert await store.mark_submitting(7, 4) is True
-    assert "UPDATE sms_batch SET updated_at=now()" in connection.calls[0]
-    assert "submitting_since=now()" in connection.calls[0]
-    assert "retry_not_before<=now()" in connection.calls[0]
-    assert "retry_not_before=NULL" in connection.calls[0]
-    assert "c.retry_count=:expected_retry_count" in connection.calls[0]
+    assert "UPDATE sms_batch SET updated_at=now()" in connection.calls[0][0]
+    assert "submitting_since=now()" in connection.calls[0][0]
+    assert "retry_not_before<=now()" in connection.calls[0][0]
+    assert "retry_not_before=NULL" in connection.calls[0][0]
+    assert "c.retry_count=:expected_retry_count" in connection.calls[0][0]
 
 
 @pytest.mark.asyncio
@@ -621,7 +536,7 @@ async def test_stale_state_after_claim_releases_attempt_and_keeps_retryable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = chunk_store()
-    connection = SequenceConnection(
+    connection = _sequence_connection(
         [FakeResult(scalar=7)]
     )
     monkeypatch.setattr(store, "_engine", lambda: FakeEngine(connection))
@@ -640,7 +555,7 @@ async def test_submitted_and_uncertain_transitions_clear_submitting_timestamp(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = chunk_store()
-    connection = SequenceConnection(
+    connection = _sequence_connection(
         [FakeResult(scalar=7), FakeResult()]
     )
     monkeypatch.setattr(store, "_engine", lambda: FakeEngine(connection))
@@ -652,7 +567,7 @@ async def test_submitted_and_uncertain_transitions_clear_submitting_timestamp(
     assert len(task_pseudonym) == 64
     assert "task-1" not in task_pseudonym
 
-    uncertain_connection = SequenceConnection(
+    uncertain_connection = _sequence_connection(
         [FakeResult(scalar=7)]
     )
     monkeypatch.setattr(store, "_engine", lambda: FakeEngine(uncertain_connection))
@@ -667,7 +582,7 @@ async def test_schedule_retry_cas_persists_due_time_and_caps_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = chunk_store()
-    connection = SequenceConnection(
+    connection = _sequence_connection(
         [FakeResult(scalar=7)]
     )
     monkeypatch.setattr(store, "_engine", lambda: FakeEngine(connection))
@@ -706,7 +621,7 @@ async def test_long_delay_persists_due_time_before_enqueue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = chunk_store()
-    connection = SequenceConnection(
+    connection = _sequence_connection(
         [FakeResult(scalar="market")]
     )
     monkeypatch.setattr(store, "_engine", lambda: FakeEngine(connection))
@@ -741,7 +656,7 @@ async def test_balance_blocked_retry_is_immediately_due_for_admin_resume(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = chunk_store()
-    connection = SequenceConnection(
+    connection = _sequence_connection(
         [FakeResult(scalar=7), FakeResult(rowcount=1)]
     )
     monkeypatch.setattr(store, "_engine", lambda: FakeEngine(connection))
@@ -755,8 +670,8 @@ async def test_balance_blocked_retry_is_immediately_due_for_admin_resume(
     assert chunk_params == {"id": 7, "batch_id": 3}
     assert "status='balance_blocked'" in connection.calls[1][0]
 
-    due_connection = StatusConnection("queued")
-    monkeypatch.setattr(store, "_engine", lambda: StatusEngine(due_connection))
+    due_connection = _status_connection("queued")
+    monkeypatch.setattr(store, "_engine", lambda: FakeEngine(due_connection))
     payload = object()
 
     async def loaded_payload(*_args: object) -> object:
@@ -764,7 +679,7 @@ async def test_balance_blocked_retry_is_immediately_due_for_admin_resume(
 
     monkeypatch.setattr(store, "_payload", loaded_payload)
     assert await store.load_chunk(7) == (payload, "bulk")
-    assert "retry_not_before<=now()" in due_connection.calls[0]
+    assert "retry_not_before<=now()" in due_connection.calls[0][0]
 
 
 @pytest.mark.asyncio
@@ -772,7 +687,7 @@ async def test_mark_submitted_losing_stale_recovery_race_does_not_mark_messages_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = chunk_store()
-    connection = SequenceConnection([FakeResult(scalar=None)])
+    connection = _sequence_connection([FakeResult(scalar=None)])
     monkeypatch.setattr(store, "_engine", lambda: FakeEngine(connection))
 
     await store.mark_submitted(7, "task-1")
@@ -791,7 +706,7 @@ async def test_mark_failed_aggregates_batch_and_only_enqueues_terminal_callback(
     expected_callbacks: list[int],
 ) -> None:
     store = chunk_store()
-    connection = SequenceConnection(
+    connection = _sequence_connection(
         [
             FakeResult(scalar=11),
             FakeResult(),
@@ -832,7 +747,7 @@ async def test_repeated_mark_failed_is_noop_and_does_not_duplicate_callback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = chunk_store()
-    connection = SequenceConnection([FakeResult(scalar=None)])
+    connection = _sequence_connection([FakeResult(scalar=None)])
     monkeypatch.setattr(store, "_engine", lambda: FakeEngine(connection))
 
     async def unexpected_callback(*_args: object) -> None:
@@ -854,7 +769,7 @@ async def test_split_releases_parent_and_preserves_attempt_evidence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = chunk_store()
-    connection = SequenceConnection(
+    connection = _sequence_connection(
         [
             FakeResult(),
             FakeResult(scalars=[]),
@@ -940,7 +855,7 @@ async def test_split_blocks_when_inflight_limit_reached(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = chunk_store()
-    connection = SequenceConnection(
+    connection = _sequence_connection(
         [
             FakeResult(),
             FakeResult(scalars=[]),
@@ -975,7 +890,7 @@ async def test_split_replay_returns_existing_children_without_expanding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = chunk_store()
-    connection = SequenceConnection(
+    connection = _sequence_connection(
         [
             FakeResult(),
             FakeResult(scalars=[20, 21]),
@@ -1008,7 +923,7 @@ async def test_split_incomplete_children_fail_closed_without_expanding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = chunk_store()
-    connection = SequenceConnection(
+    connection = _sequence_connection(
         [
             FakeResult(),
             FakeResult(scalars=[20]),
@@ -1034,7 +949,7 @@ async def test_release_unsent_returns_submitting_chunk_to_retrying(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = chunk_store()
-    connection = SequenceConnection(
+    connection = _sequence_connection(
         [FakeResult(scalar=7)]
     )
     monkeypatch.setattr(store, "_engine", lambda: FakeEngine(connection))
@@ -1053,7 +968,7 @@ async def test_delay_exhaustion_fails_submitting_chunk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = chunk_store()
-    connection = SequenceConnection(
+    connection = _sequence_connection(
         [
             FakeResult(),
             FakeResult(scalar=11),

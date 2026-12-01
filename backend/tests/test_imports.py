@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import re
 import struct
 from io import BytesIO
@@ -10,29 +9,13 @@ import pytest
 from openpyxl import Workbook
 
 import app.services.imports as imports_module
-from app.services.crypto import CryptoService
 from app.services.imports import (
     ImportFormatError,
     ImportLimits,
     ImportParser,
     ImportTooLarge,
 )
-
-
-def crypto() -> CryptoService:
-    import base64
-
-    key = base64.b64encode(b"i" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
-
-
-def rotated_crypto() -> CryptoService:
-    import base64
-
-    first = base64.b64encode(b"i" * 32).decode()
-    second = base64.b64encode(b"j" * 32).decode()
-    ring = json.dumps({"active_version": 2, "keys": {"1": first, "2": second}})
-    return CryptoService.from_secret_values(ring, ring)
+from tests.support.crypto_fixtures import make_crypto, make_rotated_crypto
 
 
 class FakeBlacklist:
@@ -97,7 +80,7 @@ def mark_first_zip_entry_encrypted(payload: bytes) -> bytes:
 
 @pytest.mark.asyncio
 async def test_csv_import_protects_valid_rows_and_removed_list_has_no_plaintext() -> None:
-    service = ImportParser(crypto(), FakeBlacklist())
+    service = ImportParser(make_crypto(b"i"), FakeBlacklist())
     result = await service.parse(
         "phones.csv",
         BytesIO("手机号\n13800138000\nnot-a-phone\n13800138000\n13900139000\n".encode()),
@@ -113,7 +96,7 @@ async def test_csv_import_protects_valid_rows_and_removed_list_has_no_plaintext(
 
 @pytest.mark.asyncio
 async def test_import_enforces_size_and_row_limits_before_persistence() -> None:
-    parser = ImportParser(crypto(), FakeBlacklist(), limits=ImportLimits(10, 2))
+    parser = ImportParser(make_crypto(b"i"), FakeBlacklist(), limits=ImportLimits(10, 2))
     with pytest.raises(ImportTooLarge):
         await parser.parse("a.csv", BytesIO(b"1"), size=11)
     with pytest.raises(ImportTooLarge):
@@ -144,7 +127,7 @@ def test_import_expiry_is_built_from_runtime_policy() -> None:
 
 @pytest.mark.asyncio
 async def test_blacklist_is_removed_after_hmac_matching() -> None:
-    service_crypto = crypto()
+    service_crypto = make_crypto(b"i")
     blocked = service_crypto.protect_phone("13800138000").phone_hmac
     result = await ImportParser(service_crypto, FakeBlacklist({blocked})).parse(
         "a.csv",
@@ -157,7 +140,7 @@ async def test_blacklist_is_removed_after_hmac_matching() -> None:
 
 @pytest.mark.asyncio
 async def test_import_matches_historical_hmac_but_keeps_only_active_tuple() -> None:
-    service_crypto = rotated_crypto()
+    service_crypto = make_rotated_crypto(b"i", b"j")
     candidates = service_crypto.hmac_candidates("13800138000")
     blacklist = FakeBlacklist({candidates[1]})
 
@@ -187,7 +170,7 @@ async def test_xlsx_preflight_rejects_unsafe_paths_and_encrypted_entries(
     payload: bytes,
 ) -> None:
     with pytest.raises(ImportFormatError):
-        await ImportParser(crypto(), FakeBlacklist()).parse(
+        await ImportParser(make_crypto(b"i"), FakeBlacklist()).parse(
             "phones.xlsx",
             BytesIO(payload),
             size=len(payload),
@@ -222,7 +205,7 @@ async def test_xlsx_preflight_rejects_archive_resource_amplification(
     limits: ImportLimits,
 ) -> None:
     with pytest.raises(ImportTooLarge):
-        await ImportParser(crypto(), FakeBlacklist(), limits=limits).parse(
+        await ImportParser(make_crypto(b"i"), FakeBlacklist(), limits=limits).parse(
             "phones.xlsx",
             BytesIO(payload),
             size=len(payload),
@@ -240,7 +223,7 @@ def test_xlsx_preflight_counts_central_records_before_zipfile(
     )
 
     with pytest.raises(ImportTooLarge, match="条目过多"):
-        ImportParser(crypto(), FakeBlacklist()).preflight(
+        ImportParser(make_crypto(b"i"), FakeBlacklist()).preflight(
             "phones.xlsx",
             BytesIO(payload),
             size=len(payload),
@@ -263,7 +246,7 @@ def test_xlsx_preflight_bounds_central_metadata_before_zipfile(
 
     with pytest.raises(ImportTooLarge, match="元数据过大"):
         ImportParser(
-            crypto(),
+            make_crypto(b"i"),
             FakeBlacklist(),
             limits=ImportLimits(max_archive_metadata_bytes=100),
         ).preflight(
@@ -284,7 +267,7 @@ def test_xlsx_preflight_rejects_forged_declared_entry_count(
     )
 
     with pytest.raises(ImportFormatError, match="条目计数不一致"):
-        ImportParser(crypto(), FakeBlacklist()).preflight(
+        ImportParser(make_crypto(b"i"), FakeBlacklist()).preflight(
             "phones.xlsx",
             BytesIO(payload),
             size=len(payload),
@@ -312,7 +295,7 @@ def test_xlsx_preflight_rejects_zip64_before_zipfile(
     )
 
     with pytest.raises(ImportFormatError, match="ZIP64"):
-        ImportParser(crypto(), FakeBlacklist()).preflight(
+        ImportParser(make_crypto(b"i"), FakeBlacklist()).preflight(
             "phones.xlsx",
             BytesIO(payload),
             size=len(payload),
@@ -326,7 +309,7 @@ def test_xlsx_preflight_preserves_bounded_zip_comments() -> None:
         archive.comment = b"bounded comment"
     payload = source.getvalue()
 
-    ImportParser(crypto(), FakeBlacklist()).preflight(
+    ImportParser(make_crypto(b"i"), FakeBlacklist()).preflight(
         "phones.xlsx",
         BytesIO(payload),
         size=len(payload),
@@ -345,7 +328,7 @@ async def test_valid_small_xlsx_still_imports_after_preflight() -> None:
     workbook.save(source)
     source.seek(0)
 
-    result = await ImportParser(crypto(), FakeBlacklist()).parse(
+    result = await ImportParser(make_crypto(b"i"), FakeBlacklist()).parse(
         "phones.xlsx",
         source,
         size=len(source.getvalue()),
@@ -393,7 +376,7 @@ async def test_underreported_xlsx_dimension_preserves_actual_rows(
                 for name in archive.namelist()
             ]
         )
-    parser = ImportParser(crypto(), FakeBlacklist())
+    parser = ImportParser(make_crypto(b"i"), FakeBlacklist())
     expected = await parser.parse("phones.xlsx", BytesIO(original), size=len(original))
     actual = await parser.parse("phones.xlsx", BytesIO(altered), size=len(altered))
     assert [(x.source_row, x.phone_hmac) for x in actual.valid] == [
@@ -425,7 +408,7 @@ async def test_write_only_xlsx_without_dimension_matches_normal_workbook() -> No
     streaming.save(write_only)
 
     async def masks(payload: bytes) -> list[str]:
-        result = await ImportParser(crypto(), FakeBlacklist()).parse(
+        result = await ImportParser(make_crypto(b"i"), FakeBlacklist()).parse(
             "phones.xlsx",
             BytesIO(payload),
             size=len(payload),
@@ -443,7 +426,7 @@ async def test_xlsx_without_dimension_rejects_extra_column_and_sparse_row() -> N
     extra_sheet.append(["13800138000", "extra"])
     extra = _xlsx_bytes(extra_book)
     with pytest.raises(ImportFormatError, match="只允许一列"):
-        await ImportParser(crypto(), FakeBlacklist()).parse(
+        await ImportParser(make_crypto(b"i"), FakeBlacklist()).parse(
             "phones.xlsx", BytesIO(extra), size=len(extra)
         )
 
@@ -454,7 +437,9 @@ async def test_xlsx_without_dimension_rejects_extra_column_and_sparse_row() -> N
     sparse_sheet["A100000"] = "13900139000"
     sparse = _xlsx_bytes(sparse_book)
     with pytest.raises(ImportTooLarge):
-        await ImportParser(crypto(), FakeBlacklist(), limits=ImportLimits(max_rows=2)).parse(
+        await ImportParser(
+            make_crypto(b"i"), FakeBlacklist(), limits=ImportLimits(max_rows=2)
+        ).parse(
             "phones.xlsx", BytesIO(sparse), size=len(sparse)
         )
 
@@ -469,7 +454,7 @@ async def test_xlsx_row_limit_counts_header_and_data_rows() -> None:
     accepted_sheet.append(["13800138000"])
     accepted_sheet.append(["13900139000"])
     accepted = _xlsx_bytes(accepted_book)
-    result = await ImportParser(crypto(), FakeBlacklist(), limits=limits).parse(
+    result = await ImportParser(make_crypto(b"i"), FakeBlacklist(), limits=limits).parse(
         "phones.xlsx", BytesIO(accepted), size=len(accepted)
     )
     assert len(result.valid) == 2
@@ -483,7 +468,7 @@ async def test_xlsx_row_limit_counts_header_and_data_rows() -> None:
     overflow_sheet.append(["13700137000"])
     overflow = _xlsx_bytes(overflow_book)
     with pytest.raises(ImportTooLarge):
-        await ImportParser(crypto(), FakeBlacklist(), limits=limits).parse(
+        await ImportParser(make_crypto(b"i"), FakeBlacklist(), limits=limits).parse(
             "phones.xlsx", BytesIO(overflow), size=len(overflow)
         )
 
@@ -500,7 +485,7 @@ async def test_tiny_xlsx_with_xfd_dimension_is_rejected_before_row_expansion() -
     payload = source.getvalue()
 
     with pytest.raises(ImportFormatError, match="只允许一列"):
-        await ImportParser(crypto(), FakeBlacklist()).parse(
+        await ImportParser(make_crypto(b"i"), FakeBlacklist()).parse(
             "phones.xlsx",
             BytesIO(payload),
             size=len(payload),
@@ -510,7 +495,7 @@ async def test_tiny_xlsx_with_xfd_dimension_is_rejected_before_row_expansion() -
 @pytest.mark.asyncio
 async def test_invalid_xlsx_container_is_rejected_before_sheet_parse() -> None:
     with pytest.raises(ImportFormatError):
-        await ImportParser(crypto(), FakeBlacklist()).parse(
+        await ImportParser(make_crypto(b"i"), FakeBlacklist()).parse(
             "phones.xlsx",
             BytesIO(b"not-a-zip"),
             size=9,
@@ -520,7 +505,7 @@ async def test_invalid_xlsx_container_is_rejected_before_sheet_parse() -> None:
 def test_iter_chunks_bounds_each_database_batch_and_tracks_duplicates_globally() -> None:
     payload = b"phone\n13800138000\n13900139000\n13700137000\n13800138000\n"
     chunks = list(
-        ImportParser(crypto(), FakeBlacklist()).iter_chunks(
+        ImportParser(make_crypto(b"i"), FakeBlacklist()).iter_chunks(
             "phones.csv",
             BytesIO(payload),
             size=len(payload),

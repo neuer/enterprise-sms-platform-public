@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
 from datetime import UTC, datetime
-from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -16,6 +14,7 @@ from app.core.auth.accounts import (
 from app.core.auth.backends import AuthenticatedIdentity, InvalidCredentials
 from app.core.auth.users import SqlUserRepository
 from app.services.admin_invariant import ADMIN_INVARIANT_LOCK_ID
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 
 def account_row(**updates: object) -> dict[str, object]:
@@ -40,77 +39,17 @@ def account_row(**updates: object) -> dict[str, object]:
     return row
 
 
-class FakeResult:
-    def __init__(
-        self,
-        rows: list[dict[str, object]] | None = None,
-        scalar: object = None,
-    ) -> None:
-        self.rows = rows or []
-        self.scalar = scalar
-
-    def mappings(self) -> FakeResult:
-        return self
-
-    def one_or_none(self) -> dict[str, object] | None:
-        assert len(self.rows) <= 1
-        return self.rows[0] if self.rows else None
-
-    def one(self) -> dict[str, object]:
-        assert len(self.rows) == 1
-        return self.rows[0]
-
-    def __iter__(self) -> Iterator[dict[str, object]]:
-        return iter(self.rows)
-
-    def scalar_one(self) -> object:
-        return self.scalar
-
-    def scalar_one_or_none(self) -> object:
-        return self.scalar
-
-
-class FakeConnection:
-    def __init__(self, results: list[FakeResult]) -> None:
-        self.results = results
-        self.calls: list[tuple[str, Any]] = []
-
-    async def execute(self, statement: object, params: Any = None) -> FakeResult:
-        sql = str(statement)
-        if "txid_current()" in sql:
+class AuthFakeConnection(FakeConnection):
+    async def execute(self, statement: object, params: object = None) -> FakeResult:
+        if "txid_current()" in str(statement):
             return FakeResult([{"database_user": "sms_auth", "txid": 42}])
-        self.calls.append((sql, params))
-        return self.results.pop(0)
+        return await super().execute(statement, params)
 
 
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-        self.disposed = False
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    def connect(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        self.disposed = True
-
-
-def repository(results: list[FakeResult]) -> tuple[SqlUserRepository, FakeConnection, FakeEngine]:
-    connection = FakeConnection(results)
+def repository(
+    results: list[FakeResult],
+) -> tuple[SqlUserRepository, AuthFakeConnection, FakeEngine]:
+    connection = AuthFakeConnection(results)
     engine = FakeEngine(connection)
     value = object.__new__(SqlUserRepository)
     value.settings = None
@@ -413,7 +352,7 @@ async def test_initial_password_change_claims_and_releases_fenced_lease() -> Non
 
 @pytest.mark.asyncio
 async def test_login_audit_casts_json_provider_for_asyncpg() -> None:
-    connection = FakeConnection([FakeResult(), FakeResult()])
+    connection = AuthFakeConnection([FakeResult(), FakeResult()])
     account = PlatformAccount(
         8,
         18,

@@ -1,66 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
-from typing import Any
-
 import pytest
 
 from app.services.metrics import MetricsFacts
 from app.services.metrics_repository import SqlMetricsRepository
-
-
-class FakeResult:
-    def __init__(self, rows: list[dict[str, object]]) -> None:
-        self.rows = rows
-
-    def mappings(self) -> FakeResult:
-        return self
-
-    def __iter__(self) -> Iterator[dict[str, object]]:
-        return iter(self.rows)
-
-    def one(self) -> dict[str, object]:
-        assert len(self.rows) == 1
-        return self.rows[0]
-
-
-class FakeConnection:
-    def __init__(self, results: list[FakeResult]) -> None:
-        self.results = results
-        self.calls: list[tuple[str, Any]] = []
-
-    async def execute(self, statement: object, params: Any = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        return self.results.pop(0)
-
-    async def scalar(self, statement: object, params: Any = None) -> object:
-        result = await self.execute(statement, params)
-        if not result.rows:
-            return 0
-        return next(iter(result.rows[0].values()))
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-        self.disposed = False
-
-    def connect(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        self.disposed = True
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 
 @pytest.mark.asyncio
@@ -137,7 +81,7 @@ async def test_repository_loads_all_metrics_from_aggregate_facts_only(admission_
                     {"replay_eligibility": "never", "count": 7},
                 ]
             ),
-            FakeResult([{"count": 0}]),
+            FakeResult(scalar=0),
             FakeResult(
                 [
                     {
@@ -149,8 +93,8 @@ async def test_repository_loads_all_metrics_from_aggregate_facts_only(admission_
                 ]
             ),
             FakeResult([{"kind": "usage_subject_invalid", "count": 1}]),
-            FakeResult([{"oldest": 12.0}]),
-            FakeResult([{"count": 3}]),
+            FakeResult(scalar=12.0),
+            FakeResult(scalar=3),
         ]
     )
     engine = FakeEngine(connection)
@@ -265,11 +209,11 @@ async def test_repository_clamps_clock_skew_and_orders_labels() -> None:
             FakeResult([]),
             FakeResult([]),
             FakeResult([]),
-            FakeResult([{"count": 0}]),
+            FakeResult(scalar=0),
             FakeResult([]),
             FakeResult([]),
-            FakeResult([{"oldest": 0}]),
-            FakeResult([{"count": 0}]),
+            FakeResult(scalar=0),
+            FakeResult(scalar=0),
         ]
     )
     repository = SqlMetricsRepository()

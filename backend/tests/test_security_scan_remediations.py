@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import base64
 import importlib.util
-import inspect
 import json
 import sys
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
+from typing import Any, cast
 from uuid import UUID
 
 import pytest
@@ -19,15 +20,21 @@ from app.services.batch_query import BatchAccessScope
 from app.services.category import policy_for_category
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.export_file import ExportFileCodec
+from app.services.housekeeping import LifecyclePolicy
 from app.services.housekeeping_repository import SqlHousekeepingRepository
 from app.services.idempotency import IdempotencyScope
+from app.services.idempotency_lifecycle import IDEMPOTENCY_LIVE_SQL
 from app.services.pipeline import PipelineConfig, SendPipeline, SendRequest
-from app.services.pipeline_repository import (
-    IDEMPOTENCY_LIVE_SQL,
-    SqlTemplateRenderer,
+from app.services.pipeline_repository import SqlTemplateRenderer
+from app.services.resend import (
+    EncryptedFailedPhone,
+    ResendRepository,
+    ResendService,
+    ResendSource,
 )
-from app.services.resend import EncryptedFailedPhone, ResendService, ResendSource
 from app.services.scheduling_repository import SqlSchedulingRepository
+from app.settings import Settings
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 from tests.test_send_pipeline import FakeUsageLedger
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -54,12 +61,11 @@ def _mailer_module() -> ModuleType:
 
 
 def _fingerprint_pipeline(crypto: CryptoService) -> SendPipeline:
-    return SendPipeline(usage_ledger=FakeUsageLedger(),
+    return SendPipeline(
+        usage_ledger=FakeUsageLedger(),
         store=object(),  # type: ignore[arg-type]
         idempotency=object(),  # type: ignore[arg-type]
         crypto=crypto,
-          # type: ignore[arg-type]
-          # type: ignore[arg-type]
         publisher=object(),  # type: ignore[arg-type]
         config=PipelineConfig(),
     )
@@ -102,12 +108,49 @@ def test_idempotency_fingerprint_survives_rotation_and_distinguishes_equal_masks
     )
 
 
-def test_template_renderer_keeps_compatible_signature_but_uses_global_scope() -> None:
-    signature = inspect.signature(SqlTemplateRenderer.render)
-    source = inspect.getsource(SqlTemplateRenderer.render)
+@pytest.mark.asyncio
+async def test_template_renderer_keeps_compatible_signature_but_uses_global_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    crypto = _crypto(b"t")
+    content_enc = crypto.encrypt_bound_packed_text(
+        "尊敬的{1}，通知已送达",
+        EncryptionContext(
+            domain="sms-template-content",
+            table="sms_template",
+            column="content_enc",
+            object_id="42",
+        ),
+    )
+    row = {"content_enc": content_enc, "var_specs": [{"pos": 1, "max_len": 10}]}
 
-    assert "dept" in signature.parameters
-    assert "dept=:dept" not in source
+    mock_conn = FakeConnection([FakeResult(row=row)])
+    mock_renderer = SqlTemplateRenderer(
+        settings=cast(Settings, SimpleNamespace(vendor_mock=True)),
+        crypto=crypto,
+    )
+    monkeypatch.setattr(mock_renderer, "_engine", lambda: FakeEngine(mock_conn))
+    rendered_mock = await mock_renderer.render(42, ["张三"], dept="市场部")
+    assert rendered_mock == "尊敬的张三，通知已送达"
+    mock_sql, mock_params = mock_conn.calls[0]
+    assert mock_params == {"template_id": 42}
+    assert "dept" not in mock_sql
+    assert "vendor_state='approved'" in mock_sql
+    assert "vendor_template_id ~" not in mock_sql
+
+    prod_conn = FakeConnection([FakeResult(row=row)])
+    prod_renderer = SqlTemplateRenderer(
+        settings=cast(Settings, SimpleNamespace(vendor_mock=False)),
+        crypto=crypto,
+    )
+    monkeypatch.setattr(prod_renderer, "_engine", lambda: FakeEngine(prod_conn))
+    rendered_prod = await prod_renderer.render(42, ["李四"], dept="技术部")
+    assert rendered_prod == "尊敬的李四，通知已送达"
+    prod_sql, prod_params = prod_conn.calls[0]
+    assert prod_params == {"template_id": 42}
+    assert "dept" not in prod_sql
+    assert "vendor_template_id ~ '^[1-9][0-9]{0,9}$'" in prod_sql
+    assert "2147483647" in prod_sql
 
 
 @pytest.mark.asyncio
@@ -145,7 +188,9 @@ async def test_resend_uses_stable_cross_actor_action_scope() -> None:
                 ),
             )
 
-    request = await ResendService(Repository(), crypto).build_request(
+    request = await ResendService(
+        cast(ResendRepository, Repository()), crypto
+    ).build_request(
         "original-1", BatchAccessScope(app_id=7), actor=ApplicationPrincipal(7, "app", "平台部")
     )
 
@@ -161,17 +206,78 @@ async def test_resend_uses_stable_cross_actor_action_scope() -> None:
     assert "source_batch_id BIGINT PRIMARY KEY" in schema
 
 
-def test_live_sms_keeps_idempotency_fact_past_nominal_expiry() -> None:
-    pipeline_source = IDEMPOTENCY_LIVE_SQL
-    housekeeping_source = inspect.getsource(SqlHousekeepingRepository._cleanup_idempotency_page)
-    assert "IDEMPOTENCY_LIVE_SQL" in housekeeping_source
-    assert "FOR UPDATE OF b SKIP LOCKED" in housekeeping_source
-    assert "i.expires_at<=CAST(:cutoff AS timestamptz)" in housekeeping_source
+@pytest.mark.asyncio
+async def test_live_sms_keeps_idempotency_fact_past_nominal_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # 真状态矩阵由临时 PostgreSQL 回归验证；仅显式安全终态可以退役。
-    assert "b.status NOT IN ('completed','rejected','expired','cancelled')" in pipeline_source
-    scheduling_source = inspect.getsource(SqlSchedulingRepository.reschedule)
-    assert "GREATEST" in scheduling_source
-    assert "interval '7 days'" in scheduling_source
+    assert "b.status NOT IN ('completed','rejected','expired','cancelled')" in IDEMPOTENCY_LIVE_SQL
+
+    cutoff = datetime(2026, 7, 1, 12, 0, tzinfo=UTC)
+    housekeeping_conn = FakeConnection(
+        [
+            FakeResult(),
+            FakeResult(),
+            FakeResult(rows=[{"id": 12}, {"id": 15}]),
+            FakeResult(),
+            FakeResult(rows=[{"id": 12}, {"id": 15}]),
+        ]
+    )
+    housekeeping_repo = SqlHousekeepingRepository(settings=cast(Settings, SimpleNamespace()))
+    monkeypatch.setattr(housekeeping_repo, "_engine", lambda: FakeEngine(housekeeping_conn))
+    page = await housekeeping_repo.cleanup_page(
+        "idempotency",
+        LifecyclePolicy(90, 90, 30, 90, 30),
+        cutoff=cutoff,
+        cursor=(10,),
+        limit=50,
+    )
+    assert page.affected == 2
+    assert page.cursor == (15,)
+    assert page.counts.idempotency == 2
+    select_sql, select_params = housekeeping_conn.calls[2]
+    assert IDEMPOTENCY_LIVE_SQL in select_sql
+    assert "FOR UPDATE OF b SKIP LOCKED" in select_sql
+    assert "i.expires_at<=CAST(:cutoff AS timestamptz)" in select_sql
+    assert select_params == {"cutoff": cutoff, "after_id": 10, "limit": 50}
+    claim_sql, claim_params = housekeeping_conn.calls[3]
+    assert "UPDATE idempotency_claim" in claim_sql
+    assert claim_params == {"ids": [12, 15]}
+    delete_sql, delete_params = housekeeping_conn.calls[4]
+    assert IDEMPOTENCY_LIVE_SQL in delete_sql
+    assert "i.expires_at<=CAST(:cutoff AS timestamptz)" in delete_sql
+    assert delete_params == {"ids": [12, 15], "cutoff": cutoff}
+
+    scheduled_at = datetime.now(UTC) + timedelta(days=2)
+    sched_conn = FakeConnection(
+        [
+            FakeResult(
+                row={
+                    "id": 88,
+                    "channel": "api",
+                    "category": "notice",
+                    "had_approval": False,
+                }
+            ),
+            FakeResult(),
+            FakeResult(),
+            FakeResult(),
+        ]
+    )
+    sched_repo = SqlSchedulingRepository(settings=cast(Settings, SimpleNamespace()))
+    monkeypatch.setattr(sched_repo, "_engine", lambda: FakeEngine(sched_conn))
+    rescheduled = await sched_repo.reschedule(
+        "batch-001",
+        BatchAccessScope(app_id=7),
+        scheduled_at,
+        approval_expire_hours=24,
+    )
+    assert rescheduled is True
+    idem_sql, idem_params = sched_conn.calls[2]
+    assert "UPDATE idempotency_record" in idem_sql
+    assert "GREATEST" in idem_sql
+    assert "CAST(:scheduled_at AS timestamptz) + interval '7 days'" in idem_sql
+    assert idem_params == {"id": 88, "scheduled_at": scheduled_at}
 
 
 def test_callback_role_cannot_read_encrypted_sms_body() -> None:
@@ -185,9 +291,44 @@ def test_callback_role_cannot_read_encrypted_sms_body() -> None:
     assert "send_content_enc" not in callback_grants
 
 
-def test_runtime_sqlalchemy_engine_hides_bound_parameters() -> None:
-    source = inspect.getsource(runtime_resources.database_engine)
-    assert "hide_parameters=True" in source
+@pytest.mark.asyncio
+async def test_runtime_sqlalchemy_engine_hides_bound_parameters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: list[tuple[object, dict[str, Any]]] = []
+    probe_url = "postgresql+asyncpg://probe.invalid/sms_param_redaction"
+
+    def fake_create_async_engine(url: object, **kwargs: Any) -> FakeEngine:
+        captured.append((url, kwargs))
+        return FakeEngine()
+
+    monkeypatch.setattr(runtime_resources, "create_async_engine", fake_create_async_engine)
+    managed: runtime_resources.ManagedAsyncEngine | None = None
+    try:
+        managed = runtime_resources.database_engine(probe_url, component="api")
+        reused = runtime_resources.database_engine(probe_url, component="api")
+        assert reused is managed
+    finally:
+        with runtime_resources._RESOURCE_LOCK:
+            runtime_resources._DATABASE_ENGINES.pop(("api", probe_url), None)
+        if managed is not None:
+            await managed.close()
+
+    assert len(captured) == 1
+    created_url, kwargs = captured[0]
+    budget = runtime_resources._BUDGETS["api"]
+    assert created_url == probe_url
+    assert kwargs["hide_parameters"] is True
+    assert kwargs["pool_pre_ping"] is True
+    assert kwargs["pool_timeout"] == budget.pool_timeout_seconds
+    assert kwargs["connect_args"] == {
+        "timeout": budget.connect_timeout_seconds,
+        "server_settings": {
+            "application_name": "sms-api",
+            "statement_timeout": str(budget.statement_timeout_ms),
+            "search_path": "pg_catalog,public",
+        },
+    }
 
 
 def test_mailer_rejects_request_bound_to_stale_configuration(tmp_path: Path) -> None:

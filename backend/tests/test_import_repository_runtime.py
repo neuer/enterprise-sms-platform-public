@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
 from datetime import UTC, datetime
-from typing import Any
 from uuid import UUID
 
 import pytest
@@ -11,69 +9,7 @@ import app.services.import_repository as repository_module
 from app.core.auth.accounts import SecurityPrincipal
 from app.services.import_repository import ImportParseClaim, SqlImportRepository
 from app.services.imports import ImportPhone
-
-
-class FakeResult:
-    def __init__(
-        self,
-        rows: list[dict[str, object]] | None = None,
-        *,
-        scalar: object = None,
-    ) -> None:
-        self.rows = rows or []
-        self.scalar = scalar
-
-    def mappings(self) -> FakeResult:
-        return self
-
-    def one(self) -> dict[str, object]:
-        assert len(self.rows) == 1
-        return self.rows[0]
-
-    def one_or_none(self) -> dict[str, object] | None:
-        assert len(self.rows) <= 1
-        return self.rows[0] if self.rows else None
-
-    def scalar_one_or_none(self) -> object:
-        return self.scalar
-
-    def scalars(self) -> Iterator[object]:
-        return iter(row["value"] for row in self.rows)
-
-
-class FakeConnection:
-    def __init__(self, results: list[FakeResult]) -> None:
-        self.results = results
-        self.calls: list[tuple[str, Any]] = []
-
-    async def execute(self, statement: object, params: Any = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        return self.results.pop(0)
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    def connect(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        return None
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 
 def repository(results: list[FakeResult]) -> tuple[SqlImportRepository, FakeConnection]:
@@ -129,7 +65,7 @@ async def test_registration_records_deterministic_source_before_file_staging(
 @pytest.mark.asyncio
 async def test_expired_third_attempt_is_failed_before_dispatch_scan() -> None:
     instance, connection = repository(
-        [FakeResult(), FakeResult([{"value": "import-ready"}])]
+        [FakeResult(), FakeResult(scalars=["import-ready"])]
     )
 
     assert await instance.pending_parse_ids() == ["import-ready"]

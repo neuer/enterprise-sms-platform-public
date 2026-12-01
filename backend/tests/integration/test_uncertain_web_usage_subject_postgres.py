@@ -437,10 +437,16 @@ async def _apply(
     pipeline: SendPipeline,
     monkeypatch: pytest.MonkeyPatch,
 ) -> Any:
-    async def fake_pipeline(_app: ApiAppContext) -> SendPipeline:
+    async def fake_pipeline(
+        *,
+        dept: str,
+        include_acceptance_limiter: bool = False,
+        settings: object = None,
+    ) -> SendPipeline:
+        del dept, include_acceptance_limiter, settings
         return pipeline
 
-    monkeypatch.setattr("app.api.messages._pipeline", fake_pipeline)
+    monkeypatch.setattr("app.services.pipeline.factory.build_send_pipeline", fake_pipeline)
     principal = UncertainEffectPrincipal(
         resolution_id,
         env.proposer.account_id,
@@ -1507,10 +1513,16 @@ async def _send_runtime(env: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 async def _apply_as_send(runtime: Any, resolution_id: int, monkeypatch: pytest.MonkeyPatch) -> Any:
-    async def pipeline(_app: ApiAppContext) -> SendPipeline:
+    async def pipeline(
+        *,
+        dept: str,
+        include_acceptance_limiter: bool = False,
+        settings: object = None,
+    ) -> SendPipeline:
+        del dept, include_acceptance_limiter, settings
         return runtime.pipeline
 
-    monkeypatch.setattr("app.api.messages._pipeline", pipeline)
+    monkeypatch.setattr("app.services.pipeline.factory.build_send_pipeline", pipeline)
     # 实际 Outbox worker 没有人类请求上下文，系统审计在写入事务单独绑定。
     with audit_principal_scope(), correlation_scope(uuid4()):
         return await runtime.service.apply_effect(resolution_id)

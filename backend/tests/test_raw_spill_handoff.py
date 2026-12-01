@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import os
@@ -13,7 +12,6 @@ from typing import Any
 import httpx
 import pytest
 
-from app.services.crypto import CryptoService
 from app.services.raw_spill import (
     CAPTURE_COMPLETE,
     CAPTURE_PROTOCOL_INVALID,
@@ -24,6 +22,8 @@ from app.services.raw_spill import (
 )
 from app.services.report_ingest import ReportIngestService
 from app.vendor.zhihui import RawPulledPayload, ZhihuiClient
+from tests.support.crypto_fixtures import make_crypto
+from tests.support.raw_spill_fixtures import leftover_spill_names
 
 
 class _RawStream(httpx.AsyncByteStream):
@@ -33,19 +33,6 @@ class _RawStream(httpx.AsyncByteStream):
     async def __aiter__(self) -> AsyncIterator[bytes]:
         for chunk in self.chunks:
             yield chunk
-
-
-def leftover_names(directory: Path, *suffixes: str) -> list[str]:
-    return [
-        path.name
-        for path in directory.iterdir()
-        if any(path.name.endswith(suffix) for suffix in suffixes)
-    ]
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"r" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
 
 
 class FakeRepository:
@@ -132,7 +119,7 @@ def test_partial_terminal_after_zero_marker_recovers_authenticated_chunks(
     tmp_path: Path,
 ) -> None:
     store = RawSpillStore(tmp_path)
-    stream = store.open_stream("report", crypto())
+    stream = store.open_stream("report", make_crypto(b"r"))
     stream.announce(http_status=500, content_encoding="identity")
     raw = b'{"code":0,"data":[{"ok":true}]}'
     assert stream.feed(raw) is True
@@ -144,18 +131,18 @@ def test_partial_terminal_after_zero_marker_recovers_authenticated_chunks(
         handle.flush()
         os.fsync(handle.fileno())
     assert stream.path.stat().st_size > before
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert len(recovered) == 1
     assert recovered[0].capture_state == CAPTURE_TRUNCATED
     assert recovered[0].http_status == 500
     assert recovered[0].quarantined is True
     assert recovered[0].payload_sha256 == _payload_sha(raw)
-    assert leftover_names(tmp_path, ".quarantine")
+    assert leftover_spill_names(tmp_path, ".quarantine")
 
 
 def test_terminal_byte_boundary_kill_yields_complete_or_truncated(tmp_path: Path) -> None:
     store = RawSpillStore(tmp_path)
-    stream = store.open_stream("report", crypto())
+    stream = store.open_stream("report", make_crypto(b"r"))
     stream.announce(http_status=429, content_encoding="unsupported")
     raw = b'{"code":0,"data":[]}'
     assert stream.feed(raw) is True
@@ -169,7 +156,7 @@ def test_terminal_byte_boundary_kill_yields_complete_or_truncated(tmp_path: Path
     expected = _payload_sha(raw)
     for size in range(before, len(complete) + 1):
         tmp.write_bytes(complete[:size])
-        recovered = store.list_pending_streams(crypto())
+        recovered = store.list_pending_streams(make_crypto(b"r"))
         assert len(recovered) == 1, size
         assert recovered[0].payload_sha256 == expected
         assert recovered[0].http_status == 429
@@ -192,12 +179,12 @@ def test_http_metadata_survives_authenticated_recovery(
     encoding: str,
 ) -> None:
     store = RawSpillStore(tmp_path)
-    stream = store.open_stream("reply", crypto())
+    stream = store.open_stream("reply", make_crypto(b"r"))
     stream.announce(http_status=status, content_encoding=encoding)
     if status != 204:
         assert stream.feed(b'{"code":0,"data":[]}') is True
     stream.finish(complete=True, http_status=status, content_encoding=encoding)
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert len(recovered) == 1
     assert recovered[0].capture_state == CAPTURE_COMPLETE
     assert recovered[0].http_status == status
@@ -208,7 +195,7 @@ def test_finish_fsync_failure_does_not_skip_authenticated_chunks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = RawSpillStore(tmp_path)
-    stream = store.open_stream("report", crypto())
+    stream = store.open_stream("report", make_crypto(b"r"))
     stream.announce(http_status=500, content_encoding="identity")
     raw = b'{"code":0,"data":[1]}'
     assert stream.feed(raw) is True
@@ -222,7 +209,7 @@ def test_finish_fsync_failure_does_not_skip_authenticated_chunks(
     with pytest.raises(OSError, match="injected fsync"):
         stream.finish(complete=True, http_status=500, content_encoding="identity")
     monkeypatch.setattr(os, "fsync", real_fsync)
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert len(recovered) == 1
     assert recovered[0].capture_state in {CAPTURE_COMPLETE, CAPTURE_TRUNCATED}
     assert recovered[0].http_status == 500
@@ -233,7 +220,7 @@ def test_finish_rename_failure_does_not_skip_authenticated_chunks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = RawSpillStore(tmp_path)
-    stream = store.open_stream("report", crypto())
+    stream = store.open_stream("report", make_crypto(b"r"))
     stream.announce(http_status=204, content_encoding="identity")
     raw = b'{"code":0,"data":[]}'
     assert stream.feed(raw) is True
@@ -246,7 +233,7 @@ def test_finish_rename_failure_does_not_skip_authenticated_chunks(
     with pytest.raises(OSError, match="injected rename"):
         stream.finish(complete=True, http_status=204, content_encoding="identity")
     monkeypatch.setattr(os, "replace", real_replace)
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert len(recovered) == 1
     assert recovered[0].capture_state in {CAPTURE_COMPLETE, CAPTURE_TRUNCATED}
     assert recovered[0].http_status == 204
@@ -257,7 +244,7 @@ def test_injected_failure_after_zero_marker_keeps_chunks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = RawSpillStore(tmp_path)
-    stream = store.open_stream("report", crypto())
+    stream = store.open_stream("report", make_crypto(b"r"))
     stream.announce(http_status=500, content_encoding="identity")
     raw = b'{"code":0,"data":[]}'
     assert stream.feed(raw) is True
@@ -272,7 +259,7 @@ def test_injected_failure_after_zero_marker_keeps_chunks(
     monkeypatch.setattr(type(stream), "_write_control_frame", partial)
     with pytest.raises(OSError, match="injected after marker"):
         stream.finish(complete=True, http_status=500)
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert len(recovered) == 1
     assert recovered[0].capture_state == CAPTURE_TRUNCATED
     assert recovered[0].payload_sha256 == _payload_sha(raw)
@@ -284,7 +271,7 @@ async def test_recover_spills_persists_quarantined_truncated_and_alerts(
     tmp_path: Path,
 ) -> None:
     store = RawSpillStore(tmp_path)
-    stream = store.open_stream("report", crypto())
+    stream = store.open_stream("report", make_crypto(b"r"))
     stream.announce(http_status=500, content_encoding="identity")
     raw = b'{"code":0,"data":[]}'
     assert stream.feed(raw) is True
@@ -299,7 +286,7 @@ async def test_recover_spills_persists_quarantined_truncated_and_alerts(
     service = ReportIngestService(
         None,
         repository,
-        crypto(),
+        make_crypto(b"r"),
         alerts=alerts,
         spill=store,
     )
@@ -309,7 +296,7 @@ async def test_recover_spills_persists_quarantined_truncated_and_alerts(
     assert persisted[0]["http_status"] == 500
     assert any("truncated" in error for event, error in repository.events if event == "error")
     assert any(item["alert_type"] == "vendor_raw_stream_quarantined" for item in alerts.events)
-    assert leftover_names(tmp_path, ".stream", ".stream.tmp", ".quarantine") == []
+    assert leftover_spill_names(tmp_path, ".stream", ".stream.tmp", ".quarantine") == []
 
 
 @pytest.mark.asyncio
@@ -320,19 +307,19 @@ async def test_secondary_spill_quota_and_db_failure_keeps_stream(tmp_path: Path)
     service = ReportIngestService(
         RecordingGateway(RawPulledPayload(raw, 200)),
         repository,
-        crypto(),
+        make_crypto(b"r"),
         alerts=alerts,
         spill=FailingSecondarySpill(tmp_path, error=SpillQuotaExceeded("full")),
     )
     with pytest.raises(RuntimeError, match="db unavailable"):
         await service.poll_once()
-    assert leftover_names(tmp_path, ".spill") == []
-    assert leftover_names(tmp_path, ".stream", ".stream.tmp")
+    assert leftover_spill_names(tmp_path, ".spill") == []
+    assert leftover_spill_names(tmp_path, ".stream", ".stream.tmp")
     repository.fail_persist = False
     assert await service.recover_spills() == 1
     persisted = [value for event, value in repository.events if event == "persist_raw"]
     assert persisted[-1]["http_status"] == 200
-    assert leftover_names(tmp_path, ".stream", ".stream.tmp", ".quarantine") == []
+    assert leftover_spill_names(tmp_path, ".stream", ".stream.tmp", ".quarantine") == []
 
 
 @pytest.mark.asyncio
@@ -342,14 +329,14 @@ async def test_secondary_spill_oserror_and_db_failure_keeps_stream(tmp_path: Pat
     service = ReportIngestService(
         RecordingGateway(RawPulledPayload(raw, 500, "identity")),
         repository,
-        crypto(),
+        make_crypto(b"r"),
         alerts=FakeAlerts(),
         spill=FailingSecondarySpill(tmp_path, error=OSError("disk full")),
     )
     with pytest.raises(RuntimeError, match="db unavailable"):
         await service.poll_once()
-    assert leftover_names(tmp_path, ".stream", ".stream.tmp")
-    recovered = service.spill.list_pending_streams(crypto()) if service.spill else []
+    assert leftover_spill_names(tmp_path, ".stream", ".stream.tmp")
+    recovered = service.spill.list_pending_streams(make_crypto(b"r")) if service.spill else []
     assert recovered[0].http_status == 500
     assert recovered[0].payload_sha256 == _payload_sha(raw)
 
@@ -363,14 +350,14 @@ async def test_process_exit_between_discard_and_commit_keeps_secondary_spill(
     service = ReportIngestService(
         RecordingGateway(RawPulledPayload(raw, 200)),
         repository,
-        crypto(),
+        make_crypto(b"r"),
         alerts=FakeAlerts(),
         spill=RawSpillStore(tmp_path),
     )
     with pytest.raises(RuntimeError, match="db unavailable"):
         await service.poll_once()
-    assert leftover_names(tmp_path, ".spill")
-    assert leftover_names(tmp_path, ".stream", ".stream.tmp") == []
+    assert leftover_spill_names(tmp_path, ".spill")
+    assert leftover_spill_names(tmp_path, ".stream", ".stream.tmp") == []
     repository.fail_persist = False
     assert await service.recover_spills() == 1
 
@@ -384,7 +371,7 @@ async def test_protocol_invalid_pull_is_persisted_and_not_replayed(tmp_path: Pat
         await ReportIngestService(
             RecordingGateway(RawPulledPayload(raw, 204, "identity", protocol_invalid=True)),
             repository,
-            crypto(),
+            make_crypto(b"r"),
             alerts=alerts,
             spill=RawSpillStore(tmp_path),
         ).poll_once()
@@ -393,7 +380,7 @@ async def test_protocol_invalid_pull_is_persisted_and_not_replayed(tmp_path: Pat
     assert persisted[0]["http_status"] == 204
     assert any(event[0] == "error" for event in repository.events)
     assert any(item["alert_type"] == "vendor_raw_protocol_invalid" for item in alerts.events)
-    assert leftover_names(tmp_path, ".stream", ".stream.tmp") == []
+    assert leftover_spill_names(tmp_path, ".stream", ".stream.tmp") == []
 
 
 @pytest.mark.asyncio
@@ -410,7 +397,7 @@ async def test_zhihui_status_and_encoding_survive_stream_recovery(tmp_path: Path
         )
 
     store = RawSpillStore(tmp_path)
-    sink = store.open_stream("report", crypto())
+    sink = store.open_stream("report", make_crypto(b"r"))
     client = ZhihuiClient(
         base_url="http://vendor.test",
         secret_name="name",
@@ -427,7 +414,7 @@ async def test_zhihui_status_and_encoding_survive_stream_recovery(tmp_path: Path
     await client.aclose()
     assert pulled.status_code == 500
     assert pulled.content_encoding == "unsupported"
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert recovered[0].http_status == 500
     assert recovered[0].content_encoding == "unsupported"
     assert recovered[0].capture_state == CAPTURE_COMPLETE
@@ -469,7 +456,7 @@ def test_real_restart_recovers_partial_terminal(tmp_path: Path) -> None:
         text=True,
     )
     assert completed.returncode == 0
-    recovered = RawSpillStore(tmp_path).list_pending_streams(crypto())
+    recovered = RawSpillStore(tmp_path).list_pending_streams(make_crypto(b"r"))
     assert len(recovered) == 1
     assert recovered[0].capture_state == CAPTURE_TRUNCATED
     assert recovered[0].http_status == 500

@@ -18,7 +18,8 @@ from app.tasks.send import (
 )
 from app.tasks.send_repository import SqlChunkStore
 from app.vendor.zhihui import VENDOR_TIMEOUT_S
-from tests.test_send_repository import FakeEngine, FakeResult, SequenceConnection, chunk_store
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
+from tests.test_send_repository import chunk_store
 from tests.test_send_worker import FakeBucket, FakeGateway, HistoryStore, chunk
 
 
@@ -105,7 +106,7 @@ async def test_finalize_submitted_updates_attempt_and_chunk_in_one_transaction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = chunk_store()
-    connection = SequenceConnection(
+    connection = FakeConnection(
         [
             FakeResult(
                 row={
@@ -151,7 +152,7 @@ async def test_finalize_conflict_does_not_mark_messages_sent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = chunk_store()
-    connection = SequenceConnection(
+    connection = FakeConnection(
         [
             FakeResult(
                 row={
@@ -187,7 +188,7 @@ async def test_finalize_lost_cas_does_not_keep_attempt_update(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = chunk_store()
-    connection = SequenceConnection(
+    connection = FakeConnection(
         [
             FakeResult(
                 row={

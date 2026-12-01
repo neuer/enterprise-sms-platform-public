@@ -25,6 +25,8 @@ from app.services.raw_spill import (
 )
 from app.services.reply_ingest import ReplyIngestService
 from app.services.report_ingest import ReportIngestService
+from tests.support.crypto_fixtures import make_crypto
+from tests.support.raw_spill_fixtures import leftover_spill_names
 
 FORBIDDEN = ("phone", "payload", "ciphertext", "secret", "key", "body")
 PHONE = "13800138000"
@@ -35,23 +37,10 @@ def b64_key(byte: bytes) -> str:
     return base64.b64encode(byte * 32).decode("ascii")
 
 
-def crypto_v1() -> CryptoService:
-    key = b64_key(b"r")
-    return CryptoService.from_secret_values(key, key)
-
-
 def crypto_v2_only() -> CryptoService:
     key = b64_key(b"s")
     ring = json.dumps({"active_version": 2, "keys": {"2": key}})
     return CryptoService.from_secret_values(ring, ring)
-
-
-def leftover_names(directory: Path, *suffixes: str) -> list[str]:
-    return [
-        path.name
-        for path in directory.iterdir()
-        if any(path.name.endswith(suffix) for suffix in suffixes)
-    ]
 
 
 class FakeRepository:
@@ -90,7 +79,7 @@ def write_spill(
         http_status=200,
         content_encoding="identity",
         payload_enc=payload,
-        crypto=service or crypto_v1(),
+        crypto=service or make_crypto(b"r"),
     )
 
 
@@ -101,7 +90,7 @@ def write_stream(
     payload: bytes = b'{"code":0,"data":[{"ok":true}]}',
     service: CryptoService | None = None,
 ) -> Path:
-    stream = store.open_stream(source, service or crypto_v1(), capture_bytes=4096)
+    stream = store.open_stream(source, service or make_crypto(b"r"), capture_bytes=4096)
     stream.announce(http_status=200, content_encoding="identity")
     assert stream.feed(payload) is True
     stream.finish(complete=True, http_status=200, content_encoding="identity")
@@ -189,13 +178,13 @@ def test_v1_spill_survives_v2_only_reclaim_and_recovers(tmp_path: Path) -> None:
     write_spill(store, payload=payload, digest=digest)
     result = store.reclaim_idle("report", crypto_v2_only())
     assert result.key_unavailable >= 1
-    assert leftover_names(tmp_path, ".spill") == []
-    assert leftover_names(tmp_path, ".cq")
+    assert leftover_spill_names(tmp_path, ".spill") == []
+    assert leftover_spill_names(tmp_path, ".cq")
     assert_manifests_clean(tmp_path)
-    recovered, repository, alerts = recover_report(store, crypto_v1())
+    recovered, repository, alerts = recover_report(store, make_crypto(b"r"))
     assert recovered == 1
     assert repository.events[0]["payload_sha256"] == digest
-    assert leftover_names(tmp_path, ".spill") == []
+    assert leftover_spill_names(tmp_path, ".spill") == []
     for item in alerts.events:
         assert_clean_blob(json.dumps(item, ensure_ascii=False), tmp_path)
 
@@ -206,9 +195,9 @@ def test_v1_stream_survives_v2_only_reclaim_and_recovers(tmp_path: Path) -> None
     write_stream(store, payload=payload)
     result = store.reclaim_idle("report", crypto_v2_only())
     assert result.key_unavailable >= 1
-    assert leftover_names(tmp_path, ".stream", ".tmp") == []
-    assert leftover_names(tmp_path, ".cq")
-    recovered, repository, _alerts = recover_report(store, crypto_v1())
+    assert leftover_spill_names(tmp_path, ".stream", ".tmp") == []
+    assert leftover_spill_names(tmp_path, ".cq")
+    recovered, repository, _alerts = recover_report(store, make_crypto(b"r"))
     assert recovered == 1
     assert repository.events[0]["payload_sha256"] == hashlib.sha256(payload).hexdigest()
 
@@ -227,12 +216,12 @@ def test_eio_on_header_read_keeps_ciphertext(tmp_path: Path, monkeypatch: Any) -
         return real_open(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", eio)
-    result = store.reclaim_idle("report", crypto_v1())
+    result = store.reclaim_idle("report", make_crypto(b"r"))
     monkeypatch.setattr(Path, "open", real_open)
     assert result.transient_io >= 1
     assert path.exists()
     assert path.read_bytes() == original
-    recovered, repository, _alerts = recover_report(store, crypto_v1())
+    recovered, repository, _alerts = recover_report(store, make_crypto(b"r"))
     assert recovered == 1
     assert repository.events[0]["payload_sha256"] == digest
 
@@ -251,12 +240,12 @@ def test_eacces_on_header_read_keeps_ciphertext(tmp_path: Path, monkeypatch: Any
         return real_open(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", eacces)
-    result = store.reclaim_idle("report", crypto_v1())
+    result = store.reclaim_idle("report", make_crypto(b"r"))
     monkeypatch.setattr(Path, "open", real_open)
     assert result.transient_io >= 1
     assert path.exists()
     assert path.read_bytes() == original
-    recovered, repository, _alerts = recover_report(store, crypto_v1())
+    recovered, repository, _alerts = recover_report(store, make_crypto(b"r"))
     assert recovered == 1
     assert repository.events[0]["payload_sha256"] == digest
 
@@ -268,13 +257,13 @@ def test_bit_flip_enters_cipherq_with_original_bytes(tmp_path: Path) -> None:
     flipped[-1] ^= 0x01
     path.write_bytes(flipped)
     expected = hashlib.sha256(flipped).hexdigest()
-    result = store.reclaim_idle("report", crypto_v1())
+    result = store.reclaim_idle("report", make_crypto(b"r"))
     assert result.auth_failed == 0
-    assert leftover_names(tmp_path, ".spill")
-    recovered, _repository, _alerts = recover_report(store, crypto_v1())
+    assert leftover_spill_names(tmp_path, ".spill")
+    recovered, _repository, _alerts = recover_report(store, make_crypto(b"r"))
     assert recovered == 0
-    assert leftover_names(tmp_path, ".spill") == []
-    cq_names = leftover_names(tmp_path, ".cq")
+    assert leftover_spill_names(tmp_path, ".spill") == []
+    cq_names = leftover_spill_names(tmp_path, ".cq")
     assert len(cq_names) == 1
     cq = tmp_path / cq_names[0]
     assert hashlib.sha256(cq.read_bytes()).hexdigest() == expected
@@ -301,7 +290,7 @@ def test_isolate_kill_after_manifest_before_rename_is_reentrant(tmp_path: Path) 
         json.dumps(manifest, separators=(",", ":"), sort_keys=True),
         encoding="utf-8",
     )
-    store.reclaim_idle("report", crypto_v1())
+    store.reclaim_idle("report", make_crypto(b"r"))
     assert not path.exists()
     dest = tmp_path / f"report-{token}.cq"
     assert dest.exists()
@@ -326,25 +315,25 @@ def test_enospc_on_manifest_write_leaves_source(tmp_path: Path, monkeypatch: Any
     flipped = bytearray(original)
     flipped[-1] ^= 0x01
     path.write_bytes(flipped)
-    store.reclaim_idle("report", crypto_v1())
+    store.reclaim_idle("report", make_crypto(b"r"))
     monkeypatch.setattr(Path, "open", real_open)
     assert path_after_flip.exists()
-    assert leftover_names(tmp_path, ".cq") == []
+    assert leftover_spill_names(tmp_path, ".cq") == []
 
 
 def test_legal_header_only_still_deleted_after_age(tmp_path: Path) -> None:
     store = RawSpillStore(tmp_path, header_only_min_age_s=0)
-    stream = store.open_stream("report", crypto_v1(), capture_bytes=4096)
-    result = store.reclaim_idle("report", crypto_v1())
+    stream = store.open_stream("report", make_crypto(b"r"), capture_bytes=4096)
+    result = store.reclaim_idle("report", make_crypto(b"r"))
     assert result.header_only == 1
     assert not stream.path.exists()
-    assert leftover_names(tmp_path, ".cq") == []
-    assert leftover_names(tmp_path, HEADER_QUARANTINE_SUFFIX) == []
+    assert leftover_spill_names(tmp_path, ".cq") == []
+    assert leftover_spill_names(tmp_path, HEADER_QUARANTINE_SUFFIX) == []
 
 
 def test_authenticated_prefix_still_not_deleted_as_empty(tmp_path: Path) -> None:
     store = RawSpillStore(tmp_path, header_only_min_age_s=0)
-    stream = store.open_stream("report", crypto_v1(), capture_bytes=4096)
+    stream = store.open_stream("report", make_crypto(b"r"), capture_bytes=4096)
     stream.announce(http_status=200, content_encoding="identity")
     assert stream.feed(b'{"code":0,"data":[{"ok":true}]}') is True
     assert stream.flush() is True
@@ -352,10 +341,10 @@ def test_authenticated_prefix_still_not_deleted_as_empty(tmp_path: Path) -> None
         handle.write(b"\x00\x00\x00\x10partial-unauth")
         handle.flush()
         os.fsync(handle.fileno())
-    result = store.reclaim_idle("report", crypto_v1())
+    result = store.reclaim_idle("report", make_crypto(b"r"))
     assert result.header_only == 0
     assert stream.path.exists()
-    recovered = store.list_pending_streams(crypto_v1())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert recovered
     assert recovered[0].plaintext_bytes > 0
 
@@ -384,8 +373,8 @@ def test_cipherq_excluded_from_activity_quota(tmp_path: Path) -> None:
             encoding="utf-8",
         )
     assert store.pending_count() == 0
-    assert not any(is_activity_filename(name) for name in leftover_names(tmp_path, ".cq"))
-    stream = store.open_stream("reply", crypto_v1(), capture_bytes=4096)
+    assert not any(is_activity_filename(name) for name in leftover_spill_names(tmp_path, ".cq"))
+    stream = store.open_stream("reply", make_crypto(b"r"), capture_bytes=4096)
     assert stream.path.exists()
     assert store.pending_count() == 1
 
@@ -400,17 +389,17 @@ def test_cipherq_capacity_does_not_evict_key_unavailable(tmp_path: Path) -> None
     first = write_spill(store, payload=b"v1-one", digest="1" * 64)
     second = write_spill(store, payload=b"v1-two", digest="2" * 64)
     store.reclaim_idle("report", crypto_v2_only())
-    assert leftover_names(tmp_path, ".cq")
-    kept = {name for name in leftover_names(tmp_path, ".cq")}
+    assert leftover_spill_names(tmp_path, ".cq")
+    kept = {name for name in leftover_spill_names(tmp_path, ".cq")}
     assert len(kept) == 2
     flipped = write_spill(store, payload=b"bit-flip", digest="3" * 64)
     raw = bytearray(flipped.read_bytes())
     raw[-1] ^= 0x01
     flipped.write_bytes(raw)
-    store.reclaim_idle("report", crypto_v1())
-    assert kept <= set(leftover_names(tmp_path, ".cq"))
-    assert first.name not in leftover_names(tmp_path, ".spill")
-    assert second.name not in leftover_names(tmp_path, ".spill")
+    store.reclaim_idle("report", make_crypto(b"r"))
+    assert kept <= set(leftover_spill_names(tmp_path, ".cq"))
+    assert first.name not in leftover_spill_names(tmp_path, ".spill")
+    assert second.name not in leftover_spill_names(tmp_path, ".spill")
     assert flipped.exists()
 
 
@@ -421,7 +410,7 @@ def test_alerts_logs_manifests_have_no_sensitive_material(
     write_spill(store, payload=b"quiet-body", digest="d" * 64)
     with caplog.at_level(logging.WARNING, logger="app.services.raw_spill"):
         store.reclaim_idle("report", crypto_v2_only())
-        _recovered, _repository, alerts = recover_report(store, crypto_v1())
+        _recovered, _repository, alerts = recover_report(store, make_crypto(b"r"))
     assert_manifests_clean(tmp_path)
     for record in caplog.records:
         assert_clean_blob(record.getMessage(), tmp_path)
@@ -443,10 +432,10 @@ def test_report_and_reply_share_volume_across_key_rotation(tmp_path: Path) -> No
     write_spill(store, source="report", payload=report_payload, digest=report_digest)
     write_spill(store, source="reply", payload=reply_payload, digest=reply_digest)
     store.reclaim_idle("report", crypto_v2_only())
-    assert leftover_names(tmp_path, ".spill") == []
-    assert len(leftover_names(tmp_path, ".cq")) == 2
-    report_n, report_repo, _alerts = recover_report(store, crypto_v1())
-    reply_n, reply_repo, _alerts = recover_reply(store, crypto_v1())
+    assert leftover_spill_names(tmp_path, ".spill") == []
+    assert len(leftover_spill_names(tmp_path, ".cq")) == 2
+    report_n, report_repo, _alerts = recover_report(store, make_crypto(b"r"))
+    reply_n, reply_repo, _alerts = recover_reply(store, make_crypto(b"r"))
     assert report_n == 1
     assert reply_n == 1
     assert report_repo.events[0]["payload_sha256"] == report_digest
@@ -463,7 +452,7 @@ def test_same_body_different_http_isolates_independently(tmp_path: Path) -> None
         http_status=200,
         content_encoding="identity",
         payload_enc=body,
-        crypto=crypto_v1(),
+        crypto=make_crypto(b"r"),
     )
     second = store.write(
         source="report",
@@ -472,12 +461,12 @@ def test_same_body_different_http_isolates_independently(tmp_path: Path) -> None
         http_status=500,
         content_encoding="identity",
         payload_enc=body,
-        crypto=crypto_v1(),
+        crypto=make_crypto(b"r"),
     )
     assert first != second
     store.reclaim_idle("report", crypto_v2_only())
-    assert len(leftover_names(tmp_path, ".cq")) == 2
-    recovered, repository, alerts = recover_report(store, crypto_v1())
+    assert len(leftover_spill_names(tmp_path, ".cq")) == 2
+    recovered, repository, alerts = recover_report(store, make_crypto(b"r"))
     assert recovered == 2
     assert {item["http_status"] for item in repository.events} == {200, 500}
     for item in alerts.events:
@@ -487,21 +476,21 @@ def test_same_body_different_http_isolates_independently(tmp_path: Path) -> None
 def test_same_body_different_key_version_does_not_overwrite(tmp_path: Path) -> None:
     store = RawSpillStore(tmp_path, header_only_min_age_s=0)
     body = b'{"code":0,"data":[]}'
-    first = write_spill(store, payload=body, service=crypto_v1())
+    first = write_spill(store, payload=body, service=make_crypto(b"r"))
     second = write_spill(store, payload=body, service=crypto_v2_only())
     assert first != second
     key = b64_key(b"t")
     ring = json.dumps({"active_version": 3, "keys": {"3": key}})
     v3 = CryptoService.from_secret_values(ring, ring)
     store.reclaim_idle("report", v3)
-    names = leftover_names(tmp_path, ".cq")
+    names = leftover_spill_names(tmp_path, ".cq")
     assert len(names) == 2
     first_cq = tmp_path / names[0]
     second_cq = tmp_path / names[1]
     assert first_cq.read_bytes() != second_cq.read_bytes() or first_cq.stat().st_mtime_ns != (
         second_cq.stat().st_mtime_ns
     )
-    assert leftover_names(tmp_path, ".spill") == []
+    assert leftover_spill_names(tmp_path, ".spill") == []
 
 
 def test_restore_does_not_drop_manifest_when_target_exists(tmp_path: Path) -> None:
@@ -517,7 +506,7 @@ def test_restore_does_not_drop_manifest_when_target_exists(tmp_path: Path) -> No
     assert man.exists()
     assert activity.exists()
     assert activity.read_bytes() == b"newer-same-name"
-    assert leftover_names(tmp_path, ".cq") or leftover_names(tmp_path, ".wip")
+    assert leftover_spill_names(tmp_path, ".cq") or leftover_spill_names(tmp_path, ".wip")
     assert restored is None or restored.name.endswith(".cq.wip")
 
 
@@ -529,25 +518,25 @@ def test_orphan_cq_without_manifest_is_recoverable(tmp_path: Path) -> None:
     path.unlink()
     orphan = tmp_path / "report-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.cq"
     orphan.write_bytes(data)
-    recovered, repository, _alerts = recover_report(store, crypto_v1())
+    recovered, repository, _alerts = recover_report(store, make_crypto(b"r"))
     assert recovered == 1
     assert repository.events[0]["payload_sha256"] == digest
-    assert leftover_names(tmp_path, ".cq") == []
+    assert leftover_spill_names(tmp_path, ".cq") == []
 
 
 def test_manifest_without_cq_is_terminal_and_alerted(tmp_path: Path) -> None:
     store = RawSpillStore(tmp_path, header_only_min_age_s=0)
     write_spill(store, payload=b"gone-body")
     store.reclaim_idle("report", crypto_v2_only())
-    for name in leftover_names(tmp_path, ".cq"):
+    for name in leftover_spill_names(tmp_path, ".cq"):
         (tmp_path / name).unlink()
-    recovered, _repository, alerts = recover_report(store, crypto_v1())
+    recovered, _repository, alerts = recover_report(store, make_crypto(b"r"))
     assert recovered == 0
     assert store.last_reclaim.cipherq_manifest_only >= 1
     assert any(
         item["alert_type"] == "vendor_raw_cipherq_manifest_only" for item in alerts.events
     )
-    assert leftover_names(tmp_path, ".man") == []
+    assert leftover_spill_names(tmp_path, ".man") == []
 
 
 @pytest.mark.asyncio
@@ -560,14 +549,14 @@ async def test_concurrent_cipherq_claim_single_winner(tmp_path: Path) -> None:
     first = ReportIngestService(
         None,  # type: ignore[arg-type]
         first_repo,
-        crypto_v1(),
+        make_crypto(b"r"),
         alerts=FakeAlerts(),
         spill=store,
     )
     second = ReportIngestService(
         None,  # type: ignore[arg-type]
         second_repo,
-        crypto_v1(),
+        make_crypto(b"r"),
         alerts=FakeAlerts(),
         spill=store,
     )

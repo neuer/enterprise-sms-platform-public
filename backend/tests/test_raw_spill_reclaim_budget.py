@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import time
 from pathlib import Path
@@ -20,15 +19,11 @@ from app.services.raw_spill import (
     ReclaimRoundBudget,
 )
 from app.services.report_ingest import ReportIngestService
+from tests.support.crypto_fixtures import make_crypto
 
 
 def _block_current_thread(seconds: float) -> None:
     time.sleep(seconds)
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"r" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
 
 
 class FakeRepository:
@@ -59,7 +54,7 @@ def _write_spill(store: RawSpillStore, payload: bytes, *, source: str = "report"
         http_status=200,
         content_encoding="identity",
         payload_enc=payload,
-        crypto=crypto(),
+        crypto=make_crypto(b"r"),
     )
 
 
@@ -87,7 +82,7 @@ def test_reclaim_io_independent_of_backlog_bytes(
         return handle
 
     monkeypatch.setattr(Path, "open", counting_open)
-    store.reclaim_idle("report", crypto())
+    store.reclaim_idle("report", make_crypto(b"r"))
     assert read_bytes["n"] < 16 * 1024
     assert read_bytes["n"] < 8 * len(payload)
 
@@ -109,7 +104,7 @@ def test_eight_gib_standin_reclaim_is_budgeted(tmp_path: Path) -> None:
         return original(path, crypto_service)
 
     store._reader.inspect_spill_header_auth = counted  # type: ignore[method-assign]
-    store.reclaim_idle("report", crypto())
+    store.reclaim_idle("report", make_crypto(b"r"))
     assert inspected["n"] <= 3
     assert store.pending_count() == 8
 
@@ -128,7 +123,7 @@ def test_reclaim_does_not_payload_read_foreign_source(
         original(name)
 
     store._reader._probe_payload_read = tracked  # type: ignore[method-assign]
-    store.reclaim_idle("report", crypto())
+    store.reclaim_idle("report", make_crypto(b"r"))
     assert payload_reads == []
 
 
@@ -154,7 +149,7 @@ async def test_slow_reclaim_allows_redis_heartbeat(tmp_path: Path) -> None:
         ReportIngestService(
             None,  # type: ignore[arg-type]
             FakeRepository(),
-            crypto(),
+            make_crypto(b"r"),
             alerts=FakeAlerts(),
             spill=store,
         ).recover_spills(),
@@ -191,7 +186,7 @@ def test_one_inspect_per_artifact_under_budget(tmp_path: Path) -> None:
         return original(path, crypto_service)
 
     store._reader.inspect_spill_header_auth = counted  # type: ignore[method-assign]
-    store.reclaim_idle("report", crypto())
+    store.reclaim_idle("report", make_crypto(b"r"))
     assert len(seen) == len(set(seen))
     assert 1 <= len(seen) <= 2
 
@@ -211,8 +206,8 @@ async def test_concurrent_reclaim_serializes_one_inspect_per_artifact(
 
     store._reader._probe_payload_read = tracked  # type: ignore[method-assign]
     await asyncio.gather(
-        asyncio.to_thread(store.reclaim_idle, "report", crypto()),
-        asyncio.to_thread(store.reclaim_idle, "report", crypto()),
+        asyncio.to_thread(store.reclaim_idle, "report", make_crypto(b"r")),
+        asyncio.to_thread(store.reclaim_idle, "report", make_crypto(b"r")),
     )
     assert payload_reads == []
 
@@ -222,7 +217,7 @@ def test_faulty_backlog_does_not_block_other_artifacts(tmp_path: Path) -> None:
     good = _write_spill(store, b"good-body")
     broken = tmp_path / "report-ffffffffffffffffffffffffffffffff.spill"
     broken.write_bytes(b"not-a-spill")
-    store.reclaim_idle("report", crypto())
+    store.reclaim_idle("report", make_crypto(b"r"))
     names = {path.name for path in tmp_path.iterdir()}
     assert good.name in names or any(name.endswith(".cq") for name in names)
     isolated = any(

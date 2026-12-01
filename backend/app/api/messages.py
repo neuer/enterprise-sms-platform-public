@@ -19,10 +19,9 @@ from app.core.auth.runtime import AuthFacade, get_auth_facade
 from app.core.client_ip import trusted_client_ip
 from app.core.errors import ApiError
 from app.core.query_bounds import PAGE_MAX
-from app.core.runtime_resources import redis_client
+from app.core.runtime_resources import redis_client as redis_client
 from app.core.sensitive_text import reject_phone_business_id
 from app.services.app_ratelimit import (
-    ApplicationRateLimiter,
     ApplicationRateLimitExceeded,
     ControlPlaneUnavailable,
 )
@@ -30,7 +29,7 @@ from app.services.batch_query import BatchAccessScope, BatchNotFound, BatchQuery
 from app.services.blacklist import BlacklistCacheUnavailable
 from app.services.category import CategoryNotAllowed
 from app.services.crypto import CryptoService
-from app.services.idempotency import IdempotencyCoordinationTimeout, IdempotencyCoordinator
+from app.services.idempotency import IdempotencyCoordinationTimeout
 from app.services.pipeline import (
     AcceptCommitConflict,
     AcceptCommitUnknown,
@@ -44,34 +43,26 @@ from app.services.pipeline import (
     InFlightQueryUnavailable,
     InvalidContent,
     MarketApiBulkForbidden,
-    PipelineConfig,
     QuotaExemptionExpired,
     SendPipeline,
     SendRequest,
     SensitiveWord,
+    build_send_pipeline,
 )
-from app.services.pipeline_repository import SqlPipelineStore, SqlTemplateRenderer
-from app.services.queue import CeleryQueuePublisher
 from app.services.quota import QuotaExceeded
 from app.services.resend import NoFailedRecipients, ResendService, SqlResendRepository
 from app.services.resend_eligibility import ResendBlocked
-from app.services.runtime_policy import RuntimePolicy, SqlRuntimePolicyLoader
+from app.services.runtime_policy import SqlRuntimePolicyLoader
 from app.services.scheduling import SchedulingService
 from app.services.scheduling import StateConflict as SchedulingConflict
 from app.services.scheduling_repository import SqlSchedulingRepository
-from app.services.send_admission import (
-    SendAdmissionRejected,
-    get_send_admission_guard,
-)
+from app.services.send_admission import SendAdmissionRejected
 from app.services.sensitive_read_audit import (
     SensitiveReadAuditor,
     get_sensitive_read_auditor,
 )
-from app.services.sign import SignResolver
-from app.services.sign_repository import SqlSignRepository
 from app.services.template import TemplateParamMismatch
 from app.services.usage_ledger import (
-    UsageLedgerService,
     UsageProjectionUnavailable,
     UsageReservationConflict,
 )
@@ -269,39 +260,7 @@ class ResendResponseModel(BaseModel):
 
 
 async def _pipeline(app: ApiAppContext) -> SendPipeline:
-    settings = get_settings()
-    store = SqlPipelineStore(settings)
-    config = await store.load_config(app.dept)
-    policy = RuntimePolicy.from_mapping(config)
-    redis = redis_client(settings.redis_control_url)
-    crypto = CryptoService.from_settings(settings)
-    return SendPipeline(
-        store=store,
-        idempotency=IdempotencyCoordinator(redis, store),
-        crypto=crypto,
-        publisher=CeleryQueuePublisher(),
-        templates=SqlTemplateRenderer(settings),
-        signs=SignResolver(SqlSignRepository(settings)),
-        acceptance_limiter=ApplicationRateLimiter(redis),
-        usage_ledger=UsageLedgerService(redis, settings),
-        admission_guard=get_send_admission_guard(),
-        config=PipelineConfig(
-            unsubscribe_suffix=policy.unsubscribe_suffix,
-            unsubscribe_auto_append=policy.unsubscribe_auto_append,
-            verify_otp_mask=policy.verify_otp_mask,
-            verify_per_minute=policy.verify_freq_per_minute,
-            verify_per_day=policy.verify_freq_per_day,
-            market_per_day=policy.market_freq_per_day,
-            dept_daily_quota=int(config.get("dept_daily_quota", "0")),
-            market_window=policy.market_send_window,
-            sensitive_hit_action=policy.sensitive_hit_action,
-            approval_threshold=policy.approval_threshold,
-            market_approval_threshold=policy.market_approval_threshold,
-            approval_expire_hours=policy.approval_expire_hours,
-            test_send_max=policy.test_send_max,
-            vendor_batch_size=max(1, int(config.get("vendor_batch_size", "500"))),
-        ),
-    )
+    return await build_send_pipeline(dept=app.dept, include_acceptance_limiter=True)
 
 
 def _batch_queries() -> BatchQueryService:

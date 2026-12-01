@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import json
 from datetime import UTC, datetime
 from typing import TypedDict
@@ -9,7 +8,7 @@ import pytest
 
 from app.core.auth.accounts import SecurityPrincipal
 from app.services.batch_query import BatchAccessScope
-from app.services.crypto import CryptoService, EncryptionContext
+from app.services.crypto import EncryptionContext
 from app.services.operations_query import (
     TIMELINE_EVENT_LIMIT,
     MessageQueryPage,
@@ -19,20 +18,12 @@ from app.services.operations_query import (
     SqlOperationsQueryRepository,
     Timeline,
 )
+from tests.support.crypto_fixtures import make_rotated_crypto
 from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 
-def crypto() -> CryptoService:
-    key1 = base64.b64encode(b"1" * 32).decode()
-    key2 = base64.b64encode(b"2" * 32).decode()
-    return CryptoService.from_secret_values(
-        '{"active_version":2,"keys":{"1":"' + key1 + '","2":"' + key2 + '"}}',
-        '{"active_version":2,"keys":{"1":"' + key1 + '","2":"' + key2 + '"}}',
-    )
-
-
 def batch_content(batch_no: str, content: str) -> bytes:
-    return crypto().encrypt_bound_packed_text(
+    return make_rotated_crypto().encrypt_bound_packed_text(
         content,
         EncryptionContext(
             domain="sms-display-content",
@@ -44,7 +35,7 @@ def batch_content(batch_no: str, content: str) -> bytes:
 
 
 def reply_content(event_key: str, content: str) -> bytes:
-    return crypto().encrypt_bound_packed_text(
+    return make_rotated_crypto().encrypt_bound_packed_text(
         content,
         EncryptionContext(
             domain="reply-content",
@@ -58,7 +49,7 @@ def reply_content(event_key: str, content: str) -> bytes:
 class FakeRepository:
     def __init__(self) -> None:
         self.calls: list[tuple[object, ...]] = []
-        protected = crypto().protect_phone("13800138000")
+        protected = make_rotated_crypto().protect_phone("13800138000")
         self.protected = (
             protected.phone_enc,
             protected.key_version,
@@ -93,7 +84,7 @@ class PhoneScopeArgs(TypedDict):
 @pytest.mark.asyncio
 async def test_phone_search_uses_all_hmac_versions_and_never_passes_plaintext() -> None:
     repository = FakeRepository()
-    service = OperationsQueryService(repository, crypto())
+    service = OperationsQueryService(repository, make_rotated_crypto())
     start = datetime(2026, 7, 1, tzinfo=UTC)
     end = datetime(2026, 7, 12, tzinfo=UTC)
 
@@ -120,7 +111,7 @@ async def test_phone_search_uses_all_hmac_versions_and_never_passes_plaintext() 
 
 @pytest.mark.asyncio
 async def test_query_rejects_naive_reversed_time_and_invalid_page() -> None:
-    service = OperationsQueryService(FakeRepository(), crypto())
+    service = OperationsQueryService(FakeRepository(), make_rotated_crypto())
     values: PhoneScopeArgs = {
         "phone": "13800138000",
         "scope": BatchAccessScope(all_departments=True),
@@ -158,7 +149,7 @@ async def test_query_rejects_naive_reversed_time_and_invalid_page() -> None:
 @pytest.mark.asyncio
 async def test_timeline_uses_hmac_candidates_and_authorized_decrypt_is_ephemeral() -> None:
     repository = FakeRepository()
-    service = OperationsQueryService(repository, crypto())
+    service = OperationsQueryService(repository, make_rotated_crypto())
     scope = BatchAccessScope(dept="平台部")
 
     timeline = await service.timeline(
@@ -193,7 +184,7 @@ def bind(repository: SqlOperationsQueryRepository, connection: FakeConnection) -
 
 @pytest.mark.asyncio
 async def test_sql_search_projects_mask_only_and_applies_department_scope() -> None:
-    repository = SqlOperationsQueryRepository(crypto=crypto())
+    repository = SqlOperationsQueryRepository(crypto=make_rotated_crypto())
     row = {
         "id": 9,
         "phone_mask": "138****8000",
@@ -255,7 +246,7 @@ async def test_sql_search_projects_mask_only_and_applies_department_scope() -> N
 
 @pytest.mark.asyncio
 async def test_sql_timeline_decrypts_only_after_scope_filtering() -> None:
-    repository = SqlOperationsQueryRepository(crypto=crypto())
+    repository = SqlOperationsQueryRepository(crypto=make_rotated_crypto())
     moment = datetime(2026, 7, 12, 8, 0, tzinfo=UTC)
     events = [
         {
@@ -312,7 +303,7 @@ async def test_sql_timeline_decrypts_only_after_scope_filtering() -> None:
 
 @pytest.mark.asyncio
 async def test_sql_timeline_caps_events_and_marks_truncated() -> None:
-    repository = SqlOperationsQueryRepository(crypto=crypto())
+    repository = SqlOperationsQueryRepository(crypto=make_rotated_crypto())
     moment = datetime(2026, 7, 12, 8, 0, tzinfo=UTC)
     rows = [
         {
@@ -350,7 +341,7 @@ async def test_sql_timeline_caps_events_and_marks_truncated() -> None:
 
 @pytest.mark.asyncio
 async def test_sql_timeline_rejects_naive_timestamps() -> None:
-    repository = SqlOperationsQueryRepository(crypto=crypto())
+    repository = SqlOperationsQueryRepository(crypto=make_rotated_crypto())
     connection = FakeConnection(
         [
             FakeResult(rows=[]),
@@ -386,7 +377,7 @@ async def test_sql_timeline_rejects_naive_timestamps() -> None:
 @pytest.mark.asyncio
 async def test_authorized_phone_audits_reference_only_in_same_transaction() -> None:
     repository = SqlOperationsQueryRepository()
-    protected = crypto().protect_phone("13800138000")
+    protected = make_rotated_crypto().protect_phone("13800138000")
     connection = FakeConnection(
         [
             FakeResult(
@@ -434,7 +425,7 @@ async def test_authorized_phone_audits_batch_no_with_phone_like_fragment() -> No
     """批次号 hex 内含独立 1 开头 11 位数字片段时，解密审计仍须成功写入。"""
 
     repository = SqlOperationsQueryRepository()
-    protected = crypto().protect_phone("13800138000")
+    protected = make_rotated_crypto().protect_phone("13800138000")
     phoneish_batch_no = "0000000000000000000a12345678901b"
     connection = FakeConnection(
         [

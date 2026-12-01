@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import os
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -9,18 +8,13 @@ from uuid import UUID
 
 import pytest
 
-from app.services.crypto import CryptoService
 from app.services.export_file import QUARANTINE_DIR_NAME, ExportFileCodec
 from app.services.export_reconcile import reconcile_export_storage
 from app.services.export_repository import ExpiredExport, ExportLeaseRef
+from tests.support.crypto_fixtures import make_crypto
 
 LEASE_A = UUID("20000000-0000-4000-8000-000000000009")
 LEASE_B = UUID("30000000-0000-4000-8000-000000000009")
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"r" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
 
 
 async def rows() -> AsyncIterator[tuple[object, ...]]:
@@ -71,7 +65,7 @@ def _age(path: Path, moment: datetime) -> None:
 
 @pytest.mark.asyncio
 async def test_ready_missing_file_becomes_failed_not_downloadable(tmp_path: Path) -> None:
-    codec = ExportFileCodec(crypto(), tmp_path)
+    codec = ExportFileCodec(make_crypto(b"r"), tmp_path)
     missing = tmp_path / f"export-9-{LEASE_A}.smsx"
     repository = FakeRepository()
     repository._ready = [ExpiredExport(9, str(missing))]
@@ -85,7 +79,7 @@ async def test_ready_missing_file_becomes_failed_not_downloadable(tmp_path: Path
 
 @pytest.mark.asyncio
 async def test_ready_wrong_identity_is_quarantined_and_failed(tmp_path: Path) -> None:
-    codec = ExportFileCodec(crypto(), tmp_path)
+    codec = ExportFileCodec(make_crypto(b"r"), tmp_path)
     path = await codec.write_csv(10, LEASE_A, ("phone",), rows())
     repository = FakeRepository()
     repository._ready = [ExpiredExport(9, str(path))]
@@ -102,7 +96,7 @@ async def test_ready_wrong_identity_is_quarantined_and_failed(tmp_path: Path) ->
 
 @pytest.mark.asyncio
 async def test_active_lease_files_are_kept(tmp_path: Path) -> None:
-    codec = ExportFileCodec(crypto(), tmp_path)
+    codec = ExportFileCodec(make_crypto(b"r"), tmp_path)
     final = await codec.write_csv(9, LEASE_A, ("phone",), rows())
     part = tmp_path / f"export-9-{LEASE_A}.part"
     part.write_bytes(b"in-progress")
@@ -124,7 +118,7 @@ async def test_active_lease_files_are_kept(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_old_lease_ciphertext_is_removed_after_retention(tmp_path: Path) -> None:
-    codec = ExportFileCodec(crypto(), tmp_path)
+    codec = ExportFileCodec(make_crypto(b"r"), tmp_path)
     old = await codec.write_csv(9, LEASE_A, ("phone",), rows())
     current = await codec.write_csv(9, LEASE_B, ("phone",), rows())
     _age(old, datetime(2026, 1, 1, tzinfo=UTC))
@@ -148,7 +142,7 @@ async def test_old_lease_ciphertext_is_removed_after_retention(tmp_path: Path) -
 async def test_unreadable_interrupt_between_quarantine_and_mark_converges(
     tmp_path: Path,
 ) -> None:
-    codec = ExportFileCodec(crypto(), tmp_path)
+    codec = ExportFileCodec(make_crypto(b"r"), tmp_path)
     path = await codec.write_csv(10, LEASE_A, ("phone",), rows())
     repository = FakeRepository()
     repository._ready = [ExpiredExport(9, str(path))]

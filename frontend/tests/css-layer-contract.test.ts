@@ -169,7 +169,7 @@ const PAGE_VIEWS: Record<string, string[]> = {
   "src/styles/workspace/apps.css": ["AppManagementView"],
   "src/styles/workspace/security-daily.css": ["SecurityDailyView"],
 }
-const SHARED_PAGES_CSS = "src/styles/workspace/shared.css"
+const SHARED_PAGES_SHARDS = ["src/styles/workspace/shared.css", "src/styles/workspace/shared-overlays.css"]
 /** 工作区对比度修正必须排在 pages 层最后，否则盖不住各页同特异性的 color。 */
 const CONTRAST_CSS = "src/styles/workspace/contrast.css"
 
@@ -263,9 +263,9 @@ describe("页面分片归属契约", () => {
   const pageFiles = [...partLayers()].filter(([, layer]) => layer === "pages").map(([path]) => path)
 
   it("pages 层每个分片都登记了所属页面", () => {
-    expect(pageFiles[0], "shared.css 须是 pages 层第一个分片").toBe(SHARED_PAGES_CSS)
+    expect(pageFiles.slice(0, SHARED_PAGES_SHARDS.length), "共享分片须排在 pages 层最前").toEqual(SHARED_PAGES_SHARDS)
     expect(pageFiles.at(-1), "contrast.css 须是 pages 层最后一个分片").toBe(CONTRAST_CSS)
-    expect(pageFiles.filter((path) => path !== SHARED_PAGES_CSS && path !== CONTRAST_CSS).sort()).toEqual(
+    expect(pageFiles.filter((path) => !SHARED_PAGES_SHARDS.includes(path) && path !== CONTRAST_CSS).sort()).toEqual(
       Object.keys(PAGE_VIEWS).sort(),
     )
   })

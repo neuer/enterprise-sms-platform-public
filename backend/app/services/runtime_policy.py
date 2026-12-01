@@ -261,7 +261,12 @@ def ensure_callback_cidrs_within_deployment(
     return networks
 
 
-def _positive(values: Mapping[str, str], key: str, *, allow_zero: bool = False) -> int:
+def parse_positive_int(
+    values: Mapping[str, str],
+    key: str,
+    *,
+    allow_zero: bool = False,
+) -> int:
     raw = values[key].strip()
     try:
         value = int(raw)
@@ -270,6 +275,9 @@ def _positive(values: Mapping[str, str], key: str, *, allow_zero: bool = False) 
     if str(value) != raw or value < (0 if allow_zero else 1):
         raise InvalidRuntimePolicy(f"{key} 必须为正整数")
     return value
+
+
+_positive = parse_positive_int
 
 
 def _boolean(values: Mapping[str, str], key: str) -> bool:
@@ -337,7 +345,7 @@ class RuntimePolicy:
         parsed: dict[str, int] = {}
         for key, spec in CONFIG_SPECS.items():
             if spec.value_type == "int":
-                value = _positive(values, key, allow_zero=spec.allow_zero)
+                value = parse_positive_int(values, key, allow_zero=spec.allow_zero)
                 if spec.minimum is not None and value < spec.minimum:
                     raise InvalidRuntimePolicy(f"{key} 不得小于 {spec.minimum}")
                 if spec.maximum is not None and value > spec.maximum:

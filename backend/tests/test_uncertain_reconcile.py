@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 from datetime import UTC, datetime, timedelta
@@ -9,11 +8,7 @@ import pytest
 
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.uncertain import RawCandidate, UncertainChunk, UncertainReconciler
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"u" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
+from tests.support.crypto_fixtures import make_crypto
 
 
 class FakeRepository:
@@ -62,7 +57,7 @@ def raw(service: CryptoService, custom_id: str, *, task_id: str = "task-9") -> R
 
 @pytest.mark.asyncio
 async def test_reconcile_only_transitions_after_decrypted_custom_id_confirmation() -> None:
-    service = crypto()
+    service = make_crypto(b"u")
     now = datetime(2026, 7, 11, 8, 0, tzinfo=UTC)
     chunk = UncertainChunk(3, "custom-1", now - timedelta(minutes=5))
     repository = FakeRepository([chunk], [raw(service, "custom-1")])
@@ -77,7 +72,7 @@ async def test_reconcile_only_transitions_after_decrypted_custom_id_confirmation
 
 @pytest.mark.asyncio
 async def test_mismatched_raw_never_resolves_and_overdue_only_alerts() -> None:
-    service = crypto()
+    service = make_crypto(b"u")
     now = datetime(2026, 7, 11, 8, 0, tzinfo=UTC)
     chunk = UncertainChunk(4, "custom-missing", now - timedelta(hours=25))
     repository = FakeRepository([chunk], [raw(service, "another-custom")])
@@ -89,7 +84,7 @@ async def test_mismatched_raw_never_resolves_and_overdue_only_alerts() -> None:
 
 @pytest.mark.asyncio
 async def test_malformed_task_id_does_not_crash_reconcile_run() -> None:
-    service = crypto()
+    service = make_crypto(b"u")
     now = datetime(2026, 7, 11, 8, 0, tzinfo=UTC)
     overdue = UncertainChunk(6, "custom-1", now - timedelta(hours=25))
     repository = FakeRepository(
@@ -106,7 +101,7 @@ async def test_malformed_task_id_does_not_crash_reconcile_run() -> None:
 
 @pytest.mark.asyncio
 async def test_malformed_task_id_candidate_is_skipped_for_valid_one() -> None:
-    service = crypto()
+    service = make_crypto(b"u")
     now = datetime(2026, 7, 11, 8, 0, tzinfo=UTC)
     chunk = UncertainChunk(7, "custom-1", now - timedelta(minutes=5))
     repository = FakeRepository(
@@ -127,7 +122,7 @@ async def test_malformed_task_id_candidate_is_skipped_for_valid_one() -> None:
 async def test_uncertain_threshold_comes_from_runtime_policy() -> None:
     from app.services.runtime_policy import RuntimePolicy
 
-    service = crypto()
+    service = make_crypto(b"u")
     now = datetime(2026, 7, 11, 8, 0, tzinfo=UTC)
     repository = FakeRepository(
         [UncertainChunk(5, "missing", now - timedelta(hours=2))],
@@ -148,7 +143,7 @@ async def test_uncertain_threshold_comes_from_runtime_policy() -> None:
 
 @pytest.mark.asyncio
 async def test_lifetime_without_evidence_enters_conservative_terminal() -> None:
-    service = crypto()
+    service = make_crypto(b"u")
     now = datetime(2026, 7, 11, 8, 0, tzinfo=UTC)
     chunk = UncertainChunk(9, "custom-missing", now - timedelta(hours=72))
     repository = FakeRepository([chunk], [raw(service, "another-custom")])
@@ -161,7 +156,7 @@ async def test_lifetime_without_evidence_enters_conservative_terminal() -> None:
 
 @pytest.mark.asyncio
 async def test_evidence_still_wins_after_lifetime() -> None:
-    service = crypto()
+    service = make_crypto(b"u")
     now = datetime(2026, 7, 11, 8, 0, tzinfo=UTC)
     chunk = UncertainChunk(10, "custom-1", now - timedelta(hours=80))
     repository = FakeRepository([chunk], [raw(service, "custom-1")])

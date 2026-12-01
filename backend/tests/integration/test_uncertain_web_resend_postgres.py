@@ -359,10 +359,16 @@ async def test_web_unknown_resend_creates_system_subject_child(
     )
     service = BoundResolution(resend_env.crypto, resend_env.engine)
 
-    async def fake_pipeline(_app: object) -> SendPipeline:
+    async def fake_pipeline(
+        *,
+        dept: str,
+        include_acceptance_limiter: bool = False,
+        settings: object = None,
+    ) -> SendPipeline:
+        del dept, include_acceptance_limiter, settings
         return resend_env.pipeline
 
-    monkeypatch.setattr("app.api.messages._pipeline", fake_pipeline)
+    monkeypatch.setattr("app.services.pipeline.factory.build_send_pipeline", fake_pipeline)
     proposed = await service.propose(chunk_id, "resend_new_batch", proposer)
     confirmed = await service.confirm(proposed.id, confirmer)
     assert confirmed.source_dept == "运营一部"
@@ -421,10 +427,16 @@ async def test_api_unknown_resend_uses_source_app(
     )
     service = BoundResolution(resend_env.crypto, resend_env.engine)
 
-    async def fake_pipeline(_app: object) -> SendPipeline:
+    async def fake_pipeline(
+        *,
+        dept: str,
+        include_acceptance_limiter: bool = False,
+        settings: object = None,
+    ) -> SendPipeline:
+        del dept, include_acceptance_limiter, settings
         return resend_env.pipeline
 
-    monkeypatch.setattr("app.api.messages._pipeline", fake_pipeline)
+    monkeypatch.setattr("app.services.pipeline.factory.build_send_pipeline", fake_pipeline)
     proposed = await service.propose(chunk_id, "resend_new_batch", proposer)
     confirmed = await service.confirm(proposed.id, confirmer)
     with audit_principal_scope(_effect_actor(confirmed)), correlation_scope(uuid4()):
@@ -475,10 +487,16 @@ async def test_disabled_source_app_enters_manual_intervention(
             {"id": app_id},
         )
 
-    async def fake_pipeline(_app: object) -> SendPipeline:
+    async def fake_pipeline(
+        *,
+        dept: str,
+        include_acceptance_limiter: bool = False,
+        settings: object = None,
+    ) -> SendPipeline:
+        del dept, include_acceptance_limiter, settings
         raise AssertionError("disabled source app must not call pipeline")
 
-    monkeypatch.setattr("app.api.messages._pipeline", fake_pipeline)
+    monkeypatch.setattr("app.services.pipeline.factory.build_send_pipeline", fake_pipeline)
     with pytest.raises(Exception, match="源应用不可用"):
         await service.apply_effect(proposed.id)
     async with resend_env.engine.connect() as connection:

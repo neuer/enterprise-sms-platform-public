@@ -124,10 +124,13 @@ def _audit_assessment(action: str) -> str:
     return AUDIT_CLASSIFICATION_BY_ACTION.get(action, _DEFAULT_CLASSIFICATION).assessment
 
 
-def _audit_category(action: str) -> str:
+def audit_category(action: str) -> str:
     """把审计 action 归为邮件可读的类别；未知动作归入其他管理操作。"""
 
     return AUDIT_CLASSIFICATION_BY_ACTION.get(action, _DEFAULT_CLASSIFICATION).category
+
+
+_audit_category = audit_category
 
 
 def _audit_tone(action: str) -> Tone:

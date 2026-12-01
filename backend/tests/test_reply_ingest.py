@@ -1,28 +1,16 @@
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 from typing import Any
 
 import pytest
 
-from app.services.crypto import CryptoService, EncryptionContext
+from app.services.crypto import EncryptionContext
 from app.services.raw_spill import RawSpillDegraded
 from app.services.reply_ingest import ReplyIngestService
 from app.vendor.zhihui import RawPulledPayload, VendorResponseTooLarge
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"u" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
-
-
-def rotated_crypto() -> CryptoService:
-    first = base64.b64encode(b"u" * 32).decode()
-    second = base64.b64encode(b"v" * 32).decode()
-    ring = json.dumps({"active_version": 2, "keys": {"1": first, "2": second}})
-    return CryptoService.from_secret_values(ring, ring)
+from tests.support.crypto_fixtures import make_crypto, make_rotated_crypto
 
 
 class FakeGateway:
@@ -106,7 +94,8 @@ def reply() -> dict[str, Any]:
 async def test_complete_raw_is_committed_before_protected_reply_parsing() -> None:
     repository = FakeRepository()
 
-    assert await ReplyIngestService(FakeGateway([reply()]), repository, crypto()).poll_once() == 1
+    service = ReplyIngestService(FakeGateway([reply()]), repository, make_crypto(b"u"))
+    assert await service.poll_once() == 1
 
     assert [event[0] for event in repository.events] == [
         "persist_raw",
@@ -127,7 +116,7 @@ async def test_complete_raw_is_committed_before_protected_reply_parsing() -> Non
     assert protected.match_custom_id == "custom1"
     assert protected.custom_id is not None and len(protected.custom_id) == 64
     assert len(protected.vendor_task_id) == 64
-    assert crypto().decrypt_bound_packed_text(
+    assert make_crypto(b"u").decrypt_bound_packed_text(
         protected.content_enc,
         EncryptionContext(
             domain="reply-content",
@@ -144,10 +133,10 @@ async def test_reply_content_masks_embedded_phone_before_projection_persistence(
     item = reply() | {"contents": "请联系13800138000，备用13900139000"}
     repository = FakeRepository()
 
-    await ReplyIngestService(FakeGateway([item]), repository, crypto()).poll_once()
+    await ReplyIngestService(FakeGateway([item]), repository, make_crypto(b"u")).poll_once()
 
     protected = repository.events[2][1]
-    assert crypto().decrypt_bound_packed_text(
+    assert make_crypto(b"u").decrypt_bound_packed_text(
         protected.content_enc,
         EncryptionContext(
             domain="reply-content",
@@ -173,7 +162,7 @@ async def test_optout_intent_is_flagged_on_masked_content() -> None:
         repository = FakeRepository()
         item = reply() | {"contents": content}
 
-        await ReplyIngestService(FakeGateway([item]), repository, crypto()).poll_once()
+        await ReplyIngestService(FakeGateway([item]), repository, make_crypto(b"u")).poll_once()
 
         protected = repository.events[2][1]
         assert protected.is_optout is expected, content
@@ -184,7 +173,7 @@ async def test_phone_like_reply_task_id_degrades_to_pseudonym() -> None:
     item = reply() | {"taskId": "13800138000"}
     repository = FakeRepository()
 
-    await ReplyIngestService(FakeGateway([item]), repository, crypto()).poll_once()
+    await ReplyIngestService(FakeGateway([item]), repository, make_crypto(b"u")).poll_once()
 
     stored = [value for event, value in repository.events if event == "store"]
     assert len(stored) == 1
@@ -199,7 +188,7 @@ async def test_phone_like_reply_custom_id_is_dropped_without_plaintext() -> None
     item = reply() | {"customId ": "13800138000"}
     repository = FakeRepository()
 
-    await ReplyIngestService(FakeGateway([item]), repository, crypto()).poll_once()
+    await ReplyIngestService(FakeGateway([item]), repository, make_crypto(b"u")).poll_once()
 
     stored = [value for event, value in repository.events if event == "store"]
     assert len(stored) == 1
@@ -214,7 +203,7 @@ async def test_empty_reply_custom_id_is_stored_without_pseudonym() -> None:
     item = reply() | {"customId ": ""}
     repository = FakeRepository()
 
-    await ReplyIngestService(FakeGateway([item]), repository, crypto()).poll_once()
+    await ReplyIngestService(FakeGateway([item]), repository, make_crypto(b"u")).poll_once()
 
     stored = [value for event, value in repository.events if event == "store"]
     assert len(stored) == 1
@@ -228,7 +217,7 @@ async def test_invalid_custom_id_does_not_abort_valid_reply_items() -> None:
     repository = FakeRepository()
     mixed = [reply() | {"customId ": "legacy-x"}, reply()]
 
-    await ReplyIngestService(FakeGateway(mixed), repository, crypto()).poll_once()
+    await ReplyIngestService(FakeGateway(mixed), repository, make_crypto(b"u")).poll_once()
 
     assert repository.events[1][1] == (23, ["custom1"], 2)
     stored = [value for event, value in repository.events if event == "store"]
@@ -261,7 +250,7 @@ async def test_oversized_reply_fallback_persists_read_bytes_with_valid_status() 
     )
 
     with pytest.raises(VendorResponseTooLarge):
-        await ReplyIngestService(gateway, repository, crypto()).poll_once()
+        await ReplyIngestService(gateway, repository, make_crypto(b"u")).poll_once()
 
     persisted = [value for event, value in repository.events if event == "persist_raw"]
     assert len(persisted) == 1
@@ -276,7 +265,7 @@ async def test_oversized_reply_without_body_only_alerts() -> None:
     gateway = OversizedReplyGateway(VendorResponseTooLarge("headers too large"))
 
     with pytest.raises(VendorResponseTooLarge):
-        await ReplyIngestService(gateway, repository, crypto()).poll_once()
+        await ReplyIngestService(gateway, repository, make_crypto(b"u")).poll_once()
 
     assert not any(event[0] == "persist_raw" for event in repository.events)
 
@@ -288,7 +277,7 @@ async def test_reply_ext_code_enforces_vendor_digit_contract() -> None:
     await ReplyIngestService(
         FakeGateway([reply() | {"extCode": "12AB"}]),
         repository,
-        crypto(),
+        make_crypto(b"u"),
     ).poll_once()
 
     assert not any(event[0] == "store" for event in repository.events)
@@ -303,7 +292,7 @@ async def test_reply_ext_code_is_not_persisted_as_plaintext_otp_metadata() -> No
     await ReplyIngestService(
         FakeGateway([reply() | {"extCode": "123456"}]),
         repository,
-        crypto(),
+        make_crypto(b"u"),
     ).poll_once()
 
     protected = next(value for event, value in repository.events if event == "store")
@@ -315,7 +304,7 @@ async def test_reply_identifier_text_is_only_persisted_as_hmac_pseudonym() -> No
     repository = FakeRepository()
     item = reply() | {"taskId": "OTP123456", "customId ": "SecretOTP123456"}
 
-    await ReplyIngestService(FakeGateway([item]), repository, crypto()).poll_once()
+    await ReplyIngestService(FakeGateway([item]), repository, make_crypto(b"u")).poll_once()
 
     assert repository.events[1][1] == (23, [], 1)
     protected = next(value for event, value in repository.events if event == "store")
@@ -331,11 +320,11 @@ async def test_reply_event_key_stays_stable_across_hmac_rotation_and_time_offset
     after = FakeRepository()
     same_instant = reply() | {"replyTime": "2026-07-12T00:00:00Z"}
 
-    await ReplyIngestService(FakeGateway([reply()]), before, crypto()).poll_once()
+    await ReplyIngestService(FakeGateway([reply()]), before, make_crypto(b"u")).poll_once()
     await ReplyIngestService(
         FakeGateway([same_instant]),
         after,
-        rotated_crypto(),
+        make_rotated_crypto(b"u", b"v"),
     ).poll_once()
 
     assert before.events[2][1].dedup_hash == after.events[2][1].dedup_hash
@@ -347,7 +336,7 @@ async def test_reply_event_key_stays_stable_across_hmac_rotation_and_time_offset
 @pytest.mark.asyncio
 async def test_reply_event_key_is_keyed_and_not_an_offline_content_oracle() -> None:
     repository = FakeRepository()
-    await ReplyIngestService(FakeGateway([reply()]), repository, crypto()).poll_once()
+    await ReplyIngestService(FakeGateway([reply()]), repository, make_crypto(b"u")).poll_once()
     protected = repository.events[2][1]
 
     unkeyed_guess = hashlib.sha256(
@@ -355,7 +344,7 @@ async def test_reply_event_key_is_keyed_and_not_an_offline_content_oracle() -> N
             (
                 "task-1",
                 "custom1",
-                crypto().hmac_candidates("13800138000")[1],
+                make_crypto(b"u").hmac_candidates("13800138000")[1],
                 "TD",
                 "2026-07-12T00:00:00.000000Z",
             )
@@ -369,7 +358,7 @@ async def test_null_custom_id_is_preserved_without_raw_index_placeholder() -> No
     item = reply() | {"customId ": None}
     repository = FakeRepository()
 
-    await ReplyIngestService(FakeGateway([item]), repository, crypto()).poll_once()
+    await ReplyIngestService(FakeGateway([item]), repository, make_crypto(b"u")).poll_once()
 
     assert repository.events[1][1] == (23, [], 1)
     assert repository.events[2][1].custom_id is None
@@ -382,7 +371,7 @@ async def test_empty_string_custom_id_is_ingested_as_null() -> None:
     item = reply() | {"customId ": ""}
     repository = FakeRepository()
 
-    await ReplyIngestService(FakeGateway([item]), repository, crypto()).poll_once()
+    await ReplyIngestService(FakeGateway([item]), repository, make_crypto(b"u")).poll_once()
 
     assert repository.events[1][1] == (23, [], 1)
     stored = next(value for event, value in repository.events if event == "store")
@@ -395,7 +384,7 @@ async def test_parse_failure_skips_item_and_keeps_raw_replayable() -> None:
     repository = FakeRepository()
     broken = reply() | {"contents": "x" * 501}
 
-    await ReplyIngestService(FakeGateway([broken]), repository, crypto()).poll_once()
+    await ReplyIngestService(FakeGateway([broken]), repository, make_crypto(b"u")).poll_once()
 
     assert [event[0] for event in repository.events] == [
         "persist_raw",
@@ -409,7 +398,7 @@ async def test_invalid_reply_data_shape_is_persisted_before_error() -> None:
     repository = FakeRepository()
 
     with pytest.raises(ValueError, match="object array"):
-        await ReplyIngestService(FakeGateway("broken"), repository, crypto()).poll_once()
+        await ReplyIngestService(FakeGateway("broken"), repository, make_crypto(b"u")).poll_once()
 
     assert [event[0] for event in repository.events] == ["persist_raw", "error"]
     assert isinstance(repository.error_exceptions[-1], ValueError)
@@ -421,7 +410,7 @@ async def test_naive_reply_time_is_interpreted_as_shanghai_local() -> None:
     repository = FakeRepository()
     item = reply() | {"replyTime": "2026-07-12 08:00:00"}
 
-    await ReplyIngestService(FakeGateway([item]), repository, crypto()).poll_once()
+    await ReplyIngestService(FakeGateway([item]), repository, make_crypto(b"u")).poll_once()
 
     stored = next(value for event, value in repository.events if event == "store")
     assert stored.reply_time.tzinfo is not None
@@ -476,7 +465,7 @@ async def test_reply_spill_write_failure_degrades_to_alert_and_db_persist_contin
     service = ReplyIngestService(
         FakeGateway([reply()]),
         repository,
-        crypto(),
+        make_crypto(b"u"),
         alerts=alerts,
         spill=BrokenReplySpill(),  # type: ignore[arg-type]
     )

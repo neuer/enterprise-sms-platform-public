@@ -23,7 +23,7 @@ class FrequencyOverride(TypedDict, total=False):
     market_per_day: Annotated[int, Field(strict=True, ge=1, le=1_000)]
 
 
-def _frequency_values(value: FrequencyOverride | None) -> dict[str, int] | None:
+def extract_frequency_values(value: FrequencyOverride | None) -> dict[str, int] | None:
     if value is None:
         return None
     result: dict[str, int] = {}
@@ -34,6 +34,9 @@ def _frequency_values(value: FrequencyOverride | None) -> dict[str, int] | None:
     if "market_per_day" in value:
         result["market_per_day"] = value["market_per_day"]
     return result or None
+
+
+_frequency_values = extract_frequency_values
 
 
 class AppCreateRequest(BaseModel):

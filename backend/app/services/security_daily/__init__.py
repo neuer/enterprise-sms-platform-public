@@ -4,6 +4,7 @@ from app.services.security_daily.classify import (
     AUDIT_CLASSIFICATION_BY_ACTION,
     AuditClassification,
     _audit_category,
+    audit_category,
 )
 from app.services.security_daily.contract import (
     BEARER_IN_TEXT,
@@ -74,6 +75,7 @@ from app.services.security_daily.preview import (
     _next_schedule,
     _render_preview,
     _timeline,
+    next_schedule,
     resolve_configuration_state,
 )
 from app.services.security_daily.service import (
@@ -146,7 +148,9 @@ __all__ = [
     "_problem_payload",
     "_render_preview",
     "_timeline",
+    "audit_category",
     "generate_security_daily_for_date",
+    "next_schedule",
     "resolve_configuration_state",
     "recipient_set_digest",
     "validate_resend_api_key",

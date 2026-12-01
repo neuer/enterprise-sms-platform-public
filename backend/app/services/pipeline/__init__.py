@@ -51,6 +51,7 @@ from app.services.pipeline.contracts import (
     TemplatePort,
     UsageLedgerPort,
 )
+from app.services.pipeline.factory import build_send_pipeline as build_send_pipeline
 from app.services.pipeline.sensitive_audit import audit_sensitive_hit as audit_sensitive_hit
 from app.services.send_inflight import InFlightInvariantViolation as InFlightInvariantViolation
 
@@ -63,6 +64,7 @@ __all__ = [
     "ApiAppContext",
     "BatchCommand",
     "BatchResponse",
+    "build_send_pipeline",
     "ConsentRequired",
     "FailedSourceReference",
     "IdempotencyClaimLost",
@@ -135,7 +137,7 @@ class SendPipeline(AcceptanceCommitMixin):
         if not biz_id:
             return await self._accept_claimed(app, request)
         idem_scope = self._idempotency_scope(request, app)
-        policy = self._resolve_policy(app, request)
+        policy = self.resolve_policy(app, request)
         request_hash_key_version = self.crypto.active_version
         request_hash = self._request_hash(
             request,
@@ -145,7 +147,7 @@ class SendPipeline(AcceptanceCommitMixin):
         )
         existing = await self.idempotency.lookup(idem_scope, biz_id)
         if existing is not None:
-            await self._ensure_same_request(
+            await self.ensure_same_request(
                 idem_scope,
                 biz_id,
                 request,
@@ -163,7 +165,7 @@ class SendPipeline(AcceptanceCommitMixin):
             await self._consume_replay_limit(app)
             existing = await self.idempotency.wait(idem_scope, biz_id)
             if existing is not None:
-                await self._ensure_same_request(
+                await self.ensure_same_request(
                     idem_scope,
                     biz_id,
                     request,
@@ -183,7 +185,7 @@ class SendPipeline(AcceptanceCommitMixin):
             await self._consume_replay_limit(app)
             existing = await self.idempotency.wait(idem_scope, biz_id)
             if existing is not None:
-                await self._ensure_same_request(
+                await self.ensure_same_request(
                     idem_scope,
                     biz_id,
                     request,
@@ -222,7 +224,7 @@ class SendPipeline(AcceptanceCommitMixin):
                 raise
             existing = await self.idempotency.lookup(idem_scope, biz_id)
             if existing is not None:
-                await self._ensure_same_request(
+                await self.ensure_same_request(
                     idem_scope,
                     biz_id,
                     request,

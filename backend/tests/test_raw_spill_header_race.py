@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import fcntl
 import multiprocessing
 import os
@@ -12,14 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from app.services.crypto import CryptoService
 from app.services.raw_spill import RawSpillStore
 from app.services.raw_spill_format import QUOTA_LOCK_NAME
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"r" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
+from tests.support.crypto_fixtures import make_crypto
 
 
 def _close_lock_probe(directory: Path) -> bool:
@@ -42,7 +36,7 @@ def age_path(path: Path, seconds: float) -> None:
 
 def _peer_open(directory: str, source: str) -> None:
     store = RawSpillStore(Path(directory))
-    stream = store.open_stream(source, crypto(), capture_bytes=4096)
+    stream = store.open_stream(source, make_crypto(b"r"), capture_bytes=4096)
     stream.discard()
 
 
@@ -56,7 +50,7 @@ def test_peer_process_leaves_fresh_header_and_stale_header_recovers(
     peer: str,
 ) -> None:
     store = RawSpillStore(tmp_path, header_only_min_age_s=30)
-    stream = store.open_stream(writer, crypto(), capture_bytes=4096)
+    stream = store.open_stream(writer, make_crypto(b"r"), capture_bytes=4096)
     stream.announce(http_status=200, content_encoding="identity")
     snapshot = stream.path.read_bytes()
     hdr = stream.path.with_name(stream.path.name + ".hdr")
@@ -71,10 +65,10 @@ def test_peer_process_leaves_fresh_header_and_stale_header_recovers(
     assert stream.path.read_bytes() == snapshot
 
     age_path(hdr, 120)
-    store.reclaim_idle(peer, crypto())
+    store.reclaim_idle(peer, make_crypto(b"r"))
     assert not hdr.exists()
     assert stream.path.read_bytes() == snapshot
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert any(item.http_status == 200 and item.source == writer for item in recovered)
 
 
@@ -83,7 +77,7 @@ def test_header_rewrite_holds_directory_lock_until_replace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = RawSpillStore(tmp_path)
-    stream = store.open_stream("reply", crypto(), capture_bytes=4096)
+    stream = store.open_stream("reply", make_crypto(b"r"), capture_bytes=4096)
     seen = threading.Event()
     original = os.replace
 
@@ -114,7 +108,7 @@ def test_missing_header_replace_is_not_treated_as_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = RawSpillStore(tmp_path)
-    stream = store.open_stream("report", crypto(), capture_bytes=4096)
+    stream = store.open_stream("report", make_crypto(b"r"), capture_bytes=4096)
     original = os.replace
 
     def wrapped(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:

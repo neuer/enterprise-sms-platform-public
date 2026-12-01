@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import errno
 import json
 import subprocess
@@ -14,7 +13,6 @@ from typing import Any
 import httpx
 import pytest
 
-from app.services.crypto import CryptoService
 from app.services.raw_spill import (
     CAPTURE_COMPLETE_TOO_LARGE,
     CAPTURE_FRAME_OVERHEAD_BYTES,
@@ -56,19 +54,8 @@ from app.settings import (
     RAW_SPILL_STREAM_HEADER_BUDGET_BYTES,
 )
 from app.vendor.zhihui import RawPulledPayload, ZhihuiClient
-
-
-def leftover_names(directory: Path, *suffixes: str) -> list[str]:
-    return [
-        path.name
-        for path in directory.iterdir()
-        if any(path.name.endswith(suffix) for suffix in suffixes)
-    ]
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"r" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
+from tests.support.crypto_fixtures import make_crypto
+from tests.support.raw_spill_fixtures import leftover_spill_names
 
 
 def sparse_file(path: Path, size: int) -> None:
@@ -243,8 +230,8 @@ def test_near_quota_63mib_does_not_open_64mib_stream(tmp_path: Path) -> None:
     store = RawSpillStore(tmp_path, max_total_bytes=reserved + 20 * 1024 * 1024)
     sparse_file(tmp_path / "padding.bin", store.max_total_bytes - 63 * 1024 * 1024)
     with pytest.raises(SpillQuotaExceeded):
-        store.open_stream("report", crypto())
-    assert leftover_names(tmp_path, ".reserve", ".stream", ".stream.tmp") == []
+        store.open_stream("report", make_crypto(b"r"))
+    assert leftover_spill_names(tmp_path, ".reserve", ".stream", ".stream.tmp") == []
 
 
 @pytest.mark.asyncio
@@ -256,7 +243,7 @@ async def test_near_quota_skips_vendor_and_alerts(tmp_path: Path) -> None:
     alerts = FakeAlerts()
     with pytest.raises(SpillQuotaExceeded):
         await ReportIngestService(
-            gateway, FakeRepository(), crypto(), alerts=alerts, spill=store
+            gateway, FakeRepository(), make_crypto(b"r"), alerts=alerts, spill=store
         ).poll_once()
     assert gateway.calls == 0
     assert any(item["alert_type"] == "vendor_raw_spill_quota_exceeded" for item in alerts.events)
@@ -265,12 +252,12 @@ async def test_near_quota_skips_vendor_and_alerts(tmp_path: Path) -> None:
 def test_directory_pressure_after_reserve_does_not_truncate_20mib(tmp_path: Path) -> None:
     reserved = capture_reservation_bytes(RECOVERY_CAPTURE_BYTES)
     store = RawSpillStore(tmp_path, max_total_bytes=reserved + 5 * 1024 * 1024)
-    stream = store.open_stream("report", crypto())
+    stream = store.open_stream("report", make_crypto(b"r"))
     sparse_file(tmp_path / "pressure.bin", 55 * 1024 * 1024)
     payload = b"x" * (20 * 1024 * 1024)
     assert stream.feed(payload) is True
     stream.finish(complete=True, too_large=True, http_status=200)
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert recovered[0].capture_state == CAPTURE_COMPLETE_TOO_LARGE
     assert recovered[0].payload_sha256
 
@@ -281,7 +268,7 @@ async def test_complete_20mib_vendor_response_stays_complete_under_pressure(
 ) -> None:
     reserved = capture_reservation_bytes(RECOVERY_CAPTURE_BYTES)
     store = RawSpillStore(tmp_path, max_total_bytes=reserved + 5 * 1024 * 1024)
-    sink = store.open_stream("report", crypto())
+    sink = store.open_stream("report", make_crypto(b"r"))
     sparse_file(tmp_path / "pressure.bin", 55 * 1024 * 1024)
     payload = b"y" * (20 * 1024 * 1024)
 
@@ -306,7 +293,7 @@ async def test_complete_20mib_vendor_response_stays_complete_under_pressure(
     error = captured.value
     assert getattr(error, "complete", False) is True
     assert len(getattr(error, "raw_body", b"")) == len(payload)
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert recovered[0].capture_state == CAPTURE_COMPLETE_TOO_LARGE
 
 
@@ -319,7 +306,7 @@ def test_report_and_reply_cannot_oversell_same_directory(tmp_path: Path) -> None
     def opener(source: str) -> None:
         barrier.wait()
         try:
-            store.open_stream(source, crypto())
+            store.open_stream(source, make_crypto(b"r"))
             outcomes.append("ok")
         except SpillQuotaExceeded:
             outcomes.append("denied")
@@ -351,13 +338,13 @@ async def test_overlapping_report_reply_poll_does_not_call_second_vendor(
     reply_alerts = FakeAlerts()
     report_task = asyncio.create_task(
         ReportIngestService(
-            report_gateway, FakeRepository(), crypto(), alerts=report_alerts, spill=store
+            report_gateway, FakeRepository(), make_crypto(b"r"), alerts=report_alerts, spill=store
         ).poll_once()
     )
     await started.wait()
     with pytest.raises(SpillQuotaExceeded):
         await ReplyIngestService(
-            reply_gateway, FakeRepository(), crypto(), alerts=reply_alerts, spill=store
+            reply_gateway, FakeRepository(), make_crypto(b"r"), alerts=reply_alerts, spill=store
         ).poll_once()
     assert reply_gateway.calls == 0
     assert any(
@@ -365,7 +352,7 @@ async def test_overlapping_report_reply_poll_does_not_call_second_vendor(
     )
     release.set()
     await report_task
-    assert leftover_names(tmp_path, ".reserve", ".stream", ".stream.tmp") == []
+    assert leftover_spill_names(tmp_path, ".reserve", ".stream", ".stream.tmp") == []
 
 
 @pytest.mark.asyncio
@@ -385,10 +372,10 @@ async def test_disk_full_on_stream_create_skips_vendor(
     alerts = FakeAlerts()
     with pytest.raises(SpillQuotaExceeded):
         await ReportIngestService(
-            gateway, FakeRepository(), crypto(), alerts=alerts, spill=store
+            gateway, FakeRepository(), make_crypto(b"r"), alerts=alerts, spill=store
         ).poll_once()
     assert gateway.calls == 0
-    assert leftover_names(tmp_path, ".reserve", ".stream", ".stream.tmp") == []
+    assert leftover_spill_names(tmp_path, ".reserve", ".stream", ".stream.tmp") == []
     assert any(item["alert_type"] == "vendor_raw_spill_quota_exceeded" for item in alerts.events)
 
 
@@ -396,7 +383,7 @@ def test_feed_enospc_returns_false_and_keeps_reservation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = RawSpillStore(tmp_path)
-    stream = store.open_stream("reply", crypto(), capture_bytes=64 * 1024)
+    stream = store.open_stream("reply", make_crypto(b"r"), capture_bytes=64 * 1024)
     real_open = Path.open
 
     def boom(self: Path, *args: Any, **kwargs: Any) -> Any:
@@ -419,10 +406,10 @@ async def test_exception_before_body_releases_reservation(tmp_path: Path) -> Non
     gateway = BoomGateway()
     with pytest.raises(RuntimeError, match="vendor transport failed"):
         await ReportIngestService(
-            gateway, FakeRepository(), crypto(), alerts=FakeAlerts(), spill=store
+            gateway, FakeRepository(), make_crypto(b"r"), alerts=FakeAlerts(), spill=store
         ).poll_once()
     assert gateway.calls == 1
-    assert leftover_names(tmp_path, ".reserve", ".stream", ".stream.tmp") == []
+    assert leftover_spill_names(tmp_path, ".reserve", ".stream", ".stream.tmp") == []
 
 
 @pytest.mark.asyncio
@@ -433,15 +420,15 @@ async def test_announce_then_exception_before_feed_keeps_stream_and_lease(
     gateway = AnnounceThenBoomGateway()
     repository = FakeRepository()
     service = ReportIngestService(
-        gateway, repository, crypto(), alerts=FakeAlerts(), spill=store
+        gateway, repository, make_crypto(b"r"), alerts=FakeAlerts(), spill=store
     )
     with pytest.raises(RuntimeError, match="body unread after announce"):
         await service.poll_once()
     assert gateway.calls == 1
-    assert leftover_names(tmp_path, ".stream", ".stream.tmp")
+    assert leftover_spill_names(tmp_path, ".stream", ".stream.tmp")
     reservations = store.list_reservations()
     assert len(reservations) == 1
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert len(recovered) == 1
     assert recovered[0].capture_state == CAPTURE_TRUNCATED
     assert recovered[0].http_status == 502
@@ -450,12 +437,12 @@ async def test_announce_then_exception_before_feed_keeps_stream_and_lease(
     persisted = [value for event, value in repository.events if event == "persist_raw"]
     assert persisted[0]["capture_state"] == CAPTURE_TRUNCATED
     assert persisted[0]["http_status"] == 502
-    assert leftover_names(tmp_path, ".reserve", ".stream", ".stream.tmp", ".quarantine") == []
+    assert leftover_spill_names(tmp_path, ".reserve", ".stream", ".stream.tmp", ".quarantine") == []
 
 
 def test_discard_unused_does_not_drop_announced_stream(tmp_path: Path) -> None:
     store = RawSpillStore(tmp_path)
-    stream = store.open_stream("reply", crypto(), capture_bytes=4096)
+    stream = store.open_stream("reply", make_crypto(b"r"), capture_bytes=4096)
     stream.announce(http_status=429, content_encoding="identity")
     assert stream.has_announced is True
     assert stream.has_captured_bytes is False
@@ -463,7 +450,7 @@ def test_discard_unused_does_not_drop_announced_stream(tmp_path: Path) -> None:
     discard_unused_reply(stream)
     assert stream.path.exists()
     assert store.list_reservations()
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert recovered[0].http_status == 429
     assert recovered[0].capture_state == CAPTURE_TRUNCATED
 
@@ -474,16 +461,16 @@ async def test_successful_poll_releases_reservation(tmp_path: Path) -> None:
     await ReportIngestService(
         RecordingGateway(empty_payload()),
         FakeRepository(),
-        crypto(),
+        make_crypto(b"r"),
         alerts=FakeAlerts(),
         spill=store,
     ).poll_once()
-    assert leftover_names(tmp_path, ".reserve", ".stream", ".stream.tmp", ".spill") == []
+    assert leftover_spill_names(tmp_path, ".reserve", ".stream", ".stream.tmp", ".spill") == []
 
 
 def test_reservation_metadata_has_no_secrets(tmp_path: Path) -> None:
     store = RawSpillStore(tmp_path)
-    stream = store.open_stream("report", crypto(), capture_bytes=4096)
+    stream = store.open_stream("report", make_crypto(b"r"), capture_bytes=4096)
     raw = json.loads(stream.reservation.path.read_text(encoding="utf-8"))
     assert set(raw) == {"created_at", "lease_id", "reserved_bytes", "source"}
     text = stream.reservation.path.read_text(encoding="utf-8")
@@ -511,8 +498,8 @@ def test_orphan_reservation_is_reclaimed_on_idle(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    assert store.reclaim_idle("report", crypto()) >= 1
-    assert leftover_names(tmp_path, ".reserve") == []
+    assert store.reclaim_idle("report", make_crypto(b"r")) >= 1
+    assert leftover_spill_names(tmp_path, ".reserve") == []
 
 
 def test_invalid_reservation_with_extra_keys_is_reclaimed(tmp_path: Path) -> None:
@@ -531,8 +518,8 @@ def test_invalid_reservation_with_extra_keys_is_reclaimed(tmp_path: Path) -> Non
         ),
         encoding="utf-8",
     )
-    store.reclaim_idle("reply", crypto())
-    assert leftover_names(tmp_path, ".reserve") == []
+    store.reclaim_idle("reply", make_crypto(b"r"))
+    assert leftover_spill_names(tmp_path, ".reserve") == []
 
 
 def test_kill_recovery_releases_reservation_after_persist(tmp_path: Path) -> None:
@@ -567,13 +554,13 @@ def test_kill_recovery_releases_reservation_after_persist(tmp_path: Path) -> Non
         ReportIngestService(
             None,  # type: ignore[arg-type]
             FakeRepository(),
-            crypto(),
+            make_crypto(b"r"),
             alerts=FakeAlerts(),
             spill=store,
         ).recover_spills()
     )
     assert recovered == 1
-    assert leftover_names(tmp_path, ".reserve", ".stream", ".stream.tmp", ".quarantine") == []
+    assert leftover_spill_names(tmp_path, ".reserve", ".stream", ".stream.tmp", ".quarantine") == []
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -581,7 +568,7 @@ def test_stream_reservation_counts_once_and_recovers_legacy_name(
     tmp_path: Path, legacy: bool
 ) -> None:
     store = RawSpillStore(tmp_path)
-    stream = store.open_stream("report", crypto(), capture_bytes=4096)
+    stream = store.open_stream("report", make_crypto(b"r"), capture_bytes=4096)
     stream.announce(http_status=200, content_encoding="identity")
     assert stream.feed(b'{"code":0,"data":[]}')
     stream.finish(complete=True, http_status=200)
@@ -592,7 +579,7 @@ def test_stream_reservation_counts_once_and_recovers_legacy_name(
         paths[0].rename(paths[0].with_suffix(".stream.stream"))
     reserved = store.list_reservations()[0].reserved_bytes
     assert store.accounted_usage() == reserved
-    records = store.list_pending_streams(crypto())
+    records = store.list_pending_streams(make_crypto(b"r"))
     assert len(records) == 1 and records[0].capture_state == "complete"
     store.remove_stream(records[0].source, records[0].stream_id)
     assert not list(tmp_path.glob("*.stream"))

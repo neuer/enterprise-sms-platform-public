@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import inspect
 import random
 from collections.abc import AsyncIterator, Iterator
@@ -42,14 +41,10 @@ from app.vendor.zhihui import (
     ZhihuiClient,
     decode_pulled_payload,
 )
+from tests.support.crypto_fixtures import make_crypto
 
 FOUR_MIB = 4 * 1024 * 1024
 CHUNK_KINDS = ("1", "7", "16", "1024", "random")
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"r" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
 
 
 class CountingCrypto:
@@ -134,7 +129,7 @@ def feed_fragmented(stream: Any, payload: bytes, kind: str, *, seed: int = 438) 
 
 
 def test_data_frame_overhead_matches_sme2_envelope() -> None:
-    service = crypto()
+    service = make_crypto(b"r")
     encrypted = service.encrypt_bound_bytes(
         b"x",
         EncryptionContext(
@@ -170,7 +165,7 @@ def test_reservation_formula_is_internal_frame_contract() -> None:
 @pytest.mark.parametrize("kind", CHUNK_KINDS)
 def test_fragmented_4mib_is_fully_retained(tmp_path: Path, kind: str) -> None:
     payload = report_json(FOUR_MIB)
-    counted = CountingCrypto(crypto())
+    counted = CountingCrypto(make_crypto(b"r"))
     store = RawSpillStore(tmp_path)
     stream = store.open_stream("report", counted, capture_bytes=RECOVERY_CAPTURE_BYTES)
     stream.announce(http_status=200, content_encoding="identity")
@@ -186,11 +181,11 @@ def test_fragmented_4mib_is_fully_retained(tmp_path: Path, kind: str) -> None:
     assert counted.encrypt_calls == frames + CONTROL_FRAME_COUNT
     network_chunks = sum(1 for _ in iter_chunks(payload, kind))
     assert counted.encrypt_calls < network_chunks
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert recovered[0].capture_state == CAPTURE_COMPLETE
     assert recovered[0].plaintext_bytes == FOUR_MIB
     assert recovered[0].payload_sha256
-    retained = crypto().decrypt_bound_bytes(
+    retained = make_crypto(b"r").decrypt_bound_bytes(
         recovered[0].payload_enc,
         recovered[0].key_version,
         EncryptionContext(
@@ -209,7 +204,7 @@ def test_fragmented_4mib_is_fully_retained(tmp_path: Path, kind: str) -> None:
 def test_fragmented_64mib_is_complete_too_large_not_truncated(
     tmp_path: Path, kind: str
 ) -> None:
-    counted = CountingCrypto(crypto())
+    counted = CountingCrypto(make_crypto(b"r"))
     store = RawSpillStore(tmp_path)
     stream = store.open_stream("report", counted, capture_bytes=RECOVERY_CAPTURE_BYTES)
     stream.announce(http_status=200, content_encoding="identity")
@@ -229,13 +224,13 @@ def test_fragmented_64mib_is_complete_too_large_not_truncated(
     assert counted.encrypt_calls == frames + CONTROL_FRAME_COUNT
     if kind == "1":
         assert counted.encrypt_calls < RECOVERY_CAPTURE_BYTES // 1000
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert recovered[0].capture_state == CAPTURE_COMPLETE_TOO_LARGE
     assert recovered[0].plaintext_bytes == RECOVERY_CAPTURE_BYTES
 
 
 def test_over_64mib_truncates_only_at_hard_cap(tmp_path: Path) -> None:
-    counted = CountingCrypto(crypto())
+    counted = CountingCrypto(make_crypto(b"r"))
     store = RawSpillStore(tmp_path)
     stream = store.open_stream("reply", counted, capture_bytes=RECOVERY_CAPTURE_BYTES)
     stream.announce(http_status=200, content_encoding="identity")
@@ -245,13 +240,13 @@ def test_over_64mib_truncates_only_at_hard_cap(tmp_path: Path) -> None:
     assert stream.plaintext_bytes == RECOVERY_CAPTURE_BYTES
     assert stream.frame_count == expected_frames(RECOVERY_CAPTURE_BYTES)
     assert stream.capture_state == CAPTURE_TRUNCATED
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert recovered[0].capture_state == CAPTURE_TRUNCATED
     assert recovered[0].plaintext_bytes == RECOVERY_CAPTURE_BYTES
 
 
 def test_small_feed_does_not_create_a_durable_frame(tmp_path: Path) -> None:
-    counted = CountingCrypto(crypto())
+    counted = CountingCrypto(make_crypto(b"r"))
     store = RawSpillStore(tmp_path)
     stream = store.open_stream("report", counted, capture_bytes=4096)
     stream.announce(http_status=200, content_encoding="identity")
@@ -271,7 +266,7 @@ def test_small_feed_does_not_create_a_durable_frame(tmp_path: Path) -> None:
 async def test_async_4mib_proxy_fragments_are_parsed(tmp_path: Path, kind: str) -> None:
     payload = report_json(FOUR_MIB)
     body = FragmentStream(payload, kind)
-    counted = CountingCrypto(crypto())
+    counted = CountingCrypto(make_crypto(b"r"))
     store = RawSpillStore(tmp_path)
     sink = store.open_stream("report", counted, capture_bytes=RECOVERY_CAPTURE_BYTES)
 
@@ -291,7 +286,7 @@ async def test_async_4mib_proxy_fragments_are_parsed(tmp_path: Path, kind: str) 
     assert sink.on_disk_bytes <= sink.reservation.reserved_bytes
     assert counted.encrypt_calls == frames + CONTROL_FRAME_COUNT
     assert counted.encrypt_calls < body.yielded
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert recovered[0].capture_state == CAPTURE_COMPLETE
     assert recovered[0].plaintext_bytes == FOUR_MIB
 
@@ -303,7 +298,7 @@ async def test_async_64mib_fragments_are_complete_too_large(
 ) -> None:
     payload = b"x" * RECOVERY_CAPTURE_BYTES
     body = FragmentStream(payload, kind)
-    counted = CountingCrypto(crypto())
+    counted = CountingCrypto(make_crypto(b"r"))
     store = RawSpillStore(tmp_path)
     sink = store.open_stream("report", counted, capture_bytes=RECOVERY_CAPTURE_BYTES)
 
@@ -322,7 +317,7 @@ async def test_async_64mib_fragments_are_complete_too_large(
     assert sink.capture_state == CAPTURE_COMPLETE_TOO_LARGE
     assert sink.on_disk_bytes <= sink.reservation.reserved_bytes
     assert counted.encrypt_calls == frames + CONTROL_FRAME_COUNT
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert recovered[0].capture_state == CAPTURE_COMPLETE_TOO_LARGE
     assert recovered[0].plaintext_bytes == RECOVERY_CAPTURE_BYTES
 
@@ -332,7 +327,7 @@ async def test_async_over_64mib_truncates_at_cap(tmp_path: Path) -> None:
     payload = b"z" * (RECOVERY_CAPTURE_BYTES + 4096)
     body = FragmentStream(payload, "1024")
     store = RawSpillStore(tmp_path)
-    sink = store.open_stream("reply", crypto(), capture_bytes=RECOVERY_CAPTURE_BYTES)
+    sink = store.open_stream("reply", make_crypto(b"r"), capture_bytes=RECOVERY_CAPTURE_BYTES)
 
     async def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, stream=body, request=request)
@@ -346,7 +341,7 @@ async def test_async_over_64mib_truncates_at_cap(tmp_path: Path) -> None:
     assert sink.plaintext_bytes == RECOVERY_CAPTURE_BYTES
     assert sink.frame_count == expected_frames(RECOVERY_CAPTURE_BYTES)
     assert sink.capture_state == CAPTURE_TRUNCATED
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert recovered[0].capture_state == CAPTURE_TRUNCATED
     assert recovered[0].plaintext_bytes == RECOVERY_CAPTURE_BYTES
 
@@ -354,7 +349,7 @@ async def test_async_over_64mib_truncates_at_cap(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_absolute_timeout_flushes_short_frame(tmp_path: Path) -> None:
     store = RawSpillStore(tmp_path)
-    sink = store.open_stream("report", crypto(), capture_bytes=RECOVERY_CAPTURE_BYTES)
+    sink = store.open_stream("report", make_crypto(b"r"), capture_bytes=RECOVERY_CAPTURE_BYTES)
 
     async def handler(request: httpx.Request) -> httpx.Response:
         async def body() -> AsyncIterator[bytes]:
@@ -369,7 +364,7 @@ async def test_absolute_timeout_flushes_short_frame(tmp_path: Path) -> None:
     with pytest.raises(VendorTotalTimeout):
         await client.get_report_raw(body_sink=sink)
     await client.aclose()
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert recovered[0].capture_state == CAPTURE_TRUNCATED
     assert recovered[0].plaintext_bytes == INTERNAL_FRAME_SIZE + 100
     assert sink.frame_count == 2
@@ -383,6 +378,6 @@ def test_near_quota_still_refuses_unproven_64mib(tmp_path: Path) -> None:
     with padding.open("wb") as handle:
         handle.truncate(store.max_total_bytes - 63 * 1024 * 1024)
     with pytest.raises(SpillQuotaExceeded):
-        store.open_stream("report", crypto())
+        store.open_stream("report", make_crypto(b"r"))
     assert list(tmp_path.glob("*.reserve")) == []
     assert list(tmp_path.glob("*.stream*")) == []

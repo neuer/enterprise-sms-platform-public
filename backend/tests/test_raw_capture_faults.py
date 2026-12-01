@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import json
 from pathlib import Path
 from typing import Any
@@ -8,7 +7,6 @@ from typing import Any
 import pytest
 
 from app.core.auth.accounts import SecurityPrincipal
-from app.services.crypto import CryptoService
 from app.services.raw_replay import RawReplayConflict, RawReplayRecord, RawReplayService
 from app.services.raw_spill import (
     CAPTURE_COMPLETE_TOO_LARGE,
@@ -20,21 +18,10 @@ from app.services.raw_spill import (
 )
 from app.services.report_ingest import ReportIngestService
 from app.vendor.zhihui import RawPulledPayload, VendorResponseTooLarge
+from tests.support.crypto_fixtures import make_crypto
+from tests.support.raw_spill_fixtures import leftover_spill_names
 
 ADMIN = SecurityPrincipal(1, 10, "admin01", "平台部", "admin")
-
-
-def leftover_names(directory: Path, *suffixes: str) -> list[str]:
-    return [
-        path.name
-        for path in directory.iterdir()
-        if any(path.name.endswith(suffix) for suffix in suffixes)
-    ]
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"r" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
 
 
 class FakeRepository:
@@ -159,10 +146,10 @@ class TruncatedReplayRepository:
 
 def test_stream_survives_mid_receive_crash_as_truncated(tmp_path: Path) -> None:
     store = RawSpillStore(tmp_path, max_total_bytes=2 * 1024 * 1024, max_pending_files=8)
-    stream = store.open_stream("report", crypto(), capture_bytes=64 * 1024)
+    stream = store.open_stream("report", make_crypto(b"r"), capture_bytes=64 * 1024)
     payload = b"x" * INTERNAL_FRAME_SIZE
     assert stream.feed(payload) is True
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert len(recovered) == 1
     assert recovered[0].capture_state == CAPTURE_TRUNCATED
     assert recovered[0].payload_sha256
@@ -171,10 +158,10 @@ def test_stream_survives_mid_receive_crash_as_truncated(tmp_path: Path) -> None:
 
 def test_finished_complete_stream_round_trips(tmp_path: Path) -> None:
     store = RawSpillStore(tmp_path)
-    stream = store.open_stream("reply", crypto())
+    stream = store.open_stream("reply", make_crypto(b"r"))
     assert stream.feed(b'{"code":0,"data":[]}') is True
     stream.finish(complete=True, too_large=True, http_status=200)
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert recovered[0].capture_state == CAPTURE_COMPLETE_TOO_LARGE
     assert recovered[0].http_status == 200
 
@@ -188,7 +175,7 @@ def test_spill_quota_rejects_additional_write(tmp_path: Path) -> None:
         http_status=200,
         content_encoding="identity",
         payload_enc=b"encrypted-raw",
-        crypto=crypto(),
+        crypto=make_crypto(b"r"),
     )
     with pytest.raises(SpillQuotaExceeded):
         store.write(
@@ -198,14 +185,14 @@ def test_spill_quota_rejects_additional_write(tmp_path: Path) -> None:
             http_status=200,
             content_encoding="identity",
             payload_enc=b"another",
-            crypto=crypto(),
+            crypto=make_crypto(b"r"),
         )
     assert store.can_accept() is False
 
 
 def test_in_flight_stream_does_not_block_same_capture_spill(tmp_path: Path) -> None:
     store = RawSpillStore(tmp_path, max_total_bytes=2 * 1024 * 1024, max_pending_files=1)
-    stream = store.open_stream("report", crypto(), capture_bytes=64 * 1024)
+    stream = store.open_stream("report", make_crypto(b"r"), capture_bytes=64 * 1024)
     assert stream.feed(b'{"code":0,"data":[]}') is True
     path = store.write(
         source="report",
@@ -214,11 +201,11 @@ def test_in_flight_stream_does_not_block_same_capture_spill(tmp_path: Path) -> N
         http_status=200,
         content_encoding="identity",
         payload_enc=b"encrypted-same-capture",
-        crypto=crypto(),
+        crypto=make_crypto(b"r"),
     )
     assert path.exists()
     stream.discard()
-    assert leftover_names(tmp_path, ".stream", ".stream.tmp") == []
+    assert leftover_spill_names(tmp_path, ".stream", ".stream.tmp") == []
     assert store.pending_spill_count() == 1
 
 
@@ -233,7 +220,7 @@ async def test_truncated_report_is_not_normal_replayable(tmp_path: Path) -> None
         await ReportIngestService(
             gateway,
             repository,
-            crypto(),
+            make_crypto(b"r"),
             alerts=alerts,
             spill=RawSpillStore(tmp_path),
         ).poll_once()
@@ -242,7 +229,7 @@ async def test_truncated_report_is_not_normal_replayable(tmp_path: Path) -> None
     assert persisted[0]["capture_state"] == CAPTURE_TRUNCATED
     assert any("truncated" in error for event, error in repository.events if event == "error")
     assert any(item["alert_type"] == "vendor_raw_truncated" for item in alerts.events)
-    assert leftover_names(tmp_path, ".stream") == []
+    assert leftover_spill_names(tmp_path, ".stream") == []
 
 
 @pytest.mark.asyncio
@@ -254,7 +241,7 @@ async def test_complete_oversized_report_is_manual_only(tmp_path: Path) -> None:
         await ReportIngestService(
             RecordingGateway(VendorResponseTooLarge("too large", raw_body=raw, complete=True)),
             repository,
-            crypto(),
+            make_crypto(b"r"),
             alerts=alerts,
             spill=RawSpillStore(tmp_path),
         ).poll_once()
@@ -272,7 +259,7 @@ async def test_spill_success_db_failure_keeps_spill_for_restart(tmp_path: Path) 
     service = ReportIngestService(
         RecordingGateway(RawPulledPayload(raw, 200)),
         repository,
-        crypto(),
+        make_crypto(b"r"),
         alerts=alerts,
         spill=RawSpillStore(tmp_path),
     )
@@ -280,11 +267,11 @@ async def test_spill_success_db_failure_keeps_spill_for_restart(tmp_path: Path) 
         await service.poll_once()
 
     assert any(item["alert_type"] == "vendor_raw_persist_failed" for item in alerts.events)
-    assert leftover_names(tmp_path, ".spill")
-    assert leftover_names(tmp_path, ".stream") == []
+    assert leftover_spill_names(tmp_path, ".spill")
+    assert leftover_spill_names(tmp_path, ".stream") == []
     repository.fail_persist = False
     assert await service.recover_spills() == 1
-    assert leftover_names(tmp_path, ".spill") == []
+    assert leftover_spill_names(tmp_path, ".spill") == []
 
 
 @pytest.mark.asyncio
@@ -293,14 +280,14 @@ async def test_successful_persist_cleans_spill_and_stream(tmp_path: Path) -> Non
     service = ReportIngestService(
         RecordingGateway(RawPulledPayload(raw, 200)),
         FakeRepository(),
-        crypto(),
+        make_crypto(b"r"),
         spill=RawSpillStore(tmp_path),
     )
     assert await service.poll_once() == 0
-    assert leftover_names(tmp_path, ".spill") == []
-    assert leftover_names(tmp_path, ".stream") == []
-    assert leftover_names(tmp_path, ".tmp") == []
-    assert leftover_names(tmp_path, ".quarantine") == []
+    assert leftover_spill_names(tmp_path, ".spill") == []
+    assert leftover_spill_names(tmp_path, ".stream") == []
+    assert leftover_spill_names(tmp_path, ".tmp") == []
+    assert leftover_spill_names(tmp_path, ".quarantine") == []
 
 
 @pytest.mark.asyncio
@@ -311,7 +298,7 @@ async def test_quota_backpressure_skips_vendor_pull(tmp_path: Path) -> None:
     alerts = FakeAlerts()
     with pytest.raises(SpillQuotaExceeded):
         await ReportIngestService(
-            gateway, FakeRepository(), crypto(), alerts=alerts, spill=store
+            gateway, FakeRepository(), make_crypto(b"r"), alerts=alerts, spill=store
         ).poll_once()
     assert gateway.calls == 0
     assert any(item["alert_type"] == "vendor_raw_spill_quota_exceeded" for item in alerts.events)

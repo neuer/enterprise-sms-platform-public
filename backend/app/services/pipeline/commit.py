@@ -209,8 +209,8 @@ class AcceptanceCommitMixin(AcceptanceStagesMixin):
                         raise original from None
                     if existing is not None:
                         try:
-                            policy = self._resolve_policy(app, request)
-                            await self._ensure_same_request(
+                            policy = self.resolve_policy(app, request)
+                            await self.ensure_same_request(
                                 idem_scope,
                                 request.biz_id,
                                 request,
@@ -252,8 +252,8 @@ class AcceptanceCommitMixin(AcceptanceStagesMixin):
             try:
                 if request.biz_id:
                     assert idem_scope is not None
-                    policy = self._resolve_policy(app, request)
-                    await self._ensure_same_request(
+                    policy = self.resolve_policy(app, request)
+                    await self.ensure_same_request(
                         idem_scope,
                         request.biz_id,
                         request,

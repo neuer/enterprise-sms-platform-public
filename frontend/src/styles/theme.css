@@ -4,6 +4,7 @@
 @import "./theme/tokens.css" layer(tokens);
 @import "./theme/element-theme.css" layer(element);
 @import "./theme/public-shell.css" layer(shell);
+@import "./theme/public-dialogs.css" layer(shell);
 @import "./theme/touch-entry.css" layer(touch);
 
 /* Noto Serif SC 只渲染固定品牌文案（登录会话名片与侧栏的"青鸾"），

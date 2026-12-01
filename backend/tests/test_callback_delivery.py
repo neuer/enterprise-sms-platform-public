@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import gzip
 import hashlib
 import hmac
@@ -35,8 +34,9 @@ from app.services.callback import (
     MessageReportData,
     build_callback_ssl_context,
 )
-from app.services.crypto import CryptoService, EncryptionContext
+from app.services.crypto import EncryptionContext
 from app.vendor.mock_server import app as mock_app
+from tests.support.crypto_fixtures import make_crypto
 
 EVENT_ID = UUID("10000000-0000-4000-8000-000000000009")
 LEASE_ID = UUID("20000000-0000-4000-8000-000000000009")
@@ -51,11 +51,6 @@ class CallbackPostArgs(TypedDict):
     follow_redirects: bool
     approved_ips: tuple[str, ...]
     original_hostname: str | None
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"c" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
 
 
 def test_safe_failure_kind_exposes_only_valid_sqlstate() -> None:
@@ -131,7 +126,7 @@ class FakeTransport:
 
 def task(event: str, secret: str) -> CallbackTaskRef:
     app_name = "callback-app"
-    secret_enc = crypto().encrypt_bound_packed_text(
+    secret_enc = make_crypto(b"c").encrypt_bound_packed_text(
         secret,
         EncryptionContext(
             domain="callback-secret",
@@ -205,7 +200,7 @@ async def test_batch_finished_body_is_canonical_and_signed_over_exact_raw_bytes(
     validator = FakeValidator()
     delivery = CallbackDelivery(
         FakeRepository(material),
-        crypto(),
+        make_crypto(b"c"),
         validator,
         transport,
         clock=lambda: datetime(2026, 7, 12, 8, 0, tzinfo=UTC),
@@ -257,7 +252,7 @@ async def test_completed_unknown_callback_keeps_unknown_count_and_manual_flag() 
     transport = FakeTransport()
     delivery = CallbackDelivery(
         FakeRepository(material),
-        crypto(),
+        make_crypto(b"c"),
         FakeValidator(),
         transport,
         clock=lambda: datetime(2026, 7, 12, 8, 0, tzinfo=UTC),
@@ -288,7 +283,7 @@ async def test_callback_retry_keeps_task_secret_and_signature_version_after_rota
     transport = FakeTransport()
     delivery = CallbackDelivery(
         FakeRepository(material),
-        crypto(),
+        make_crypto(b"c"),
         FakeValidator(),
         transport,
         clock=lambda: datetime(2026, 7, 12, 8, 0, tzinfo=UTC),
@@ -317,7 +312,7 @@ async def test_callback_retry_keeps_task_secret_and_signature_version_after_rota
 
 @pytest.mark.asyncio
 async def test_message_report_decrypts_phone_only_while_building_delivery_body() -> None:
-    protected = crypto().protect_phone("13800138000")
+    protected = make_crypto(b"c").protect_phone("13800138000")
     task_ref = task("message.report", "callback-secret")
     message = CallbackMessage(
         protected.phone_enc,
@@ -335,7 +330,7 @@ async def test_message_report_decrypts_phone_only_while_building_delivery_body()
 
     await CallbackDelivery(
         FakeRepository(material),
-        crypto(),
+        make_crypto(b"c"),
         FakeValidator(),
         transport,
     ).deliver(9, LEASE_ID)
@@ -353,14 +348,14 @@ async def test_non_2xx_and_outbound_validation_failure_become_safe_outcomes() ->
     )
     failed = await CallbackDelivery(
         FakeRepository(material),
-        crypto(),
+        make_crypto(b"c"),
         FakeValidator(),
         FakeTransport(500),
     ).deliver(9, LEASE_ID)
     blocked_transport = FakeTransport()
     blocked = await CallbackDelivery(
         FakeRepository(material),
-        crypto(),
+        make_crypto(b"c"),
         FakeValidator(fail=True),
         blocked_transport,
     ).deliver(9, LEASE_ID)
@@ -378,7 +373,7 @@ async def test_revoked_callback_authority_stops_before_sensitive_material_or_net
 
     outcome = await CallbackDelivery(
         repository,
-        crypto(),
+        make_crypto(b"c"),
         validator,
         transport,
     ).deliver(9, LEASE_ID)
@@ -403,7 +398,7 @@ async def test_authority_is_confirmed_after_dns_before_decryption_or_network() -
     validator.validate_for_outbound = revoke_after_validation  # type: ignore[method-assign]
     outcome = await CallbackDelivery(
         repository,
-        crypto(),
+        make_crypto(b"c"),
         validator,
         transport,
     ).deliver(9, LEASE_ID)
@@ -426,7 +421,7 @@ async def test_real_transport_to_mock_sink_preserves_raw_signature_and_failure_c
         await client.delete("/_mock/callbacks")
         delivery = CallbackDelivery(
             FakeRepository(material),
-            crypto(),
+            make_crypto(b"c"),
             FakeValidator(),
             HttpxCallbackTransport(transport=transport),
             clock=lambda: datetime(2026, 7, 12, 8, 0, tzinfo=UTC),
@@ -476,7 +471,7 @@ async def test_callback_connects_to_approved_ip_with_original_host_and_sni() -> 
     )
     outcome = await CallbackDelivery(
         FakeRepository(material),
-        crypto(),
+        make_crypto(b"c"),
         CallbackUrlValidator(
             "10.0.0.0/8",
             resolver=rebinding_resolver,
@@ -969,7 +964,7 @@ async def test_callback_failure_drops_exception_values_and_chains(
         batch=BatchFinishedData("B", None, "notice", "completed", 1, 0, 1, 0, datetime.now(UTC)),
     )
     outcome = await CallbackDelivery(
-        FakeRepository(material), crypto(), FakeValidator(), FailingTransport()
+        FakeRepository(material), make_crypto(b"c"), FakeValidator(), FailingTransport()
     ).deliver(9, LEASE_ID)
     assert outcome.success is False
     assert outcome.error == "RuntimeError"
@@ -1030,7 +1025,7 @@ async def test_real_callback_header_parser_failure_keeps_final_logs_safe(
         with caplog.at_level(logging.DEBUG):
             outcome = await CallbackDelivery(
                 FakeRepository(material),
-                crypto(),
+                make_crypto(b"c"),
                 FakeValidator(),
                 transport,
             ).deliver(9, LEASE_ID)

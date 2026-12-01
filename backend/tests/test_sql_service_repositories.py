@@ -10,7 +10,6 @@ from uuid import UUID
 
 import pytest
 
-import app.api.messages as messages_api_module
 import app.services.pipeline_repository as pipeline_repository_module
 import app.services.reconcile_repository as reconcile_repository_module
 import app.services.report_repository as report_repository_module
@@ -29,6 +28,7 @@ from app.services.import_repository import (
     consume_import_reservation,
 )
 from app.services.imports import ImportPhone, ImportResult, RemovedPhone
+from app.services.pipeline.factory import build_send_pipeline
 from app.services.pipeline_repository import SqlPipelineStore, SqlTemplateRenderer
 from app.services.reconcile_repository import SqlRecoveryRepository
 from app.services.report_ingest import ProtectedReport, ReportApplyResult
@@ -129,7 +129,7 @@ async def test_template_renderer_uses_global_template_id(
 
 
 def test_api_factory_assembles_global_template_renderer() -> None:
-    source = inspect.getsource(messages_api_module._pipeline)
+    source = inspect.getsource(build_send_pipeline)
 
     assert "SqlTemplateRenderer(settings)" in source
 

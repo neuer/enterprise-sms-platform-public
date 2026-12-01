@@ -9,7 +9,6 @@ from uuid import UUID
 import pytest
 from sqlalchemy.exc import DBAPIError
 
-from app.services.crypto import CryptoService
 from app.services.raw_lease import (
     RawLeaseHeartbeat,
     RawLeaseHeartbeatFailed,
@@ -19,13 +18,7 @@ from app.services.raw_lease import (
 )
 from app.services.reply_ingest import ReplyIngestService
 from app.services.report_ingest import ReportApplyResult, ReportIngestService
-
-
-def _crypto() -> CryptoService:
-    import base64
-
-    key = base64.b64encode(b"r" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
+from tests.support.crypto_fixtures import make_crypto
 
 
 def _report_item() -> dict[str, object]:
@@ -193,7 +186,7 @@ async def test_report_item_writes_stop_after_dbapi_heartbeat_failure(
     repository = SlowRepo()
     items = [_report_item() for _ in range(8)]
     with pytest.raises(RawLeaseLost):
-        await ReportIngestService(None, repository, _crypto()).process_existing(
+        await ReportIngestService(None, repository, make_crypto(b"r")).process_existing(
             12,
             items,
             lease=_lease(expired=True),
@@ -242,7 +235,7 @@ async def test_reply_item_writes_stop_after_timeout_heartbeat_failure(
     repository = SlowRepo()
     items = [_reply_item() for _ in range(8)]
     with pytest.raises(RawLeaseLost):
-        await ReplyIngestService(None, repository, _crypto()).process_existing(
+        await ReplyIngestService(None, repository, make_crypto(b"r")).process_existing(
             23,
             items,
             lease=RawProcessingLease(23, UUID(int=23), 1, datetime.now(UTC) - timedelta(seconds=1)),
@@ -372,7 +365,7 @@ async def test_recover_after_brief_timeout_still_writes_one_terminal(
             self.events.append(("error", error))
 
     repository = RecoveringRepo()
-    await ReportIngestService(None, repository, _crypto()).process_existing(
+    await ReportIngestService(None, repository, make_crypto(b"r")).process_existing(
         12,
         [_report_item()],
         lease=_lease(),

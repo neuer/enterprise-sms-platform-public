@@ -1,76 +1,36 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
 from datetime import date
-from typing import Any
 
 import pytest
 
 from app.services.reporting import ReportFilterNotReady, ReportingQuery
 from app.services.reporting_repository import SqlReportingRepository
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 
-class FakeResult:
+class ReportingConnection(FakeConnection):
     def __init__(self, rows: list[dict[str, object]]) -> None:
-        self.rows = rows
-
-    def mappings(self) -> FakeResult:
-        return self
-
-    def first(self) -> dict[str, object] | None:
-        return self.rows[0] if self.rows else None
-
-    def __iter__(self) -> Iterator[dict[str, object]]:
-        return iter(self.rows)
-
-
-class FakeConnection:
-    def __init__(self, rows: list[dict[str, object]]) -> None:
+        super().__init__()
         self.rows = rows
         self.missing: list[dict[str, object]] = []
-        self.calls: list[tuple[str, Any]] = []
 
-    async def execution_options(self, **kwargs: object) -> FakeConnection:
-        assert kwargs == {"isolation_level": "REPEATABLE READ"}
+    async def execution_options(self, **options: object) -> ReportingConnection:
+        assert options == {"isolation_level": "REPEATABLE READ"}
+        await super().execution_options(**options)
         return self
 
-    def begin(self) -> FakeContext:
-        return FakeContext(self)
-
-    async def execute(self, statement: object, params: Any = None) -> FakeResult:
+    async def execute(self, statement: object, params: object = None) -> FakeResult:
         sql = str(statement)
         self.calls.append((sql, params))
         if "stat_scope_day" in sql:
-            return FakeResult(self.missing)
-        return FakeResult(self.rows)
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-        self.disposed = False
-
-    def connect(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        self.disposed = True
+            return FakeResult(rows=self.missing)
+        return FakeResult(rows=self.rows)
 
 
 @pytest.mark.asyncio
 async def test_app_week_query_uses_fixed_bucket_join_and_department_scope() -> None:
-    connection = FakeConnection(
+    connection = ReportingConnection(
         [
             {
                 "period_start": date(2026, 7, 6),
@@ -116,7 +76,7 @@ async def test_app_week_query_uses_fixed_bucket_join_and_department_scope() -> N
 
 @pytest.mark.asyncio
 async def test_dept_month_query_never_interpolates_user_values() -> None:
-    connection = FakeConnection([])
+    connection = ReportingConnection([])
     repository = SqlReportingRepository()
     repository._engine = lambda: FakeEngine(connection)  # type: ignore[method-assign]
     query = ReportingQuery(
@@ -134,7 +94,7 @@ async def test_dept_month_query_never_interpolates_user_values() -> None:
 
 @pytest.mark.asyncio
 async def test_false_scope_is_one_layer_and_missing_marker_is_not_zero() -> None:
-    connection = FakeConnection([])
+    connection = ReportingConnection([])
     connection.missing = [{"stat_date": date(2026, 7, 1)}]
     repository = SqlReportingRepository()
     repository._engine = lambda: FakeEngine(connection)  # type: ignore[method-assign]

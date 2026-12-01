@@ -1,84 +1,20 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
 from datetime import UTC, date, datetime
-from typing import Any
 
 import pytest
 
 from app.services.current_alerts import DatabaseCurrentFacts
 from app.services.dashboard_repository import SqlDashboardRepository, _remaining_tokens
 from app.services.runtime_policy import RuntimePolicy
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 
 def test_remaining_tokens_rejects_corrupt_snapshot_but_accepts_idle_bucket() -> None:
     assert _remaining_tokens(None, 8) == 8
     with pytest.raises(ValueError, match="token snapshot is invalid"):
         _remaining_tokens("not-a-number", 8)
-
-
-class FakeResult:
-    def __init__(
-        self,
-        *,
-        rows: list[dict[str, object]] | None = None,
-        scalar: object = None,
-    ) -> None:
-        self.rows = rows or []
-        self.scalar = scalar
-
-    def mappings(self) -> FakeResult:
-        return self
-
-    def __iter__(self) -> Iterator[dict[str, object]]:
-        return iter(self.rows)
-
-    def scalar_one_or_none(self) -> object:
-        return self.scalar
-
-    def scalar_one(self) -> object:
-        return self.scalar
-
-    def one(self) -> dict[str, object]:
-        assert len(self.rows) == 1
-        return self.rows[0]
-
-    def first(self) -> dict[str, object] | None:
-        return self.rows[0] if self.rows else None
-
-
-class FakeConnection:
-    def __init__(self, results: list[FakeResult]) -> None:
-        self.results = results
-        self.calls: list[tuple[str, Any]] = []
-
-    async def execute(self, statement: object, params: Any = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        return self.results.pop(0)
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-        self.disposed = False
-
-    def connect(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        self.disposed = True
 
 
 class FakeRedis:
