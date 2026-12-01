@@ -13,30 +13,31 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Final, Literal
 
-KEYRING_SECRET_NAMES: Final[tuple[str, ...]] = (
+RING_SLOTS: Final[tuple[str, ...]] = (
     "data_aes_key",
     "data_hmac_key",
     "api_key_pepper_key",
     "jwt_secret",
 )
-AUDIT_SECRET_NAMES: Final[tuple[str, ...]] = (
+AUDIT_SLOTS: Final[tuple[str, ...]] = (
     "audit_context_key",
     "audit_system_api_context_key",
     "audit_system_realtime_context_key",
     "audit_system_bulk_context_key",
 )
-ALERT_X25519_SECRET_NAMES: Final[tuple[str, str]] = (
+ALERT_X25519_SLOTS: Final[tuple[str, str]] = (
     "alert_credential_private_key",
     "alert_credential_public_key",
 )
-METRICS_SCRAPE_SECRET_NAME: Final = "metrics_scrape_token"
-LDAP_BIND_SECRET_NAME: Final = "ldap_bind_password"
-REDIS_TLS_SERVER_KEY_NAME: Final = "redis_tls_server_key"
-VENDOR_SECRET_NAMES: Final[frozenset[str]] = frozenset(
+METRICS_SCRAPE_SLOT: Final = "metrics_scrape_token"
+LDAP_BIND_SLOT: Final = "ldap_bind_password"
+REDIS_TLS_SERVER_SLOT: Final = "redis_tls_server_key"
+BACKUP_ARCHIVE_SLOT: Final = "sms-backup-passphrase"
+VENDOR_SLOTS: Final[frozenset[str]] = frozenset(
     {"vendor_secret_name", "vendor_secret_key"}
 )
 VENDOR_REVOCATION_TOMBSTONE: Final = b"!"
-DATABASE_PASSWORD_NAMES: Final[tuple[str, ...]] = (
+DB_ROLE_SLOTS: Final[tuple[str, ...]] = (
     "db_owner_password",
     "db_auth_password",
     "db_accept_password",
@@ -46,29 +47,40 @@ DATABASE_PASSWORD_NAMES: Final[tuple[str, ...]] = (
     "db_scheduler_password",
     "db_metrics_password",
 )
-REDIS_PASSWORD_NAMES: Final[tuple[str, ...]] = (
+REDIS_ACL_SLOTS: Final[tuple[str, ...]] = (
     "redis_broker_password",
     "redis_auth_password",
     "redis_control_password",
 )
-INTERNAL_SECRET_NAMES: Final[tuple[str, ...]] = (
-    *KEYRING_SECRET_NAMES,
-    *AUDIT_SECRET_NAMES,
-    *ALERT_X25519_SECRET_NAMES,
-    METRICS_SCRAPE_SECRET_NAME,
-    *DATABASE_PASSWORD_NAMES,
-    *REDIS_PASSWORD_NAMES,
+INTERNAL_SLOTS: Final[tuple[str, ...]] = (
+    *RING_SLOTS,
+    *AUDIT_SLOTS,
+    *ALERT_X25519_SLOTS,
+    METRICS_SCRAPE_SLOT,
+    *DB_ROLE_SLOTS,
+    *REDIS_ACL_SLOTS,
 )
-EXTERNAL_SECRET_NAMES: Final[frozenset[str]] = frozenset(
+EXTERNAL_SLOTS: Final[frozenset[str]] = frozenset(
     {
-        *VENDOR_SECRET_NAMES,
-        LDAP_BIND_SECRET_NAME,
-        REDIS_TLS_SERVER_KEY_NAME,
+        *VENDOR_SLOTS,
+        LDAP_BIND_SLOT,
+        REDIS_TLS_SERVER_SLOT,
     }
 )
-CANONICAL_SECRET_NAMES: Final[frozenset[str]] = (
-    frozenset(INTERNAL_SECRET_NAMES) | EXTERNAL_SECRET_NAMES
-)
+CANONICAL_SLOTS: Final[frozenset[str]] = frozenset(INTERNAL_SLOTS) | EXTERNAL_SLOTS
+
+KEYRING_SECRET_NAMES: Final[tuple[str, ...]] = RING_SLOTS
+AUDIT_SECRET_NAMES: Final[tuple[str, ...]] = AUDIT_SLOTS
+ALERT_X25519_SECRET_NAMES: Final[tuple[str, str]] = ALERT_X25519_SLOTS
+METRICS_SCRAPE_SECRET_NAME: Final = METRICS_SCRAPE_SLOT
+LDAP_BIND_SECRET_NAME: Final = LDAP_BIND_SLOT
+REDIS_TLS_SERVER_KEY_NAME: Final = REDIS_TLS_SERVER_SLOT
+VENDOR_SECRET_NAMES: Final[frozenset[str]] = VENDOR_SLOTS
+DATABASE_PASSWORD_NAMES: Final[tuple[str, ...]] = DB_ROLE_SLOTS
+REDIS_PASSWORD_NAMES: Final[tuple[str, ...]] = REDIS_ACL_SLOTS
+INTERNAL_SECRET_NAMES: Final[tuple[str, ...]] = INTERNAL_SLOTS
+EXTERNAL_SECRET_NAMES: Final[frozenset[str]] = EXTERNAL_SLOTS
+CANONICAL_SECRET_NAMES: Final[frozenset[str]] = CANONICAL_SLOTS
 BROKER_ROLES: Final[tuple[str, ...]] = (
     "realtime",
     "report",

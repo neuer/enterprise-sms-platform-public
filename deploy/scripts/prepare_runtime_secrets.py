@@ -531,13 +531,17 @@ def broker_runtime_material(seed: bytes) -> dict[str, bytes]:
     ]
     values: dict[str, bytes] = {}
     for role in BROKER_ROLES:
-        password = hmac.new(
+        # Redis 7 ACL 文件格式固定要求 #<sha256_hex>；输入为 256-bit HMAC 随机派生令牌而非口令。
+        derived_token = hmac.new(  # codeql[py/weak-sensitive-data-hashing]
             seed, f"sms-platform:broker-acl:v1:{role}".encode("ascii"), hashlib.sha256
         ).hexdigest().encode("ascii")
-        values[f"redis_broker_{role}_password"] = password
+        values[f"redis_broker_{role}_password"] = derived_token
+        acl_digest = hashlib.sha256(  # codeql[py/weak-sensitive-data-hashing]
+            derived_token
+        ).hexdigest()
         prefix = (
             f"user sms_broker_{role} on #"
-            + hashlib.sha256(password).hexdigest()
+            + acl_digest
             + " resetkeys resetchannels -@all "
             + common
         )

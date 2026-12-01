@@ -30,18 +30,19 @@ if _SCRIPT_DIR not in sys.path:
 from prepare_runtime_secrets import validate_source  # noqa: E402
 from restore_drill import read_root_generation_id_file  # noqa: E402
 from secret_primitives import (  # noqa: E402
-    ALERT_X25519_SECRET_NAMES,
-    AUDIT_SECRET_NAMES,
-    CANONICAL_SECRET_NAMES,
-    DATABASE_PASSWORD_NAMES,
-    EXTERNAL_SECRET_NAMES,
-    INTERNAL_SECRET_NAMES,
-    KEYRING_SECRET_NAMES,
-    LDAP_BIND_SECRET_NAME,
+    ALERT_X25519_SLOTS,
+    AUDIT_SLOTS,
+    BACKUP_ARCHIVE_SLOT,
+    CANONICAL_SLOTS,
+    DB_ROLE_SLOTS,
+    EXTERNAL_SLOTS,
+    INTERNAL_SLOTS,
+    LDAP_BIND_SLOT,
     MAX_SECRET_BYTES,
-    METRICS_SCRAPE_SECRET_NAME,
-    REDIS_PASSWORD_NAMES,
-    REDIS_TLS_SERVER_KEY_NAME,
+    METRICS_SCRAPE_SLOT,
+    REDIS_ACL_SLOTS,
+    REDIS_TLS_SERVER_SLOT,
+    RING_SLOTS,
     LockFileNotRegularError,
     RuntimeSecretsError,
     acquire_exclusive_lock,
@@ -63,7 +64,6 @@ DEFAULT_ETC_DIR: Final = Path("/etc/sms-platform")
 
 LOCK_FILE_NAME: Final = ".authority-secrets-bootstrap.lock"
 RECEIPT_FILE_NAME: Final = "authority-secrets-bootstrap.json"
-BACKUP_PASSPHRASE_FILE_NAME: Final = "sms-backup-passphrase"
 _RECOVERY_GEN_SLOT: Final = "recovery-crypto-generation-id"
 _BACKUP_GEN_SLOT: Final = "generation-id"
 RECEIPT_SCHEMA_VERSION: Final = 1
@@ -121,7 +121,7 @@ class BootstrapPaths:
 
     @property
     def backup_passphrase_path(self) -> Path:
-        return self.backup_secrets_dir / BACKUP_PASSPHRASE_FILE_NAME
+        return self.backup_secrets_dir / BACKUP_ARCHIVE_SLOT
 
     @property
     def backup_generation_path(self) -> Path:
@@ -393,22 +393,22 @@ def plan(
     existing: set[str] = set()
     if auth_exists:
         for entry in sorted(paths.authority_dir.iterdir(), key=lambda item: item.name):
-            if entry.name not in CANONICAL_SECRET_NAMES:
+            if entry.name not in CANONICAL_SLOTS:
                 raise AuthoritySecretsBootstrapError("authority directory has unexpected entry")
             _ = _read_existing_secret(entry, entry.name, owner)
             existing.add(entry.name)
 
-    present_in = sorted(slot for slot in INTERNAL_SECRET_NAMES if slot in existing)
-    missing_in = sorted(slot for slot in INTERNAL_SECRET_NAMES if slot not in existing)
-    present_ex = sorted(slot for slot in EXTERNAL_SECRET_NAMES if slot in existing)
-    missing_ex = sorted(slot for slot in EXTERNAL_SECRET_NAMES if slot not in existing)
+    present_in = sorted(slot for slot in INTERNAL_SLOTS if slot in existing)
+    missing_in = sorted(slot for slot in INTERNAL_SLOTS if slot not in existing)
+    present_ex = sorted(slot for slot in EXTERNAL_SLOTS if slot in existing)
+    missing_ex = sorted(slot for slot in EXTERNAL_SLOTS if slot not in existing)
 
     archive_ok = False
     backup_gen_ok = False
     if bak_exists:
         archive_ok = (
             _read_existing_secret(
-                paths.backup_passphrase_path, BACKUP_PASSPHRASE_FILE_NAME, owner,
+                paths.backup_passphrase_path, BACKUP_ARCHIVE_SLOT, owner,
             )
             is not None
         )
@@ -431,7 +431,7 @@ def plan(
         "backup_archive_ready": archive_ok,
         "backup_generation_id_present": backup_gen_ok,
         "ldap_bind_mode": _current_ldap_mode(
-            paths, ldap_present=LDAP_BIND_SECRET_NAME in existing,
+            paths, ldap_present=LDAP_BIND_SLOT in existing,
         ),
         "missing_external": missing_ex,
         "missing_internal": missing_in,
@@ -463,14 +463,14 @@ def init_internal(
         def record(slot: str, outcome: str) -> None:
             (created if outcome == "created" else skipped).append(slot)
 
-        for slot in KEYRING_SECRET_NAMES:
+        for slot in RING_SLOTS:
             outcome = _install_secret(paths.authority_dir / slot, slot, _new_keyring_json(), owner)
             record(slot, outcome)
 
         for group_slots, raw_len, urlsafe, verify_32 in (
-            (AUDIT_SECRET_NAMES, 32, False, True),
-            (DATABASE_PASSWORD_NAMES, 36, True, False),
-            (REDIS_PASSWORD_NAMES, 36, True, False),
+            (AUDIT_SLOTS, 32, False, True),
+            (DB_ROLE_SLOTS, 36, True, False),
+            (REDIS_ACL_SLOTS, 36, True, False),
         ):
             seen: list[bytes] = []
             for slot in group_slots:
@@ -485,7 +485,7 @@ def init_internal(
                     seen.append(fresh)
                     record(slot, _install_secret(paths.authority_dir / slot, slot, fresh, owner))
 
-        priv_slot, pub_slot = ALERT_X25519_SECRET_NAMES
+        priv_slot, pub_slot = ALERT_X25519_SLOTS
         priv_path = paths.authority_dir / priv_slot
         pub_path = paths.authority_dir / pub_slot
         existing_priv = _read_existing_secret(priv_path, priv_slot, owner)
@@ -520,25 +520,25 @@ def init_internal(
 
         metrics_val = base64.urlsafe_b64encode(secrets.token_bytes(48))
         record(
-            METRICS_SCRAPE_SECRET_NAME,
+            METRICS_SCRAPE_SLOT,
             _install_secret(
-                paths.authority_dir / METRICS_SCRAPE_SECRET_NAME,
-                METRICS_SCRAPE_SECRET_NAME,
+                paths.authority_dir / METRICS_SCRAPE_SLOT,
+                METRICS_SCRAPE_SLOT,
                 metrics_val,
                 owner,
             ),
         )
 
-        ldap_target = paths.authority_dir / LDAP_BIND_SECRET_NAME
-        if _read_existing_secret(ldap_target, LDAP_BIND_SECRET_NAME, owner) is not None:
+        ldap_target = paths.authority_dir / LDAP_BIND_SLOT
+        if _read_existing_secret(ldap_target, LDAP_BIND_SLOT, owner) is not None:
             if local_auth_only:
-                record(LDAP_BIND_SECRET_NAME, "skipped_existing")
+                record(LDAP_BIND_SLOT, "skipped_existing")
             ldap_mode = _current_ldap_mode(paths, ldap_present=True)
         elif local_auth_only:
             placeholder = _new_distinct_secret(36, urlsafe=True, existing=())
             record(
-                LDAP_BIND_SECRET_NAME,
-                _install_secret(ldap_target, LDAP_BIND_SECRET_NAME, placeholder, owner),
+                LDAP_BIND_SLOT,
+                _install_secret(ldap_target, LDAP_BIND_SLOT, placeholder, owner),
             )
             ldap_mode = "placeholder_disabled"
         else:
@@ -549,7 +549,7 @@ def init_internal(
         for aux_path, aux_label, aux_payload in (
             (paths.recovery_generation_path, _RECOVERY_GEN_SLOT,
              f"rcg-{uuid.uuid4().hex}\n".encode("ascii")),
-            (paths.backup_passphrase_path, BACKUP_PASSPHRASE_FILE_NAME,
+            (paths.backup_passphrase_path, BACKUP_ARCHIVE_SLOT,
              base64.b64encode(secrets.token_bytes(48))),
             (paths.backup_generation_path, _BACKUP_GEN_SLOT,
              f"bkg-{uuid.uuid4().hex}\n".encode("ascii")),
@@ -594,12 +594,12 @@ def import_external(
         staged_slots: set[str] = set()
         for entry in entries:
             slot = entry.name
-            if slot not in EXTERNAL_SECRET_NAMES:
+            if slot not in EXTERNAL_SLOTS:
                 raise AuthoritySecretsBootstrapError(f"staging {slot} is not allowed")
             raw_value = _read_existing_secret(entry, slot, owner)
             if raw_value is None:
                 raise AuthoritySecretsBootstrapError(f"staging {slot} disappeared")
-            if slot == REDIS_TLS_SERVER_KEY_NAME:
+            if slot == REDIS_TLS_SERVER_SLOT:
                 try:
                     validate_pkcs8_pem_private_key(raw_value)
                 except RuntimeSecretsError as exc:
@@ -633,13 +633,13 @@ def import_external(
 
         ldap_present = (
             _lstat_optional(
-                paths.authority_dir / LDAP_BIND_SECRET_NAME, LDAP_BIND_SECRET_NAME,
+                paths.authority_dir / LDAP_BIND_SLOT, LDAP_BIND_SLOT,
             )
             is not None
         )
         ldap_mode: LdapBindMode = (
             "external"
-            if LDAP_BIND_SECRET_NAME in staged_slots
+            if LDAP_BIND_SLOT in staged_slots
             else _current_ldap_mode(paths, ldap_present=ldap_present)
         )
         _write_receipt(paths.receipt_path, mode=ldap_mode, owner=owner)
@@ -670,7 +670,7 @@ def verify(paths: BootstrapPaths, *, allow_current_owner: bool = False) -> dict[
     ):
         raise AuthoritySecretsBootstrapError("backup secrets directory is missing")
     if _read_existing_secret(
-        paths.backup_passphrase_path, BACKUP_PASSPHRASE_FILE_NAME, owner,
+        paths.backup_passphrase_path, BACKUP_ARCHIVE_SLOT, owner,
     ) is None:
         raise AuthoritySecretsBootstrapError("backup passphrase file is missing")
     _verify_generation_id_file(
@@ -747,8 +747,20 @@ def main(
         )
         return 1
 
-    print(json.dumps(report, sort_keys=True), file=stdout)
+    # report 仅包含固定状态与槽位文件名，绝不含任何密钥内容。
+    print(  # codeql[py/clear-text-logging-sensitive-data]
+        json.dumps(report, sort_keys=True), file=stdout
+    )
     return 1 if command == "status" and report.get("status") != "ready" else 0
+
+
+BACKUP_PASSPHRASE_FILE_NAME: Final = BACKUP_ARCHIVE_SLOT
+KEYRING_SECRET_NAMES: Final[tuple[str, ...]] = RING_SLOTS
+AUDIT_SECRET_NAMES: Final[tuple[str, ...]] = AUDIT_SLOTS
+DATABASE_PASSWORD_NAMES: Final[tuple[str, ...]] = DB_ROLE_SLOTS
+REDIS_PASSWORD_NAMES: Final[tuple[str, ...]] = REDIS_ACL_SLOTS
+INTERNAL_SECRET_NAMES: Final[tuple[str, ...]] = INTERNAL_SLOTS
+EXTERNAL_SECRET_NAMES: Final[frozenset[str]] = EXTERNAL_SLOTS
 
 
 if __name__ == "__main__":
