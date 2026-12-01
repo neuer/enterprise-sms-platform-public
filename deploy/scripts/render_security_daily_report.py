@@ -219,7 +219,7 @@ def _metric(value: object, index: int) -> Metric:
     )
 
 
-def _detail(value: object, field: str) -> DetailRow:
+def _parse_detail(value: object, field: str) -> DetailRow:
     item = _strict_mapping(
         value,
         field,
@@ -272,7 +272,7 @@ def _action(value: object, index: int) -> ActionItem:
     )
 
 
-def _coverage(value: object, index: int) -> CoverageItem:
+def _parse_coverage(value: object, index: int) -> CoverageItem:
     field = f"coverage[{index}]"
     item = _strict_mapping(
         value,
@@ -335,7 +335,7 @@ def parse_report(payload: object) -> SecurityDailyReport:
 
     def detail_rows(name: str) -> tuple[DetailRow, ...]:
         values = _items(data[name], name, maximum=10)
-        return tuple(_detail(value, f"{name}[{index}]") for index, value in enumerate(values))
+        return tuple(_parse_detail(value, f"{name}[{index}]") for index, value in enumerate(values))
 
     status = cast(Status, _enum(data["status"], "status", STATUSES))
     return SecurityDailyReport(
@@ -364,7 +364,7 @@ def parse_report(payload: object) -> SecurityDailyReport:
             for index, value in enumerate(_items(data["actions"], "actions", maximum=10))
         ),
         coverage=tuple(
-            _coverage(value, index)
+            _parse_coverage(value, index)
             for index, value in enumerate(
                 _items(data["coverage"], "coverage", maximum=10)
             )

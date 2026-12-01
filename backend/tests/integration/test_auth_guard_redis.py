@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -11,41 +10,12 @@ from redis.asyncio import Redis
 from app.core.auth.backends import SessionStateUnavailable
 from app.core.auth.service import AccountLocked, LoginGuard, RateLimited, RedisKeyValue
 from app.services.runtime_policy import RuntimePolicy
+from tests.integration.auth_flow_fixtures import PrefixedRedisKeyValue
 
 pytestmark = pytest.mark.skipif(
     "AUTH_GUARD_REDIS_URL" not in os.environ,
     reason="requires isolated Redis 7",
 )
-
-
-class PrefixedRedisKeyValue:
-    """让真实 Redis 合同测试只触碰本次随机命名空间。"""
-
-    def __init__(self, delegate: RedisKeyValue, prefix: str) -> None:
-        self.delegate = delegate
-        self.prefix = prefix
-        self.keys: set[str] = set()
-
-    def _key(self, value: object) -> str:
-        key = f"{self.prefix}:{value}"
-        self.keys.add(key)
-        return key
-
-    async def get(self, key: str) -> Any:
-        return await self.delegate.get(self._key(key))
-
-    async def set(self, key: str, value: Any, *, ex: int) -> None:
-        await self.delegate.set(self._key(key), value, ex=ex)
-
-    async def delete(self, key: str) -> None:
-        await self.delegate.delete(self._key(key))
-
-    async def increment(self, key: str, *, window_s: int) -> int:
-        return await self.delegate.increment(self._key(key), window_s=window_s)
-
-    async def eval(self, script: str, numkeys: int, *args: Any) -> Any:
-        keys = tuple(self._key(item) for item in args[:numkeys])
-        return await self.delegate.eval(script, numkeys, *keys, *args[numkeys:])
 
 
 async def _policy() -> RuntimePolicy:

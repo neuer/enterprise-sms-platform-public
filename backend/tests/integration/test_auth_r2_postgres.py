@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from collections.abc import AsyncIterator
 from contextlib import suppress
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -36,71 +35,20 @@ from app.core.auth.service import (
     RedisKeyValue,
 )
 from app.core.auth.transition_sync import AuthTransitionReconciler
-from app.core.runtime_resources import (
-    bind_connection_system_audit,
-    close_runtime_resources,
-)
+from app.core.runtime_resources import bind_connection_system_audit
 from app.settings import Settings
+from tests.integration.auth_flow_fixtures import auth_roles as auth_roles
 
 pytestmark = pytest.mark.skipif(
     "SECURITY_SESSION_POSTGRES_DSN" not in os.environ,
     reason="requires isolated migrated PostgreSQL",
 )
 
-SYSTEM_API_KEY = bytes.fromhex("33" * 32)
 TRANSITION_LOCK = "8a5a77a4-286f-4d81-9a64-5379e30df111"
 TRANSITION_BAN = "8a5a77a4-286f-4d81-9a64-5379e30df222"
 # 末段 hex 含独立的「1 开头 11 位数字」，与 ck_audit_payload_no_pii 的手机号模式碰撞。
 PHONE_SHAPED_LOCK = "00000000-0000-4000-8000-a12345678901"
 PHONE_SHAPED_BAN = "00000000-0000-4000-8000-b19876543210"
-
-
-@pytest.fixture
-async def auth_roles(
-    monkeypatch: pytest.MonkeyPatch,
-) -> AsyncIterator[tuple[AsyncEngine, URL, URL, Any]]:
-    owner_url = make_url(os.environ["SECURITY_SESSION_POSTGRES_DSN"])
-    auth_password = uuid4().hex
-    accept_password = uuid4().hex
-    owner = create_async_engine(owner_url)
-    database = owner_url.database
-    async with owner.begin() as connection:
-        await connection.execute(text(f"ALTER ROLE sms_auth WITH LOGIN PASSWORD '{auth_password}'"))
-        await connection.execute(
-            text(f"ALTER ROLE sms_accept WITH LOGIN PASSWORD '{accept_password}'")
-        )
-        if database:
-            await connection.execute(text(f'GRANT CONNECT ON DATABASE "{database}" TO sms_auth'))
-            await connection.execute(text(f'GRANT CONNECT ON DATABASE "{database}" TO sms_accept'))
-        await connection.execute(
-            text(
-                """
-                INSERT INTO audit_context_signing_key(key_kind,key_material,updated_at)
-                VALUES ('system:api',:key,now())
-                ON CONFLICT (key_kind) DO UPDATE
-                  SET key_material=EXCLUDED.key_material,updated_at=now()
-                """
-            ),
-            {"key": SYSTEM_API_KEY},
-        )
-    monkeypatch.setattr(
-        "app.core.runtime_resources._audit_context_key",
-        lambda name: SYSTEM_API_KEY if name == "audit_system_api_context_key" else None,
-    )
-    auth_url = owner_url.set(username="sms_auth", password=auth_password)
-    accept_url = owner_url.set(username="sms_accept", password=accept_password)
-    settings = cast(
-        Any,
-        SimpleNamespace(
-            database_url=accept_url,
-            database_url_for=lambda role: auth_url if role == "auth" else accept_url,
-        ),
-    )
-    try:
-        yield owner, auth_url, accept_url, settings
-    finally:
-        await close_runtime_resources()
-        await owner.dispose()
 
 
 def _transition(

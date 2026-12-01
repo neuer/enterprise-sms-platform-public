@@ -11,12 +11,14 @@ from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
 from app.services.admin_step_up import admin_intent
 from app.services.user_repository import SqlUserManagementRepository
-from tests.integration.test_admin_write_authorization_postgres import (
+from tests.integration.auth_flow_fixtures import (
+    SECURITY_SESSION_POSTGRES_MARK,
+)
+from tests.integration.auth_flow_fixtures import (
     context as context,
 )
-from tests.integration.test_admin_write_authorization_postgres import (
-    pytestmark as pytestmark,
-)
+
+pytestmark = SECURITY_SESSION_POSTGRES_MARK
 
 
 def authorization(principal, operation, target, parameters=None):

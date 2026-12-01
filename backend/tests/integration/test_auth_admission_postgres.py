@@ -11,7 +11,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.auth.admission_policy import AdmissionPolicyRuntime
-from tests.integration.test_auth_r2_postgres import auth_roles as auth_roles  # noqa: F401
+from tests.integration.auth_flow_fixtures import auth_roles as auth_roles
 
 pytestmark = pytest.mark.skipif(
     "SECURITY_SESSION_POSTGRES_DSN" not in os.environ,

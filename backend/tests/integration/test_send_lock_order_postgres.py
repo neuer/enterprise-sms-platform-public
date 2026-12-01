@@ -14,12 +14,15 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.tasks.send import FinalizeKind
-from tests.integration.test_vendor_attempt_finalize_postgres import (
+from tests.integration.vendor_finalize_fixtures import (
     _cleanup,
     _insert_app,
+    _payload,
     _prepare_db,
     _seed_chunk,
+    _snapshot,
     _store,
+    _worker_store,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -157,8 +160,6 @@ async def test_real_rolled_back_deadlock_retries_database_without_second_send(
 ) -> None:
     """在 attempt 更新之后由真实 PostgreSQL 中止事务，验证回滚与有限落库重试。"""
     from app.tasks.send import SendWorker, SubmitOutcome
-    from tests.integration.test_vendor_attempt_finalize_postgres import _snapshot
-    from tests.integration.test_vendor_failover_pending_postgres import _payload, _worker_store
     from tests.vendor_failover_r5_support import CountingBucket, CountingGateway
 
     engine = create_async_engine(make_url(os.environ["OUTBOX_POSTGRES_DSN"]))
@@ -279,8 +280,6 @@ async def test_real_rolled_back_deadlock_retries_database_without_second_send(
 @pytest.mark.asyncio
 async def test_legacy_repair_prelocks_all_chunks_before_shared_batch() -> None:
     """同批次两分片：恢复器等待第二个 chunk 时不得已持有第一个的 batch 锁。"""
-    from tests.integration.test_vendor_attempt_finalize_postgres import _snapshot
-
     engine = create_async_engine(make_url(os.environ["OUTBOX_POSTGRES_DSN"]))
     app_id = None
     batches: list[int] = []
@@ -437,8 +436,6 @@ async def test_lost_commit_confirmation_reads_fact_without_repeating_send(
     commit_applied: bool,
 ) -> None:
     from app.tasks.send import SendWorker, SubmitOutcome
-    from tests.integration.test_vendor_attempt_finalize_postgres import _snapshot
-    from tests.integration.test_vendor_failover_pending_postgres import _payload, _worker_store
     from tests.vendor_failover_r5_support import CountingBucket, CountingGateway
 
     engine = create_async_engine(make_url(os.environ["OUTBOX_POSTGRES_DSN"]))

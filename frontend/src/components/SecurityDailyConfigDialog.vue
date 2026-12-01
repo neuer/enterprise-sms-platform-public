@@ -1,17 +1,19 @@
 <script setup lang="ts">
-import AdminStepUpDialog from "./AdminStepUpDialog.vue"
-import { useAdminStepUp } from "../composables/useAdminStepUp"
-import { useConfirmActions } from "../lib/confirm"
-import { SESSION_CLEARING_EVENT } from "../api/sessionEvents"
-import { ref, watch, onScopeDispose } from "vue"
 import { ElMessage } from "element-plus"
+import { ref, watch } from "vue"
+
 import {
   getSecurityDailyConfiguration,
   updateSecurityDailyConfiguration,
   type SecurityDailyConfiguration,
 } from "../api/securityDaily"
+import { useAdminStepUp } from "../composables/useAdminStepUp"
 import { useLatestRead } from "../composables/useLatestRead"
+import { onSessionClearing } from "../composables/useSessionGenerationGuard"
+import { useConfirmActions } from "../lib/confirm"
 import { apiErrorMessage } from "../lib/securityDaily"
+import AdminStepUpDialog from "./AdminStepUpDialog.vue"
+
 const adminStepUp = useAdminStepUp()
 const { captureCurrent } = useConfirmActions()
 const configOpen = defineModel<boolean>({ default: false })
@@ -132,11 +134,7 @@ watch(configOpen, (open) => {
   if (open) void openConfiguration()
   else clearConfigurationSecrets()
 })
-window.addEventListener(SESSION_CLEARING_EVENT, clearConfigurationSecrets)
-onScopeDispose(() => {
-  window.removeEventListener(SESSION_CLEARING_EVENT, clearConfigurationSecrets)
-  clearConfigurationSecrets()
-})
+onSessionClearing(clearConfigurationSecrets, { runOnDispose: true })
 </script>
 <template>
   <AdminStepUpDialog :controller="adminStepUp" />

@@ -36,9 +36,17 @@ from app.services.export import ExportFilterSet, ExportService
 from app.services.export_file import ExportFileCodec
 from app.services.export_repository import SqlExportRepository
 from app.services.export_step_up import ExportStepUpService, _key
-from tests.integration.test_auth_guard_redis import PrefixedRedisKeyValue
-from tests.integration.test_daily_password_cas_postgres import _create_local
-from tests.integration.test_security_session_postgres import claims as jwt_claims
+from tests.integration.auth_flow_fixtures import (
+    PrefixedRedisKeyValue,
+    _create_local,
+    set_role_login,
+)
+from tests.integration.auth_flow_fixtures import (
+    claims as jwt_claims,
+)
+from tests.integration.auth_flow_fixtures import (
+    flow_owner as flow_owner,
+)
 from tests.support.crypto_fixtures import make_crypto
 
 pytestmark = pytest.mark.skipif(
@@ -66,36 +74,6 @@ class ObservedStepUp(ExportStepUpService):
         await super().consume(*args, **kwargs)
         if self.after_consume:
             await self.after_consume()
-
-
-@pytest.fixture
-async def flow_owner():
-    """即使请求夹具初始化失败，也关闭本用例的 owner 连接池。"""
-    assert os.environ.get("SMS_ISOLATED_TEST_DATABASE")
-    owner = create_async_engine(
-        make_url(os.environ["EXPORT_AUTH_POSTGRES_DSN"]), hide_parameters=True,
-    )
-    try:
-        yield owner
-    finally:
-        await close_runtime_resources()
-        await owner.dispose()
-
-
-async def set_role_login(connection, role, password, can_login):
-    # 密码或原 SCRAM 校验器仅作为隐藏绑定参数传入，不拼到 SQL/日志中。
-    await connection.execute(text("""
-        SELECT set_config('sms.test_role',:role,TRUE),
-               set_config('sms.test_role_password',:password,TRUE)
-    """), {"role": role, "password": password or ""})
-    mode = "LOGIN" if can_login else "NOLOGIN"
-    await connection.execute(text("""
-        DO $$ BEGIN
-          EXECUTE format('ALTER ROLE %I """ + mode + """ PASSWORD %L',
-            current_setting('sms.test_role'),
-            NULLIF(current_setting('sms.test_role_password'),''));
-        END $$
-    """))
 
 
 @pytest.fixture

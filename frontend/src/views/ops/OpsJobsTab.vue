@@ -8,22 +8,15 @@ import { listJobs, triggerJob, type JobItem } from "../../api/ops"
 import { defaultSessionDocument, type SessionOperationOrigin } from "../../api/sessionDocument"
 
 import { useConfirmActions } from "../../lib/confirm"
-const { confirmAuditedAction } = useConfirmActions()
-
 import { errorText } from "../../lib/error"
-
 import { formatPercent } from "../../lib/format"
-
 import { useLatestRead } from "../../composables/useLatestRead"
-
 import { jobDescription } from "../../lib/jobDescriptions"
-
 import { formatDateTime } from "../../lib/time"
-
 import EmptyState from "../../components/EmptyState.vue"
-
 import LoadErrorAlert from "../../components/LoadErrorAlert.vue"
 
+const { confirmAuditedAction } = useConfirmActions()
 const props = defineProps<{ active: boolean }>()
 
 const jobs = ref<JobItem[]>([])

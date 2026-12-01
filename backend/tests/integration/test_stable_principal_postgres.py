@@ -383,7 +383,7 @@ async def test_stable_principal_survives_rename_and_blocks_login_reuse(
                 {"public_id": export_public_id},
             )
         with audit_principal_scope(renamed_principal), correlation_scope(uuid4()):
-            from tests.integration.test_export_authorization_postgres import authorized_download
+            from tests.integration.auth_flow_fixtures import authorized_download
 
             downloadable = await authorized_download(
                 export_repository, export_task.public_id,

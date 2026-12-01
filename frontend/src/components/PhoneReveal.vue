@@ -2,10 +2,10 @@
 import { ElMessage } from "element-plus"
 import { onBeforeUnmount, ref, watch } from "vue"
 
-import PhoneMask from "./PhoneMask.vue"
 import { defaultSessionDocument } from "../api/sessionDocument"
-import { SESSION_CLEARING_EVENT } from "../api/sessionEvents"
+import { onSessionClearing, useSessionActionGuard } from "../composables/useSessionGenerationGuard"
 import { errorText } from "../lib/error"
+import PhoneMask from "./PhoneMask.vue"
 
 /** 授权查看手机号：默认掩码 + 「授权查看」，解密成功后内联展示明文；明文只存组件内存（可「重新隐藏」清空，卸载时自动清空），不持久化。 */
 const props = withDefaults(
@@ -29,30 +29,28 @@ const emit = defineEmits<{
   revealed: [phone: string]
 }>()
 
-const revealing = ref(false)
+const actionGuard = useSessionActionGuard()
+const revealing = actionGuard.pending
 const revealedPhone = ref("")
-let generation = 0
 let disposed = false
 
 /** 先废弃在途结果再清空展示；关闭后重新打开也不能接纳上一代响应。 */
 function invalidate(): void {
-  generation += 1
+  actionGuard.invalidate()
   revealedPhone.value = ""
-  revealing.value = false
 }
 
 async function onReveal(): Promise<void> {
   if (disposed || !props.active || revealing.value || revealedPhone.value) return
-  const current = ++generation
+  const token = actionGuard.begin()
   const recordKey = props.recordKey
   const origin = defaultSessionDocument.captureOrigin()
   const isCurrent = () =>
     !disposed &&
     props.active &&
-    current === generation &&
+    actionGuard.isCurrent(token) &&
     props.recordKey === recordKey &&
     defaultSessionDocument.isOriginCurrent(origin)
-  revealing.value = true
   try {
     const phone = await props.reveal()
     if (!isCurrent()) return
@@ -62,7 +60,7 @@ async function onReveal(): Promise<void> {
   } catch (error) {
     if (isCurrent()) ElMessage.error(errorText(error, "解密失败"))
   } finally {
-    if (isCurrent()) revealing.value = false
+    actionGuard.finish(token)
   }
 }
 
@@ -72,11 +70,10 @@ function onHide(): void {
 }
 
 watch(() => [props.active, props.recordKey], invalidate, { flush: "sync" })
-window.addEventListener(SESSION_CLEARING_EVENT, invalidate)
+onSessionClearing(invalidate, { runOnDispose: true })
 onBeforeUnmount(() => {
   disposed = true
   invalidate()
-  window.removeEventListener(SESSION_CLEARING_EVENT, invalidate)
 })
 </script>
 

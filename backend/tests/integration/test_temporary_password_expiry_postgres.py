@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.auth.backends import InvalidCredentials
 from app.core.auth.temporary_password import TEMPORARY_PASSWORD_EXPIRY_SQL
-from tests.integration.test_daily_password_cas_postgres import _create_local, _users
+from tests.integration.auth_flow_fixtures import _create_local, _users
 
 pytestmark = pytest.mark.skipif(
     "SECURITY_SESSION_POSTGRES_DSN" not in os.environ,

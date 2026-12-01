@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { ElMessage } from "element-plus"
-import { computed, nextTick, onMounted, onScopeDispose, reactive, ref } from "vue"
+import { computed, nextTick, onMounted, reactive, ref } from "vue"
 
 import { listConfigs, updateConfigs, type ConfigItem, type ConfigUpdate } from "../api/admin"
-import { SESSION_CLEARING_EVENT } from "../api/sessionEvents"
 import AdminStepUpDialog from "../components/AdminStepUpDialog.vue"
 import EmptyState from "../components/EmptyState.vue"
 import FilterSeg from "../components/FilterSeg.vue"
@@ -11,6 +10,7 @@ import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import { useAdminStepUp } from "../composables/useAdminStepUp"
 import { useLatestRead } from "../composables/useLatestRead"
 import { useMobileLayout } from "../composables/useMobileLayout"
+import { onSessionClearing } from "../composables/useSessionGenerationGuard"
 import { useConfirmActions } from "../lib/confirm"
 import { errorText } from "../lib/error"
 import { formatDateTime } from "../lib/time"
@@ -174,11 +174,7 @@ function clearConfigSecrets(): void {
     }
   }
 }
-window.addEventListener(SESSION_CLEARING_EVENT, clearConfigSecrets)
-onScopeDispose(() => {
-  window.removeEventListener(SESSION_CLEARING_EVENT, clearConfigSecrets)
-  clearConfigSecrets()
-})
+onSessionClearing(clearConfigSecrets, { runOnDispose: true })
 
 async function save(): Promise<void> {
   if (saving.value) return

@@ -33,7 +33,7 @@ from app.services.security_daily import (
 )
 from app.services.security_daily.contract import security_daily_write_parameters
 from app.services.security_daily_repository import SqlSecurityDailyRepository
-from tests.integration.test_ops_audit_postgres import _create_admin
+from tests.integration.audit_fixtures import _create_admin
 from tests.test_security_daily import payload as report_payload
 
 pytestmark = pytest.mark.skipif(

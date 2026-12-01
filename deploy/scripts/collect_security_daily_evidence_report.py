@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from render_security_daily_report import parse_report
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from render_security_daily_report import PHONE_IN_TEXT, parse_report  # noqa: E402
 
 SHANGHAI_TZ = timezone(timedelta(hours=8), name="Asia/Shanghai")
 AGGREGATION_OVERFLOW_KEY = "<overflow>"
@@ -61,6 +66,7 @@ WEB_METHOD_URI_RE = re.compile(
 WEB_BRACKET_URI_RE = re.compile(r"\]\s+(\S+)\s+[1-5]\d{2}")
 WEB_LEAD_URI_RE = re.compile(r"^\S+\s+(\S+)\s+[1-5]\d{2}")
 SENSITIVE_MARKERS = ("/.env", "/.git", "/debug", "/actuator")
+_URI_BEARER_RE = re.compile(r"Bearer\s+[A-Za-z0-9._~+/-]+", re.IGNORECASE)
 
 
 class CollectorError(RuntimeError):
@@ -134,13 +140,8 @@ def _sanitize_uri(uri: str) -> str:
     """去掉查询串与尾部分隔符，并对手机号/令牌文本打码后截断。"""
 
     value = uri.split("?", 1)[0].strip().strip("\"'.,;)]")
-    value = re.sub(r"(?<!\d)1\d{10}(?!\d)", "[phone]", value)
-    value = re.sub(
-        r"Bearer\s+[A-Za-z0-9._~+/-]+",
-        "[token]",
-        value,
-        flags=re.IGNORECASE,
-    )
+    value = PHONE_IN_TEXT.sub("[phone]", value)
+    value = _URI_BEARER_RE.sub("[token]", value)
     return value[:80]
 
 
@@ -326,7 +327,7 @@ def _runtime_rows(docker_root: Path) -> tuple[list[dict[str, str]], bool]:
     return rows, True
 
 
-def _coverage(
+def _build_coverage_item(
     source: str,
     window: str,
     available: bool,
@@ -344,7 +345,7 @@ def _coverage(
     }
 
 
-def _detail(label: str, value: str, *, available: bool, note: str) -> dict[str, str]:
+def _build_detail_row(label: str, value: str, *, available: bool, note: str) -> dict[str, str]:
     return {
         "label": label,
         "value": value if available else "未接入",
@@ -490,14 +491,16 @@ def _assemble_report_payload(
         return "、".join(f"{name} ×{count}" for name, count in parts)
 
     ssh_rows = [
-        _detail(
+        _build_detail_row(
             "失败认证",
             f"{ssh.first} 次",
             available=ssh.available,
             note="含失败来源 Top",
         ),
-        _detail("成功认证", f"{ssh.second} 次", available=ssh.available, note="不展示来源明细"),
-        _detail(
+        _build_detail_row(
+            "成功认证", f"{ssh.second} 次", available=ssh.available, note="不展示来源明细"
+        ),
+        _build_detail_row(
             "Fail2ban", f"{bans.first} 次封禁", available=bans.available, note="策略日志可读"
         ),
     ]
@@ -512,12 +515,16 @@ def _assemble_report_payload(
         )
 
     web_rows = [
-        _detail("访问请求", f"{web.total} 条", available=web.available, note="仅保留数量"),
-        _detail("拒绝请求", f"{web.count_4xx} 条", available=web.available, note="按状态码聚合"),
-        _detail(
+        _build_detail_row(
+            "访问请求", f"{web.total} 条", available=web.available, note="仅保留数量"
+        ),
+        _build_detail_row(
+            "拒绝请求", f"{web.count_4xx} 条", available=web.available, note="按状态码聚合"
+        ),
+        _build_detail_row(
             "服务端错误", f"{web.count_5xx} 条", available=web.available, note="按状态码聚合"
         ),
-        _detail(
+        _build_detail_row(
             "敏感路径",
             f"{web.sensitive} 次命中",
             available=web.available,
@@ -571,7 +578,7 @@ def _assemble_report_payload(
         "runtime": runtime_rows,
         "actions": actions,
         "coverage": [
-            _coverage(
+            _build_coverage_item(
                 "SSH journal",
                 window,
                 ssh.available,
@@ -582,7 +589,7 @@ def _assemble_report_payload(
                     else "认证事件仅保留计数"
                 ),
             ),
-            _coverage(
+            _build_coverage_item(
                 "Fail2ban",
                 window,
                 bans.available,
@@ -593,7 +600,7 @@ def _assemble_report_payload(
                     else "封禁事件仅保留计数"
                 ),
             ),
-            _coverage(
+            _build_coverage_item(
                 "Web/API access log",
                 window,
                 web.available,
@@ -604,8 +611,8 @@ def _assemble_report_payload(
                     else "请求仅按状态码聚合"
                 ),
             ),
-            _coverage("管理审计", window, False, "需由平台审计事实单独接入"),
-            _coverage("运行态探针", window, runtime_available, "容器状态仅保留聚合计数"),
+            _build_coverage_item("管理审计", window, False, "需由平台审计事实单独接入"),
+            _build_coverage_item("运行态探针", window, runtime_available, "容器状态仅保留聚合计数"),
         ],
     }
     parse_report(payload)

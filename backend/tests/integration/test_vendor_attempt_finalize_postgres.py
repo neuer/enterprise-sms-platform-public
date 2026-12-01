@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import os
 import signal
 import sys
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -15,22 +13,26 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.core.runtime_resources import bind_connection_system_audit
-from app.services.crypto import CryptoService
 from app.services.reconcile_repository import SqlRecoveryRepository
 from app.services.report_repository import SqlReportRepository
 from app.tasks.send import FinalizeKind, SubmitOutcome, submit_outcome_from_finalize
-from app.tasks.send_repository import SqlChunkStore
-from scripts_support.maintain_partitions import maintain
-from tests.integration.test_vendor_event_facts_postgres import _report
+from tests.integration.vendor_finalize_fixtures import (
+    _cleanup,
+    _insert_app,
+    _prepare_db,
+    _report,
+    _seed_chunk,
+    _settings,
+    _snapshot,
+    _store,
+)
+from tests.support.crypto_fixtures import make_crypto
 
 pytestmark = pytest.mark.skipif(
     "OUTBOX_POSTGRES_DSN" not in os.environ,
     reason="requires isolated migrated PostgreSQL",
 )
 
-_AES = base64.b64encode(b"v" * 32).decode()
-_HMAC = base64.b64encode(b"v" * 32).decode()
 _BACKEND_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -58,7 +60,7 @@ async def test_report_and_finalize_converge_and_duplicate_repairs_projection(
             chunk_id, vendor_id="zhihui", adapter_id="zhihui", reason="primary"
         )
         report = _report(
-            _crypto(),
+            make_crypto(b"v"),
             event_key=event_key,
             custom_id=f"{nonce[:24]}{91:08d}",
             status=report_status,
@@ -225,23 +227,6 @@ async def test_delayed_budget_is_atomic_and_reports_actual_result(
         await engine.dispose()
 
 
-def _crypto() -> CryptoService:
-    return CryptoService.from_secret_values(_AES, _HMAC)
-
-
-def _settings(database_url: Any) -> Any:
-    return cast(Any, SimpleNamespace(database_url=database_url))
-
-
-def _store(database_url: Any, registry: Any = None) -> SqlChunkStore:
-    return SqlChunkStore(
-        _crypto(),
-        settings=_settings(database_url),
-        redis=object(),
-        registry=registry,
-    )
-
-
 def child_finalize() -> None:
     """独立进程调用原子终结，供父进程在锁等待中 SIGKILL。"""
 
@@ -259,197 +244,6 @@ def child_finalize() -> None:
         raise AssertionError(f"killed child must not commit {report.kind}")
 
     asyncio.run(_run())
-
-
-async def _prepare_db(engine: Any) -> None:
-    async with engine.begin() as connection:
-        await bind_connection_system_audit(
-            connection,
-            actor_name="partition-maintenance",
-            action="partition.maintenance",
-            producer_domain="api",
-        )
-        await maintain(connection, future_months=3)
-
-
-async def _insert_app(engine: Any, nonce: str) -> int:
-    async with engine.begin() as connection:
-        return int(
-            (
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO app(
-                          name,dept,api_key_hash,api_key_prefix,created_by
-                        ) VALUES(
-                          :name,'平台部',:api_key_hash,:api_key_prefix,'test'
-                        ) RETURNING id
-                        """
-                    ),
-                    {
-                        "name": f"finalize-{nonce}",
-                        "api_key_hash": "b" * 64,
-                        "api_key_prefix": nonce[:8],
-                    },
-                )
-            ).scalar_one()
-        )
-
-
-async def _seed_chunk(
-    engine: Any,
-    *,
-    app_id: int,
-    nonce: str,
-    index: int,
-    status: str = "submitting",
-    vendor_task_id: str | None = None,
-    submitted_at: bool = False,
-    message_status: str = "pending",
-    batch_status: str = "sending",
-    category: str = "notice",
-) -> tuple[int, int]:
-    custom_id = f"{nonce[:24]}{index:08d}"
-    protected = _crypto().protect_phone("13800138000")
-    async with engine.begin() as connection:
-        batch_id = int(
-            (
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO sms_batch(
-                          batch_no,channel,app_id,dept,content,category,
-                          display_content_enc,send_content_enc,status,total
-                        ) VALUES(
-                          :batch_no,'api',:app_id,'平台部','[encrypted]',:category,
-                          :content_enc,:content_enc,:status,1
-                        ) RETURNING id
-                        """
-                    ),
-                    {
-                        "batch_no": custom_id,
-                        "app_id": app_id,
-                        "content_enc": b"cipher-content",
-                        "status": batch_status,
-                        "category": category,
-                    },
-                )
-            ).scalar_one()
-        )
-        chunk_id = int(
-            (
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO sms_chunk(
-                          batch_id,chunk_no,custom_id,vendor_task_id,
-                          phone_count,status,submitted_at,submitting_since
-                        ) VALUES(
-                          :batch_id,1,:custom_id,:vendor_task_id,
-                          1,:status,
-                          CASE WHEN :submitted_at THEN now() ELSE NULL END,
-                          now()
-                        ) RETURNING id
-                        """
-                    ),
-                    {
-                        "batch_id": batch_id,
-                        "custom_id": custom_id,
-                        "vendor_task_id": vendor_task_id,
-                        "status": status,
-                        "submitted_at": submitted_at,
-                    },
-                )
-            ).scalar_one()
-        )
-        await connection.execute(
-            text(
-                """
-                INSERT INTO sms_message(
-                  batch_id,chunk_id,phone_enc,phone_hmac,phone_mask,
-                  key_version,status
-                ) VALUES(
-                  :batch_id,:chunk_id,:phone_enc,:phone_hmac,:phone_mask,
-                  :key_version,:message_status
-                )
-                """
-            ),
-            {
-                "batch_id": batch_id,
-                "chunk_id": chunk_id,
-                "phone_enc": protected.phone_enc,
-                "phone_hmac": protected.phone_hmac,
-                "phone_mask": protected.phone_mask,
-                "key_version": protected.key_version,
-                "message_status": message_status,
-            },
-        )
-    return batch_id, chunk_id
-
-
-async def _snapshot(engine: Any, chunk_id: int) -> dict[str, Any]:
-    async with engine.connect() as connection:
-        row = (
-            (
-                await connection.execute(
-                    text(
-                        """
-                    SELECT c.status AS chunk_status, c.vendor_task_id,
-                           c.route_generation, c.next_vendor,
-                           c.failover_from_attempt_id, a.outcome, a.generation,
-                           a.safe_to_failover, a.vendor_id,
-                           (
-                             SELECT m.status FROM sms_message m
-                             WHERE m.chunk_id=c.id
-                             ORDER BY m.id LIMIT 1
-                           ) AS message_status
-                    FROM sms_chunk c
-                    LEFT JOIN sms_vendor_attempt a ON a.chunk_id=c.id
-                    WHERE c.id=:chunk_id
-                    ORDER BY a.generation DESC NULLS LAST
-                    LIMIT 1
-                    """
-                    ),
-                    {"chunk_id": chunk_id},
-                )
-            )
-            .mappings()
-            .one()
-        )
-    return dict(row)
-
-
-async def _cleanup(
-    engine: Any,
-    *,
-    app_id: int | None,
-    batch_ids: list[int],
-    chunk_ids: list[int],
-) -> None:
-    async with engine.begin() as connection:
-        if chunk_ids:
-            await connection.execute(
-                text("DELETE FROM sms_vendor_attempt WHERE chunk_id=ANY(:ids)"),
-                {"ids": chunk_ids},
-            )
-            await connection.execute(
-                text("DELETE FROM sms_message WHERE chunk_id=ANY(:ids)"),
-                {"ids": chunk_ids},
-            )
-            await connection.execute(
-                text("DELETE FROM sms_chunk WHERE id=ANY(:ids)"),
-                {"ids": chunk_ids},
-            )
-        if batch_ids:
-            await connection.execute(
-                text("DELETE FROM sms_batch WHERE id=ANY(:ids)"),
-                {"ids": batch_ids},
-            )
-        if app_id is not None:
-            await connection.execute(
-                text("DELETE FROM app WHERE id=:app_id"),
-                {"app_id": app_id},
-            )
 
 
 @pytest.mark.asyncio
@@ -612,7 +406,9 @@ async def test_reconcile_repairs_or_isolates_submitted_invoking_on_postgres() ->
         app_id = await _insert_app(engine, nonce)
         store = _store(database_url)
         recovery = SqlRecoveryRepository(_settings(database_url))
-        task_id = _crypto().stable_hmac_fingerprint(b"task-repair", domain="vendor-task-id")[1]
+        task_id = make_crypto(b"v").stable_hmac_fingerprint(
+            b"task-repair", domain="vendor-task-id"
+        )[1]
 
         proven_batch, proven_id = await _seed_chunk(
             engine,

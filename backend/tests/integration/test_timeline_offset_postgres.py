@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import os
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta, timezone
@@ -30,17 +29,12 @@ from app.services.operations_query import (
     OperationsQueryService,
     SqlOperationsQueryRepository,
 )
+from tests.support.crypto_fixtures import make_crypto
 
 pytestmark = pytest.mark.skipif(
     "SECURITY_SESSION_POSTGRES_DSN" not in os.environ,
     reason="requires isolated migrated PostgreSQL",
 )
-
-
-def _crypto() -> CryptoService:
-    secret = base64.b64encode(b"t" * 32).decode()
-    ring = '{"active_version":1,"keys":{"1":"' + secret + '"}}'
-    return CryptoService.from_secret_values(ring, ring)
 
 
 class _Facade:
@@ -93,7 +87,7 @@ async def test_timeline_http_serializes_postgres_instants_as_shanghai(
     accept_runtime: tuple[AsyncEngine, URL],
 ) -> None:
     owner, accept_url = accept_runtime
-    crypto = _crypto()
+    crypto = make_crypto(b"t")
     phone = "13800138000"
     protected = crypto.protect_phone(phone)
     notice_no = uuid4().hex

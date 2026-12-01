@@ -1,86 +1,69 @@
 <script setup lang="ts">
-import { useVendorResourceList } from "../composables/useVendorResourceList"
-import { useLatestRead } from "../composables/useLatestRead"
-import FilterSeg from "../components/FilterSeg.vue"
-import { ElMessage } from "element-plus"
-import { computed, onMounted, onScopeDispose, ref, watch } from "vue"
+import { onMounted } from "vue"
 
-import { SESSION_CLEARING_EVENT } from "../api/sessionEvents"
-import { listApps, type ManagedApp } from "../api/apps"
-import {
-  adoptExistingSign,
-  createSign,
-  deleteSign,
-  listSigns,
-  syncSign,
-  updateSign,
-  type SignState,
-  type SmsSign,
-} from "../api/signs"
+import type { SignState, SmsSign } from "../api/signs"
 import EmptyState from "../components/EmptyState.vue"
-import SignDetailDrawer from "../components/SignDetailDrawer.vue"
-
+import FilterSeg from "../components/FilterSeg.vue"
 import LoadErrorAlert from "../components/LoadErrorAlert.vue"
+import SignDetailDrawer from "../components/SignDetailDrawer.vue"
 import StatusTag from "../components/StatusTag.vue"
 import { useMobileLayout } from "../composables/useMobileLayout"
 import { useConfirmActions } from "../lib/confirm"
 import { vRowActivate } from "../lib/directives"
-const { confirmAuditedAction, captureCurrent } = useConfirmActions()
-import { errorText } from "../lib/error"
 import { roleNames, VENDOR_REVIEW_LABELS, vendorReviewSub, type VendorReviewSub } from "../lib/labels"
-import { canAdoptSign, canDeleteSign, canEditSign, canSyncSign } from "../lib/signDisplay"
-import { useSessionStore } from "../stores/session"
+import { useSignWorkspace } from "./sign/useSignWorkspace"
 
 const EDITOR_FOOTNOTE = "提交后进入厂商人工审核，期间不可修改或删除；审核结果由轮询同步，也可在列表手动同步。"
 
-const session = useSessionStore()
 const isMobile = useMobileLayout()
-
-const editorGeneration = ref(0)
-const savingGeneration = ref<number | null>(null)
-const saving = computed(() => savingGeneration.value !== null && savingGeneration.value === editorGeneration.value)
-
-function invalidateEditor(): void {
-  editorGeneration.value += 1
-}
-
-window.addEventListener(SESSION_CLEARING_EVENT, invalidateEditor)
-onScopeDispose(() => {
-  invalidateEditor()
-  window.removeEventListener(SESSION_CLEARING_EVENT, invalidateEditor)
+const { confirmAuditedAction, captureCurrent } = useConfirmActions()
+const {
+  canWrite,
+  isAdmin,
+  loading,
+  errorMessage,
+  load,
+  stateFilter,
+  keyword,
+  stateOptions,
+  filtered,
+  emptyTitle,
+  emptyDescription,
+  canSync,
+  canAdopt,
+  canEdit,
+  canDelete,
+  saving,
+  syncingId,
+  removingId,
+  detail,
+  detailOpen,
+  editorOpen,
+  adoptOpen,
+  adopting,
+  adoptingSign,
+  vendorSignId,
+  editingSource,
+  name,
+  bareName,
+  nameIssue,
+  billingChars,
+  signApps,
+  signAppsLoading,
+  signAppsError,
+  openDetail,
+  resetEditor,
+  submit,
+  sync,
+  openAdopt,
+  adopt,
+  remove,
+  editFromDetail,
+} = useSignWorkspace({
+  confirmAuditedAction,
+  captureCurrent,
+  deletedMessage: "签名已删除 · 本次操作已记入审计",
 })
-const syncingId = ref<number | null>(null)
-const detail = ref<SmsSign | null>(null)
-const detailOpen = ref(false)
-const editorOpen = ref(false)
-const adoptOpen = ref(false)
-const adopting = ref(false)
-const adoptingSign = ref<SmsSign | null>(null)
-const vendorSignId = ref("")
-/** 编辑入口的源签名：驳回重交时用于回显上次厂商驳回原因。 */
-const editingSource = ref<SmsSign | null>(null)
-const name = ref("")
-/** 默认签名引用：仅 admin 在详情抽屉发起联查，数据来自 GET /admin/apps 现有 default_sign 字段。 */
-const signApps = ref<ManagedApp[]>([])
-const signAppsLoading = ref(false)
-const signAppsError = ref(false)
-/** 签名读写入口仅 admin；operator/approver 只读。 */
-const canWrite = computed(() => session.isAdmin)
-const isAdmin = computed(() => session.isAdmin)
-
-const { items, loading, errorMessage, load, stateFilter, keyword, stateOptions, filtered } = useVendorResourceList({
-  fetcher: listSigns,
-  states: ["pending", "approved", "rejected"],
-  searchText: (item) => item.name,
-  errorMessage: "签名列表加载失败",
-})
-
-const emptyTitle = computed(() => (items.value.length === 0 ? "当前没有签名" : "没有符合筛选条件的签名"))
-const emptyDescription = computed(() =>
-  items.value.length === 0
-    ? "管理员提交签名并通过厂商审核后，发送内容将自动拼接规范签名。"
-    : "重置状态筛选或清空关键词后查看全部签名。",
-)
 
 function stateLabel(state: SignState): string {
   return VENDOR_REVIEW_LABELS[state]
@@ -89,203 +72,6 @@ function stateLabel(state: SignState): string {
 /** 状态副行：待审核按 vendor_sign_id 区分提交中/审核中；已拒绝直接显示驳回原因。 */
 function stateSub(item: SmsSign): VendorReviewSub {
   return vendorReviewSub(item.vendor_state, item.vendor_sign_id, item.vendor_reject_reason)
-}
-
-const canSync = canSyncSign
-const canAdopt = (item: SmsSign) => canAdoptSign(item, canWrite.value)
-const canEdit = canEditSign
-const canDelete = canDeleteSign
-
-/** 与服务端 format_sign_name 一致的规范化：去空白、容忍一对外层方括号。 */
-const bareName = computed(() => {
-  let value = name.value.trim()
-  if (value.startsWith("【") && value.endsWith("】")) value = value.slice(1, -1).trim()
-  return value
-})
-
-const nameIssue = computed(() => {
-  const value = bareName.value
-  if (!value) return ""
-  if (value.length > 20) return "签名名称不能超过 20 字"
-  if (value.includes("【") || value.includes("】")) return "签名名称不得包含方括号"
-  return ""
-})
-
-/** 计入每条计费长度的签名占用（含方括号），与 services/billing.py 的口径同源的前端演示。 */
-const billingChars = computed(() => (bareName.value && !nameIssue.value ? bareName.value.length + 2 : null))
-
-const signAppsRead = useLatestRead()
-async function loadSignApps(signName: string): Promise<void> {
-  if (!isAdmin.value) return
-  const signal = signAppsRead.start()
-  signAppsLoading.value = true
-  signAppsError.value = false
-  try {
-    const apps = await listApps(signal)
-    if (signal.aborted) return
-    // 停用应用同样计入删除约束（服务端 NOT EXISTS 不过滤 status），这里一并列出。
-    signApps.value = apps.filter((app) => {
-      const configured = app.default_sign?.trim()
-      if (!configured) return false
-      const normalized =
-        configured.startsWith("【") && configured.endsWith("】") ? configured.slice(1, -1).trim() : configured
-      return normalized === signName
-    })
-  } catch {
-    if (signal.aborted) return
-    signAppsError.value = true
-    signApps.value = []
-  } finally {
-    if (!signal.aborted) signAppsLoading.value = false
-  }
-}
-
-function openDetail(item: SmsSign): void {
-  detail.value = item
-  detailOpen.value = true
-  signApps.value = []
-  void loadSignApps(item.name)
-}
-
-function resetEditor(item?: SmsSign): void {
-  invalidateEditor()
-  editingSource.value = item ?? null
-  name.value = item?.name ?? ""
-  editorOpen.value = true
-}
-
-watch(editorOpen, (open) => {
-  if (!open) invalidateEditor()
-})
-
-async function submit(): Promise<void> {
-  if (saving.value) return
-  if (!name.value.trim()) {
-    ElMessage.warning("请填写签名名称")
-    return
-  }
-  if (nameIssue.value) {
-    ElMessage.warning(nameIssue.value)
-    return
-  }
-  const isCurrent = captureCurrent()
-  const generation = editorGeneration.value
-  const submittedName = name.value.trim()
-  const editingId = editingSource.value?.id ?? null
-  savingGeneration.value = generation
-  try {
-    if (editingId === null) await createSign(submittedName)
-    else await updateSign(editingId, submittedName)
-    if (!isCurrent()) return
-    if (generation !== editorGeneration.value) {
-      ElMessage.success(`签名「${submittedName}」已提交，当前编辑未改动`)
-      await load()
-      return
-    }
-    ElMessage.success(editingId === null ? "签名已加入厂商审核队列" : "签名已重新提交厂商审核")
-    editorOpen.value = false
-    await load()
-  } catch (error) {
-    if (!isCurrent()) return
-    const message = errorText(error, "签名提交失败")
-    if (generation !== editorGeneration.value) {
-      ElMessage.error(`签名「${submittedName}」提交失败：${message}`)
-      return
-    }
-    ElMessage.error(message)
-  } finally {
-    if (savingGeneration.value === generation) savingGeneration.value = null
-  }
-}
-
-async function sync(item: SmsSign): Promise<void> {
-  if (syncingId.value !== null) return
-  const isCurrent = captureCurrent()
-  syncingId.value = item.id
-  try {
-    await syncSign(item.id)
-    if (!isCurrent()) return
-    ElMessage.success("审核状态同步请求已入队")
-    await load()
-  } catch (error) {
-    if (isCurrent()) ElMessage.error(errorText(error, "审核状态同步失败"))
-  } finally {
-    if (isCurrent()) syncingId.value = null
-  }
-}
-
-function openAdopt(item: SmsSign): void {
-  if (!canAdopt(item)) return
-  adoptingSign.value = { ...item }
-  adopting.value = false
-  vendorSignId.value = ""
-  adoptOpen.value = true
-}
-
-async function adopt(): Promise<void> {
-  const item = adoptingSign.value
-  const value = vendorSignId.value.trim()
-  if (!item || !/^\d+$/.test(value)) {
-    ElMessage.warning("请输入正整数厂商签名 ID")
-    return
-  }
-  const parsed = Number(value)
-  if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > 2147483647) {
-    ElMessage.warning("请输入正整数厂商签名 ID")
-    return
-  }
-  const isCurrent = captureCurrent()
-  adopting.value = true
-  try {
-    await adoptExistingSign(item.id, parsed, item.name)
-    if (!isCurrent()) return
-    ElMessage.success("关联已有厂商签名与审核状态查询已入队")
-    if (adoptingSign.value === item) adoptOpen.value = false
-    await load()
-    if (!isCurrent()) return
-    if (detail.value?.id === item.id) {
-      detail.value = items.value.find((candidate) => candidate.id === item.id) ?? detail.value
-    }
-  } catch (error) {
-    if (isCurrent()) ElMessage.error(errorText(error, "关联已有厂商签名失败"))
-  } finally {
-    if (isCurrent() && adoptingSign.value === item) adopting.value = false
-  }
-}
-
-// 删除在途守卫：进入即置位（confirm 之前），拦截确认框期间的重复点击。
-const removingId = ref<number | null>(null)
-async function remove(item: SmsSign): Promise<void> {
-  item = { ...item }
-  if (removingId.value !== null) return
-  const isCurrent = captureCurrent()
-  removingId.value = item.id
-  try {
-    if (
-      !(await confirmAuditedAction({
-        title: "确认删除签名",
-        body: `确认删除签名「${item.name}」？删除后不可恢复；已通过、被应用设为默认签名或已被批次引用的签名不可删除。`,
-        auditNote: "删除行为与操作人将写入审计日志。",
-        confirmText: "确认删除",
-      }))
-    )
-      return
-    await deleteSign(item.id)
-    if (!isCurrent()) return
-    ElMessage.success("签名已删除 · 本次操作已记入审计")
-    if (detail.value?.id === item.id) detailOpen.value = false
-    await load()
-  } catch (error) {
-    if (isCurrent()) ElMessage.error(errorText(error, "签名删除失败"))
-  } finally {
-    if (isCurrent()) removingId.value = null
-  }
-}
-
-function editFromDetail(): void {
-  if (!detail.value) return
-  resetEditor(detail.value)
-  detailOpen.value = false
 }
 
 onMounted(load)

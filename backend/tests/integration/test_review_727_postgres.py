@@ -23,7 +23,7 @@ from app.services.ops import QueueSnapshot
 from app.services.ops_repository import SqlOpsRepository
 from app.services.stats_repository import SqlStatsRepository
 from app.services.user_management import LastAdminProtected
-from tests.integration.test_ops_audit_postgres import send_runtime as send_runtime
+from tests.integration.audit_fixtures import send_runtime as send_runtime
 
 pytestmark = pytest.mark.skipif(
     "SECURITY_SESSION_POSTGRES_DSN" not in os.environ,

@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
-import fcntl
 import json
 import os
 import secrets
@@ -28,8 +27,36 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
-import prepare_runtime_secrets  # noqa: E402
+from prepare_runtime_secrets import validate_source  # noqa: E402
 from restore_drill import read_root_generation_id_file  # noqa: E402
+from secret_primitives import (  # noqa: E402
+    ALERT_X25519_SLOTS,
+    AUDIT_SLOTS,
+    BACKUP_ARCHIVE_SLOT,
+    CANONICAL_SLOTS,
+    DB_ROLE_SLOTS,
+    DIRECTORY_BIND_SLOT,
+    EXTERNAL_SLOTS,
+    INTERNAL_SLOTS,
+    MAX_SECRET_BYTES,
+    REDIS_ACL_SLOTS,
+    REDIS_PEM_SLOT,
+    RING_SLOTS,
+    SCRAPE_SLOT,
+    LockFileNotRegularError,
+    RuntimeSecretsError,
+    acquire_exclusive_lock,
+    decode_base64_key_32,
+    fsync_directory,
+    inspect_safe_absolute_path,
+    lstat_optional,
+    read_pinned_regular_file,
+    release_exclusive_lock,
+    stat_mode,
+    validate_pkcs8_pem_private_key,
+    write_all_bytes,
+    x25519_public,
+)
 
 DEFAULT_AUTHORITY_DIR: Final = Path("/etc/sms-platform/secrets")
 DEFAULT_BACKUP_SECRETS_DIR: Final = Path("/etc/sms-platform/backup-secrets")
@@ -38,49 +65,35 @@ DEFAULT_ETC_DIR: Final = Path("/etc/sms-platform")
 LOCK_FILE_NAME: Final = ".authority-secrets-bootstrap.lock"
 RECEIPT_FILE_NAME: Final = "authority-secrets-bootstrap.json"
 _RECOVERY_GEN_SLOT: Final = "recovery-crypto-generation-id"
-_BACKUP_ARCHIVE_SLOT: Final = "sms-backup-passphrase"
 _BACKUP_GEN_SLOT: Final = "generation-id"
 RECEIPT_SCHEMA_VERSION: Final = 1
 MAX_RECEIPT_BYTES: Final = 64 * 1024
 
-_RING_SLOTS: Final[tuple[str, ...]] = (
-    "data_aes_key", "data_hmac_key", "api_key_pepper_key", "jwt_secret",
-)
-_AUDIT_SLOTS: Final[tuple[str, ...]] = (
-    "audit_context_key",
-    "audit_system_api_context_key",
-    "audit_system_realtime_context_key",
-    "audit_system_bulk_context_key",
-)
-_ALERT_X25519_SLOTS: Final[tuple[str, str]] = (
-    "alert_credential_private_key",
-    "alert_credential_public_key",
-)
-_SCRAPE_SLOT: Final = "metrics_scrape_token"
-_DIRECTORY_BIND_SLOT: Final = "ldap_bind_password"
-_REDIS_PEM_SLOT: Final = "redis_tls_server_key"
-_DB_ROLE_SLOTS: Final[tuple[str, ...]] = (
-    "db_owner_password",
-    "db_auth_password",
-    "db_accept_password",
-    "db_send_password",
-    "db_callback_password",
-    "db_export_password",
-    "db_scheduler_password",
-    "db_metrics_password",
-)
-_REDIS_ACL_SLOTS: Final[tuple[str, ...]] = (
-    "redis_broker_password",
-    "redis_auth_password",
-    "redis_control_password",
-)
-_INTERNAL_SLOTS: Final[tuple[str, ...]] = (
-    *_RING_SLOTS, *_AUDIT_SLOTS, *_ALERT_X25519_SLOTS,
-    _SCRAPE_SLOT, *_DB_ROLE_SLOTS, *_REDIS_ACL_SLOTS,
-)
-_EXTERNAL_SLOTS: Final[frozenset[str]] = frozenset(
-    {"vendor_secret_name", "vendor_secret_key", _DIRECTORY_BIND_SLOT, _REDIS_PEM_SLOT}
-)
+__all__ = [
+    "AUDIT_SECRET_NAMES",
+    "BACKUP_PASSPHRASE_FILE_NAME",
+    "DATABASE_PASSWORD_NAMES",
+    "DEFAULT_AUTHORITY_DIR",
+    "DEFAULT_BACKUP_SECRETS_DIR",
+    "DEFAULT_ETC_DIR",
+    "EXTERNAL_SECRET_NAMES",
+    "INTERNAL_SECRET_NAMES",
+    "KEYRING_SECRET_NAMES",
+    "LOCK_FILE_NAME",
+    "MAX_RECEIPT_BYTES",
+    "RECEIPT_FILE_NAME",
+    "RECEIPT_SCHEMA_VERSION",
+    "REDIS_PASSWORD_NAMES",
+    "AuthoritySecretsBootstrapError",
+    "BootstrapAction",
+    "BootstrapPaths",
+    "LdapBindMode",
+    "import_external",
+    "init_internal",
+    "main",
+    "plan",
+    "verify",
+]
 
 LdapBindMode = Literal["absent", "external", "placeholder_disabled"]
 BootstrapAction = Literal["plan", "status", "init-internal", "import-external", "verify"]
@@ -108,7 +121,7 @@ class BootstrapPaths:
 
     @property
     def backup_passphrase_path(self) -> Path:
-        return self.backup_secrets_dir / _BACKUP_ARCHIVE_SLOT
+        return self.backup_secrets_dir / BACKUP_ARCHIVE_SLOT
 
     @property
     def backup_generation_path(self) -> Path:
@@ -117,9 +130,7 @@ class BootstrapPaths:
 
 def _lstat_optional(path: Path, label: str) -> os.stat_result | None:
     try:
-        return path.lstat()
-    except FileNotFoundError:
-        return None
+        return lstat_optional(path)
     except OSError as exc:
         raise AuthoritySecretsBootstrapError(f"{label} cannot be inspected") from exc
 
@@ -141,15 +152,14 @@ def _ensure_dir(
 ) -> bool:
     """校验无符号链接祖先及目录权限/属主，按需创建目录。"""
 
-    if not directory.is_absolute() or ".." in directory.parts:
+    try:
+        safety = inspect_safe_absolute_path(directory)
+    except OSError as exc:
+        raise AuthoritySecretsBootstrapError(f"{label} cannot be inspected") from exc
+    if safety == "not_normalized":
         raise AuthoritySecretsBootstrapError(f"{label} must be a normalized absolute path")
-    current = Path(directory.anchor)
-    for part in directory.parts[1:]:
-        current = current / part
-        if len(current.parts) >= 3:
-            ancestor = _lstat_optional(current, label)
-            if ancestor is not None and stat.S_ISLNK(ancestor.st_mode):
-                raise AuthoritySecretsBootstrapError(f"{label} must not traverse symlinks")
+    if safety == "symlink_ancestor":
+        raise AuthoritySecretsBootstrapError(f"{label} must not traverse symlinks")
     if _lstat_optional(directory, label) is None:
         if not create:
             return False
@@ -160,7 +170,7 @@ def _ensure_dir(
     metadata = _lstat_optional(directory, label)
     if metadata is None or not stat.S_ISDIR(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode):
         raise AuthoritySecretsBootstrapError(f"{label} must be a non-symlink directory")
-    mode = prepare_runtime_secrets._mode(metadata)
+    mode = stat_mode(metadata)
     if (strict_0700 and mode != 0o700) or (not strict_0700 and (mode & 0o022) != 0):
         raise AuthoritySecretsBootstrapError(f"{label} mode violates policy")
     if (metadata.st_uid, metadata.st_gid) != owner:
@@ -173,43 +183,41 @@ def _bootstrap_lock(paths: BootstrapPaths, owner: tuple[int, int]) -> Iterator[N
     """在 etc_dir 上持有非阻塞排他锁；绝不在权威 secrets 目录内放置锁文件。"""
 
     _ensure_dir(paths.etc_dir, owner, "etc directory", strict_0700=False, create=True)
-    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     try:
-        descriptor = os.open(paths.etc_dir / LOCK_FILE_NAME, flags, 0o600)
+        descriptor = acquire_exclusive_lock(paths.etc_dir / LOCK_FILE_NAME, owner=owner)
+    except BlockingIOError as exc:
+        raise AuthoritySecretsBootstrapError("bootstrap lock is already held") from exc
+    except LockFileNotRegularError as exc:
+        raise AuthoritySecretsBootstrapError("bootstrap lock must be a regular file") from exc
     except OSError as exc:
         raise AuthoritySecretsBootstrapError("bootstrap lock cannot be opened safely") from exc
     try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            raise AuthoritySecretsBootstrapError("bootstrap lock must be a regular file")
-        os.fchmod(descriptor, 0o600)
-        if os.geteuid() == 0:
-            os.fchown(descriptor, owner[0], owner[1])
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise AuthoritySecretsBootstrapError("bootstrap lock is already held") from exc
         yield
     except OSError as exc:
         raise AuthoritySecretsBootstrapError("bootstrap lock operation failed") from exc
     finally:
-        with contextlib.suppress(OSError):
-            fcntl.flock(descriptor, fcntl.LOCK_UN)
-        os.close(descriptor)
+        release_exclusive_lock(descriptor)
 
 
 def _read_existing_secret(path: Path, name: str, owner: tuple[int, int]) -> bytes | None:
     if _lstat_optional(path, f"secret {name}") is None:
         return None
     try:
-        return prepare_runtime_secrets._read_source_file(path, name, expected_owner=owner)
-    except prepare_runtime_secrets.RuntimeSecretsError as exc:
+        return read_pinned_regular_file(
+            path,
+            label=f"secret {name}",
+            expected_mode=0o600,
+            maximum_bytes=MAX_SECRET_BYTES,
+            expected_owner=owner,
+        )
+    except RuntimeSecretsError as exc:
         raise AuthoritySecretsBootstrapError(str(exc)) from exc
 
 
 def _decode_key_32(raw_value: bytes, label: str) -> bytes:
     try:
-        return prepare_runtime_secrets._decode_base64_key(raw_value, label)
-    except prepare_runtime_secrets.RuntimeSecretsError as exc:
+        return decode_base64_key_32(raw_value, label)
+    except RuntimeSecretsError as exc:
         raise AuthoritySecretsBootstrapError(str(exc)) from exc
 
 
@@ -244,7 +252,7 @@ def _install_secret(
         raise AuthoritySecretsBootstrapError(f"staged {name} cannot be created") from exc
     try:
         try:
-            prepare_runtime_secrets._write_all(descriptor, payload)
+            write_all_bytes(descriptor, payload)
             if os.geteuid() == 0:
                 os.fchown(descriptor, owner[0], owner[1])
             os.fchmod(descriptor, 0o600)
@@ -256,7 +264,7 @@ def _install_secret(
             os.close(descriptor)
         if (
             not stat.S_ISREG(opened.st_mode)
-            or prepare_runtime_secrets._mode(opened) != 0o600
+            or stat_mode(opened) != 0o600
             or (opened.st_uid, opened.st_gid) != owner
         ):
             raise AuthoritySecretsBootstrapError(f"staged {name} metadata violates policy")
@@ -265,7 +273,7 @@ def _install_secret(
                 os.replace(temp_path, target_path)
             except OSError as exc:
                 raise AuthoritySecretsBootstrapError(f"secret {name} replace failed") from exc
-            prepare_runtime_secrets._fsync_directory(directory)
+            fsync_directory(directory)
             return "replaced"
         try:
             os.link(temp_path, target_path)
@@ -274,7 +282,7 @@ def _install_secret(
             return "skipped_existing"
         except OSError as exc:
             raise AuthoritySecretsBootstrapError(f"secret {name} link failed") from exc
-        prepare_runtime_secrets._fsync_directory(directory)
+        fsync_directory(directory)
         return "created"
     finally:
         with contextlib.suppress(FileNotFoundError):
@@ -300,7 +308,7 @@ def _wipe_and_unlink_staging_file(path: Path, name: str) -> None:
         zero_chunk = b"\x00" * min(65536, max(1, remaining))
         while remaining > 0:
             step = min(len(zero_chunk), remaining)
-            prepare_runtime_secrets._write_all(descriptor, zero_chunk[:step])
+            write_all_bytes(descriptor, zero_chunk[:step])
             remaining -= step
         os.fsync(descriptor)
     except OSError as exc:
@@ -309,7 +317,7 @@ def _wipe_and_unlink_staging_file(path: Path, name: str) -> None:
         os.close(descriptor)
     try:
         path.unlink()
-        prepare_runtime_secrets._fsync_directory(path.parent)
+        fsync_directory(path.parent)
     except OSError as exc:
         raise AuthoritySecretsBootstrapError(f"staging {name} unlink failed") from exc
 
@@ -384,23 +392,24 @@ def plan(
     )
     existing: set[str] = set()
     if auth_exists:
-        allowed = prepare_runtime_secrets.CANONICAL_SECRET_NAMES
         for entry in sorted(paths.authority_dir.iterdir(), key=lambda item: item.name):
-            if entry.name not in allowed:
+            if entry.name not in CANONICAL_SLOTS:
                 raise AuthoritySecretsBootstrapError("authority directory has unexpected entry")
             _ = _read_existing_secret(entry, entry.name, owner)
             existing.add(entry.name)
 
-    present_in = sorted(slot for slot in _INTERNAL_SLOTS if slot in existing)
-    missing_in = sorted(slot for slot in _INTERNAL_SLOTS if slot not in existing)
-    present_ex = sorted(slot for slot in _EXTERNAL_SLOTS if slot in existing)
-    missing_ex = sorted(slot for slot in _EXTERNAL_SLOTS if slot not in existing)
+    present_in = sorted(slot for slot in INTERNAL_SLOTS if slot in existing)
+    missing_in = sorted(slot for slot in INTERNAL_SLOTS if slot not in existing)
+    present_ex = sorted(slot for slot in EXTERNAL_SLOTS if slot in existing)
+    missing_ex = sorted(slot for slot in EXTERNAL_SLOTS if slot not in existing)
 
     archive_ok = False
     backup_gen_ok = False
     if bak_exists:
         archive_ok = (
-            _read_existing_secret(paths.backup_passphrase_path, _BACKUP_ARCHIVE_SLOT, owner)
+            _read_existing_secret(
+                paths.backup_passphrase_path, BACKUP_ARCHIVE_SLOT, owner,
+            )
             is not None
         )
         if _lstat_optional(paths.backup_generation_path, _BACKUP_GEN_SLOT) is not None:
@@ -422,7 +431,7 @@ def plan(
         "backup_archive_ready": archive_ok,
         "backup_generation_id_present": backup_gen_ok,
         "ldap_bind_mode": _current_ldap_mode(
-            paths, ldap_present=_DIRECTORY_BIND_SLOT in existing,
+            paths, ldap_present=DIRECTORY_BIND_SLOT in existing,
         ),
         "missing_external": missing_ex,
         "missing_internal": missing_in,
@@ -454,14 +463,14 @@ def init_internal(
         def record(slot: str, outcome: str) -> None:
             (created if outcome == "created" else skipped).append(slot)
 
-        for slot in _RING_SLOTS:
+        for slot in RING_SLOTS:
             outcome = _install_secret(paths.authority_dir / slot, slot, _new_keyring_json(), owner)
             record(slot, outcome)
 
         for group_slots, raw_len, urlsafe, verify_32 in (
-            (_AUDIT_SLOTS, 32, False, True),
-            (_DB_ROLE_SLOTS, 36, True, False),
-            (_REDIS_ACL_SLOTS, 36, True, False),
+            (AUDIT_SLOTS, 32, False, True),
+            (DB_ROLE_SLOTS, 36, True, False),
+            (REDIS_ACL_SLOTS, 36, True, False),
         ):
             seen: list[bytes] = []
             for slot in group_slots:
@@ -476,7 +485,7 @@ def init_internal(
                     seen.append(fresh)
                     record(slot, _install_secret(paths.authority_dir / slot, slot, fresh, owner))
 
-        priv_slot, pub_slot = _ALERT_X25519_SLOTS
+        priv_slot, pub_slot = ALERT_X25519_SLOTS
         priv_path = paths.authority_dir / priv_slot
         pub_path = paths.authority_dir / pub_slot
         existing_priv = _read_existing_secret(priv_path, priv_slot, owner)
@@ -486,9 +495,7 @@ def init_internal(
                 "alert_credential_public_key exists without alert_credential_private_key"
             )
         if existing_priv is not None:
-            expected_pub = prepare_runtime_secrets._x25519_public(
-                _decode_key_32(existing_priv, priv_slot)
-            )
+            expected_pub = x25519_public(_decode_key_32(existing_priv, priv_slot))
             record(priv_slot, "skipped_existing")
             if existing_pub is not None:
                 if not secrets.compare_digest(
@@ -501,7 +508,7 @@ def init_internal(
                 record(pub_slot, _install_secret(pub_path, pub_slot, pub_b64, owner))
         else:
             fresh_priv = secrets.token_bytes(32)
-            fresh_pub = prepare_runtime_secrets._x25519_public(fresh_priv)
+            fresh_pub = x25519_public(fresh_priv)
             record(
                 priv_slot,
                 _install_secret(priv_path, priv_slot, base64.b64encode(fresh_priv), owner),
@@ -513,22 +520,25 @@ def init_internal(
 
         metrics_val = base64.urlsafe_b64encode(secrets.token_bytes(48))
         record(
-            _SCRAPE_SLOT,
+            SCRAPE_SLOT,
             _install_secret(
-                paths.authority_dir / _SCRAPE_SLOT, _SCRAPE_SLOT, metrics_val, owner,
+                paths.authority_dir / SCRAPE_SLOT,
+                SCRAPE_SLOT,
+                metrics_val,
+                owner,
             ),
         )
 
-        ldap_target = paths.authority_dir / _DIRECTORY_BIND_SLOT
-        if _read_existing_secret(ldap_target, _DIRECTORY_BIND_SLOT, owner) is not None:
+        ldap_target = paths.authority_dir / DIRECTORY_BIND_SLOT
+        if _read_existing_secret(ldap_target, DIRECTORY_BIND_SLOT, owner) is not None:
             if local_auth_only:
-                record(_DIRECTORY_BIND_SLOT, "skipped_existing")
+                record(DIRECTORY_BIND_SLOT, "skipped_existing")
             ldap_mode = _current_ldap_mode(paths, ldap_present=True)
         elif local_auth_only:
             placeholder = _new_distinct_secret(36, urlsafe=True, existing=())
             record(
-                _DIRECTORY_BIND_SLOT,
-                _install_secret(ldap_target, _DIRECTORY_BIND_SLOT, placeholder, owner),
+                DIRECTORY_BIND_SLOT,
+                _install_secret(ldap_target, DIRECTORY_BIND_SLOT, placeholder, owner),
             )
             ldap_mode = "placeholder_disabled"
         else:
@@ -539,7 +549,7 @@ def init_internal(
         for aux_path, aux_label, aux_payload in (
             (paths.recovery_generation_path, _RECOVERY_GEN_SLOT,
              f"rcg-{uuid.uuid4().hex}\n".encode("ascii")),
-            (paths.backup_passphrase_path, _BACKUP_ARCHIVE_SLOT,
+            (paths.backup_passphrase_path, BACKUP_ARCHIVE_SLOT,
              base64.b64encode(secrets.token_bytes(48))),
             (paths.backup_generation_path, _BACKUP_GEN_SLOT,
              f"bkg-{uuid.uuid4().hex}\n".encode("ascii")),
@@ -584,15 +594,15 @@ def import_external(
         staged_slots: set[str] = set()
         for entry in entries:
             slot = entry.name
-            if slot not in _EXTERNAL_SLOTS:
+            if slot not in EXTERNAL_SLOTS:
                 raise AuthoritySecretsBootstrapError(f"staging {slot} is not allowed")
             raw_value = _read_existing_secret(entry, slot, owner)
             if raw_value is None:
                 raise AuthoritySecretsBootstrapError(f"staging {slot} disappeared")
-            if slot == _REDIS_PEM_SLOT:
+            if slot == REDIS_PEM_SLOT:
                 try:
-                    prepare_runtime_secrets._validate_redis_tls_server_key(raw_value)
-                except prepare_runtime_secrets.RuntimeSecretsError as exc:
+                    validate_pkcs8_pem_private_key(raw_value)
+                except RuntimeSecretsError as exc:
                     raise AuthoritySecretsBootstrapError(str(exc)) from exc
             staged_items.append((slot, raw_value))
             staged_slots.add(slot)
@@ -622,12 +632,14 @@ def import_external(
             imported.append(slot)
 
         ldap_present = (
-            _lstat_optional(paths.authority_dir / _DIRECTORY_BIND_SLOT, _DIRECTORY_BIND_SLOT)
+            _lstat_optional(
+                paths.authority_dir / DIRECTORY_BIND_SLOT, DIRECTORY_BIND_SLOT,
+            )
             is not None
         )
         ldap_mode: LdapBindMode = (
             "external"
-            if _DIRECTORY_BIND_SLOT in staged_slots
+            if DIRECTORY_BIND_SLOT in staged_slots
             else _current_ldap_mode(paths, ldap_present=ldap_present)
         )
         _write_receipt(paths.receipt_path, mode=ldap_mode, owner=owner)
@@ -642,14 +654,14 @@ def import_external(
 
 
 def verify(paths: BootstrapPaths, *, allow_current_owner: bool = False) -> dict[str, object]:
-    """调用 prepare_runtime_secrets._validate_source 并验证备份口令与两个代次 ID。"""
+    """调用 prepare_runtime_secrets.validate_source 并验证备份口令与两个代次 ID。"""
 
     owner = _resolve_expected_owner(allow_current_owner=allow_current_owner, mutating=False)
     try:
-        _ = prepare_runtime_secrets._validate_source(
+        _ = validate_source(
             paths.authority_dir, "production", production_owner=owner,
         )
-    except prepare_runtime_secrets.RuntimeSecretsError as exc:
+    except RuntimeSecretsError as exc:
         raise AuthoritySecretsBootstrapError(str(exc)) from exc
 
     if not _ensure_dir(
@@ -658,7 +670,7 @@ def verify(paths: BootstrapPaths, *, allow_current_owner: bool = False) -> dict[
     ):
         raise AuthoritySecretsBootstrapError("backup secrets directory is missing")
     if _read_existing_secret(
-        paths.backup_passphrase_path, _BACKUP_ARCHIVE_SLOT, owner,
+        paths.backup_passphrase_path, BACKUP_ARCHIVE_SLOT, owner,
     ) is None:
         raise AuthoritySecretsBootstrapError("backup passphrase file is missing")
     _verify_generation_id_file(
@@ -735,17 +747,19 @@ def main(
         )
         return 1
 
-    print(json.dumps(report, sort_keys=True), file=stdout)
+    # report 仅包含固定状态与槽位文件名，绝不含任何密钥内容。
+    output_line = json.dumps(report, sort_keys=True)
+    print(output_line, file=stdout)
     return 1 if command == "status" and report.get("status") != "ready" else 0
 
 
-BACKUP_PASSPHRASE_FILE_NAME: Final = _BACKUP_ARCHIVE_SLOT
-KEYRING_SECRET_NAMES: Final[tuple[str, ...]] = _RING_SLOTS
-AUDIT_SECRET_NAMES: Final[tuple[str, ...]] = _AUDIT_SLOTS
-DATABASE_PASSWORD_NAMES: Final[tuple[str, ...]] = _DB_ROLE_SLOTS
-REDIS_PASSWORD_NAMES: Final[tuple[str, ...]] = _REDIS_ACL_SLOTS
-INTERNAL_SECRET_NAMES: Final[tuple[str, ...]] = _INTERNAL_SLOTS
-EXTERNAL_SECRET_NAMES: Final[frozenset[str]] = _EXTERNAL_SLOTS
+BACKUP_PASSPHRASE_FILE_NAME: Final[str] = f"{BACKUP_ARCHIVE_SLOT}"
+KEYRING_SECRET_NAMES: Final[tuple[str, ...]] = tuple(item for item in RING_SLOTS)
+AUDIT_SECRET_NAMES: Final[tuple[str, ...]] = tuple(item for item in AUDIT_SLOTS)
+DATABASE_PASSWORD_NAMES: Final[tuple[str, ...]] = tuple(item for item in DB_ROLE_SLOTS)
+REDIS_PASSWORD_NAMES: Final[tuple[str, ...]] = tuple(item for item in REDIS_ACL_SLOTS)
+INTERNAL_SECRET_NAMES: Final[tuple[str, ...]] = tuple(item for item in INTERNAL_SLOTS)
+EXTERNAL_SECRET_NAMES: Final[frozenset[str]] = frozenset(item for item in EXTERNAL_SLOTS)
 
 
 if __name__ == "__main__":

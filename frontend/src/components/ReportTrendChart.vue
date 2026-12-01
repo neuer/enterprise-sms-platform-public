@@ -4,12 +4,11 @@ import { BarChart } from "echarts/charts"
 import { GridComponent, TooltipComponent } from "echarts/components"
 import * as echarts from "echarts/core"
 import { CanvasRenderer } from "echarts/renderers"
-import { onBeforeUnmount, ref, watch } from "vue"
-
-import { SESSION_CLEARING_EVENT } from "../api/sessionEvents"
+import { ref, watch } from "vue"
 
 import type { ReportGranularity, ReportTrend, ReportTrendMetric } from "../api/reports"
 import { useChart } from "../composables/useChart"
+import { onSessionClearing } from "../composables/useSessionGenerationGuard"
 import { getChartTheme } from "../lib/chartTheme"
 import { enumerateDateKeys, shanghaiDateKey } from "../lib/time"
 
@@ -143,11 +142,7 @@ const { render } = useChart(root, (chart) => {
 
 // 查询结果每次整体替换（result 重新赋值），引用变化即代表数据变化，无需深比较。
 watch(() => [props.trend, props.metric, props.start, props.end, props.granularity], render)
-window.addEventListener(SESSION_CLEARING_EVENT, retireTooltip)
-onBeforeUnmount(() => {
-  window.removeEventListener(SESSION_CLEARING_EVENT, retireTooltip)
-  retireTooltip()
-})
+onSessionClearing(retireTooltip, { runOnDispose: true })
 </script>
 
 <template><div ref="root" class="report-trend-chart" role="img" aria-label="按维度堆叠的发送趋势"></div></template>

@@ -1,22 +1,21 @@
 <script setup lang="ts">
-import { formatNumber } from "../lib/format"
-import { SESSION_CLEARING_EVENT } from "../api/sessionEvents"
-
-import FilterSeg from "../components/FilterSeg.vue"
 import { ElMessage } from "element-plus"
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useRouter } from "vue-router"
 
 import { getDashboard } from "../api/dashboard"
 import CodePointInput from "../components/CodePointInput.vue"
+import EmptyState from "../components/EmptyState.vue"
+import FilterSeg from "../components/FilterSeg.vue"
 import SendPrecheckCards from "../components/SendPrecheckCards.vue"
 import SendResultCard from "../components/SendResultCard.vue"
-import EmptyState from "../components/EmptyState.vue"
 import { useLatestRead } from "../composables/useLatestRead"
 import { useMobileLayout } from "../composables/useMobileLayout"
-import { useSendDraft } from "./send/useSendDraft"
+import { onSessionClearing } from "../composables/useSessionGenerationGuard"
 import { copyText } from "../lib/clipboard"
+import { formatNumber } from "../lib/format"
 import { formatDateTime } from "../lib/time"
+import { useSendDraft } from "./send/useSendDraft"
 
 // 测试环境未安装路由时 useRouter 返回 undefined，跳转入口做空值守卫。
 const router = useRouter()
@@ -177,8 +176,9 @@ function goOpsQueue(): void {
   void router?.push("/ops?tab=queue")
 }
 
+onSessionClearing(clearSessionDraft, { runOnDispose: true })
+
 onMounted(() => {
-  window.addEventListener(SESSION_CLEARING_EVENT, clearSessionDraft)
   void loadTemplates().then(applyTemplateQuery)
   void loadSigns()
   void loadUiPolicy()
@@ -189,7 +189,6 @@ onBeforeUnmount(() => {
   markDisposed()
   abortPreview()
   abortUpload()
-  window.removeEventListener(SESSION_CLEARING_EVENT, clearSessionDraft)
   clearPreviewTimer()
   window.clearTimeout(copiedTimer)
 })

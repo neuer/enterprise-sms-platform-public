@@ -12,10 +12,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.core.runtime_resources import (
-    _set_audit_transaction_context,
-    bind_connection_system_audit,
-)
+from app.core.runtime_resources import _set_audit_transaction_context
 from app.services.pipeline import InFlightLimitExceeded
 from app.services.pipeline_repository import SqlPipelineStore
 from app.services.send_inflight import (
@@ -23,7 +20,15 @@ from app.services.send_inflight import (
     apply_inflight_delta,
     reconcile_inflight_balance_conservation,
 )
-from scripts_support.maintain_partitions import maintain
+from tests.integration.pipeline_postgres_fixtures import (
+    inflight_balance_or_none as _balance,
+)
+from tests.integration.pipeline_postgres_fixtures import (
+    insert_app,
+)
+from tests.integration.pipeline_postgres_fixtures import (
+    prepare_partitioned_db as _prepare_db,
+)
 
 pytestmark = pytest.mark.skipif(
     "OUTBOX_POSTGRES_DSN" not in os.environ,
@@ -42,41 +47,6 @@ class EngineBoundStore(SqlPipelineStore):
 
     def _engine(self) -> Any:
         return self._bound_engine
-
-
-async def _prepare_db(engine: Any) -> None:
-    async with engine.begin() as connection:
-        await bind_connection_system_audit(
-            connection,
-            actor_name="partition-maintenance",
-            action="partition.maintenance",
-            producer_domain="api",
-        )
-        await maintain(connection, future_months=3)
-
-
-async def _insert_app(engine: Any, nonce: str) -> int:
-    async with engine.begin() as connection:
-        return int(
-            (
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO app(
-                          name,dept,api_key_hash,api_key_prefix,created_by
-                        ) VALUES(
-                          :name,'平台部',:api_key_hash,:api_key_prefix,'test'
-                        ) RETURNING id
-                        """
-                    ),
-                    {
-                        "name": f"consv-{nonce}",
-                        "api_key_hash": "c" * 64,
-                        "api_key_prefix": nonce[:8],
-                    },
-                )
-            ).scalar_one()
-        )
 
 
 async def _reservation(engine: Any, reservation_id: int) -> dict[str, Any]:
@@ -98,23 +68,6 @@ async def _reservation(engine: Any, reservation_id: int) -> dict[str, Any]:
             .one()
         )
     return dict(row)
-
-
-async def _balance(engine: Any, app_id: int) -> int | None:
-    async with engine.connect() as connection:
-        value = (
-            await connection.execute(
-                text(
-                    """
-                    SELECT reserved_chunks
-                    FROM send_inflight_balance
-                    WHERE app_id=:app_id
-                    """
-                ),
-                {"app_id": app_id},
-            )
-        ).scalar_one_or_none()
-    return None if value is None else int(value)
 
 
 async def _drop_conservation_triggers(connection: Any) -> None:
@@ -173,7 +126,7 @@ async def conservation_env() -> Any:
     engine = create_async_engine(database_url, hide_parameters=True)
     await _prepare_db(engine)
     nonce = uuid4().hex[:16]
-    app_id = await _insert_app(engine, nonce)
+    app_id = await insert_app(engine, nonce, name_prefix="consv", api_key_hash="c" * 64)
     store = EngineBoundStore(
         engine,
         settings=cast(Any, SimpleNamespace(database_url=database_url)),

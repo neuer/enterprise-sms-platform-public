@@ -42,10 +42,14 @@ from app.services.sensitive_repository import SqlSensitiveWordRepository
 from app.services.sign_repository import SqlSignRepository
 from app.services.template_repository import SqlTemplateRepository
 from app.services.user_repository import SqlUserManagementRepository
-from tests.integration.audit_fixtures import live_audit_principal  # noqa: F401
-from tests.integration.test_ops_audit_postgres import (  # noqa: F401
+from tests.integration.audit_fixtures import (
     _insert_blocked_batch,
-    accept_runtime,
+)
+from tests.integration.audit_fixtures import (
+    accept_runtime as accept_runtime,
+)
+from tests.integration.audit_fixtures import (
+    live_audit_principal as live_audit_principal,
 )
 
 pytestmark = pytest.mark.skipif(

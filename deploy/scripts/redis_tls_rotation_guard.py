@@ -9,7 +9,11 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from prepare_runtime_secrets import (
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from prepare_runtime_secrets import (  # noqa: E402
     RuntimeSecretsError,
     verify_ordinary_redis_tls_rotation,
 )

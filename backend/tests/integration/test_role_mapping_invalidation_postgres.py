@@ -24,8 +24,8 @@ from app.services.auth_provider import (
 )
 from app.services.auth_provider_repository import SqlAuthProviderRepository
 from tests.business_ids import new_business_id
-from tests.integration.test_ops_audit_postgres import _create_admin
-from tests.integration.test_ops_audit_postgres import accept_runtime as accept_runtime
+from tests.integration.audit_fixtures import _create_admin
+from tests.integration.audit_fixtures import accept_runtime as accept_runtime
 
 pytestmark = pytest.mark.skipif(
     "SECURITY_SESSION_POSTGRES_DSN" not in os.environ,

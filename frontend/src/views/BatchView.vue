@@ -26,7 +26,6 @@ import {
   terminalUnsent,
 } from "../lib/batchDisplay"
 import { useConfirmActions } from "../lib/confirm"
-const { confirmAuditedAction, captureCurrent } = useConfirmActions()
 import { formatNumber } from "../lib/format"
 import { formatDateTime, formatDateTimeMinute, SHANGHAI_CIVIL_VALUE_FORMAT } from "../lib/time"
 import { useBatchResendOps } from "./batch/useBatchResendOps"
@@ -35,6 +34,7 @@ import { errorText } from "../lib/error"
 import { useLatestRead } from "../composables/useLatestRead"
 import { useSessionStore } from "../stores/session"
 
+const { confirmAuditedAction, captureCurrent } = useConfirmActions()
 const session = useSessionStore()
 // 测试环境未安装路由时 useRoute 返回 undefined；仅用于消费 /batches?batch_no= 深链。
 const route = useRoute()

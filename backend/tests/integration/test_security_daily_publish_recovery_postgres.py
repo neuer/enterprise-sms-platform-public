@@ -18,11 +18,15 @@ from app.services.security_daily import (
     recipient_set_digest,
     validate_security_daily_payload,
 )
-from tests.integration.test_config_authorization_postgres import (  # noqa: F401
-    config_context,
-    flow_owner,
+from tests.integration.auth_flow_fixtures import (
+    config_context as config_context,
 )
-from tests.integration.test_daily_authorization_postgres import daily_context  # noqa: F401
+from tests.integration.auth_flow_fixtures import (
+    daily_context as daily_context,
+)
+from tests.integration.auth_flow_fixtures import (
+    flow_owner as flow_owner,
+)
 
 pytestmark = pytest.mark.skipif(
     "EXPORT_AUTH_POSTGRES_DSN" not in os.environ,
