@@ -10,11 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.audit import AuditEvent, insert_audit
 from app.core.auth.principal_context import current_audit_principal
-from app.core.runtime_resources import (
-    ManagedAsyncEngine,
-    bind_connection_system_audit,
-    database_engine,
-)
+from app.core.runtime_resources import bind_connection_system_audit
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.content_protection import decrypt_template_content, decrypt_template_name
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.outbox import OutboxEventSpec
@@ -28,7 +25,7 @@ from app.services.vendor_review import (
     VENDOR_REVIEW_STATES,
     normalize_vendor_reject_reason,
 )
-from app.settings import Settings, get_settings
+from app.settings import Settings
 
 SELECT_FIELDS = """
 SELECT id,name_enc,content_enc,COALESCE(var_specs,'[]'::jsonb) var_specs,dept,
@@ -53,22 +50,19 @@ def _record(row: RowMapping, crypto: CryptoService) -> TemplateRecord:
     )
 
 
-class SqlTemplateRepository:
+class SqlTemplateRepository(SqlRepositoryBase):
     def __init__(
         self,
         settings: Settings | None = None,
         crypto: CryptoService | None = None,
     ) -> None:
-        self.settings = settings or get_settings()
+        super().__init__(settings)
         self.crypto = crypto
 
     def _crypto(self) -> CryptoService:
         if self.crypto is None:
             self.crypto = CryptoService.from_settings(self.settings)
         return self.crypto
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def list_all(self, *, dept: str | None) -> list[TemplateRecord]:
         # dept 仅为历史兼容列，不再作为模板访问范围。

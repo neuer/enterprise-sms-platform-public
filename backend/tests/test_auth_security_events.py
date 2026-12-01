@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from typing import Any
 
 import pytest
 
@@ -10,44 +9,9 @@ from app.core.auth.security_events import (
     AuthSecurityTransition,
     SqlAuthSecurityEventRepository,
 )
+from tests.support.fake_db import FakeConnection, FakeEngine
 
 TRANSITION_ID = "8a5a77a4-286f-4d81-9a64-5379e30df986"
-
-
-class FakeConnection:
-    def __init__(self, *, failure: BaseException | None = None) -> None:
-        self.failure = failure
-        self.calls: list[tuple[str, Any]] = []
-
-    async def execute(self, statement: object, params: Any = None) -> None:
-        self.calls.append((str(statement), params))
-        if self.failure is not None:
-            raise self.failure
-
-    def begin_nested(self) -> FakeContext:
-        return FakeContext(self)
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_args: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        return None
 
 
 def transition() -> AuthSecurityTransition:
@@ -143,12 +107,29 @@ async def test_security_transition_database_failure_fails_closed(
         await repository.ensure_transition(transition())
 
 
-def test_security_event_repository_uses_auth_database_role() -> None:
-    import inspect
+def test_security_event_repository_uses_auth_database_role(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: list[str] = []
+    sentinel = object()
 
-    source = inspect.getsource(SqlAuthSecurityEventRepository._engine)
-    assert 'database_url_for("auth")' in source
-    assert "database_url)" not in source.replace("database_url_for", "")
+    class AuthOnlySettings:
+        @property
+        def database_url(self) -> str:
+            raise AssertionError("must not read default database_url")
+
+        def database_url_for(self, role: str) -> str:
+            captured.append(role)
+            return "postgresql+asyncpg://auth"
+
+    monkeypatch.setattr(
+        "app.core.sql_repository.database_engine",
+        lambda url: (captured.append(str(url)), sentinel)[1],
+    )
+    repository = SqlAuthSecurityEventRepository(AuthOnlySettings())  # type: ignore[arg-type]
+    assert repository._db_role == "auth"
+    assert repository._engine() is sentinel
+    assert captured == ["auth", "postgresql+asyncpg://auth"]
 
 
 def test_security_transition_rejects_non_uuid_object_id() -> None:

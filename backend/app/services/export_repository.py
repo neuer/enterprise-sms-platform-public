@@ -16,14 +16,13 @@ from app.core.auth.export_authorization import (
     ExportDownloadAuthorization,
     lock_export_authorization,
 )
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.export import (
     MAX_EXPORT_ROWS,
     ExportFilterSet,
     ExportTaskInfo,
 )
 from app.services.message_display import MESSAGE_DISPLAY_STATUS_SQL
-from app.settings import Settings, get_settings
 
 # 状态与下载复用同一当前主体授权条件，历史文件不继承旧角色/部门权限。
 EXPORT_ACCESS_PREDICATE = """
@@ -155,14 +154,10 @@ def _task(row: RowMapping) -> ExportTaskInfo:
     )
 
 
-class SqlExportRepository:
+class SqlExportRepository(SqlRepositoryBase):
     """过滤 SQL 固定白名单；只有 decrypted worker 查询会选择 phone_enc。"""
 
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url_for("export"))
+    _db_role = "export"
 
     async def count_rows(self, filters: ExportFilterSet) -> int:
         engine = self._engine()

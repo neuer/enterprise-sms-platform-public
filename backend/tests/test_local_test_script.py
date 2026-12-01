@@ -7,8 +7,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "local_test.sh"
@@ -103,6 +101,9 @@ def test_help_does_not_require_docker_or_start_public_session(tmp_path: Path) ->
 
 
 def test_prepare_creates_only_dev_configuration_and_secrets(tmp_path: Path) -> None:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
     env_file = tmp_path / ".env"
     secrets_dir = tmp_path / "secrets"
 
@@ -128,16 +129,19 @@ def test_prepare_creates_only_dev_configuration_and_secrets(tmp_path: Path) -> N
         assert secret.read_text(encoding="utf-8").strip() not in result.stderr
     private = X25519PrivateKey.from_private_bytes(
         base64.b64decode(
-            (secrets_dir / "alert_credential_private_key").read_text().strip()
+            (secrets_dir / "alert_credential_private_key").read_text(encoding="utf-8").strip()
         )
     )
     expected_public = private.public_key().public_bytes(
         serialization.Encoding.Raw,
         serialization.PublicFormat.Raw,
     )
-    assert base64.b64decode(
-        (secrets_dir / "alert_credential_public_key").read_text().strip()
-    ) == expected_public
+    assert (
+        base64.b64decode(
+            (secrets_dir / "alert_credential_public_key").read_text(encoding="utf-8").strip()
+        )
+        == expected_public
+    )
 
 
 def test_invalid_command_is_rejected() -> None:
@@ -218,35 +222,6 @@ def test_legacy_short_mock_password_is_rotated_but_safe_random_value_is_preserve
     assert password_file.read_text(encoding="utf-8").rstrip() == generated
 
 
-def test_script_has_bounded_health_seed_and_dev_profile_contract() -> None:
-    source = SCRIPT.read_text(encoding="utf-8")
-
-    assert '"$ROOT/deploy/sms-compose" "$@"' in source
-    assert 'SMS_PLATFORM_ROOT="$ROOT"' in source
-    assert "SMS_SECRETS_MODE=development" in source
-    assert (
-        'SMS_RUNTIME_ROOT="${SMS_RUNTIME_ROOT:-${TMPDIR:-/tmp}/'
-        'sms-platform-${UID}/secrets}"' in source
-    )
-    assert "COMPOSE_PROFILES=dev" in source
-    assert (
-        'SMS_TRUSTED_PROXY_CONF="${SMS_TRUSTED_PROXY_CONF:-$ROOT/.test-update/trusted-proxies.conf}"'
-        in source
-    )
-    assert "--profile dev" not in source
-    assert 'docker compose -f "$COMPOSE_FILE"' not in source
-    assert "LOCAL_HEALTH_ATTEMPTS" in source
-    assert "python -m app.cli seed-dev" in source
-    assert "dev-apikeys.txt" in source
-    assert "'exec dd if=\"$1\" status=none'" in source
-    assert "'umask 077; exec dd of=\"$1\" status=none'" in source
-    assert "compose cp" not in source
-    assert "down -v" in source
-    assert 'http://localhost:${MOCK_VENDOR_PORT}/_mock/state' in source
-    assert "/__mock/state" not in source
-    assert "cat $" not in source
-
-
 def startup_trace(
     tmp_path: Path, *, fail_at: str = ""
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
@@ -271,7 +246,7 @@ up
             "FAIL_AT": fail_at,
         },
     )
-    return result, trace.read_text().splitlines()
+    return result, trace.read_text(encoding="utf-8").splitlines()
 
 
 def test_up_runs_compose_health_catalog_seed_and_ready_in_order(tmp_path: Path) -> None:

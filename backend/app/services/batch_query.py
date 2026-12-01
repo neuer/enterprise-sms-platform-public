@@ -9,7 +9,7 @@ from datetime import datetime
 from sqlalchemy import RowMapping, text
 
 from app.core.query_bounds import ensure_bigint_id, ensure_page_offset
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.content_protection import decrypt_batch_display_content
 from app.services.crypto import CryptoService
 from app.services.message_display import (
@@ -19,7 +19,7 @@ from app.services.message_display import (
     ensure_display_status,
 )
 from app.services.resend_eligibility import read_coverage
-from app.settings import Settings, get_settings
+from app.settings import Settings
 
 
 class BatchNotFound(LookupError):
@@ -50,7 +50,7 @@ def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-class BatchQueryService:
+class BatchQueryService(SqlRepositoryBase):
     """查询永不选择手机号密文/HMAC，响应只能使用 phone_mask。"""
 
     def __init__(
@@ -58,11 +58,8 @@ class BatchQueryService:
         settings: Settings | None = None,
         crypto: CryptoService | None = None,
     ) -> None:
-        self.settings = settings or get_settings()
+        super().__init__(settings)
         self.crypto = crypto
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     def _batch(self, row: RowMapping) -> dict[str, object]:
         values = dict(row)

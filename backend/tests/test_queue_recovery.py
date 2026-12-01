@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import inspect
 import json
-from collections.abc import Iterator
-from typing import Any
 
 import pytest
 
@@ -17,6 +15,7 @@ from app.services.ops import (
     QueueSnapshot,
 )
 from app.services.ops_repository import SqlOpsRepository
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 ADMIN = SecurityPrincipal(1, 10, "admin01", "平台部", "admin")
 
@@ -138,58 +137,13 @@ async def test_forced_resume_updates_db_clears_both_keys_then_routes_batches() -
     ]
 
 
-class FakeScalarResult:
-    def __init__(
-        self,
-        rows: list[dict[str, object]] | None = None,
-        scalar: object = None,
-    ) -> None:
-        self.rows = rows or []
-        self.scalar = scalar
-
-    def mappings(self) -> FakeScalarResult:
-        return self
-
-    def __iter__(self) -> Iterator[dict[str, object]]:
-        return iter(self.rows)
-
-    def scalar_one_or_none(self) -> object:
-        return self.scalar
-
-
-class FakeConnection:
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, Any]] = []
-        self.results: list[FakeScalarResult] = [
-            FakeScalarResult(rows=[{"batch_no": "NOTICE-1", "category": "notice"}]),
-            FakeScalarResult(),
+def _resume_connection() -> FakeConnection:
+    return FakeConnection(
+        [
+            FakeResult(rows=[{"batch_no": "NOTICE-1", "category": "notice"}]),
+            FakeResult(),
         ]
-
-    async def execute(self, statement: object, params: Any = None) -> FakeScalarResult:
-        self.calls.append((str(statement), params))
-        return self.results.pop(0)
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        return None
+    )
 
 
 @pytest.mark.asyncio
@@ -205,7 +159,7 @@ async def test_resume_repository_binds_live_principal_before_update(
         "app.services.ops_repository.bind_connection_audit_subject",
         fake_bind,
     )
-    connection = FakeConnection()
+    connection = _resume_connection()
     repository = SqlOpsRepository()
     repository._engine = lambda: FakeEngine(connection)  # type: ignore[method-assign]
 
@@ -265,7 +219,7 @@ async def test_resume_repository_binds_live_principal_before_update(
 
 @pytest.mark.asyncio
 async def test_resume_repository_fails_closed_when_actor_does_not_match_principal() -> None:
-    connection = FakeConnection()
+    connection = _resume_connection()
     repository = SqlOpsRepository()
     repository._engine = lambda: FakeEngine(connection)  # type: ignore[method-assign]
 

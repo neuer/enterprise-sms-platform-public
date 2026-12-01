@@ -9,11 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.audit import AuditEvent, insert_audit
 from app.core.auth.principal_context import current_audit_principal
-from app.core.runtime_resources import (
-    ManagedAsyncEngine,
-    bind_connection_system_audit,
-    database_engine,
-)
+from app.core.runtime_resources import bind_connection_system_audit
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.outbox import OutboxEventSpec
 from app.services.outbox_repository import enqueue_outbox
 from app.services.sign import format_sign_name
@@ -22,7 +19,6 @@ from app.services.vendor_review import (
     VENDOR_REVIEW_STATES,
     normalize_vendor_reject_reason,
 )
-from app.settings import Settings, get_settings
 
 FIELDS = (
     "id,name,vendor_sign_id,vendor_state,vendor_reject_reason,"
@@ -41,13 +37,7 @@ def _record(row: RowMapping) -> SignRecord:
     )
 
 
-class SqlSignRepository:
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
-
+class SqlSignRepository(SqlRepositoryBase):
     async def list_all(self) -> list[SignRecord]:
         engine = self._engine()
         async with engine.connect() as connection:

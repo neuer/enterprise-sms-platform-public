@@ -7,7 +7,7 @@ from datetime import datetime
 
 from sqlalchemy import text
 
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.housekeeping import (
     CleanupCounts,
     CleanupCursor,
@@ -16,7 +16,6 @@ from app.services.housekeeping import (
     LifecyclePolicy,
 )
 from app.services.idempotency_lifecycle import IDEMPOTENCY_LIVE_SQL
-from app.settings import Settings, get_settings
 
 RUNTIME_EVENT_STREAMS = {
     "worker_lease_events": "worker_lease",
@@ -162,14 +161,8 @@ PLANS = {
 }
 
 
-class SqlHousekeepingRepository:
+class SqlHousekeepingRepository(SqlRepositoryBase):
     """运行态只使用既有 DML 权限；每页最多 limit 个目标行，父行无大级联。"""
-
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def policy(self) -> LifecyclePolicy:
         engine = self._engine()

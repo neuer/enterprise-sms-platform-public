@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, cast
+from typing import cast
 from uuid import UUID, uuid4
 
 import pytest
@@ -22,77 +21,9 @@ from app.services.security_daily import (
 from app.services.security_daily.contract import security_daily_write_parameters
 from app.services.security_daily_repository import SqlSecurityDailyRepository
 from app.settings import Settings
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 SHANGHAI = timezone(timedelta(hours=8), name="Asia/Shanghai")
-
-
-class FakeMappings:
-    def __init__(self, rows: list[dict[str, object]]) -> None:
-        self.rows = rows
-
-    def __iter__(self) -> Iterator[dict[str, object]]:
-        return iter(self.rows)
-
-    def one_or_none(self) -> dict[str, object] | None:
-        assert len(self.rows) <= 1
-        return self.rows[0] if self.rows else None
-
-
-class FakeResult:
-    def __init__(
-        self,
-        rows: list[dict[str, object]] | None = None,
-        *,
-        scalar: object | None = None,
-    ) -> None:
-        self.rows = rows or []
-        self.scalar = scalar
-
-    def mappings(self) -> FakeMappings:
-        return FakeMappings(self.rows)
-
-    def scalar_one_or_none(self) -> object | None:
-        return self.scalar
-
-    def scalar_one(self) -> object:
-        assert self.scalar is not None
-        return self.scalar
-
-
-class FakeConnection:
-    def __init__(self, results: list[FakeResult]) -> None:
-        self.results = results
-        self.calls: list[tuple[str, Any]] = []
-
-    async def execute(self, statement: object, params: Any = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        return self.results.pop(0)
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-        self.disposed = False
-
-    def connect(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        self.disposed = True
 
 
 def report(

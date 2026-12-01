@@ -13,11 +13,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.core.audit import AuditEvent, insert_audit
 from app.core.auth.accounts import SecurityPrincipal
 from app.core.correlation import current_correlation_id
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.callback import BatchFinishedData
 from app.services.outbox import OutboxEventSpec
 from app.services.outbox_repository import enqueue_outbox
-from app.settings import Settings, get_settings
 
 _TERMINAL = "'completed','completed_unknown','cancelled','expired','rejected'"
 
@@ -282,15 +281,11 @@ class FinishedRecovery:
         self.created = created
 
 
-class FinishedRecoveryService:
+class FinishedRecoveryService(SqlRepositoryBase):
     """管理员把缺少快照的旧终态补成一条新 event_id。"""
 
-    def __init__(self, settings: Settings | None = None) -> None:
-        self._settings = settings
-
-    def _engine(self) -> ManagedAsyncEngine:
-        settings = self._settings or get_settings()
-        return database_engine(settings.database_url_for("callback"))
+    _db_role = "callback"
+    _lazy_settings = True
 
     async def recover(
         self,

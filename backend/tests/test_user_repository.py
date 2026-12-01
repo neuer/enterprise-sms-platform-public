@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
 from datetime import UTC, datetime
-from typing import Any
 
 import pytest
 
@@ -13,6 +11,7 @@ from app.services.user_management import (
     UserQuery,
 )
 from app.services.user_repository import SqlUserManagementRepository
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 AUTHORIZATION = AdminAuthorization(1, 11, 1, "local", None)
 
@@ -40,71 +39,6 @@ def row(**updates: object) -> dict[str, object]:
     }
     value.update(updates)
     return value
-
-
-class FakeResult:
-    def __init__(
-        self,
-        rows: list[dict[str, object]] | None = None,
-        scalar: object = None,
-    ) -> None:
-        self.rows = rows or []
-        self.scalar = scalar
-
-    def mappings(self) -> FakeResult:
-        return self
-
-    def __iter__(self) -> Iterator[dict[str, object]]:
-        return iter(self.rows)
-
-    def one_or_none(self) -> dict[str, object] | None:
-        assert len(self.rows) <= 1
-        return self.rows[0] if self.rows else None
-
-    def one(self) -> dict[str, object]:
-        assert len(self.rows) == 1
-        return self.rows[0]
-
-    def scalar_one(self) -> object:
-        return self.scalar
-
-    def scalar_one_or_none(self) -> object:
-        return self.scalar
-
-
-class FakeConnection:
-    def __init__(self, results: list[FakeResult]) -> None:
-        self.results = results
-        self.calls: list[tuple[str, Any]] = []
-
-    async def execute(self, statement: object, params: Any = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        return self.results.pop(0)
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    def connect(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        return None
 
 
 def repository(

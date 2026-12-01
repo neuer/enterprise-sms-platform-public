@@ -8,15 +8,14 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.query_bounds import ensure_page_offset
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
 from app.core.sensitive_text import reject_phone_in_text
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.sensitive import (
     SENSITIVE_WORD_REVISION_KEY,
     SensitiveWord,
     SensitiveWordAddResult,
     SensitiveWordPage,
 )
-from app.settings import Settings, get_settings
 
 
 def _escape_like(value: str) -> str:
@@ -25,13 +24,7 @@ def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-class SqlSensitiveWordRepository:
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
-
+class SqlSensitiveWordRepository(SqlRepositoryBase):
     async def list_page(
         self,
         *,

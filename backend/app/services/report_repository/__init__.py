@@ -16,7 +16,7 @@ from sqlalchemy import RowMapping, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.runtime_resources import ManagedAsyncEngine
 from app.services.callback_repository import (
     enqueue_batch_finished,
     enqueue_message_report,
@@ -56,7 +56,7 @@ from app.services.report_repository.timeout import (
     _BatchSweepOutcome,
     _SqlReportTimeoutMixin,
 )
-from app.settings import Settings, get_settings
+from app.settings import Settings
 
 __all__ = [
     "SqlReportRepository",
@@ -73,7 +73,7 @@ LOGGER = logging.getLogger(__name__)
 
 class SqlReportRepository(_SqlReportApplyMixin, _SqlReportTimeoutMixin):
     def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
+        super().__init__(settings)
         self._leases: dict[int, RawProcessingLease] = {}
         self.on_claimed_batch: Callable[[AsyncConnection, int], Awaitable[None]] | None = None
 
@@ -82,9 +82,6 @@ class SqlReportRepository(_SqlReportApplyMixin, _SqlReportTimeoutMixin):
 
     def _lease_for(self, raw_id: int, lease: RawProcessingLease | None) -> RawProcessingLease:
         return require_lease(lease or self._leases.get(raw_id), raw_id)
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def persist_raw(self, **values: object) -> int:
         """独立事务提交完整 raw 密文，返回后业务解析才可开始。"""

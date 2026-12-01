@@ -5,9 +5,9 @@ import inspect
 
 import pytest
 
+import app.services.pipeline_repository as pipeline_repository_module
 from app.services.batch_query import BatchAccessScope
 from app.services.crypto import CryptoService, EncryptionContext
-from app.services.pipeline_repository import SqlPipelineStore
 from app.services.resend import (
     EncryptedFailedPhone,
     NoFailedRecipients,
@@ -107,13 +107,13 @@ async def test_resend_rejects_source_without_failed_recipient() -> None:
 
 
 def test_optional_resend_reference_has_explicit_asyncpg_type() -> None:
-    source = inspect.getsource(SqlPipelineStore._insert)
+    source = inspect.getsource(pipeline_repository_module._insert_batch_and_bind_reservations)
     assert "batch_no=CAST(:resend_of AS char(32))" in source
     assert ":resend_of IS NULL" not in source
 
 
 def test_idempotency_fingerprint_and_scheduled_retention_are_persisted() -> None:
-    source = inspect.getsource(SqlPipelineStore._insert)
+    source = inspect.getsource(pipeline_repository_module._commit_idempotency_record)
     assert "request_hash" in source
     assert "COALESCE((CAST(:scheduled_at AS timestamptz) + interval '7 days')," in source
     assert "now() + interval '24 hours')" in source

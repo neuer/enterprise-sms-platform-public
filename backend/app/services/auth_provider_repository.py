@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.auth.admin_authorization import AdminAuthorization, lock_admin_authorization
 from app.core.auth.roles import Role
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.admin_invariant import ensure_effective_admin
 from app.services.auth_provider import (
     ExternalRoleMapping,
@@ -22,7 +22,6 @@ from app.services.auth_provider import (
     UntestedProviderConfig,
     role_mapping_revision,
 )
-from app.settings import Settings, get_settings
 
 PROVIDER_COLUMNS = """
 id,code,name,kind,enabled,draft_config,active_config,draft_version,
@@ -59,14 +58,10 @@ def _one_or_none(result: _MappingsResult) -> RowMapping | None:
     return result.mappings().one_or_none()
 
 
-class SqlAuthProviderRepository:
+class SqlAuthProviderRepository(SqlRepositoryBase):
     """每次认证源变更与其无敏感审计在同一事务提交。"""
 
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url_for("auth"))
+    _db_role = "auth"
 
     async def list_enabled(self) -> tuple[ProviderRecord, ...]:
         engine = self._engine()

@@ -9,16 +9,16 @@ from typing import Protocol
 from redis.asyncio import Redis
 from sqlalchemy import text
 
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.anomaly import CATEGORIES, AnomalyConfig, VolumeSample
-from app.settings import Settings, get_settings
+from app.settings import Settings
 
 
 class AnomalyControlRedis(Protocol):
     async def mget(self, keys: Sequence[str]) -> Sequence[str | int | None]: ...
 
 
-class SqlAnomalyRepository:
+class SqlAnomalyRepository(SqlRepositoryBase):
     """PostgreSQL 提供配置/基线，Redis 仅提供当日类别配额计数。"""
 
     def __init__(
@@ -26,14 +26,11 @@ class SqlAnomalyRepository:
         settings: Settings | None = None,
         redis: AnomalyControlRedis | None = None,
     ) -> None:
-        self.settings = settings or get_settings()
+        super().__init__(settings)
         self.redis: AnomalyControlRedis = redis or Redis.from_url(
             self.settings.redis_control_url,
             decode_responses=True,
         )
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def config(self) -> AnomalyConfig:
         engine = self._engine()

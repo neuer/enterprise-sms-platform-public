@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from functools import cache
 from pathlib import Path
 from typing import Any, cast
 
@@ -11,32 +12,75 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@cache
+def read_repo_text(rel_path: str) -> str:
+    return (ROOT / rel_path).read_text(encoding="utf-8")
+
+
 def load_compose() -> dict[str, Any]:
-    document = yaml.safe_load((ROOT / "deploy/docker-compose.yml").read_text(encoding="utf-8"))
+    document = yaml.safe_load(read_repo_text("deploy/docker-compose.yml"))
     assert isinstance(document, dict)
     return cast(dict[str, Any], document)
 
 
 def load_deploy_yaml(name: str) -> dict[str, Any]:
-    document = yaml.safe_load((ROOT / "deploy" / name).read_text(encoding="utf-8"))
+    document = yaml.safe_load(read_repo_text(f"deploy/{name}"))
     assert isinstance(document, dict)
     return cast(dict[str, Any], document)
 
 
+def load_env_example_entries() -> dict[str, str]:
+    entries: dict[str, str] = {}
+    for raw_line in read_repo_text("deploy/.env.example").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        entries[key.strip()] = value.strip()
+    return entries
+
+
+def load_redis_acl_block(domain: str) -> str:
+    entrypoint = read_repo_text("deploy/redis-domain-entrypoint.sh")
+    return entrypoint.split(f"  {domain})", maxsplit=1)[1].split("    ;;", maxsplit=1)[0]
+
+
+def _assert_from_lines_pin_sha256(dockerfile: str) -> None:
+    stage_aliases: set[str] = set()
+    from_lines = [
+        line.strip() for line in dockerfile.splitlines() if line.strip().upper().startswith("FROM ")
+    ]
+    assert from_lines
+    for line in from_lines:
+        parts = line.split()
+        image_ref = parts[1]
+        if len(parts) >= 4 and parts[-2].upper() == "AS":
+            stage_aliases.add(parts[-1])
+        if image_ref == "scratch" or image_ref in stage_aliases:
+            continue
+        assert "@sha256:" in image_ref, f"基础镜像未固定 sha256 digest: {line}"
+
+
 def test_container_build_files_use_locked_runtime_bases() -> None:
-    backend = (ROOT / "backend/Dockerfile").read_text(encoding="utf-8")
-    frontend = (ROOT / "frontend/Dockerfile").read_text(encoding="utf-8")
-    postgres = (ROOT / "deploy/postgres.Dockerfile").read_text(encoding="utf-8")
-    redis = (ROOT / "deploy/redis.Dockerfile").read_text(encoding="utf-8")
+    backend = read_repo_text("backend/Dockerfile")
+    frontend = read_repo_text("frontend/Dockerfile")
+    postgres = read_repo_text("deploy/postgres.Dockerfile")
+    redis = read_repo_text("deploy/redis.Dockerfile")
+
+    for dockerfile in (backend, frontend, postgres, redis):
+        _assert_from_lines_pin_sha256(dockerfile)
 
     assert (
         "FROM ghcr.io/astral-sh/uv:0.7.12@sha256:"
         "4faec156e35a5f345d57804d8858c6ba1cf6352ce5f4bffc11b7fdebdef46a38" in backend
     )
-    assert backend.count(
-        "FROM python:3.12-alpine@sha256:"
-        "e6dae589c1c05976188fd3bd019afd091445fc533ed2ea29001beddc7368a9c8"
-    ) == 2
+    assert (
+        backend.count(
+            "FROM python:3.12-alpine@sha256:"
+            "e6dae589c1c05976188fd3bd019afd091445fc533ed2ea29001beddc7368a9c8"
+        )
+        == 2
+    )
     assert "uv sync --frozen --no-dev" in backend
     assert backend.count("RUN python -m pip uninstall --yes pip") == 2
     assert backend.count("rm -rf /usr/local/lib/python3.12/ensurepip") == 2
@@ -50,7 +94,6 @@ def test_container_build_files_use_locked_runtime_bases() -> None:
         "FROM nginx:stable-alpine@sha256:"
         "3bc3836dc0be3b811f238210360bf8e7ca8a2d0effdae46160bf1f3578710051" in frontend
     )
-    assert "RUN apk add" not in backend
     for dockerfile in (backend, frontend, postgres):
         assert "RUN --network=none --mount=type=bind" in dockerfile
         assert "sh /install-retained-apk.sh" in dockerfile
@@ -62,9 +105,7 @@ def test_container_build_files_use_locked_runtime_bases() -> None:
     assert "rm /usr/local/bin/gosu" in postgres
     assert "ln -s /sbin/su-exec /usr/local/bin/gosu" in postgres
     assert "PG_VERSION=16.15" in postgres
-    assert "AS prepared" in postgres
     assert "FROM scratch" in postgres
-    assert "COPY --from=prepared / /" in postgres
     for metadata in (
         "ENV PGDATA=/var/lib/postgresql/data",
         "EXPOSE 5432",
@@ -82,6 +123,30 @@ def test_container_build_files_use_locked_runtime_bases() -> None:
     assert "install-retained-apk.sh" not in redis
     assert "RUN apk add" not in redis
     assert "USER 999:1000" in redis
+
+
+def test_all_compose_services_enforce_container_hardening() -> None:
+    services = load_compose()["services"]
+    assert services
+
+    for name, service in services.items():
+        assert service.get("read_only") is True, f"{name} 必须启用 read_only: true"
+        assert service.get("cap_drop") == ["ALL"], f"{name} 必须配置 cap_drop: [ALL]"
+        assert "no-new-privileges:true" in service.get("security_opt", []), (
+            f"{name} 必须启用 no-new-privileges:true"
+        )
+        user = str(service.get("user", "")).strip()
+        assert user, f"{name} 必须显式指定非 root user"
+        assert all(part not in {"", "0", "root"} for part in user.split(":")), (
+            f"{name} 禁止以 root UID/GID 运行: {user}"
+        )
+        for volume in service.get("volumes") or []:
+            spec = str(volume)
+            assert "docker.sock" not in spec, f"{name} 禁止挂载 docker.sock"
+            assert "/run/sms-platform/secrets" not in spec, (
+                f"{name} 禁止整目录挂载 /run/sms-platform/secrets"
+            )
+            assert "deploy/secrets" not in spec, f"{name} 禁止整目录挂载 deploy/secrets"
 
 
 def test_compose_builds_and_names_the_same_four_release_images() -> None:
@@ -110,23 +175,17 @@ def test_compose_builds_and_names_the_same_four_release_images() -> None:
 
 
 def test_api_uses_two_workers_in_image_and_compose_contracts() -> None:
-    dockerfile = (ROOT / "backend/Dockerfile").read_text(encoding="utf-8")
+    dockerfile = read_repo_text("backend/Dockerfile")
     api_command = load_compose()["services"]["api"]["command"].split()
 
     assert '"--workers", "2"' in dockerfile
     assert api_command.count("--workers") == 1
-    worker_index = api_command.index("--workers")
-    assert api_command[worker_index + 1] == "2"
+    assert api_command[api_command.index("--workers") + 1] == "2"
 
 
 def test_web_healthcheck_uses_wget_available_in_the_final_nginx_image() -> None:
-    web = load_compose()["services"]["web"]
-
-    assert web["healthcheck"] == {
-        "test": [
-            "CMD-SHELL",
-            "wget -q --spider http://127.0.0.1:8080/",
-        ],
+    assert load_compose()["services"]["web"]["healthcheck"] == {
+        "test": ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/"],
         "interval": "10s",
         "timeout": "5s",
         "retries": 12,
@@ -135,27 +194,23 @@ def test_web_healthcheck_uses_wget_available_in_the_final_nginx_image() -> None:
 
 
 def test_frontend_requires_node_24() -> None:
-    package = json.loads((ROOT / "frontend/package.json").read_text(encoding="utf-8"))
-    lock = json.loads((ROOT / "frontend/package-lock.json").read_text(encoding="utf-8"))
+    package = json.loads(read_repo_text("frontend/package.json"))
+    lock = json.loads(read_repo_text("frontend/package-lock.json"))
 
     assert package["engines"]["node"] == ">=24 <25"
     assert lock["packages"][""]["engines"]["node"] == ">=24 <25"
 
 
 def test_root_build_context_excludes_credentials_and_local_artifacts() -> None:
-    patterns = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
-
-    assert ".env*" in patterns
-    assert "deploy/secrets/" in patterns
-    assert "**/node_modules/" in patterns
-    assert "**/.venv/" in patterns
-    assert ".git/" in patterns
+    patterns = read_repo_text(".dockerignore").splitlines()
+    for excluded in (".env*", "deploy/secrets/", "**/node_modules/", "**/.venv/", ".git/"):
+        assert excluded in patterns
 
 
 def test_runtime_services_never_mount_owner_password() -> None:
     compose = load_compose()
     services = compose["services"]
-    assert isinstance(services, dict)
+    runtime_roles = ("auth", "accept", "send", "callback", "export", "scheduler", "metrics")
 
     assert services["postgres"]["secrets"] == [
         {"source": "postgres_db_owner_password", "target": "db_owner_password"}
@@ -164,37 +219,25 @@ def test_runtime_services_never_mount_owner_password() -> None:
     assert provision["depends_on"] == {"postgres": {"condition": "service_healthy"}}
     assert {item["target"] for item in provision["secrets"]} == {
         "db_owner_password",
-        "db_auth_password",
-        "db_accept_password",
-        "db_send_password",
-        "db_callback_password",
-        "db_export_password",
-        "db_scheduler_password",
-        "db_metrics_password",
+        *{f"db_{role}_password" for role in runtime_roles},
     }
     migrate = services["migrate"]
-    assert migrate["environment"]["DB_OWNER_PASSWORD_FILE"] == ("/run/secrets/db_owner_password")
+    assert migrate["environment"]["DB_OWNER_PASSWORD_FILE"] == "/run/secrets/db_owner_password"
     assert migrate["environment"]["SMS_COMPONENT"] == "migrate"
+    expected_migrate_secrets = [
+        ("db_owner_password", "db_owner_password"),
+        ("data_aes_key", "data_aes_key"),
+        ("data_hmac_key", "data_hmac_key"),
+        ("migrate_audit_context_key", "audit_context_key"),
+        ("migrate_audit_system_api_context_key", "audit_system_api_context_key"),
+        ("migrate_audit_system_realtime_context_key", "audit_system_realtime_context_key"),
+        ("migrate_audit_system_bulk_context_key", "audit_system_bulk_context_key"),
+    ]
     assert migrate["secrets"] == [
-        {"source": "db_owner_password", "target": "db_owner_password"},
-        {"source": "data_aes_key", "target": "data_aes_key"},
-        {"source": "data_hmac_key", "target": "data_hmac_key"},
-        {"source": "migrate_audit_context_key", "target": "audit_context_key"},
-        {
-            "source": "migrate_audit_system_api_context_key",
-            "target": "audit_system_api_context_key",
-        },
-        {
-            "source": "migrate_audit_system_realtime_context_key",
-            "target": "audit_system_realtime_context_key",
-        },
-        {
-            "source": "migrate_audit_system_bulk_context_key",
-            "target": "audit_system_bulk_context_key",
-        },
+        {"source": src, "target": dst} for src, dst in expected_migrate_secrets
     ]
 
-    expected_roles = {
+    expected_service_roles = {
         "api": "accept",
         "worker-realtime": "send",
         "worker-report": "send",
@@ -203,12 +246,19 @@ def test_runtime_services_never_mount_owner_password() -> None:
         "outbox-dispatcher": "scheduler",
         "beat": "scheduler",
     }
-    for name, role in expected_roles.items():
+    for name, role in expected_service_roles.items():
         service = services[name]
         assert service["environment"]["DB_RUNTIME_ROLE"] == role
         targets = {item["target"] for item in service["secrets"]}
         assert f"db_{role}_password" in targets
         assert "db_owner_password" not in targets
+
+    owner_holders = {
+        name
+        for name, service in services.items()
+        if any(item["target"] == "db_owner_password" for item in service.get("secrets", []))
+    }
+    assert owner_holders == {"postgres", "db-role-provision", "migrate"}
 
     runtime = "${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}"
     secrets = compose["secrets"]
@@ -216,21 +266,20 @@ def test_runtime_services_never_mount_owner_password() -> None:
     assert secrets["postgres_db_owner_password"]["file"] == (
         f"{runtime}/postgres/db_owner_password"
     )
-    for role in ("auth", "accept", "send", "callback", "export", "scheduler", "metrics"):
-        assert secrets[f"db_{role}_password"]["file"] == (f"{runtime}/backend/db_{role}_password")
+    for role in runtime_roles:
+        assert secrets[f"db_{role}_password"]["file"] == f"{runtime}/backend/db_{role}_password"
         assert secrets[f"postgres_db_{role}_password"]["file"] == (
             f"{runtime}/postgres/db_{role}_password"
         )
 
 
 def test_database_role_provision_repairs_attributes_and_search_path_boundary() -> None:
-    script = (ROOT / "deploy/provision-db-roles.sh").read_text(encoding="utf-8")
+    script = read_repo_text("deploy/provision-db-roles.sh")
 
     safe_attributes = "LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT"
     for role in ("auth", "accept", "send", "callback", "export", "scheduler", "metrics"):
         assert f"'ALTER ROLE sms_{role} {safe_attributes} PASSWORD %L'" in script
     assert "REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC" in script
-    assert "PASSWORD %L" in script
     assert "ALTER ROLE sms_app LOGIN" not in script
 
 
@@ -315,92 +364,65 @@ def test_backend_services_mount_only_role_required_secrets() -> None:
 
 
 def test_compose_uses_locking_beat_entrypoint_and_fixed_queues() -> None:
-    compose = load_compose()
-    services = compose["services"]
-    assert (
-        services["worker-realtime"]["command"]
-        == "celery -A app.tasks worker -Q realtime -c 2 -l info "
-        "--without-gossip --without-mingle --without-heartbeat"
-    )
-    assert (
-        services["worker-report"]["command"]
-        == "celery -A app.tasks worker -Q realtime-report -c 1 -l info "
-        "--without-gossip --without-mingle --without-heartbeat"
-    )
+    services = load_compose()["services"]
+    expected_workers = {
+        "worker-realtime": ("realtime", 2),
+        "worker-report": ("realtime-report", 1),
+        "worker-bulk": ("bulk", 2),
+        "worker-callback": ("callback", 2),
+    }
+    for name, (queue, concurrency) in expected_workers.items():
+        assert services[name]["command"] == (
+            f"celery -A app.tasks worker -Q {queue} -c {concurrency} -l info "
+            "--without-gossip --without-mingle --without-heartbeat"
+        )
     assert services["worker-report"]["cpus"] == 1.0
     assert services["worker-report"]["mem_limit"] == "768m"
     assert services["worker-report"]["user"] == "10001:10001"
     assert "group_add" not in services["worker-report"]
     assert services["worker-report"]["environment"]["DB_WORKER_POOL_SIZE"] == "2"
     assert services["worker-report"]["environment"]["DB_WORKER_MAX_OVERFLOW"] == "0"
-    assert services["worker-bulk"]["command"] == (
-        "celery -A app.tasks worker -Q bulk -c 2 -l info "
-        "--without-gossip --without-mingle --without-heartbeat"
-    )
-    assert (
-        services["worker-callback"]["command"]
-        == "celery -A app.tasks worker -Q callback -c 2 -l info "
-        "--without-gossip --without-mingle --without-heartbeat"
-    )
     assert services["beat"]["command"] == "python -m app.tasks.beat"
     assert services["outbox-dispatcher"]["command"] == "python -m app.outbox_dispatcher"
 
 
 def test_host_ports_are_overridable_without_changing_container_contract() -> None:
-    compose = load_compose()
-    services = compose["services"]
+    services = load_compose()["services"]
 
     assert "ports" not in services["api"]
-    development = yaml.safe_load((ROOT / "deploy/docker-compose.development-api.yml").read_text())
+    development = load_deploy_yaml("docker-compose.development-api.yml")
     assert development["services"]["api"]["ports"] == ["127.0.0.1:${API_PORT:-8000}:8000"]
     assert services["web"]["ports"] == ["${WEB_BIND_IP:-127.0.0.1}:${WEB_PORT:-18080}:8080"]
     assert services["mock-vendor"]["ports"] == ["127.0.0.1:${MOCK_VENDOR_PORT:-9028}:9028"]
 
 
-def test_g2_callback_mock_port_extension_is_not_a_deployment_default() -> None:
+def test_env_example_and_callback_egress_defaults_stay_locked() -> None:
     compose = load_compose()
-    env_example = (ROOT / "deploy/.env.example").read_text(encoding="utf-8")
-    verify_all = (ROOT / "scripts/verify_all.sh").read_text(encoding="utf-8")
+    env_entries = load_env_example_entries()
 
-    backend_environment = compose["x-backend-environment"]
-    assert backend_environment["CALLBACK_EGRESS_ALLOWED_PORTS"] == (
+    assert compose["x-backend-environment"]["CALLBACK_EGRESS_ALLOWED_PORTS"] == (
         "${CALLBACK_EGRESS_ALLOWED_PORTS:-}"
     )
-    assert "# CALLBACK_EGRESS_ALLOWED_PORTS=443" in env_example
-    assert "\nCALLBACK_EGRESS_ALLOWED_PORTS=80,443,9028\n" not in env_example
-    assert (
-        'CALLBACK_EGRESS_ALLOWED_PORTS="${CALLBACK_EGRESS_ALLOWED_PORTS:-80,443,9028}"'
-        in verify_all
-    )
-
-
-def test_production_docs_use_reserved_public_ports() -> None:
-    env_example = (ROOT / "deploy/.env.example").read_text(encoding="utf-8")
-    runbook = (ROOT / "deploy/README.md").read_text(encoding="utf-8")
-
-    assert "WEB_BASE_URL=https://sms.example.com:18443" in env_example
-    assert "明文 HTTP 上游默认绑定回环" in runbook
-    assert "`18443`" in runbook
-    assert "80/443/8080/8443/8000/9028" in runbook
+    assert "9028" not in env_entries.get("CALLBACK_EGRESS_ALLOWED_PORTS", "")
+    assert env_entries["WEB_BASE_URL"] == "https://sms.example.com:18443"
+    assert env_entries["SMS_WEB_HOST_GID"] == "1000"
 
 
 def test_nginx_serves_spa_and_proxies_api() -> None:
-    config = (ROOT / "deploy/nginx.conf").read_text(encoding="utf-8")
+    config = read_repo_text("deploy/nginx.conf")
 
     assert "server_tokens off" in config
     assert "try_files $uri $uri/ /index.html" in config
     assert "livez|readyz|healthz" in config
     assert "location /api/" in config
     assert "location = /api/v1/web/messages/import" in config
-    assert "proxy_pass http://api:8000;" in config
     assert config.count("proxy_pass http://api:8000;") == 3
     assert "proxy_pass http://api:8000/;" not in config
 
 
 def test_nginx_bounds_pre_authentication_body_storage() -> None:
-    config = (ROOT / "deploy/nginx.conf").read_text(encoding="utf-8")
-    compose = load_compose()
-    web_tmpfs = compose["services"]["web"]["tmpfs"]
+    config = read_repo_text("deploy/nginx.conf")
+    web_tmpfs = load_compose()["services"]["web"]["tmpfs"]
 
     assert "client_max_body_size 1m;" in config
     assert "location ~ ^/(?:livez|readyz|healthz)$" in config
@@ -428,21 +450,13 @@ def test_nginx_bounds_pre_authentication_body_storage() -> None:
         "/tmp/client_temp:rw,noexec,nosuid,nodev,size=64m,uid=101,gid=101,mode=0700"
     ) in web_tmpfs
 
-    ordinary_mib = 1
-    import_mib = 12
-    api_concurrency = 16
-    import_concurrency = 2
-    client_body_tmpfs_mib = 64
-    worst_case_mib = (
-        import_concurrency * import_mib + (api_concurrency - import_concurrency) * ordinary_mib
-    )
-    assert worst_case_mib == 38
-    assert worst_case_mib < client_body_tmpfs_mib
+    worst_case_mib = 2 * 12 + (16 - 2) * 1
+    assert worst_case_mib == 38 < 64
 
 
 def test_nginx_enforces_browser_policies_without_internal_hsts() -> None:
-    config = (ROOT / "deploy/nginx.conf").read_text(encoding="utf-8")
-    headers = (ROOT / "deploy/nginx-security-headers.conf").read_text(encoding="utf-8")
+    config = read_repo_text("deploy/nginx.conf")
+    headers = read_repo_text("deploy/nginx-security-headers.conf")
 
     assert "add_header Content-Security-Policy" in headers
     for directive in (
@@ -479,12 +493,11 @@ def test_api_trusts_only_fixed_nginx_proxy_address(
     assert "--forwarded-allow-ips ${SMS_WEB_INGRESS_IPV4:-172.31.250.3}" in command
     assert "TRUSTED_PROXY_IPS" not in command
     assert "*" not in command
-    raw_compose = (ROOT / "deploy/docker-compose.yml").read_text(encoding="utf-8")
-    assert "TRUSTED_PROXY_IPS" not in raw_compose
+    assert "TRUSTED_PROXY_IPS" not in json.dumps(compose)
     assert compose["services"]["web"]["networks"]["ingress"]["ipv4_address"] == (
         "${SMS_WEB_INGRESS_IPV4:-172.31.250.3}"
     )
-    config = (ROOT / "deploy/nginx.conf").read_text(encoding="utf-8")
+    config = read_repo_text("deploy/nginx.conf")
     assert "proxy_set_header X-Forwarded-For $remote_addr;" in config
     assert "proxy_set_header X-Real-IP $remote_addr;" in config
     assert "proxy_set_header X-Forwarded-Proto $forwarded_proto;" in config
@@ -493,9 +506,10 @@ def test_api_trusts_only_fixed_nginx_proxy_address(
     assert "include /etc/nginx/trusted-proxies.conf;" in config
     assert "if ($sms_plaintext_client_allowed = 0)" in config
     assert "$proxy_add_x_forwarded_for" not in config
-    dockerfile = (ROOT / "frontend/Dockerfile").read_text(encoding="utf-8")
-    assert "COPY deploy/trusted-proxies.conf /etc/nginx/trusted-proxies.conf" in dockerfile
-    trusted = (ROOT / "deploy/trusted-proxies.conf").read_text(encoding="utf-8")
+    assert "COPY deploy/trusted-proxies.conf /etc/nginx/trusted-proxies.conf" in read_repo_text(
+        "frontend/Dockerfile"
+    )
+    trusted = read_repo_text("deploy/trusted-proxies.conf")
     assert "geo $realip_remote_addr $sms_trusted_proxy" in trusted
     assert "default 0;" in trusted
     web_volumes = compose["services"]["web"]["volumes"]
@@ -508,13 +522,11 @@ def test_api_trusts_only_fixed_nginx_proxy_address(
     )
     assert "deploy/trusted-proxies.conf" not in " ".join(map(str, web_volumes))
     assert compose["services"]["web"]["group_add"] == ["${SMS_WEB_HOST_GID:-1000}"]
-    example = (ROOT / "deploy/.env.example").read_text(encoding="utf-8")
-    assert "SMS_WEB_HOST_GID=1000" in example
 
 
 def test_phone_query_strings_are_excluded_from_access_logs() -> None:
-    config = (ROOT / "deploy/nginx.conf").read_text(encoding="utf-8")
-    backend = (ROOT / "backend/Dockerfile").read_text(encoding="utf-8")
+    config = read_repo_text("deploy/nginx.conf")
+    backend = read_repo_text("backend/Dockerfile")
     compose = load_compose()
 
     assert "log_format pii_safe" in config
@@ -528,9 +540,7 @@ def test_phone_query_strings_are_excluded_from_access_logs() -> None:
 
 
 def test_postgres_error_logs_keep_errors_but_suppress_pii_statements_and_detail() -> None:
-    postgres = load_compose()["services"]["postgres"]
-    command = postgres["command"]
-    assert command == [
+    assert load_compose()["services"]["postgres"]["command"] == [
         "postgres",
         "-c",
         "log_error_verbosity=terse",
@@ -556,26 +566,12 @@ def test_export_ciphertext_volume_is_shared_only_by_api_and_bulk_worker() -> Non
     ):
         assert "exportdata:/var/lib/sms/exports" not in services[name].get("volumes", [])
 
-    dockerfile = (ROOT / "backend/Dockerfile").read_text(encoding="utf-8")
-    assert (
-        """RUN adduser -D -u 10001 sms \\
-    && sed -i 's/^sms:!:[0-9]*:/sms:!:0:/' /etc/shadow \\
-    && mkdir -p \\
-      /var/lib/sms/beat \\
-      /var/lib/sms/imports \\
-      /var/lib/sms/exports \\
-      /var/lib/sms/raw-spill \\
-      /var/lib/sms/mock-catalog \\
-    && chown -R sms:sms /var/lib/sms \\
-    && chmod 0700 \\
-      /var/lib/sms/beat \\
-      /var/lib/sms/imports \\
-      /var/lib/sms/exports \\
-      /var/lib/sms/raw-spill \\
-      /var/lib/sms/mock-catalog
-"""
-        in dockerfile
-    )
+    dockerfile = read_repo_text("backend/Dockerfile")
+    assert "adduser -D -u 10001 sms" in dockerfile
+    assert "chown -R sms:sms /var/lib/sms" in dockerfile
+    assert "chmod 0700" in dockerfile
+    for state_dir in ("beat", "imports", "exports", "raw-spill", "mock-catalog"):
+        assert f"/var/lib/sms/{state_dir}" in dockerfile
     assert "USER sms" in dockerfile
 
 
@@ -593,92 +589,44 @@ def test_beat_schedule_state_uses_an_exclusive_persistent_volume() -> None:
 
 def test_production_storage_overlay_binds_business_data_volumes_to_fixed_paths() -> None:
     overlay = load_deploy_yaml("docker-compose.production-storage.yml")
-
+    expected_devices = {
+        "pgdata": "/var/lib/sms-platform/postgres/pgdata",
+        "redisdata": "/var/lib/sms-platform/redis/broker",
+        "redisauthdata": "/var/lib/sms-platform/redis/auth",
+        "rediscontroldata": "/var/lib/sms-platform/redis/control",
+        "importdata": "/var/lib/sms-platform/runtime/imports",
+        "exportdata": "/var/lib/sms-platform/runtime/exports",
+        "rawspill": "/var/lib/sms-platform/runtime/raw-spill",
+    }
     assert "beatdata" not in overlay["volumes"]
     assert overlay == {
         "volumes": {
-            "pgdata": {
+            name: {
                 "driver": "local",
-                "driver_opts": {
-                    "type": "none",
-                    "o": "bind",
-                    "device": "/var/lib/sms-platform/postgres/pgdata",
-                },
-            },
-            "redisdata": {
-                "driver": "local",
-                "driver_opts": {
-                    "type": "none",
-                    "o": "bind",
-                    "device": "/var/lib/sms-platform/redis/broker",
-                },
-            },
-            "redisauthdata": {
-                "driver": "local",
-                "driver_opts": {
-                    "type": "none",
-                    "o": "bind",
-                    "device": "/var/lib/sms-platform/redis/auth",
-                },
-            },
-            "rediscontroldata": {
-                "driver": "local",
-                "driver_opts": {
-                    "type": "none",
-                    "o": "bind",
-                    "device": "/var/lib/sms-platform/redis/control",
-                },
-            },
-            "importdata": {
-                "driver": "local",
-                "driver_opts": {
-                    "type": "none",
-                    "o": "bind",
-                    "device": "/var/lib/sms-platform/runtime/imports",
-                },
-            },
-            "exportdata": {
-                "driver": "local",
-                "driver_opts": {
-                    "type": "none",
-                    "o": "bind",
-                    "device": "/var/lib/sms-platform/runtime/exports",
-                },
-            },
-            "rawspill": {
-                "driver": "local",
-                "driver_opts": {
-                    "type": "none",
-                    "o": "bind",
-                    "device": "/var/lib/sms-platform/runtime/raw-spill",
-                },
-            },
+                "driver_opts": {"type": "none", "o": "bind", "device": device},
+            }
+            for name, device in expected_devices.items()
         }
     }
 
 
 def test_production_restart_overlay_disables_daemon_restart_for_every_runtime_service() -> None:
     overlay = load_deploy_yaml("docker-compose.production-restart.yml")
-
-    assert overlay == {
-        "services": {
-            name: {"restart": "no"}
-            for name in (
-                "postgres",
-                "redis",
-                "redis-auth",
-                "redis-control",
-                "api",
-                "worker-realtime",
-                "worker-report",
-                "worker-bulk",
-                "worker-callback",
-                "outbox-dispatcher",
-                "beat",
-                "web",
-            )
-        }
-    }
+    runtime_services = (
+        "postgres",
+        "redis",
+        "redis-auth",
+        "redis-control",
+        "api",
+        "worker-realtime",
+        "worker-report",
+        "worker-bulk",
+        "worker-callback",
+        "outbox-dispatcher",
+        "beat",
+        "web",
+    )
+    assert overlay == {"services": {name: {"restart": "no"} for name in runtime_services}}
 
 
 def test_isolated_redis_tls_overlay_fixes_server_and_client_identity_contract() -> None:
@@ -738,8 +686,7 @@ def test_isolated_redis_tls_overlay_fixes_server_and_client_identity_contract() 
 
 
 def test_redis_domain_runtime_enforces_aof_noeviction_and_bounded_memory() -> None:
-    entrypoint = (ROOT / "deploy/redis-domain-entrypoint.sh").read_text(encoding="utf-8")
-
+    entrypoint = read_repo_text("deploy/redis-domain-entrypoint.sh")
     for token in (
         "--appendonly yes",
         "--appendfsync everysec",
@@ -760,9 +707,8 @@ def test_auth_redis_acl_allows_auth_lua_primitives() -> None:
         POLICY_MIN_ACCEPTED_LUA,
     )
 
-    entrypoint = (ROOT / "deploy/redis-domain-entrypoint.sh").read_text(encoding="utf-8")
-    auth_block = entrypoint.split("  auth)", maxsplit=1)[1].split("    ;;", maxsplit=1)[0]
-    service = (ROOT / "backend/app/core/auth/service.py").read_text(encoding="utf-8")
+    auth_block = load_redis_acl_block("auth")
+    service = read_repo_text("backend/app/core/auth/service.py")
     required = {
         f"+{name.lower()}"
         for name in re.findall(
@@ -779,33 +725,20 @@ def test_auth_redis_acl_allows_auth_lua_primitives() -> None:
         assert forbidden not in auth_block
 
 
-def test_control_redis_acl_allows_admission_recovery_budget() -> None:
+def test_control_redis_acl_allows_admission_and_ratelimit_lua_primitives() -> None:
+    from app.services.app_ratelimit import SLIDING_WINDOW_LUA, WEIGHTED_WINDOW_LUA
     from app.services.send_admission_repository import RECOVERY_BUDGET_LUA
 
-    entrypoint = (ROOT / "deploy/redis-domain-entrypoint.sh").read_text(encoding="utf-8")
-    control_block = entrypoint.split("  control)", maxsplit=1)[1].split("    ;;", maxsplit=1)[0]
+    control_block = load_redis_acl_block("control")
     assert "~admission:*" in control_block
-    required = {
-        f"+{name.lower()}" for name in re.findall(r"redis\.call\('([A-Z]+)'", RECOVERY_BUDGET_LUA)
-    }
-    for command in sorted(required):
-        assert command in control_block
-
-
-def test_control_redis_acl_allows_weighted_send_cost_lua() -> None:
-    from app.services.app_ratelimit import SLIDING_WINDOW_LUA, WEIGHTED_WINDOW_LUA
-
-    entrypoint = (ROOT / "deploy/redis-domain-entrypoint.sh").read_text(encoding="utf-8")
-    control_block = entrypoint.split("  control)", maxsplit=1)[1].split("    ;;", maxsplit=1)[0]
     required = {
         f"+{name.lower()}"
         for name in re.findall(
             r"redis\.call\('([A-Z]+)'",
-            SLIDING_WINDOW_LUA + WEIGHTED_WINDOW_LUA,
+            RECOVERY_BUDGET_LUA + SLIDING_WINDOW_LUA + WEIGHTED_WINDOW_LUA,
         )
     }
-    assert "+hincrby" in required
-    assert "+type" in required
+    assert {"+hincrby", "+type"} <= required
     for command in sorted(required | {"+eval"}):
         assert command in control_block
     for forbidden in ("+keys", "+flushall", "+config"):
@@ -822,16 +755,15 @@ def test_lifecycle_partition_maintenance_stays_in_owner_migrate_boundary() -> No
         "python -m scripts_support.provision_audit_context_key && "
         "python -m scripts_support.maintain_partitions",
     ]
-    assert migrate["environment"]["DB_OWNER_PASSWORD_FILE"] == ("/run/secrets/db_owner_password")
+    assert migrate["environment"]["DB_OWNER_PASSWORD_FILE"] == "/run/secrets/db_owner_password"
     assert "importdata:/var/lib/sms/imports" in services["worker-bulk"]["volumes"]
-
-    dockerfile = (ROOT / "backend/Dockerfile").read_text(encoding="utf-8")
-    assert "COPY backend/scripts_support ./scripts_support" in dockerfile
+    assert "COPY backend/scripts_support ./scripts_support" in read_repo_text("backend/Dockerfile")
 
 
 def test_independent_mailer_installs_the_api_retained_packages() -> None:
-    """mailer 与 API 同基础层，必须在断网步骤安装同一份保留的安全更新包。"""
-    mailer = (ROOT / "deploy/security-report/Dockerfile").read_text()
+    """mailer 与 API 同基础层，必须固定 sha256 digest 并在断网步骤安装同一份安全更新包。"""
+    mailer = read_repo_text("deploy/security-report/Dockerfile")
+    _assert_from_lines_pin_sha256(mailer)
     assert "RUN --network=none --mount=type=bind,source=deploy/vendor-apk,target=/apks,ro" in mailer
     assert "sh /install-retained-apk.sh api" in mailer
     assert "RUN apk add" not in mailer

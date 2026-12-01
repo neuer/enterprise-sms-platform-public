@@ -10,7 +10,8 @@ from typing import Protocol
 from sqlalchemy import text
 
 from app.core.redis_eval import RedisEval
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine, redis_client
+from app.core.runtime_resources import redis_client
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.callback_admission import UNRESOLVED_CALLBACK_DEAD_SQL
 from app.services.outbox import (
     OUTBOX_CAPACITY_ACTIVE_SQL,
@@ -18,7 +19,7 @@ from app.services.outbox import (
     OUTBOX_CAPACITY_AGE_SQL,
 )
 from app.services.send_admission import AppCallbackFacts, SendAdmissionFacts, SendAdmissionLimits
-from app.settings import Settings, get_settings
+from app.settings import Settings
 
 RECOVERY_BUDGET_LUA = """
 local t = redis.call('TIME')
@@ -59,8 +60,10 @@ class AdmissionControlRedis(RedisEval, Protocol):
     async def mget(self, *keys: str) -> list[str | None]: ...
 
 
-class SqlSendAdmissionRepository:
+class SqlSendAdmissionRepository(SqlRepositoryBase):
     """只读积压聚合 + 状态变化写入 alert_log；不读手机号、正文或 broker。"""
+
+    _db_component = "api"
 
     def __init__(
         self,
@@ -70,13 +73,10 @@ class SqlSendAdmissionRepository:
         database_timeout_s: float = 2.0,
         control_timeout_s: float = 1.0,
     ) -> None:
-        self.settings = settings or get_settings()
+        super().__init__(settings)
         self.redis = redis if redis is not None else redis_client(self.settings.redis_control_url)
         self.database_timeout_s = database_timeout_s
         self.control_timeout_s = control_timeout_s
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url, component="api")
 
     async def load(self) -> SendAdmissionFacts:
         """同一组 SQL/Redis 键与 current-alerts 对齐；uncertain 逾期固定 24 小时。"""

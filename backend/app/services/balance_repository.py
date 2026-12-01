@@ -4,17 +4,10 @@ from __future__ import annotations
 
 from sqlalchemy import text
 
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
-from app.settings import Settings, get_settings
+from app.core.sql_repository import SqlRepositoryBase
 
 
-class SqlBalanceRepository:
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
-
+class SqlBalanceRepository(SqlRepositoryBase):
     async def alert_threshold(self) -> int:
         engine = self._engine()
         async with engine.connect() as connection:

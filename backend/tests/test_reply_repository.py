@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import base64
-from typing import Any, cast
+from typing import cast
 
 import pytest
 
@@ -13,47 +13,7 @@ from app.services.reply_ingest import (
 )
 from app.services.reply_repository import SqlReplyRepository
 from app.vendor.zhihui import RawPulledPayload
-
-
-class FakeResult:
-    def __init__(self, scalar: object = None) -> None:
-        self.scalar = scalar
-
-    def scalar_one(self) -> object:
-        return self.scalar
-
-
-class FakeConnection:
-    def __init__(self, results: list[FakeResult]) -> None:
-        self.results = results
-        self.calls: list[tuple[str, Any]] = []
-
-    async def execute(self, statement: object, params: Any = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        return self.results.pop(0)
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-        self.disposed = False
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        self.disposed = True
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 
 def bind(repository: SqlReplyRepository, connection: FakeConnection) -> FakeEngine:
@@ -154,7 +114,7 @@ async def test_reply_insert_is_database_idempotent_and_associates_custom_before_
 @pytest.mark.asyncio
 async def test_raw_processed_and_error_flags_are_explicit() -> None:
     repository = SqlReplyRepository()
-    connection = FakeConnection([FakeResult(), FakeResult()])
+    connection = FakeConnection([FakeResult(rowcount=1), FakeResult(rowcount=1)])
     bind(repository, connection)
     from uuid import UUID
 

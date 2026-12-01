@@ -21,12 +21,8 @@ from app.core.auth.observability import (
     observe_transition_failure,
     observe_transition_success,
 )
-from app.core.runtime_resources import (
-    ManagedAsyncEngine,
-    bind_connection_system_audit,
-    database_engine,
-)
-from app.settings import Settings, get_settings
+from app.core.runtime_resources import bind_connection_system_audit
+from app.core.sql_repository import SqlRepositoryBase
 
 AuthSecurityAction = Literal["auth_account_locked", "auth_ip_banned"]
 DeadLetterReason = Literal["missing_hash", "incomplete_envelope", "id_mismatch"]
@@ -127,14 +123,10 @@ class AuthSecurityEventWriter(Protocol):
     async def record_dead_letter(self, record: AuthTransitionDeadLetter) -> None: ...
 
 
-class SqlAuthSecurityEventRepository:
+class SqlAuthSecurityEventRepository(SqlRepositoryBase):
     """按 Redis transition UUID 幂等补写锁号与封禁审计。"""
 
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url_for("auth"))
+    _db_role = "auth"
 
     async def current_database_user(self) -> str:
         """供启动/集成合同断言实际连接角色，不回显 DSN。"""

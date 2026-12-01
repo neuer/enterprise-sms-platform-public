@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.auth.admin_authorization import AdminAuthorization, hold_admin_authorization
 from app.core.errors import ApiError
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.app_contract import AppCreateRequest, AppUpdateRequest, canonical_app_revision
 from app.services.app_management import (
     AppCreateValues,
@@ -28,7 +28,6 @@ from app.services.app_management import (
     AppUpdateValues,
 )
 from app.services.callback_authority import ensure_callback_authority_idle
-from app.settings import Settings, get_settings
 
 APP_COLUMNS = """
 id, name, dept, allowed_categories, default_sign, daily_quota,
@@ -80,14 +79,8 @@ def _safe_row(row: RowMapping) -> AppRow:
     return result
 
 
-class SqlAppRepository:
+class SqlAppRepository(SqlRepositoryBase):
     """密钥字段从不进入查询响应；写操作与审计同事务提交。"""
-
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def load_security_config(self) -> tuple[int, str]:
         """每次管理请求读取可变安全参数，不从环境变量复制配置。"""

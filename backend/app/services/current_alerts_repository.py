@@ -10,7 +10,8 @@ from typing import Literal, cast
 from sqlalchemy import RowMapping, text
 
 from app.core.jobtrack import JobRunSnapshot, JobSpec
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine, redis_client
+from app.core.runtime_resources import redis_client
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.current_alerts import (
     ControlCurrentFacts,
     CurrentJobFact,
@@ -25,10 +26,10 @@ from app.services.outbox import (
 )
 from app.services.queue_pause import parse_queue_pause_claim
 from app.services.runtime_policy import RuntimePolicy
-from app.settings import Settings, get_settings
+from app.settings import Settings
 
 
-class SqlCurrentAlertRepository:
+class SqlCurrentAlertRepository(SqlRepositoryBase):
     """只读取无 PII 聚合与运行元数据；不读取 raw 密文、手机号或短信内容。"""
 
     def __init__(
@@ -38,13 +39,10 @@ class SqlCurrentAlertRepository:
         database_timeout_s: float = 3.0,
         control_timeout_s: float = 1.0,
     ) -> None:
-        self.settings = settings or get_settings()
+        super().__init__(settings)
         self.redis = redis_client(self.settings.redis_control_url)
         self.database_timeout_s = database_timeout_s
         self.control_timeout_s = control_timeout_s
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def load_database(
         self,

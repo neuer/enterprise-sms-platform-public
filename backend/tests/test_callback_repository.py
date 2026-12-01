@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -19,82 +18,12 @@ from app.services.callback_repository import (
 )
 from app.services.callback_retry_eligibility import CallbackRetryConflict
 from app.services.callback_worker import CallbackClaim
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 EVENT_ID = UUID("10000000-0000-4000-8000-000000000009")
 LEASE_ID = UUID("20000000-0000-4000-8000-000000000009")
 CORRELATION_ID = UUID("30000000-0000-4000-8000-000000000009")
 ADMIN = SecurityPrincipal(1, 10, "admin", "平台部", "admin")
-
-
-class FakeResult:
-    def __init__(
-        self,
-        *,
-        rows: list[dict[str, object]] | None = None,
-        scalars: list[object] | None = None,
-    ) -> None:
-        self.rows = rows or []
-        self.scalar_values = scalars or []
-
-    def mappings(self) -> FakeResult:
-        return self
-
-    def one_or_none(self) -> dict[str, object] | None:
-        assert len(self.rows) <= 1
-        return self.rows[0] if self.rows else None
-
-    def one(self) -> dict[str, object]:
-        assert len(self.rows) == 1
-        return self.rows[0]
-
-    def __iter__(self) -> Iterator[dict[str, object]]:
-        return iter(self.rows)
-
-    def scalars(self) -> list[object]:
-        return self.scalar_values
-
-    def scalar_one(self) -> object:
-        assert len(self.scalar_values) == 1
-        return self.scalar_values[0]
-
-    def scalar_one_or_none(self) -> object | None:
-        assert len(self.scalar_values) <= 1
-        return self.scalar_values[0] if self.scalar_values else None
-
-
-class FakeConnection:
-    def __init__(self, results: list[FakeResult]) -> None:
-        self.results = results
-        self.calls: list[tuple[str, Any]] = []
-
-    async def execute(self, statement: object, params: Any = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        return self.results.pop(0)
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    def connect(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        return None
 
 
 def bind(repository: SqlCallbackRepository, connection: FakeConnection) -> None:

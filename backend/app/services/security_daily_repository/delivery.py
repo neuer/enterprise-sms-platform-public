@@ -11,7 +11,7 @@ from sqlalchemy import text
 
 from app.core.audit import audit_uuid_ref
 from app.core.auth.accounts import SecurityPrincipal
-from app.core.runtime_resources import ManagedAsyncEngine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.security_daily import (
     SHANGHAI_TZ,
     DeliveryAction,
@@ -31,11 +31,8 @@ _DELIVERY_LOCK_ID = 83174621
 _SUPERSEDED_REQUEST_ERROR = "安全日报邮件配置已更新，旧投递请求已失效"
 
 
-class _SqlSecurityDailyDeliveryMixin:
+class _SqlSecurityDailyDeliveryMixin(SqlRepositoryBase):
     """封装安全日报邮件投递请求及独立投递器回执的状态转换。"""
-
-    def _engine(self) -> ManagedAsyncEngine:
-        raise NotImplementedError
 
     async def latest_delivery_request(self, report_id: int) -> SecurityDailyDeliveryRequest | None:
         return await fetch_latest_delivery_request(self._engine, report_id)

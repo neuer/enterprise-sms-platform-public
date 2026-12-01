@@ -21,7 +21,7 @@ from app.core.auth.accounts import ApplicationPrincipal
 from app.core.auth.principal_context import bind_audit_principal
 from app.core.client_ip import trusted_client_ip
 from app.core.errors import ApiError
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.crypto import ParsedKeyring, parse_secret_keyring
 from app.settings import Settings, get_settings
 
@@ -320,14 +320,10 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-class SqlApiKeyRepository:
+class SqlApiKeyRepository(SqlRepositoryBase):
     """仅按非敏感前缀缩小候选，哈希比较始终留在应用层。"""
 
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url_for("auth"))
+    _db_role = "auth"
 
     async def find_candidates(self, prefix: str) -> list[ApiKeyCandidate]:
         async with self._engine().connect() as connection:

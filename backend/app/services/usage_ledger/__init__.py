@@ -41,7 +41,7 @@ from app.services.usage_ledger.release import (
     UsageReleaseMixin,
     request_usage_release_for_batch,
 )
-from app.settings import Settings, get_settings
+from app.settings import Settings
 
 
 async def commit_usage_reservation(
@@ -93,8 +93,8 @@ class UsageLedgerService(UsageFrequencyMixin, UsageReleaseMixin):
         *,
         clock: Callable[[], datetime] = utc_now,
     ) -> None:
+        super().__init__(settings)
         self.redis = redis
-        self.settings = settings or get_settings()
         self.clock = clock
 
     async def start_reservation(

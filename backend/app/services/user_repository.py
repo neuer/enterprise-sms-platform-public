@@ -16,7 +16,7 @@ from app.core.auth.department import normalize_account_department
 from app.core.auth.roles import ExistingUser, Role, RoleResolver
 from app.core.auth.temporary_password import TEMPORARY_PASSWORD_EXPIRY_SQL
 from app.core.query_bounds import ensure_page_offset
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.admin_invariant import ensure_effective_admin
 from app.services.user_management import (
     ProviderActionUnsupported,
@@ -27,7 +27,6 @@ from app.services.user_management import (
     UserQuery,
     UserRecord,
 )
-from app.settings import Settings, get_settings
 
 USER_COLUMNS = """
 ua.id AS account_id,
@@ -79,14 +78,10 @@ def _record(row: RowMapping) -> UserRecord:
     )
 
 
-class SqlUserManagementRepository:
+class SqlUserManagementRepository(SqlRepositoryBase):
     """账号变更、最后管理员保护与审计均在同一数据库事务。"""
 
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url_for("auth"))
+    _db_role = "auth"
 
     async def list(self, query: UserQuery) -> UserPage:
         ensure_page_offset(query.page, query.page_size)

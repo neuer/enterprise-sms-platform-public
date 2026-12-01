@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from app.services import scheduling_repository as scheduling_repository_module
+from app.core import sql_repository as sql_repository_module
 from app.services.batch_query import BatchAccessScope
 from app.services.scheduling import ScheduledBatch, SchedulingService, StateConflict
 from app.services.scheduling_repository import SqlSchedulingRepository
@@ -18,7 +18,7 @@ def test_scheduling_repository_always_uses_process_shared_pool(
     shared_engine = object()
     settings = type("SettingsStub", (), {"database_url": "postgresql+asyncpg://test"})()
     monkeypatch.setattr(
-        scheduling_repository_module,
+        sql_repository_module,
         "database_engine",
         lambda _database_url: shared_engine,
     )
