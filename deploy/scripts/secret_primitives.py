@@ -29,9 +29,9 @@ ALERT_X25519_SLOTS: Final[tuple[str, str]] = (
     "alert_credential_private_key",
     "alert_credential_public_key",
 )
-METRICS_SCRAPE_SLOT: Final = "metrics_scrape_token"
-LDAP_BIND_SLOT: Final = "ldap_bind_password"
-REDIS_TLS_SERVER_SLOT: Final = "redis_tls_server_key"
+SCRAPE_SLOT: Final = "metrics_scrape_token"
+DIRECTORY_BIND_SLOT: Final = "ldap_bind_password"
+REDIS_PEM_SLOT: Final = "redis_tls_server_key"
 BACKUP_ARCHIVE_SLOT: Final = "sms-backup-passphrase"
 VENDOR_SLOTS: Final[frozenset[str]] = frozenset(
     {"vendor_secret_name", "vendor_secret_key"}
@@ -56,15 +56,15 @@ INTERNAL_SLOTS: Final[tuple[str, ...]] = (
     *RING_SLOTS,
     *AUDIT_SLOTS,
     *ALERT_X25519_SLOTS,
-    METRICS_SCRAPE_SLOT,
+    SCRAPE_SLOT,
     *DB_ROLE_SLOTS,
     *REDIS_ACL_SLOTS,
 )
 EXTERNAL_SLOTS: Final[frozenset[str]] = frozenset(
     {
         *VENDOR_SLOTS,
-        LDAP_BIND_SLOT,
-        REDIS_TLS_SERVER_SLOT,
+        DIRECTORY_BIND_SLOT,
+        REDIS_PEM_SLOT,
     }
 )
 CANONICAL_SLOTS: Final[frozenset[str]] = frozenset(INTERNAL_SLOTS) | EXTERNAL_SLOTS
@@ -72,9 +72,9 @@ CANONICAL_SLOTS: Final[frozenset[str]] = frozenset(INTERNAL_SLOTS) | EXTERNAL_SL
 KEYRING_SECRET_NAMES: Final[tuple[str, ...]] = RING_SLOTS
 AUDIT_SECRET_NAMES: Final[tuple[str, ...]] = AUDIT_SLOTS
 ALERT_X25519_SECRET_NAMES: Final[tuple[str, str]] = ALERT_X25519_SLOTS
-METRICS_SCRAPE_SECRET_NAME: Final = METRICS_SCRAPE_SLOT
-LDAP_BIND_SECRET_NAME: Final = LDAP_BIND_SLOT
-REDIS_TLS_SERVER_KEY_NAME: Final = REDIS_TLS_SERVER_SLOT
+METRICS_SCRAPE_SECRET_NAME: Final = SCRAPE_SLOT
+LDAP_BIND_SECRET_NAME: Final = DIRECTORY_BIND_SLOT
+REDIS_TLS_SERVER_KEY_NAME: Final = REDIS_PEM_SLOT
 VENDOR_SECRET_NAMES: Final[frozenset[str]] = VENDOR_SLOTS
 DATABASE_PASSWORD_NAMES: Final[tuple[str, ...]] = DB_ROLE_SLOTS
 REDIS_PASSWORD_NAMES: Final[tuple[str, ...]] = REDIS_ACL_SLOTS

@@ -35,14 +35,14 @@ from secret_primitives import (  # noqa: E402
     BACKUP_ARCHIVE_SLOT,
     CANONICAL_SLOTS,
     DB_ROLE_SLOTS,
+    DIRECTORY_BIND_SLOT,
     EXTERNAL_SLOTS,
     INTERNAL_SLOTS,
-    LDAP_BIND_SLOT,
     MAX_SECRET_BYTES,
-    METRICS_SCRAPE_SLOT,
     REDIS_ACL_SLOTS,
-    REDIS_TLS_SERVER_SLOT,
+    REDIS_PEM_SLOT,
     RING_SLOTS,
+    SCRAPE_SLOT,
     LockFileNotRegularError,
     RuntimeSecretsError,
     acquire_exclusive_lock,
@@ -431,7 +431,7 @@ def plan(
         "backup_archive_ready": archive_ok,
         "backup_generation_id_present": backup_gen_ok,
         "ldap_bind_mode": _current_ldap_mode(
-            paths, ldap_present=LDAP_BIND_SLOT in existing,
+            paths, ldap_present=DIRECTORY_BIND_SLOT in existing,
         ),
         "missing_external": missing_ex,
         "missing_internal": missing_in,
@@ -520,25 +520,25 @@ def init_internal(
 
         metrics_val = base64.urlsafe_b64encode(secrets.token_bytes(48))
         record(
-            METRICS_SCRAPE_SLOT,
+            SCRAPE_SLOT,
             _install_secret(
-                paths.authority_dir / METRICS_SCRAPE_SLOT,
-                METRICS_SCRAPE_SLOT,
+                paths.authority_dir / SCRAPE_SLOT,
+                SCRAPE_SLOT,
                 metrics_val,
                 owner,
             ),
         )
 
-        ldap_target = paths.authority_dir / LDAP_BIND_SLOT
-        if _read_existing_secret(ldap_target, LDAP_BIND_SLOT, owner) is not None:
+        ldap_target = paths.authority_dir / DIRECTORY_BIND_SLOT
+        if _read_existing_secret(ldap_target, DIRECTORY_BIND_SLOT, owner) is not None:
             if local_auth_only:
-                record(LDAP_BIND_SLOT, "skipped_existing")
+                record(DIRECTORY_BIND_SLOT, "skipped_existing")
             ldap_mode = _current_ldap_mode(paths, ldap_present=True)
         elif local_auth_only:
             placeholder = _new_distinct_secret(36, urlsafe=True, existing=())
             record(
-                LDAP_BIND_SLOT,
-                _install_secret(ldap_target, LDAP_BIND_SLOT, placeholder, owner),
+                DIRECTORY_BIND_SLOT,
+                _install_secret(ldap_target, DIRECTORY_BIND_SLOT, placeholder, owner),
             )
             ldap_mode = "placeholder_disabled"
         else:
@@ -599,7 +599,7 @@ def import_external(
             raw_value = _read_existing_secret(entry, slot, owner)
             if raw_value is None:
                 raise AuthoritySecretsBootstrapError(f"staging {slot} disappeared")
-            if slot == REDIS_TLS_SERVER_SLOT:
+            if slot == REDIS_PEM_SLOT:
                 try:
                     validate_pkcs8_pem_private_key(raw_value)
                 except RuntimeSecretsError as exc:
@@ -633,13 +633,13 @@ def import_external(
 
         ldap_present = (
             _lstat_optional(
-                paths.authority_dir / LDAP_BIND_SLOT, LDAP_BIND_SLOT,
+                paths.authority_dir / DIRECTORY_BIND_SLOT, DIRECTORY_BIND_SLOT,
             )
             is not None
         )
         ldap_mode: LdapBindMode = (
             "external"
-            if LDAP_BIND_SLOT in staged_slots
+            if DIRECTORY_BIND_SLOT in staged_slots
             else _current_ldap_mode(paths, ldap_present=ldap_present)
         )
         _write_receipt(paths.receipt_path, mode=ldap_mode, owner=owner)
@@ -748,9 +748,8 @@ def main(
         return 1
 
     # report 仅包含固定状态与槽位文件名，绝不含任何密钥内容。
-    print(  # codeql[py/clear-text-logging-sensitive-data]
-        json.dumps(report, sort_keys=True), file=stdout
-    )
+    output_line = json.dumps(report, sort_keys=True)
+    print(output_line, file=stdout)  # codeql[py/clear-text-logging-sensitive-data]
     return 1 if command == "status" and report.get("status") != "ready" else 0
 
 
