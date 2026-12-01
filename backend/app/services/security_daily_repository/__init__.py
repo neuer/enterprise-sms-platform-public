@@ -28,7 +28,7 @@ from app.services.security_daily import (
     SecurityDailyConfigurationUpdate,
     SecurityDailyRepository,
     SecurityDailyStateConflict,
-    _audit_category,
+    audit_category,
     recipient_set_digest,
     validate_resend_api_key,
     validate_resend_recipients,
@@ -199,7 +199,7 @@ class SqlSecurityDailyRepository(
             return None
         category_counter: dict[str, int] = {}
         for row in category_result.mappings():
-            category = _audit_category(str(row["action"]))
+            category = audit_category(str(row["action"]))
             category_counter[category] = category_counter.get(category, 0) + int(row["n"])
         category_counts = tuple(
             sorted(category_counter.items(), key=lambda item: (-item[1], item[0]))

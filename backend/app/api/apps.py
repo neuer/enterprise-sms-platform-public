@@ -22,7 +22,7 @@ from app.services.app_contract import (
     Category,
     FrequencyOverride,
     IpCidr,
-    _frequency_values,
+    extract_frequency_values,
 )
 from app.services.app_management import (
     AppCreate,
@@ -186,7 +186,7 @@ async def create_app(
                     exclude={"allowed_categories", "freq_override", "allowed_ips"}
                 ),
                 allowed_categories=frozenset(payload.allowed_categories),
-                freq_override=_frequency_values(payload.freq_override),
+                freq_override=extract_frequency_values(payload.freq_override),
                 allowed_ips=tuple(payload.allowed_ips),
             ),
             actor=actor,
@@ -261,7 +261,7 @@ async def update_app(
                     exclude={"allowed_categories", "freq_override", "allowed_ips"}
                 ),
                 allowed_categories=frozenset(payload.allowed_categories),
-                freq_override=_frequency_values(payload.freq_override),
+                freq_override=extract_frequency_values(payload.freq_override),
                 allowed_ips=tuple(payload.allowed_ips),
             ),
             actor=actor,

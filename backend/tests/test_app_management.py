@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from ipaddress import ip_network
@@ -17,7 +16,7 @@ from app.services.app_management import (
     CallbackUrlValidator,
     InvalidAppConfig,
 )
-from app.services.crypto import CryptoService
+from tests.support.crypto_fixtures import make_crypto
 
 REVISION = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -66,11 +65,6 @@ class FakeRepository:
 
     async def disable(self, app_id: int, actor: str, ip: str, **authorization: Any) -> None:
         self.calls.append(("disable", {"app_id": app_id, "actor": actor, "ip": ip}))
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"a" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
 
 
 def validator(*addresses: str) -> CallbackUrlValidator:
@@ -156,7 +150,7 @@ async def test_app_without_callback_works_when_callback_egress_is_disabled() -> 
     repo = FakeRepository()
     service = AppManagementService(
         repo,
-        crypto(),
+        make_crypto(b"a"),
         CallbackUrlValidator(
             "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16",
             deployment_allow_cidrs=(),
@@ -184,7 +178,7 @@ async def test_create_returns_secrets_once_but_repository_only_gets_hash_and_cip
     secrets = iter(["api-key-plain-once", "callback-secret-plain-once"])
     service = AppManagementService(
         repo,
-        crypto(),
+        make_crypto(b"a"),
         validator("10.2.3.4"),
         token_factory=lambda: next(secrets),
     )
@@ -222,7 +216,7 @@ async def test_rotate_key_sets_previous_expiry_and_revoke_is_explicit() -> None:
     repo = FakeRepository()
     service = AppManagementService(
         repo,
-        crypto(),
+        make_crypto(b"a"),
         validator("10.1.1.1"),
         token_factory=lambda: "new-api-key-plain-value",
         clock=lambda: now,
@@ -255,7 +249,7 @@ async def test_rotate_key_sets_previous_expiry_and_revoke_is_explicit() -> None:
 @pytest.mark.asyncio
 async def test_update_and_outbound_validation_reject_public_or_rebound_address() -> None:
     repo = FakeRepository()
-    public = AppManagementService(repo, crypto(), validator("100.64.0.1"))
+    public = AppManagementService(repo, make_crypto(b"a"), validator("100.64.0.1"))
     with pytest.raises(InvalidAppConfig, match="CIDR"):
         await public.update(
             1,
@@ -280,7 +274,7 @@ async def test_callback_secret_rotation_only_persists_packed_ciphertext() -> Non
     repo = FakeRepository()
     service = AppManagementService(
         repo,
-        crypto(),
+        make_crypto(b"a"),
         validator("10.1.1.1"),
         token_factory=lambda: "rotated-callback-secret",
     )
@@ -316,7 +310,7 @@ async def test_production_rejects_unlimited_quota_and_empty_allowlist(
     repo = FakeRepository()
     service = AppManagementService(
         repo,
-        crypto(),
+        make_crypto(b"a"),
         validator("10.1.1.1"),
         token_factory=lambda: "api-key-plain-once",
         clock=lambda: now,
@@ -378,7 +372,7 @@ async def test_allowed_ips_are_normalized_deduped_and_sorted_on_create() -> None
     repo = FakeRepository()
     service = AppManagementService(
         repo,
-        crypto(),
+        make_crypto(b"a"),
         validator("10.1.1.1"),
         token_factory=lambda: "api-key-plain-once",
     )
@@ -425,7 +419,7 @@ async def test_allowed_ips_reject_invalid_entries_and_exceed_bounds() -> None:
     repo = FakeRepository()
     service = AppManagementService(
         repo,
-        crypto(),
+        make_crypto(b"a"),
         validator("10.1.1.1"),
         token_factory=lambda: "api-key-plain-once",
     )
@@ -466,7 +460,7 @@ async def test_update_requires_callback_secret_before_callback_url() -> None:
     repo = FakeRepository()
     service = AppManagementService(
         repo,
-        crypto(),
+        make_crypto(b"a"),
         validator("10.1.1.1"),
         token_factory=lambda: "api-key-plain-once",
     )

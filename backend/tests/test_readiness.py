@@ -14,61 +14,17 @@ import app.core.health as health
 from app.main import StartupConfigGate, create_app
 from app.services.runtime_policy import DEFAULTS
 from app.settings import Settings
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 
-class FakeResult:
-    def __init__(self, rows: list[dict[str, object]]) -> None:
-        self.rows = rows
-
-    def mappings(self) -> list[dict[str, object]]:
-        return self.rows
-
-
-class FakeConnection:
-    def __init__(
-        self,
-        *,
-        now: datetime,
-        partitions: set[str],
-    ) -> None:
-        self.scalars = iter(("0033_correlation_audit_chain", now))
-        self.results = iter(
-            (
-                FakeResult(
-                    [{"key": key, "value": value} for key, value in DEFAULTS.items()]
-                ),
-                FakeResult([{"relname": name} for name in sorted(partitions)]),
-            )
-        )
-
-    async def scalar(self, _statement: object) -> object:
-        return next(self.scalars)
-
-    async def execute(
-        self,
-        _statement: object,
-        _parameters: object | None = None,
-    ) -> FakeResult:
-        return next(self.results)
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    def connect(self) -> FakeContext:
-        return FakeContext(self.connection)
+def _readiness_connection(*, now: datetime, partitions: set[str]) -> FakeConnection:
+    return FakeConnection(
+        [
+            FakeResult(rows=[{"key": key, "value": value} for key, value in DEFAULTS.items()]),
+            FakeResult(rows=[{"relname": name} for name in sorted(partitions)]),
+        ],
+        scalar_values=("0033_correlation_audit_chain", now),
+    )
 
 
 @pytest.mark.asyncio
@@ -77,7 +33,7 @@ async def test_database_readiness_requires_migration_config_and_future_partition
 ) -> None:
     now = datetime(2026, 7, 28, 8, tzinfo=UTC)
     partitions = set(health.required_partition_names(now, future_months=3))
-    connection = FakeConnection(now=now, partitions=partitions)
+    connection = _readiness_connection(now=now, partitions=partitions)
     monkeypatch.setattr(
         health,
         "database_engine",
@@ -108,7 +64,7 @@ async def test_database_readiness_fails_when_future_partition_is_missing(
         health,
         "database_engine",
         lambda *_args, **_kwargs: FakeEngine(
-            FakeConnection(now=now, partitions=partitions)
+            _readiness_connection(now=now, partitions=partitions)
         ),
     )
     settings = cast(

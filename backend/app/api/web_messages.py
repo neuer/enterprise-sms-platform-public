@@ -37,7 +37,6 @@ from app.services.billing_preview import BillingPreview, QuotaSummary, build_bil
 from app.services.blacklist import RedisBlacklistCache
 from app.services.blacklist_repository import SqlBlacklistRepository
 from app.services.crypto import CryptoService
-from app.services.idempotency import IdempotencyCoordinator
 from app.services.import_file import ImportFileCodec
 from app.services.import_repository import (
     ImportReservation,
@@ -56,19 +55,16 @@ from app.services.operations_query import (
 from app.services.pipeline import (
     BatchResponse,
     ConsentRequired,
-    PipelineConfig,
     SendPipeline,
     SendRequest,
+    build_send_pipeline,
 )
 from app.services.pipeline_repository import SqlPipelineStore, SqlTemplateRenderer
-from app.services.queue import CeleryQueuePublisher
 from app.services.runtime_policy import RuntimePolicy, SqlRuntimePolicyLoader
-from app.services.send_admission import get_send_admission_guard
 from app.services.sensitive_read_audit import SensitiveReadAuditor, get_sensitive_read_auditor
 from app.services.sign import SignResolver
 from app.services.sign_repository import SqlSignRepository
 from app.services.template import TemplateParamMismatch
-from app.services.usage_ledger import UsageLedgerService
 from app.settings import get_settings
 from app.tasks import celery_app
 
@@ -526,42 +522,11 @@ async def get_import_parser(_actor: WriterActor) -> AsyncIterator[ImportParser]:
     )
 
 
-def _config(values: dict[str, str]) -> PipelineConfig:
-    policy = RuntimePolicy.from_mapping(values)
-    return PipelineConfig(
-        unsubscribe_suffix=policy.unsubscribe_suffix,
-        unsubscribe_auto_append=policy.unsubscribe_auto_append,
-        verify_otp_mask=policy.verify_otp_mask,
-        verify_per_minute=policy.verify_freq_per_minute,
-        verify_per_day=policy.verify_freq_per_day,
-        market_per_day=policy.market_freq_per_day,
-        dept_daily_quota=int(values.get("dept_daily_quota", "0")),
-        market_window=policy.market_send_window,
-        sensitive_hit_action=policy.sensitive_hit_action,
-        approval_threshold=policy.approval_threshold,
-        market_approval_threshold=policy.market_approval_threshold,
-        approval_expire_hours=policy.approval_expire_hours,
-        test_send_max=policy.test_send_max,
-    )
-
-
 @asynccontextmanager
 async def _pipeline_for(claims: JwtClaims) -> AsyncIterator[SendPipeline]:
-    settings = get_settings()
-    store = SqlPipelineStore(settings)
-    values = await store.load_config(claims.dept)
-    redis = redis_client(settings.redis_control_url)
-    crypto = CryptoService.from_settings(settings)
-    yield SendPipeline(
-        store=store,
-        idempotency=IdempotencyCoordinator(redis, store),
-        crypto=crypto,
-        publisher=CeleryQueuePublisher(),
-        templates=SqlTemplateRenderer(settings),
-        signs=SignResolver(SqlSignRepository(settings)),
-        usage_ledger=UsageLedgerService(redis, settings),
-        admission_guard=get_send_admission_guard(),
-        config=_config(values),
+    yield await build_send_pipeline(
+        dept=claims.dept,
+        include_acceptance_limiter=False,
     )
 
 

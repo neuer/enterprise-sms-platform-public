@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import gzip
 import json
 from types import SimpleNamespace
@@ -9,7 +8,7 @@ from typing import Any
 import pytest
 
 import app.services.report_ingest as report_ingest_module
-from app.services.crypto import CryptoService, EncryptionContext
+from app.services.crypto import EncryptionContext
 from app.services.raw_spill import RawSpillDegraded, RawSpillStore
 from app.services.report_ingest import (
     FailureRateAlert,
@@ -18,18 +17,7 @@ from app.services.report_ingest import (
 )
 from app.services.report_repository import evaluate_failure_rate
 from app.vendor.zhihui import RawPulledPayload, VendorResponseTooLarge
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"r" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
-
-
-def rotated_crypto() -> CryptoService:
-    first = base64.b64encode(b"r" * 32).decode()
-    second = base64.b64encode(b"s" * 32).decode()
-    ring = json.dumps({"active_version": 2, "keys": {"1": first, "2": second}})
-    return CryptoService.from_secret_values(ring, ring)
+from tests.support.crypto_fixtures import make_crypto, make_rotated_crypto
 
 
 class FakeGateway:
@@ -139,7 +127,7 @@ async def test_failure_candidates_are_bounded_by_report_slices(
     repository = FakeRepository()
     monkeypatch.setattr(report_ingest_module, "time", SimpleNamespace(monotonic=lambda: 0.0))
     service = ReportIngestService(
-        FakeGateway([report()] * size), repository, crypto(), alerts=FakeAlerts()
+        FakeGateway([report()] * size), repository, make_crypto(b"r"), alerts=FakeAlerts()
     )
     assert await service.poll_once() == size
     names = [event[0] for event in repository.events]
@@ -162,7 +150,7 @@ async def test_failure_candidate_slice_flushes_on_elapsed_budget(
     repository = SlowRepository()
     monkeypatch.setattr(report_ingest_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     service = ReportIngestService(
-        FakeGateway([report()] * 3), repository, crypto(), alerts=FakeAlerts()
+        FakeGateway([report()] * 3), repository, make_crypto(b"r"), alerts=FakeAlerts()
     )
     await service.poll_once()
     assert [event[0] for event in repository.events].count("failure_rate") == 3
@@ -171,7 +159,7 @@ async def test_failure_candidate_slice_flushes_on_elapsed_budget(
 @pytest.mark.asyncio
 async def test_raw_response_is_encrypted_and_committed_before_parsing() -> None:
     repository = FakeRepository()
-    service = ReportIngestService(FakeGateway([report()]), repository, crypto())
+    service = ReportIngestService(FakeGateway([report()]), repository, make_crypto(b"r"))
     assert await service.poll_once() == 1
 
     assert [event[0] for event in repository.events] == [
@@ -202,7 +190,7 @@ async def test_report_parser_tolerates_vendor_custom_id_key_typo() -> None:
     item["customId "] = item.pop("customId")
     repository = FakeRepository()
 
-    await ReportIngestService(FakeGateway([item]), repository, crypto()).poll_once()
+    await ReportIngestService(FakeGateway([item]), repository, make_crypto(b"r")).poll_once()
 
     assert repository.events[1][1] == (12, ["custom1"], 1)
     assert repository.events[2][1].match_custom_id == "custom1"
@@ -214,7 +202,7 @@ async def test_phone_like_task_id_degrades_to_pseudonym_and_still_applies() -> N
     item = report() | {"taskId": "13800138000"}
     repository = FakeRepository()
 
-    await ReportIngestService(FakeGateway([item]), repository, crypto()).poll_once()
+    await ReportIngestService(FakeGateway([item]), repository, make_crypto(b"r")).poll_once()
 
     applied = [value for event, value in repository.events if event == "apply"]
     assert len(applied) == 1
@@ -230,7 +218,7 @@ async def test_phone_like_custom_id_is_preserved_as_unmatched_pseudonym() -> Non
     item = report() | {"customId": "13800138000"}
     repository = FakeRepository()
 
-    await ReportIngestService(FakeGateway([item]), repository, crypto()).poll_once()
+    await ReportIngestService(FakeGateway([item]), repository, make_crypto(b"r")).poll_once()
 
     assert not any(event[0] == "apply" for event in repository.events)
     unmatched = [value for event, value in repository.events if event == "unmatched"]
@@ -247,7 +235,7 @@ async def test_empty_custom_id_report_is_preserved_as_unmatched() -> None:
     item = report() | {"customId": ""}
     repository = FakeRepository()
 
-    await ReportIngestService(FakeGateway([item]), repository, crypto()).poll_once()
+    await ReportIngestService(FakeGateway([item]), repository, make_crypto(b"r")).poll_once()
 
     assert not any(event[0] == "apply" for event in repository.events)
     unmatched = [value for event, value in repository.events if event == "unmatched"]
@@ -279,7 +267,7 @@ async def test_oversized_report_fallback_persists_valid_http_status() -> None:
     )
 
     with pytest.raises(VendorResponseTooLarge):
-        await ReportIngestService(gateway, repository, crypto()).poll_once()
+        await ReportIngestService(gateway, repository, make_crypto(b"r")).poll_once()
 
     persisted = [value for event, value in repository.events if event == "persist_raw"]
     assert len(persisted) == 1
@@ -295,7 +283,7 @@ async def test_oversized_report_fallback_keeps_vendor_http_status() -> None:
     )
 
     with pytest.raises(VendorResponseTooLarge):
-        await ReportIngestService(gateway, repository, crypto()).poll_once()
+        await ReportIngestService(gateway, repository, make_crypto(b"r")).poll_once()
 
     persisted = [value for event, value in repository.events if event == "persist_raw"]
     assert persisted[0]["http_status"] == 502
@@ -307,7 +295,7 @@ async def test_platform_hex_custom_id_is_not_rejected_as_phone() -> None:
     item = report() | {"customId": custom_id}
     repository = FakeRepository()
 
-    await ReportIngestService(FakeGateway([item]), repository, crypto()).poll_once()
+    await ReportIngestService(FakeGateway([item]), repository, make_crypto(b"r")).poll_once()
 
     applied = [value for event, value in repository.events if event == "apply"]
     assert len(applied) == 1
@@ -319,7 +307,7 @@ async def test_invalid_custom_id_does_not_abort_valid_report_items() -> None:
     repository = FakeRepository()
     mixed = [report() | {"customId": "legacy-x"}, report()]
 
-    await ReportIngestService(FakeGateway(mixed), repository, crypto()).poll_once()
+    await ReportIngestService(FakeGateway(mixed), repository, make_crypto(b"r")).poll_once()
 
     assert repository.events[1][1] == (12, ["custom1"], 2)
     applied = [value for event, value in repository.events if event == "apply"]
@@ -338,7 +326,7 @@ async def test_untrusted_identifier_text_is_only_persisted_as_hmac_pseudonym() -
     item = report() | {"taskId": "OTP123456", "customId": "SecretOTP123456"}
     repository = FakeRepository()
 
-    await ReportIngestService(FakeGateway([item]), repository, crypto()).poll_once()
+    await ReportIngestService(FakeGateway([item]), repository, make_crypto(b"r")).poll_once()
 
     assert repository.events[1][1] == (12, [], 1)
     parsed = repository.events[2][1]
@@ -354,7 +342,7 @@ async def test_identifier_pseudonymization_preserves_legacy_report_event_key() -
     service = ReportIngestService(
         FakeGateway([report()]),
         repository,
-        crypto(),
+        make_crypto(b"r"),
     )
 
     await service.poll_once()
@@ -376,7 +364,7 @@ async def test_report_description_masks_embedded_phone_before_projection_persist
     item = report() | {"reportDescription": "号码13800138000投递失败"}
     repository = FakeRepository()
 
-    await ReportIngestService(FakeGateway([item]), repository, crypto()).poll_once()
+    await ReportIngestService(FakeGateway([item]), repository, make_crypto(b"r")).poll_once()
 
     parsed = repository.events[2][1]
     assert parsed.report_desc == "号码138****8000投递失败"
@@ -399,7 +387,7 @@ async def test_vendor_report_time_preserves_explicit_zone_and_defaults_to_shangh
     item = report() | {"reportTime": value}
     repository = FakeRepository()
 
-    await ReportIngestService(FakeGateway([item]), repository, crypto()).poll_once()
+    await ReportIngestService(FakeGateway([item]), repository, make_crypto(b"r")).poll_once()
 
     parsed = repository.events[2][1]
     assert parsed.report_time.isoformat() == expected
@@ -415,7 +403,7 @@ async def test_invalid_report_time_is_skipped_without_leaking_phone(
     await ReportIngestService(
         FakeGateway([report() | {"reportTime": sensitive_value}]),
         repository,
-        crypto(),
+        make_crypto(b"r"),
     ).poll_once()
 
     assert [event[0] for event in repository.events] == [
@@ -430,7 +418,7 @@ async def test_invalid_report_time_is_skipped_without_leaking_phone(
 
 @pytest.mark.asyncio
 async def test_report_keeps_all_hmac_versions_in_memory_with_active_primary() -> None:
-    service_crypto = rotated_crypto()
+    service_crypto = make_rotated_crypto(b"r", b"s")
     repository = FakeRepository()
 
     await ReportIngestService(
@@ -451,11 +439,11 @@ async def test_report_event_key_is_stable_when_active_hmac_version_rotates() -> 
     before = FakeRepository()
     after = FakeRepository()
 
-    await ReportIngestService(FakeGateway([report()]), before, crypto()).poll_once()
+    await ReportIngestService(FakeGateway([report()]), before, make_crypto(b"r")).poll_once()
     await ReportIngestService(
         FakeGateway([report()]),
         after,
-        rotated_crypto(),
+        make_rotated_crypto(b"r", b"s"),
     ).poll_once()
 
     assert before.events[2][1].event_key == after.events[2][1].event_key
@@ -465,7 +453,7 @@ async def test_report_event_key_is_stable_when_active_hmac_version_rotates() -> 
 @pytest.mark.asyncio
 async def test_unmatched_report_is_preserved_with_phone_protection() -> None:
     repository = FakeRepository(matched=False)
-    await ReportIngestService(FakeGateway([report()]), repository, crypto()).poll_once()
+    await ReportIngestService(FakeGateway([report()]), repository, make_crypto(b"r")).poll_once()
     unmatched = next(value for event, value in repository.events if event == "unmatched")
     assert unmatched.phone_mask == "138****8000"
     assert b"13800138000" not in unmatched.phone_enc
@@ -480,7 +468,7 @@ async def test_parse_failure_skips_item_and_keeps_raw_replayable() -> None:
     await ReportIngestService(
         FakeGateway([broken]),
         repository,
-        crypto(),
+        make_crypto(b"r"),
         alerts=alerts,
     ).poll_once()
 
@@ -498,7 +486,7 @@ async def test_parse_failure_skips_item_and_keeps_raw_replayable() -> None:
 async def test_invalid_data_shape_is_still_persisted_before_error() -> None:
     repository = FakeRepository()
     with pytest.raises(ValueError, match="object array"):
-        await ReportIngestService(FakeGateway("broken"), repository, crypto()).poll_once()
+        await ReportIngestService(FakeGateway("broken"), repository, make_crypto(b"r")).poll_once()
     assert [event[0] for event in repository.events] == ["persist_raw", "error"]
     assert isinstance(repository.error_exceptions[-1], ValueError)
     assert "object array" in str(repository.error_exceptions[-1])
@@ -511,7 +499,7 @@ async def test_non_json_pull_is_persisted_before_protocol_error() -> None:
     gateway.result = RawPulledPayload(b"not-json", 200)
 
     with pytest.raises(Exception, match="not JSON"):
-        await ReportIngestService(gateway, repository, crypto()).poll_once()
+        await ReportIngestService(gateway, repository, make_crypto(b"r")).poll_once()
 
     assert [event[0] for event in repository.events] == ["persist_raw", "error"]
     assert repository.error_exceptions[-1] is not None
@@ -526,7 +514,7 @@ async def test_compressed_wire_response_is_persisted_before_rejection() -> None:
     gateway.result = RawPulledPayload(wire_bytes, 200, "unsupported")
 
     with pytest.raises(Exception, match="content-encoding"):
-        await ReportIngestService(gateway, repository, crypto()).poll_once()
+        await ReportIngestService(gateway, repository, make_crypto(b"r")).poll_once()
 
     assert [event[0] for event in repository.events] == ["persist_raw", "error"]
     assert repository.error_exceptions[-1] is not None
@@ -567,7 +555,7 @@ async def test_terminal_failure_rate_candidate_emits_batch_scoped_alert() -> Non
     await ReportIngestService(
         FakeGateway([report()]),
         repository,
-        crypto(),
+        make_crypto(b"r"),
         alerts=alerts,
     ).poll_once()
 
@@ -597,7 +585,7 @@ async def test_ignored_report_projection_does_not_recompute_failure_alert() -> N
     await ReportIngestService(
         FakeGateway([report()]),
         repository,
-        crypto(),
+        make_crypto(b"r"),
         alerts=alerts,
     ).poll_once()
 
@@ -616,7 +604,7 @@ async def test_persist_failure_emits_crit_alert() -> None:
         await ReportIngestService(
             FakeGateway([report()]),
             FailingRepository(),
-            crypto(),
+            make_crypto(b"r"),
             alerts=alerts,
         ).poll_once()
     assert alerts.events
@@ -633,12 +621,12 @@ async def test_spill_survives_persist_gap_and_can_be_recovered(tmp_path: Any) ->
     service = ReportIngestService(
         FakeGateway([report()]),
         repository,
-        crypto(),
+        make_crypto(b"r"),
         spill=spill,
     )
     pulled = await FakeGateway([report()]).get_report_raw()
     payload_sha256 = hashlib.sha256(pulled.raw_payload).hexdigest()
-    encrypted = crypto().encrypt_bound_bytes(
+    encrypted = make_crypto(b"r").encrypt_bound_bytes(
         pulled.raw_payload,
         EncryptionContext(
             domain="vendor-raw",
@@ -654,7 +642,7 @@ async def test_spill_survives_persist_gap_and_can_be_recovered(tmp_path: Any) ->
         http_status=200,
         content_encoding="identity",
         payload_enc=encrypted.payload,
-        crypto=crypto(),
+        crypto=make_crypto(b"r"),
     )
     assert spill.list_pending()
     assert await service.recover_spills() == 1
@@ -702,7 +690,7 @@ async def test_spill_write_failure_degrades_to_alert_and_db_persist_continues() 
     service = ReportIngestService(
         FakeGateway([report()]),
         repository,
-        crypto(),
+        make_crypto(b"r"),
         alerts=alerts,
         spill=BrokenSpill(),  # type: ignore[arg-type]
     )
@@ -746,7 +734,7 @@ async def test_lease_heartbeat_loss_stops_large_item_writes_without_burning_atte
     items = [report() for _ in range(64)]
     lease = RawProcessingLease(12, UUID(int=12), 1)
     with pytest.raises(RawLeaseLost, match="heartbeat lost"):
-        await ReportIngestService(None, repository, crypto()).process_existing(
+        await ReportIngestService(None, repository, make_crypto(b"r")).process_existing(
             12,
             items,
             lease=lease,
@@ -762,7 +750,9 @@ async def test_lease_heartbeat_loss_stops_large_item_writes_without_burning_atte
 async def test_invalid_report_status_is_rejected_before_sql_and_retains_raw(status: object) -> None:
     item = {**report(), "reportStatus": status}
     repository = FakeRepository()
-    service = ReportIngestService(FakeGateway([item]), repository, crypto(), alerts=FakeAlerts())
+    service = ReportIngestService(
+        FakeGateway([item]), repository, make_crypto(b"r"), alerts=FakeAlerts()
+    )
     assert await service.poll_once() == 1
     assert repository.events[0][0] == "persist_raw"
     assert not any(event in {"apply", "unmatched", "processed"} for event, _ in repository.events)
@@ -774,7 +764,7 @@ async def test_invalid_report_status_is_rejected_before_sql_and_retains_raw(stat
 
 @pytest.mark.parametrize("status", [0, 1, 2, 3, 99])
 def test_all_documented_vendor_report_statuses_remain_supported(status: int) -> None:
-    service = ReportIngestService(None, FakeRepository(), crypto())
+    service = ReportIngestService(None, FakeRepository(), make_crypto(b"r"))
     assert service._parse({**report(), "reportStatus": status}).report_status == status
 
 

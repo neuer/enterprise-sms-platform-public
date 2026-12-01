@@ -39,7 +39,7 @@ from app.services.export_step_up import ExportStepUpService, _key
 from tests.integration.test_auth_guard_redis import PrefixedRedisKeyValue
 from tests.integration.test_daily_password_cas_postgres import _create_local
 from tests.integration.test_security_session_postgres import claims as jwt_claims
-from tests.test_export_file import crypto
+from tests.support.crypto_fixtures import make_crypto
 
 pytestmark = pytest.mark.skipif(
     not {"EXPORT_AUTH_POSTGRES_DSN", "AUTH_GUARD_REDIS_URL"}.issubset(os.environ),
@@ -165,7 +165,7 @@ async def flow(tmp_path, monkeypatch, flow_owner, runtime_roles):
     initial_users = SqlUserRepository(owner_settings)
     projection = await initial_users.load_security_session(aid, iid)
     initial_claims = jwt_claims(projection)
-    codec = TrackingCodec(crypto(), tmp_path)
+    codec = TrackingCodec(make_crypto(b"e"), tmp_path)
     initial_repository = SqlExportRepository(owner_settings)
     with correlation_scope(uuid4()), audit_principal_scope(initial_claims.principal):
         task = await initial_repository.create(

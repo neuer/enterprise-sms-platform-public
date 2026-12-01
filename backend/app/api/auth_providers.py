@@ -13,8 +13,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.admin_step_up import AdminStepUp, AdminStepUpToken
 from app.api.auth import ERROR_RESPONSE, bearer_scheme
-from app.api.authorization import AdminActor
+from app.api.authorization import AdminActor, verify_admin_credentials
 from app.core.audit import audited
+from app.core.auth.jwt import JwtClaims
 from app.core.auth.providers import create_provider_registry
 from app.core.auth.roles import Role
 from app.core.auth.runtime import AuthFacade, get_auth_facade
@@ -143,22 +144,17 @@ def get_auth_provider_admin_service(_actor: AdminActor) -> AuthProviderService:
     return AuthProviderService(repository, registry)
 
 
-def _token(credentials: HTTPAuthorizationCredentials | None) -> str:
-    if credentials is None or credentials.scheme.casefold() != "bearer":
-        raise ApiError(401, "UNAUTHORIZED", "缺少有效的 Bearer 令牌", None)
-    return credentials.credentials
-
-
-async def _admin(
+async def _require_provider_admin(
     request: Request,
     facade: AuthFacade,
     credentials: HTTPAuthorizationCredentials | None,
-) -> tuple[str, str]:
-    claims = await facade.verify(_token(credentials))
-    if claims.role != "admin":
-        raise ApiError(403, "FORBIDDEN", "仅管理员可管理认证源", None)
-    ip = trusted_client_ip(request)
-    return claims.login_name, ip
+) -> tuple[JwtClaims, str, str]:
+    claims, token = await verify_admin_credentials(
+        facade,
+        credentials,
+        forbidden_message="仅管理员可管理认证源",
+    )
+    return claims, token, trusted_client_ip(request)
 
 
 def _provider_model(
@@ -260,7 +256,7 @@ async def get_provider(
     facade: Annotated[AuthFacade, Depends(get_auth_facade)],
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
 ) -> ProviderAdminModel:
-    await _admin(request, facade, credentials)
+    await _require_provider_admin(request, facade, credentials)
     try:
         return _provider_model(await service.get(provider_code), runtime)
     except PROVIDER_ERRORS as error:
@@ -290,12 +286,12 @@ async def save_provider_draft(
     step_up: AdminStepUp,
     step_up_token: AdminStepUpToken = None,
 ) -> ProviderAdminModel:
-    actor, ip = await _admin(request, facade, credentials)
+    claims, token, ip = await _require_provider_admin(request, facade, credentials)
     try:
         authorization = await step_up.consume(
             step_up_token,
-            claims=await facade.verify(_token(credentials)),
-            access_token=_token(credentials),
+            claims=claims,
+            access_token=token,
             ip=ip,
             intent=admin_intent("provider_save_draft", provider_code, payload.model_dump()),
         )
@@ -303,7 +299,7 @@ async def save_provider_draft(
             provider_code,
             payload.config.model_dump(),
             authorization=authorization,
-            actor=actor,
+            actor=claims.login_name,
             ip=ip,
         )
         return _provider_model(saved, runtime)
@@ -330,9 +326,11 @@ async def test_provider_draft(
     facade: Annotated[AuthFacade, Depends(get_auth_facade)],
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
 ) -> ProviderTestResultModel:
-    actor, ip = await _admin(request, facade, credentials)
+    claims, _, ip = await _require_provider_admin(request, facade, credentials)
     try:
-        return _test_model(await service.test_draft(provider_code, actor=actor, ip=ip))
+        return _test_model(
+            await service.test_draft(provider_code, actor=claims.login_name, ip=ip)
+        )
     except PROVIDER_ERRORS as error:
         _raise_provider_error(error)
 
@@ -349,13 +347,13 @@ async def _set_provider_enabled(
     step_up: AdminStepUp,
     step_up_token: str | None,
 ) -> ProviderAdminModel:
-    actor, ip = await _admin(request, facade, credentials)
+    claims, token, ip = await _require_provider_admin(request, facade, credentials)
     try:
         current = await service.get(provider_code)
         authorization = await step_up.consume(
             step_up_token,
-            claims=await facade.verify(_token(credentials)),
-            access_token=_token(credentials),
+            claims=claims,
+            access_token=token,
             ip=ip,
             intent=admin_intent(
                 "provider_enable_disable",
@@ -367,7 +365,7 @@ async def _set_provider_enabled(
             await service.activate(
                 provider_code,
                 authorization=authorization,
-                actor=actor,
+                actor=claims.login_name,
                 ip=ip,
                 expected_draft_version=current.draft_version,
             )
@@ -375,7 +373,7 @@ async def _set_provider_enabled(
             else await service.disable(
                 provider_code,
                 authorization=authorization,
-                actor=actor,
+                actor=claims.login_name,
                 ip=ip,
                 expected_draft_version=current.draft_version,
             )
@@ -455,7 +453,7 @@ async def list_provider_role_mappings(
     facade: Annotated[AuthFacade, Depends(get_auth_facade)],
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
 ) -> RoleMappingsModel:
-    await _admin(request, facade, credentials)
+    await _require_provider_admin(request, facade, credentials)
     try:
         return _mappings_model(await service.list_role_mappings(provider_code))
     except PROVIDER_ERRORS as error:
@@ -484,12 +482,12 @@ async def replace_provider_role_mappings(
     step_up: AdminStepUp,
     step_up_token: AdminStepUpToken = None,
 ) -> RoleMappingsModel:
-    actor, ip = await _admin(request, facade, credentials)
+    claims, token, ip = await _require_provider_admin(request, facade, credentials)
     try:
         authorization = await step_up.consume(
             step_up_token,
-            claims=await facade.verify(_token(credentials)),
-            access_token=_token(credentials),
+            claims=claims,
+            access_token=token,
             ip=ip,
             intent=admin_intent(
                 "provider_role_mapping_change", provider_code, payload.model_dump()
@@ -505,7 +503,7 @@ async def replace_provider_role_mappings(
                 mappings,
                 expected_revision=payload.expected_revision,
                 authorization=authorization,
-                actor=actor,
+                actor=claims.login_name,
                 ip=ip,
             )
         )

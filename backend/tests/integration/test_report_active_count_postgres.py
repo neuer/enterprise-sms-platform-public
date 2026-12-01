@@ -20,12 +20,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 import app.services.report_repository as report_repository_module
 from app.services.report_ingest import ProtectedReport
 from app.services.report_repository import SqlReportRepository
+from tests.support.crypto_fixtures import make_crypto
 from tests.test_migration_baseline import load_baseline
 from tests.test_report_timeout_sweep import (
     CREATED_AT,
     MINIMAL_SCHEMA,
     EngineBoundRepository,
-    _crypto,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -141,7 +141,7 @@ async def active_env(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ActiveCou
 async def seed_history(engine: AsyncEngine, size: int) -> list[ProtectedReport]:
     """先产生真实 sent 索引历史，仅前三条准备后续回执。"""
 
-    crypto = _crypto()
+    crypto = make_crypto(b"t")
     filler = crypto.protect_phone("13900000009")
     reports: list[ProtectedReport] = []
     async with engine.begin() as connection:
@@ -378,7 +378,7 @@ async def test_concurrent_first_reports_from_different_chunks_initialize_once(
 
     engine, repository, calls = active_env.engine, active_env.repository, active_env.calls
     reports = await seed_history(engine, 1_000)
-    phone = _crypto().protect_phone("13900000501")
+    phone = make_crypto(b"t").protect_phone("13900000501")
     async with engine.begin() as connection:
         await connection.execute(text(
             "UPDATE sms_message SET status='delivered' WHERE id NOT IN (1,501)"

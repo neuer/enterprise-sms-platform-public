@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import os
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -9,18 +8,14 @@ from uuid import UUID
 
 import pytest
 
-from app.services.crypto import CryptoService, EncryptionContext
+from app.services.crypto import EncryptionContext
 from app.services.export import ExportFilterSet, ExportTooLarge
 from app.services.export_file import ExportFileCodec
 from app.services.export_repository import ExportClaim, ExportLeaseLost
 from app.services.export_worker import ExportWorker
+from tests.support.crypto_fixtures import make_crypto
 
 LEASE_ID = UUID("20000000-0000-4000-8000-000000000009")
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"w" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
 
 
 def read_bytes(path: Path) -> bytes:
@@ -101,7 +96,7 @@ def row(*, decrypted: bool) -> dict[str, object]:
         "status": "delivered",
         "report_desc": "DELIVRD",
         "report_time": datetime(2026, 7, 12, 8, 1, tzinfo=UTC),
-        "display_content_enc": crypto().encrypt_bound_packed_text(
+        "display_content_enc": make_crypto(b"w").encrypt_bound_packed_text(
             "系统通知",
             EncryptionContext(
                 domain="sms-display-content",
@@ -112,7 +107,7 @@ def row(*, decrypted: bool) -> dict[str, object]:
         ),
     }
     if decrypted:
-        protected = crypto().protect_phone("13800138000")
+        protected = make_crypto(b"w").protect_phone("13800138000")
         value.update(
             phone_enc=protected.phone_enc,
             phone_hmac=protected.phone_hmac,
@@ -135,8 +130,8 @@ async def test_worker_builds_masked_or_authorized_csv_without_plaintext_disk(
 ) -> None:
     current = claim(decrypted=decrypted)
     repository = FakeRepository(current, [row(decrypted=decrypted)])
-    codec = ExportFileCodec(crypto(), tmp_path)
-    worker = ExportWorker(repository, codec, crypto())
+    codec = ExportFileCodec(make_crypto(b"w"), tmp_path)
+    worker = ExportWorker(repository, codec, make_crypto(b"w"))
 
     assert await worker.process(9) == 1
 
@@ -154,8 +149,8 @@ async def test_worker_marks_failed_and_removes_partial_file_on_limit(tmp_path: P
     repository = FakeRepository(current, [row(decrypted=False)] * 3)
     worker = ExportWorker(
         repository,
-        ExportFileCodec(crypto(), tmp_path),
-        crypto(),
+        ExportFileCodec(make_crypto(b"w"), tmp_path),
+        make_crypto(b"w"),
         max_rows=2,
     )
 
@@ -170,7 +165,9 @@ async def test_worker_marks_failed_and_removes_partial_file_on_limit(tmp_path: P
 @pytest.mark.asyncio
 async def test_duplicate_delivery_without_claim_is_noop(tmp_path: Path) -> None:
     repository = FakeRepository(None, [])
-    worker = ExportWorker(repository, ExportFileCodec(crypto(), tmp_path), crypto())
+    worker = ExportWorker(
+        repository, ExportFileCodec(make_crypto(b"w"), tmp_path), make_crypto(b"w")
+    )
     assert await worker.process(9) == 0
 
 
@@ -193,7 +190,7 @@ async def test_unmatched_worker_uses_reconciliation_header_and_encrypted_file(
         "report_time": datetime(2026, 7, 12, 8, 1, tzinfo=UTC),
     }
     if decrypted:
-        protected = crypto().protect_phone("13800138000", table="unmatched_report")
+        protected = make_crypto(b"w").protect_phone("13800138000", table="unmatched_report")
         value.update(
             phone_enc=protected.phone_enc,
             phone_hmac=protected.phone_hmac,
@@ -203,9 +200,9 @@ async def test_unmatched_worker_uses_reconciliation_header_and_encrypted_file(
         value["phone_mask"] = "138****8000"
     current = unmatched_claim(decrypted=decrypted)
     repository = FakeRepository(current, [value])
-    codec = ExportFileCodec(crypto(), tmp_path)
+    codec = ExportFileCodec(make_crypto(b"w"), tmp_path)
 
-    assert await ExportWorker(repository, codec, crypto()).process(10) == 1
+    assert await ExportWorker(repository, codec, make_crypto(b"w")).process(10) == 1
 
     path = Path(str(repository.done[2]))  # type: ignore[index]
     assert b"13800138000" not in read_bytes(path)
@@ -232,7 +229,7 @@ async def test_fencing_miss_removes_only_old_worker_file(tmp_path: Path) -> None
             raise ExportLeaseLost("taken over")
 
     repository = LostRepository(current, [row(decrypted=False)])
-    codec = ExportFileCodec(crypto(), tmp_path)
+    codec = ExportFileCodec(make_crypto(b"w"), tmp_path)
     newer = UUID("30000000-0000-4000-8000-000000000009")
     newer_path = await codec.write_csv(
         8,
@@ -242,7 +239,7 @@ async def test_fencing_miss_removes_only_old_worker_file(tmp_path: Path) -> None
     )
 
     with pytest.raises(ExportLeaseLost):
-        await ExportWorker(repository, codec, crypto()).process(9)
+        await ExportWorker(repository, codec, make_crypto(b"w")).process(9)
 
     assert newer_path.exists()
     assert os.listdir(tmp_path) == [newer_path.name]
@@ -254,7 +251,7 @@ async def test_worker_reuses_authenticated_final_instead_of_leaving_orphan(
 ) -> None:
     current = claim(decrypted=False)
     previous = UUID("30000000-0000-4000-8000-000000000009")
-    codec = ExportFileCodec(crypto(), tmp_path)
+    codec = ExportFileCodec(make_crypto(b"w"), tmp_path)
     existing = await codec.write_csv(
         9,
         previous,
@@ -276,7 +273,7 @@ async def test_worker_reuses_authenticated_final_instead_of_leaving_orphan(
     assert await ExportWorker(
         repository,
         codec,
-        crypto(),
+        make_crypto(b"w"),
         on_complete_stage=stages.append,
     ).process(9) == 1
 
@@ -294,7 +291,7 @@ async def test_worker_interrupt_before_mark_done_keeps_final_for_reuse(
 
     current = claim(decrypted=False)
     repository = FakeRepository(current, [row(decrypted=False)])
-    codec = ExportFileCodec(crypto(), tmp_path)
+    codec = ExportFileCodec(make_crypto(b"w"), tmp_path)
 
     def crash(stage: str) -> None:
         raise ExportWriteInterrupted(stage)
@@ -303,7 +300,7 @@ async def test_worker_interrupt_before_mark_done_keeps_final_for_reuse(
         await ExportWorker(
             repository,
             codec,
-            crypto(),
+            make_crypto(b"w"),
             on_complete_stage=crash,
         ).process(9)
 

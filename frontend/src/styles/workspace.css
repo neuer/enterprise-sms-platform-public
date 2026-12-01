@@ -5,6 +5,7 @@
 @import "./workspace/element.css" layer(element);
 @import "./workspace/base.css" layer(shell);
 @import "./workspace/shared.css" layer(pages);
+@import "./workspace/shared-overlays.css" layer(pages);
 @import "./workspace/dashboard.css" layer(pages);
 @import "./workspace/report.css" layer(pages);
 @import "./workspace/send.css" layer(pages);

@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
 from uuid import UUID
 
 import pytest
@@ -20,6 +19,7 @@ from app.services.resend_eligibility import (
     reject_open_receipts,
 )
 from app.services.resend_supplement import ResendSupplementService
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 INTENT = UUID("40000000-0000-4000-8000-000000000882")
 
@@ -81,90 +81,58 @@ def test_open_receipts_block_the_only_ordinary_resend() -> None:
     assert partial.covered_failed == 1 and partial.uncovered_failed == 1
 
 
-class FakeResult:
-    def __init__(self, value: int = 0) -> None:
-        self.value = value
-
-    def scalar_one(self) -> int:
-        return self.value
-
-
-class FakeConnection:
-    def __init__(self, value: int) -> None:
-        self.value = value
-        self.calls: list[str] = []
-
-    async def execute(self, statement: object, _params: Any = None) -> FakeResult:
-        self.calls.append(str(statement))
-        return FakeResult(self.value)
-
-
 @pytest.mark.asyncio
 async def test_locked_source_rejects_pending_receipts_before_any_child() -> None:
-    connection = FakeConnection(1)
+    connection = FakeConnection([FakeResult(scalar=1)])
     with pytest.raises(ResendBlocked) as blocked:
         await reject_open_receipts(connection, 8, "completed")
     assert blocked.value.reason == "receipts_pending"
-    assert "pending" in connection.calls[0] and "sent" in connection.calls[0]
+    assert "pending" in connection.calls[0][0] and "sent" in connection.calls[0][0]
 
 
 @pytest.mark.asyncio
 async def test_stale_supplement_releases_members_without_sending() -> None:
     accepted: list[object] = []
 
-    class Connection:
-        def __init__(self) -> None:
-            self.calls: list[str] = []
+    def handle(sql: str, _params: object) -> FakeResult:
+        if "claim_state='frozen'" in sql and "SELECT" in sql:
+            return FakeResult(
+                rows=[
+                    {
+                        "id": 3,
+                        "created_at": datetime(2026, 7, 12, tzinfo=UTC),
+                        "status": "delivered",
+                        "phone_enc": b"",
+                        "phone_hmac": "a" * 64,
+                        "key_version": 1,
+                    }
+                ]
+            )
+        if "FOR UPDATE OF b" in sql:
+            return FakeResult(
+                rows=[
+                    {
+                        "id": 8,
+                        "batch_no": "SOURCE-1",
+                        "category": "notice",
+                        "channel": "web",
+                        "dept": "平台部",
+                        "send_content_enc": b"unused",
+                        "sign_name": None,
+                        "consent_confirmed": False,
+                        "is_test": False,
+                    }
+                ]
+            )
+        if "FROM sms_resend_supplement\n" in sql and "FOR UPDATE" in sql:
+            return FakeResult(
+                rows=[{"id": INTENT, "state": "preview", "child_batch_id": None}]
+            )
+        return FakeResult()
 
-        async def execute(self, statement: object, _params: Any = None) -> Any:
-            sql = str(statement)
-            self.calls.append(sql)
-            if "claim_state='frozen'" in sql and "SELECT" in sql:
-                return _rows(
-                    [
-                        {
-                            "id": 3,
-                            "created_at": datetime(2026, 7, 12, tzinfo=UTC),
-                            "status": "delivered",
-                            "phone_enc": b"",
-                            "phone_hmac": "a" * 64,
-                            "key_version": 1,
-                        }
-                    ]
-                )
-            if "FOR UPDATE OF b" in sql:
-                return _rows(
-                    [
-                        {
-                            "id": 8,
-                            "batch_no": "SOURCE-1",
-                            "category": "notice",
-                            "channel": "web",
-                            "dept": "平台部",
-                            "send_content_enc": b"unused",
-                            "sign_name": None,
-                            "consent_confirmed": False,
-                            "is_test": False,
-                        }
-                    ]
-                )
-            if "FROM sms_resend_supplement\n" in sql and "FOR UPDATE" in sql:
-                return _rows([{"id": INTENT, "state": "preview", "child_batch_id": None}])
-            return _rows([])
-
-    class Engine:
-        def __init__(self, connection: Connection) -> None:
-            self.connection = connection
-
-        def begin(self) -> Any:
-            return _ctx(self.connection)
-
-        async def dispose(self) -> None:
-            return None
-
-    connection = Connection()
+    connection = FakeConnection(handler=handle)
     service = ResendSupplementService(crypto=None)  # type: ignore[arg-type]
-    service._engine = lambda: Engine(connection)  # type: ignore[method-assign]
+    service._engine = lambda: FakeEngine(connection)  # type: ignore[method-assign]
 
     async def accept(request: object) -> object:
         accepted.append(request)
@@ -180,35 +148,7 @@ async def test_stale_supplement_releases_members_without_sending() -> None:
         )
     assert blocked.value.reason == "preview_stale"
     assert accepted == []
-    assert any("claim_state='released'" in sql for sql in connection.calls)
-
-
-class _rows:
-    def __init__(self, rows: list[dict[str, object]]) -> None:
-        self.rows = rows
-
-    def mappings(self) -> _rows:
-        return self
-
-    def __iter__(self) -> Any:
-        return iter(self.rows)
-
-    def one_or_none(self) -> dict[str, object] | None:
-        return self.rows[0] if self.rows else None
-
-    def one(self) -> dict[str, object]:
-        return self.rows[0]
-
-
-class _ctx:
-    def __init__(self, connection: Any) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> Any:
-        return self.connection
-
-    async def __aexit__(self, *_exc: object) -> None:
-        return None
+    assert any("claim_state='released'" in sql for sql, _ in connection.calls)
 
 
 @pytest.mark.parametrize("status", ["cancelled", "rejected", "expired"])
@@ -228,7 +168,7 @@ def test_unsent_terminal_source_does_not_wait_for_receipts(status: str) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["cancelled", "rejected", "expired"])
 async def test_locked_unsent_terminal_source_rejects_without_query(status: str) -> None:
-    connection = FakeConnection(1)
+    connection = FakeConnection([FakeResult(scalar=1)])
     with pytest.raises(ResendBlocked) as blocked:
         await reject_open_receipts(connection, 1, status)
     assert blocked.value.reason == "source_terminated"

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import struct
 from io import BytesIO
 from pathlib import Path
@@ -9,7 +8,6 @@ from uuid import UUID
 import pytest
 from cryptography.exceptions import InvalidTag
 
-from app.services.crypto import CryptoService
 from app.services.file_durability import fsync_directory
 from app.services.import_file import (
     IMPORT_ID_SIZE,
@@ -19,17 +17,13 @@ from app.services.import_file import (
     VERSION_SIZE,
     ImportFileCodec,
 )
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"k" * 32).decode("ascii")
-    return CryptoService.from_secret_values(key, key)
+from tests.support.crypto_fixtures import make_crypto
 
 
 def test_import_source_is_framed_encrypted_and_round_trips_in_memory(
     tmp_path: Path,
 ) -> None:
-    codec = ImportFileCodec(crypto(), tmp_path)
+    codec = ImportFileCodec(make_crypto(), tmp_path)
     import_id = UUID("11111111-1111-4111-8111-111111111111")
     plaintext = b"phone\n13800138000\n" + b"x" * 70_000
 
@@ -59,7 +53,7 @@ def test_import_source_is_framed_encrypted_and_round_trips_in_memory(
 def test_import_source_detects_tampering_and_rejects_uncontrolled_paths(
     tmp_path: Path,
 ) -> None:
-    codec = ImportFileCodec(crypto(), tmp_path)
+    codec = ImportFileCodec(make_crypto(), tmp_path)
     import_id = UUID("22222222-2222-4222-8222-222222222222")
     relative = codec.stage(
         import_id,
@@ -85,7 +79,7 @@ def test_import_source_detects_tampering_and_rejects_uncontrolled_paths(
 def test_import_source_rejects_size_drift_and_removes_partial_file(
     tmp_path: Path,
 ) -> None:
-    codec = ImportFileCodec(crypto(), tmp_path)
+    codec = ImportFileCodec(make_crypto(), tmp_path)
     import_id = UUID("33333333-3333-4333-8333-333333333333")
 
     with pytest.raises(ValueError, match="大小"):
@@ -97,7 +91,7 @@ def test_import_source_rejects_size_drift_and_removes_partial_file(
 def test_import_source_uses_smsi2_format_with_context_bound_frames(
     tmp_path: Path,
 ) -> None:
-    codec = ImportFileCodec(crypto(), tmp_path)
+    codec = ImportFileCodec(make_crypto(), tmp_path)
     import_id = UUID("44444444-4444-4444-8444-444444444444")
     relative = codec.stage(
         import_id,
@@ -114,7 +108,7 @@ def test_import_source_uses_smsi2_format_with_context_bound_frames(
 
 
 def test_smsi2_rejects_reordered_frames(tmp_path: Path) -> None:
-    codec = ImportFileCodec(crypto(), tmp_path)
+    codec = ImportFileCodec(make_crypto(), tmp_path)
     import_id = UUID("55555555-5555-4555-8555-555555555555")
     plaintext = b"line-1\n" * 6_000 + b"line-2\n" * 6_000
     relative = codec.stage(
@@ -151,7 +145,7 @@ def test_smsi2_rejects_reordered_frames(tmp_path: Path) -> None:
 
 
 def test_smsi2_rejects_missing_terminal_frame(tmp_path: Path) -> None:
-    codec = ImportFileCodec(crypto(), tmp_path)
+    codec = ImportFileCodec(make_crypto(), tmp_path)
     import_id = UUID("66666666-6666-4666-8666-666666666666")
     relative = codec.stage(
         import_id,
@@ -175,7 +169,7 @@ def test_smsi2_rejects_missing_terminal_frame(tmp_path: Path) -> None:
 
 
 def test_smsi1_legacy_file_is_rejected_by_default(tmp_path: Path) -> None:
-    codec = ImportFileCodec(crypto(), tmp_path)
+    codec = ImportFileCodec(make_crypto(), tmp_path)
     import_id = UUID("77777777-7777-4777-8777-777777777777")
     path = tmp_path / f"import-{import_id}.smsx"
     path.write_bytes(b"SMSI1" + b"\x00\x01")
@@ -190,7 +184,7 @@ def test_smsi1_legacy_file_is_rejected_by_default(tmp_path: Path) -> None:
 
 
 def test_smsi2_rejects_cross_import_file_replacement(tmp_path: Path) -> None:
-    codec = ImportFileCodec(crypto(), tmp_path)
+    codec = ImportFileCodec(make_crypto(), tmp_path)
     first = UUID("88888888-8888-4888-8888-888888888888")
     second = UUID("99999999-9999-4999-9999-999999999999")
     plaintext = b"13800138000\n"
@@ -231,7 +225,7 @@ def test_import_stage_fsyncs_directory_after_rename(
         real(path)
 
     monkeypatch.setattr("app.services.import_file.fsync_directory", tracking)
-    codec = ImportFileCodec(crypto(), tmp_path)
+    codec = ImportFileCodec(make_crypto(), tmp_path)
     import_id = UUID("cccccccc-cccc-4ccc-8ccc-cccccccccccc")
     relative = codec.stage(
         import_id,
@@ -244,7 +238,7 @@ def test_import_stage_fsyncs_directory_after_rename(
 
 
 def test_smsi2_rejects_filename_identity_mismatch(tmp_path: Path) -> None:
-    codec = ImportFileCodec(crypto(), tmp_path)
+    codec = ImportFileCodec(make_crypto(), tmp_path)
     first = UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
     second = UUID("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
     relative = codec.stage(

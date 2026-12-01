@@ -339,8 +339,9 @@ async def test_actual_delivery_classification_drives_all_retry_and_terminal_stat
 ) -> None:
     """调用真实投递分类，避免仅验证与生产无关的分类 helper。"""
     from app.services.callback import BatchFinishedData, CallbackDelivery, CallbackMaterial
+    from tests.support.crypto_fixtures import make_crypto
     from tests.test_callback_delivery import FakeRepository as MaterialRepository
-    from tests.test_callback_delivery import FakeTransport, FakeValidator, crypto, task
+    from tests.test_callback_delivery import FakeTransport, FakeValidator, task
 
     material = CallbackMaterial(
         task("batch.finished", "synthetic-secret"),
@@ -350,7 +351,9 @@ async def test_actual_delivery_classification_drives_all_retry_and_terminal_stat
         ),
     )
     transport = FakeTransport(status)
-    delivery = CallbackDelivery(MaterialRepository(material), crypto(), FakeValidator(), transport)
+    delivery = CallbackDelivery(
+        MaterialRepository(material), make_crypto(b"c"), FakeValidator(), transport
+    )
     repository = FakeRepository(claim(retry_count))
     alerts = FakeAlerts()
     await CallbackWorker(repository, delivery, alerts).process(9)

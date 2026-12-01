@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -21,86 +21,30 @@ from app.services.ops_dispatch import (
 )
 from app.services.ops_repository import SqlOpsRepository
 from app.services.outbox import PHONE_IN_TEXT, validate_spec
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 NOW = datetime(2026, 7, 12, 8, 0, tzinfo=UTC)
 ADMIN = SecurityPrincipal(1, 10, "admin01", "平台部", "admin")
 
 
-class FakeResult:
-    def __init__(self, rows: list[dict[str, object]]) -> None:
-        self.rows = rows
-
-    def mappings(self) -> FakeResult:
-        return self
-
-    def __iter__(self) -> Iterator[dict[str, object]]:
-        return iter(self.rows)
-
-    def one_or_none(self) -> dict[str, object] | None:
-        assert len(self.rows) <= 1
-        return self.rows[0] if self.rows else None
-
-
-class FakeConnection:
-    def __init__(self, result: FakeResult) -> None:
-        self.result = result
-        self.calls: list[tuple[str, Any]] = []
-
-    async def execute(self, statement: object, params: Any = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        return self.result
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    def connect(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        return None
-
-
-class FakeTransactionEngine:
-    def __init__(self) -> None:
-        self.connection = object()
-        self.disposed = False
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)  # type: ignore[arg-type]
-
-    async def dispose(self) -> None:
-        self.disposed = True
-
-
 @pytest.mark.asyncio
 async def test_job_list_uses_specs_and_returns_health_statistics() -> None:
     connection = FakeConnection(
-        FakeResult(
-            [
-                {
-                    "job_name": "poll_report",
-                    "last_run_at": NOW,
-                    "last_status": "success",
-                    "last_duration_ms": 120,
-                    "last_items": 9,
-                    "success_rate_24h": 0.75,
-                    "stalled": False,
-                }
-            ]
-        )
+        [
+            FakeResult(
+                [
+                    {
+                        "job_name": "poll_report",
+                        "last_run_at": NOW,
+                        "last_status": "success",
+                        "last_duration_ms": 120,
+                        "last_items": 9,
+                        "success_rate_24h": 0.75,
+                        "stalled": False,
+                    }
+                ]
+            )
+        ]
     )
     repo = SqlOpsRepository()
     repo._engine = lambda: FakeEngine(connection)  # type: ignore[method-assign]
@@ -255,12 +199,12 @@ def test_every_beat_job_spec_and_route_key_pair_is_triggerable() -> None:
 async def test_ops_senders_persist_unique_outbox_requests_without_broker_access(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    engines: list[FakeTransactionEngine] = []
+    engines: list[FakeEngine] = []
     specs: list[Any] = []
     audits: list[tuple[str, Any]] = []
 
-    def engine(_database_url: object) -> FakeTransactionEngine:
-        selected = FakeTransactionEngine()
+    def engine(_database_url: object) -> FakeEngine:
+        selected = FakeEngine()
         engines.append(selected)
         return selected
 
@@ -391,20 +335,13 @@ async def test_ops_senders_persist_unique_outbox_requests_without_broker_access(
 
 @pytest.mark.asyncio
 async def test_sign_adoption_supersedes_only_unpublished_bind() -> None:
-    class SequenceConnection:
-        def __init__(self) -> None:
-            self.results = [
-                FakeResult([{"vendor_state": "pending", "vendor_sign_id": None}]),
-                FakeResult([{"event_type": "sign.bind", "state": "pending"}]),
-                FakeResult([]),
-            ]
-            self.calls: list[tuple[str, object]] = []
-
-        async def execute(self, statement: object, params: object = None) -> FakeResult:
-            self.calls.append((str(statement), params))
-            return self.results.pop(0)
-
-    connection = SequenceConnection()
+    connection = FakeConnection(
+        [
+            FakeResult([{"vendor_state": "pending", "vendor_sign_id": None}]),
+            FakeResult([{"event_type": "sign.bind", "state": "pending"}]),
+            FakeResult([]),
+        ]
+    )
 
     assert await SignAdoptionSender._reserve_adoption(connection, 9) is True
     assert "FROM sms_sign" in connection.calls[0][0]
@@ -424,18 +361,15 @@ async def test_sign_adoption_supersedes_only_unpublished_bind() -> None:
 async def test_sign_adoption_rejects_active_external_intent(
     active_event: dict[str, object],
 ) -> None:
-    class SequenceConnection:
-        def __init__(self) -> None:
-            self.results = [
-                FakeResult([{"vendor_state": "pending", "vendor_sign_id": None}]),
-                FakeResult([active_event]),
-            ]
-
-        async def execute(self, _statement: object, _params: object = None) -> FakeResult:
-            return self.results.pop(0)
+    connection = FakeConnection(
+        [
+            FakeResult([{"vendor_state": "pending", "vendor_sign_id": None}]),
+            FakeResult([active_event]),
+        ]
+    )
 
     with pytest.raises(SignAdoptionConflict):
-        await SignAdoptionSender._reserve_adoption(SequenceConnection(), 9)
+        await SignAdoptionSender._reserve_adoption(connection, 9)
 
 
 @pytest.mark.asyncio
@@ -460,7 +394,7 @@ async def test_outbox_job_sender_skips_phone_shaped_uuid_for_db_no_pii_check(
     monkeypatch.setattr(
         ops_dispatch_module,
         "database_engine",
-        lambda _database_url: FakeTransactionEngine(),
+        lambda _database_url: FakeEngine(),
     )
     monkeypatch.setattr(ops_dispatch_module, "enqueue_outbox", enqueue)
     settings = type("SettingsStub", (), {"database_url": "postgresql://test"})()

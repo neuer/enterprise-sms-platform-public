@@ -20,7 +20,11 @@ from app.core.auth.observability import (
     observe_policy_snapshot_age,
 )
 from app.core.runtime_resources import database_engine
-from app.services.runtime_policy import CONFIG_SPECS, InvalidRuntimePolicy, _positive
+from app.services.runtime_policy import (
+    CONFIG_SPECS,
+    InvalidRuntimePolicy,
+    parse_positive_int,
+)
 from app.settings import Settings, get_settings
 
 AUTH_GUARD_KEYS = (
@@ -52,7 +56,7 @@ class AuthGuardPolicy:
         parsed: dict[str, int] = {}
         for key in AUTH_GUARD_KEYS:
             spec = CONFIG_SPECS[key]
-            value = _positive(values, key)
+            value = parse_positive_int(values, key)
             if spec.minimum is not None and value < spec.minimum:
                 raise InvalidRuntimePolicy(f"{key} 不得小于 {spec.minimum}")
             if spec.maximum is not None and value > spec.maximum:

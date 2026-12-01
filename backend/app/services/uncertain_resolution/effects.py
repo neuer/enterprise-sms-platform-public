@@ -8,7 +8,12 @@ from typing import TYPE_CHECKING
 from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.core.apikey import APP_SEND_POLICY_COLUMNS, ApiAppContext, load_app_send_policy
+from app.core.apikey import (
+    APP_SEND_POLICY_COLUMNS,
+    ApiAppContext,
+    app_context_from_send_policy,
+    load_app_send_policy,
+)
 from app.core.auth.accounts import UncertainEffectPrincipal
 from app.services.usage_subject import (
     UncertainResendContext,
@@ -180,10 +185,10 @@ async def _load_source_api_app(
         policy = load_app_send_policy(dict(row))
     except (KeyError, TypeError, ValueError) as exc:
         raise _conflict("源应用发送策略不可用") from exc
-    categories = frozenset(item.strip() for item in policy.pop("allowed_categories").split(","))
-    if category and category not in categories:
+    context = app_context_from_send_policy(policy)
+    if category and category not in context.allowed_categories:
         raise _conflict("源应用类别权限已收回")
-    return ApiAppContext(**policy, allowed_categories=categories)
+    return context
 
 
 def _resolution_source_dept(current: UncertainResolution) -> str:

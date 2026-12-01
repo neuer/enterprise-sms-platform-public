@@ -1,15 +1,9 @@
 from __future__ import annotations
 
-import base64
 from pathlib import Path
 
-from app.services.crypto import CryptoService
 from app.services.raw_spill import RawSpillStore
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"r" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
+from tests.support.crypto_fixtures import make_crypto
 
 
 def test_spill_write_is_durable_and_round_trips(tmp_path: Path) -> None:
@@ -23,7 +17,7 @@ def test_spill_write_is_durable_and_round_trips(tmp_path: Path) -> None:
         http_status=200,
         content_encoding="identity",
         payload_enc=payload,
-        crypto=crypto(),
+        crypto=make_crypto(b"r"),
     )
     assert path.exists()
     pending = store.list_pending()

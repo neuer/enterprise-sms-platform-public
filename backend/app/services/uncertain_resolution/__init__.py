@@ -9,6 +9,7 @@ from typing import Literal
 from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+import app.services.pipeline.factory as pipeline_factory
 from app.core.auth.accounts import SecurityPrincipal, UncertainEffectPrincipal
 from app.core.sql_repository import SqlRepositoryBase
 from app.services.crypto import CryptoService, EncryptionContext
@@ -306,8 +307,6 @@ class UncertainResolutionService(SqlRepositoryBase):
     async def _run_resend(self, current: UncertainResolution) -> int:
         """只恢复已证明的内部 child；同名或结果不明的旧记录不能触发新发送。"""
 
-        from app.api.messages import _pipeline
-
         engine = self._engine()
         async with engine.begin() as connection:
             locked, context, app_ctx = await lock_uncertain_resend(
@@ -333,15 +332,18 @@ class UncertainResolutionService(SqlRepositoryBase):
                 verify_child_context(candidate, locked, context)
                 if not bool(candidate["system_audit"]):
                     raise UncertainResolutionConflict("重发子批次来源无法证明")
-                pipeline = await _pipeline(app_ctx)
+                pipeline = await pipeline_factory.build_send_pipeline(
+                    dept=app_ctx.dept,
+                    include_acceptance_limiter=True,
+                )
                 legacy_request = replace(request, biz_id=str(candidate["biz_id"]))
                 try:
-                    await pipeline._ensure_same_request(
+                    await pipeline.ensure_same_request(
                         IdempotencyScope("uncertain-resend", str(locked.id)),
                         str(candidate["biz_id"]),
                         legacy_request,
                         app_ctx,
-                        pipeline._resolve_policy(app_ctx, legacy_request),
+                        pipeline.resolve_policy(app_ctx, legacy_request),
                     )
                 except Exception as exc:
                     raise UncertainResolutionConflict("重发子批次指纹无法证明") from exc
@@ -350,7 +352,10 @@ class UncertainResolutionService(SqlRepositoryBase):
                 return child_id
             if relation is not None or locked.child_batch_id is not None:
                 raise UncertainResolutionConflict("重发子批次来源无法证明")
-        pipeline = await _pipeline(app_ctx)
+        pipeline = await pipeline_factory.build_send_pipeline(
+            dept=app_ctx.dept,
+            include_acceptance_limiter=True,
+        )
         # COMMIT 响应丢失由下一次 effect 读取原子关系，不猜测返回的 batch_no。
         await pipeline.accept(app_ctx, request)
         async with engine.begin() as connection:

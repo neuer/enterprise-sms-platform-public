@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import os
 import stat
 from collections.abc import AsyncIterator
@@ -10,22 +9,12 @@ from uuid import UUID
 
 import pytest
 
-from app.services.crypto import CryptoService
 from app.services.export_file import ExportFileCodec, ExportWriteInterrupted
 from app.services.file_durability import fsync_directory
 from app.services.import_file import ImportFileCodec
+from tests.support.crypto_fixtures import make_crypto
 
 LEASE_ID = UUID("20000000-0000-4000-8000-000000000009")
-
-
-def export_crypto() -> CryptoService:
-    key = base64.b64encode(b"e" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
-
-
-def import_crypto() -> CryptoService:
-    key = base64.b64encode(b"k" * 32).decode("ascii")
-    return CryptoService.from_secret_values(key, key)
 
 
 async def rows() -> AsyncIterator[tuple[object, ...]]:
@@ -63,8 +52,8 @@ async def test_import_and_export_share_directory_fsync_contract(
         tracking,
     )
 
-    export_codec = ExportFileCodec(export_crypto(), export_root)
-    import_codec = ImportFileCodec(import_crypto(), import_root)
+    export_codec = ExportFileCodec(make_crypto(b"e"), export_root)
+    import_codec = ImportFileCodec(make_crypto(), import_root)
     await export_codec.write_csv(9, LEASE_ID, ("phone", "content"), rows())
     import_id = UUID("11111111-1111-4111-8111-111111111111")
     import_codec.stage(import_id, BytesIO(b"13800138000\n"), size=12, max_bytes=12)
@@ -101,7 +90,7 @@ async def test_export_write_fsyncs_file_then_renames_then_directory(
     monkeypatch.setattr("app.services.export_file.os.replace", tracking_replace)
     monkeypatch.setattr("app.services.export_file.os.chmod", tracking_chmod)
 
-    codec = ExportFileCodec(export_crypto(), tmp_path)
+    codec = ExportFileCodec(make_crypto(b"e"), tmp_path)
     path = await codec.write_csv(9, LEASE_ID, ("phone", "content"), rows())
     proof = codec.verify_ready(path, expected_task_id=9, expected_lease_id=LEASE_ID)
     assert proof.state == "complete"
@@ -121,7 +110,7 @@ async def test_export_write_kill_boundaries_leave_recoverable_state(
     stage: str,
 ) -> None:
     codec = ExportFileCodec(
-        export_crypto(),
+        make_crypto(b"e"),
         tmp_path,
         on_write_stage=crash_at(stage),
     )
@@ -135,7 +124,7 @@ async def test_export_write_kill_boundaries_leave_recoverable_state(
         return
     assert not part.exists()
     assert final.exists()
-    recovered = ExportFileCodec(export_crypto(), tmp_path).find_reusable_final(9)
+    recovered = ExportFileCodec(make_crypto(b"e"), tmp_path).find_reusable_final(9)
     assert recovered is not None
     assert recovered.path == final
     assert recovered.row_count == 1

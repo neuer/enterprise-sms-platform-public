@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
-import os
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from app.services.crypto import CryptoService
 from app.services.raw_spill import (
     RawSpillStore,
     RecoverMemoryProbe,
@@ -19,19 +16,8 @@ from app.services.raw_spill import (
 )
 from app.services.reply_ingest import ReplyIngestService
 from app.services.report_ingest import ReportIngestService
-
-
-def leftover_names(directory: Path, *suffixes: str) -> list[str]:
-    return [
-        name
-        for name in os.listdir(directory)
-        if any(name.endswith(suffix) for suffix in suffixes)
-    ]
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"r" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
+from tests.support.crypto_fixtures import make_crypto
+from tests.support.raw_spill_fixtures import leftover_spill_names
 
 
 class FakeRepository:
@@ -68,13 +54,13 @@ def _write_spill(
         http_status=200,
         content_encoding="identity",
         payload_enc=payload,
-        crypto=crypto(),
+        crypto=make_crypto(b"r"),
     )
     return payload_sha256
 
 
 def _write_stream(store: RawSpillStore, source: str, payload: bytes) -> None:
-    stream = store.open_stream(source, crypto(), capture_bytes=max(len(payload), 4096))
+    stream = store.open_stream(source, make_crypto(b"r"), capture_bytes=max(len(payload), 4096))
     stream.announce(http_status=200, content_encoding="identity")
     assert stream.feed(payload) is True
     stream.finish(complete=True, http_status=200, content_encoding="identity")
@@ -91,7 +77,7 @@ async def test_recover_peak_tracks_one_file_not_backlog_size(tmp_path: Path) -> 
     service = ReportIngestService(
         None,  # type: ignore[arg-type]
         FakeRepository(),
-        crypto(),
+        make_crypto(b"r"),
         alerts=FakeAlerts(),
         spill=store,
     )
@@ -111,7 +97,7 @@ async def test_report_recover_does_not_read_reply_payload(tmp_path: Path) -> Non
     recovered = await ReportIngestService(
         None,  # type: ignore[arg-type]
         FakeRepository(),
-        crypto(),
+        make_crypto(b"r"),
         alerts=FakeAlerts(),
         spill=store,
     ).recover_spills()
@@ -119,7 +105,7 @@ async def test_report_recover_does_not_read_reply_payload(tmp_path: Path) -> Non
     assert all(name.startswith("report-") for name in probe.payload_reads)
     assert not any(name.startswith("reply-") for name in probe.payload_reads)
     assert store.list_pending("reply")
-    assert store.list_pending_streams(crypto(), "reply")
+    assert store.list_pending_streams(make_crypto(b"r"), "reply")
 
 
 @pytest.mark.asyncio
@@ -131,7 +117,7 @@ async def test_reply_recover_does_not_read_report_payload(tmp_path: Path) -> Non
     recovered = await ReplyIngestService(
         None,
         FakeRepository(),
-        crypto(),
+        make_crypto(b"r"),
         alerts=FakeAlerts(),
         spill=store,
     ).recover_spills()
@@ -151,14 +137,14 @@ async def test_concurrent_report_reply_recover_peak_is_two_files(tmp_path: Path)
     report = ReportIngestService(
         None,  # type: ignore[arg-type]
         FakeRepository(),
-        crypto(),
+        make_crypto(b"r"),
         alerts=FakeAlerts(),
         spill=store,
     )
     reply = ReplyIngestService(
         None,
         FakeRepository(),
-        crypto(),
+        make_crypto(b"r"),
         alerts=FakeAlerts(),
         spill=store,
     )
@@ -178,15 +164,15 @@ async def test_corrupt_file_does_not_block_remaining_recover(tmp_path: Path) -> 
     recovered = await ReportIngestService(
         None,  # type: ignore[arg-type]
         repository,
-        crypto(),
+        make_crypto(b"r"),
         alerts=FakeAlerts(),
         spill=store,
     ).recover_spills()
     assert recovered == 2
     assert {item["payload_sha256"] for item in repository.events} == {good_a, "2" * 64}
-    leftovers = leftover_names(tmp_path, ".spill")
+    leftovers = leftover_spill_names(tmp_path, ".spill")
     assert leftovers == []
-    isolated = leftover_names(tmp_path, ".cq")
+    isolated = leftover_spill_names(tmp_path, ".cq")
     assert isolated
     assert store.pending_count() == 0
     assert store.can_accept() is True
@@ -201,7 +187,7 @@ async def test_persist_failure_on_one_file_continues(tmp_path: Path) -> None:
     recovered = await ReportIngestService(
         None,  # type: ignore[arg-type]
         repository,
-        crypto(),
+        make_crypto(b"r"),
         alerts=FakeAlerts(),
         spill=store,
     ).recover_spills()
@@ -221,7 +207,7 @@ async def test_recover_round_file_budget_leaves_remainder(tmp_path: Path) -> Non
     service = ReportIngestService(
         None,  # type: ignore[arg-type]
         FakeRepository(),
-        crypto(),
+        make_crypto(b"r"),
         alerts=FakeAlerts(),
         spill=store,
     )
@@ -242,7 +228,7 @@ async def test_stream_recover_is_source_filtered_and_round_trips(tmp_path: Path)
     recovered = await ReportIngestService(
         None,  # type: ignore[arg-type]
         repository,
-        crypto(),
+        make_crypto(b"r"),
         alerts=FakeAlerts(),
         spill=store,
     ).recover_spills()
@@ -253,7 +239,7 @@ async def test_stream_recover_is_source_filtered_and_round_trips(tmp_path: Path)
         name.startswith("report-") and name.endswith((".stream", ".tmp"))
         for name in probe.payload_reads
     )
-    assert store.list_pending_streams(crypto(), "reply")
+    assert store.list_pending_streams(make_crypto(b"r"), "reply")
 
 
 def test_reclaim_and_recover_do_not_whole_file_read_foreign_stream(
@@ -270,7 +256,7 @@ def test_reclaim_and_recover_do_not_whole_file_read_foreign_stream(
         return real_read(self)
 
     monkeypatch.setattr(Path, "read_bytes", tracked)
-    store.reclaim_idle("report", crypto())
+    store.reclaim_idle("report", make_crypto(b"r"))
     assert whole_reads == []
 
 

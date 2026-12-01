@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import inspect
 
 import pytest
@@ -14,11 +13,7 @@ from app.services.resend import (
     ResendService,
     ResendSource,
 )
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"r" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
+from tests.support.crypto_fixtures import make_crypto
 
 
 def bound_content(service: CryptoService, batch_no: str, content: str) -> bytes:
@@ -45,7 +40,7 @@ class FakeRepository:
 
 @pytest.mark.asyncio
 async def test_resend_decrypts_failed_phones_in_memory_and_preserves_controls() -> None:
-    service = crypto()
+    service = make_crypto(b"r")
     protected = service.protect_phone("13800138000")
     repository = FakeRepository(
         ResendSource(
@@ -86,7 +81,7 @@ async def test_resend_decrypts_failed_phones_in_memory_and_preserves_controls() 
 
 @pytest.mark.asyncio
 async def test_resend_rejects_source_without_failed_recipient() -> None:
-    service = crypto()
+    service = make_crypto(b"r")
     repository = FakeRepository(
         ResendSource(
             batch_no="original-1",

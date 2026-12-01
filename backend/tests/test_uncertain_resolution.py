@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
 
 import pytest
 
@@ -17,63 +16,21 @@ from app.services.uncertain_resolution import (
     _row,
 )
 from app.services.usage_subject import UsageSubject
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 PROPOSER = SecurityPrincipal(1, 10, "admin01", "平台部", "admin")
 CONFIRMER = SecurityPrincipal(2, 20, "admin02", "平台部", "admin")
 
 
-class FakeResult:
-    def __init__(
-        self,
-        row: dict[str, object] | None = None,
-        *,
-        scalar: object = None,
-        rowcount: int = 0,
-        rows: list[dict[str, object]] | None = None,
-    ) -> None:
-        self.row = row
-        self.scalar = scalar
-        self.rowcount = rowcount
-        self.rows = rows
+def _connection(
+    results: list[FakeResult], *, authorized: bool = True
+) -> FakeConnection:
+    remaining = list(results)
 
-    def mappings(self) -> FakeResult:
-        return self
-
-    def one_or_none(self) -> dict[str, object] | None:
-        return self.row
-
-    def one(self) -> dict[str, object]:
-        assert self.row is not None
-        return self.row
-
-    def scalar_one(self) -> object:
-        return self.scalar
-
-    def scalar_one_or_none(self) -> object:
-        return self.scalar
-
-    def all(self) -> list[dict[str, object]]:
-        return list(self)
-
-    def __iter__(self) -> Any:
-        if self.rows is not None:
-            return iter(self.rows)
-        return iter([self.row] if self.row is not None else [])
-
-
-class FakeConnection:
-    def __init__(
-        self, results: list[FakeResult], *, authorized: bool = True
-    ) -> None:
-        self.results = results
-        self.calls: list[tuple[str, object]] = []
-        self.authorized = authorized
-
-    async def execute(self, statement: object, params: object = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        sql = " ".join(str(statement).split())
+    def handle(statement: str, _params: object) -> FakeResult:
+        sql = " ".join(statement.split())
         if "lock_business_authorization" in sql:
-            return FakeResult(scalar=self.authorized)
+            return FakeResult(scalar=authorized)
         if "txid_current" in sql:
             return FakeResult({"database_user": "sms_accept", "txid": 1})
         if "set_config" in sql or "INSERT INTO audit_log" in sql:
@@ -86,29 +43,10 @@ class FakeConnection:
             "SELECT id FROM sms_uncertain_resolution WHERE id=:id FOR UPDATE",
         }:
             return FakeResult({"id": 1})
-        return self.results.pop(0)
+        assert remaining, f"FakeConnection results exhausted for SQL: {statement}"
+        return remaining.pop(0)
 
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        return None
+    return FakeConnection(handler=handle)
 
 
 def service(
@@ -151,7 +89,7 @@ def _resolution(
 async def test_same_admin_cannot_confirm_own_proposal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    connection = FakeConnection([FakeResult(_resolution())])
+    connection = _connection([FakeResult(_resolution())])
 
     with pytest.raises(UncertainResolutionConflict, match="确认人不能是提案人"):
         await service(monkeypatch, connection).confirm(4, PROPOSER, ip="192.0.2.10")
@@ -183,7 +121,7 @@ async def test_second_admin_confirm_only_enqueues_effect(
     monkeypatch.setattr(decision, "enqueue_outbox", fake_enqueue)
     monkeypatch.setattr(module, "request_usage_release_for_batch", fake_release)
     pending = {**_resolution(), "state": "effect_pending", "confirmer_account_id": 2}
-    connection = FakeConnection(
+    connection = _connection(
         [
             FakeResult(_resolution()),
             FakeResult(pending),
@@ -219,7 +157,7 @@ async def test_second_admin_confirm_only_enqueues_effect(
 async def test_propose_requires_unknown_terminal_chunk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    connection = FakeConnection(
+    connection = _connection(
         [
             FakeResult({"id": 9, "batch_id": 3}),
             FakeResult(_resolution(action="confirm_accepted")),
@@ -247,7 +185,7 @@ async def test_propose_requires_unknown_terminal_chunk(
 async def test_second_propose_on_same_chunk_conflicts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    connection = FakeConnection(
+    connection = _connection(
         [
             FakeResult({"id": 9, "batch_id": 3}),
             FakeResult(),
@@ -267,7 +205,7 @@ async def test_second_propose_on_same_chunk_conflicts(
 async def test_concurrent_confirm_is_rejected_after_first_wins(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    connection = FakeConnection(
+    connection = _connection(
         [FakeResult(_resolution(state="effect_pending", confirmer=2))]
     )
 
@@ -303,7 +241,7 @@ async def test_not_accepted_release_is_chunk_fact_and_batch_only_when_all_proven
             return result
 
         monkeypatch.setattr(module, "_all_chunks_not_accepted", eligibility)
-        connection = FakeConnection([
+        connection = _connection([
             FakeResult({"reservation_id": reservation, "batch_id": 3, "app_id": 7,
                         "recipient_count": 10, "segment_count": 10, "request_count": 1}),
             FakeResult(), FakeResult(),
@@ -333,7 +271,7 @@ async def test_resend_builds_resolution_scoped_biz_id(
         def decrypt_bound_packed_text(self, *_: object) -> str:
             return "通知内容"
 
-    connection = FakeConnection(
+    connection = _connection(
         [
             FakeResult(
                 {
@@ -399,7 +337,7 @@ async def test_resend_builds_resolution_scoped_biz_id(
 async def test_confirm_without_source_dept_is_conflict(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    connection = FakeConnection([FakeResult({**_resolution(), "dept": ""})])
+    connection = _connection([FakeResult({**_resolution(), "dept": ""})])
 
     with pytest.raises(UncertainResolutionConflict, match="source dept unavailable"):
         await service(monkeypatch, connection).confirm(4, CONFIRMER)
@@ -419,7 +357,7 @@ async def test_web_resend_context_uses_system_app_and_source_dept() -> None:
             "source_dept": "运营一部",
         }
     )
-    connection = FakeConnection(
+    connection = _connection(
         [
             FakeResult(
                 rows=[
@@ -464,7 +402,7 @@ async def test_api_resend_context_rejects_disabled_source_app() -> None:
             "source_channel": "api",
         }
     )
-    connection = FakeConnection(
+    connection = _connection(
         [
             FakeResult(
                 rows=[
@@ -556,7 +494,7 @@ async def test_three_resolution_actions_record_proposer_audit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     for action in ("confirm_accepted", "confirm_not_accepted", "resend_new_batch"):
-        connection = FakeConnection(
+        connection = _connection(
             [
                 FakeResult({"id": 9, "batch_id": 3}),
                 FakeResult(_resolution(action=action)),
@@ -580,7 +518,7 @@ async def test_three_resolution_actions_record_proposer_audit(
 async def test_revoked_admin_is_rejected_before_resolution_write(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    connection = FakeConnection(
+    connection = _connection(
         [FakeResult({"id": 9, "batch_id": 3})], authorized=False
     )
 
@@ -602,7 +540,7 @@ async def test_audit_failure_propagates_for_the_same_transaction(
         raise RuntimeError("audit unavailable")
 
     monkeypatch.setattr(decision, "insert_audit", fail_audit)
-    connection = FakeConnection(
+    connection = _connection(
         [
             FakeResult({"id": 9, "batch_id": 3}),
             FakeResult(_resolution(action="keep_unknown")),

@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import inspect
 import json
-from collections.abc import Iterator
 from datetime import UTC, datetime
-from typing import Any
 
 import pytest
 from sqlalchemy.exc import IntegrityError
@@ -27,86 +25,9 @@ from app.services.raw_parse import (
     RawParseDisposition,
 )
 from app.services.raw_replay import RawReplayConflict
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 NOW = datetime(2026, 7, 12, 8, 0, tzinfo=UTC)
-
-
-class FakeResult:
-    def __init__(
-        self,
-        rows: list[dict[str, object]] | None = None,
-        scalar: object = None,
-        rowcount: int = 1,
-    ) -> None:
-        self.rows = rows or []
-        self.scalar = scalar
-        self.rowcount = rowcount
-
-    def mappings(self) -> FakeResult:
-        return self
-
-    def __iter__(self) -> Iterator[dict[str, object]]:
-        return iter(self.rows)
-
-    def scalar_one(self) -> object:
-        return self.scalar
-
-    def one_or_none(self) -> dict[str, object] | None:
-        assert len(self.rows) <= 1
-        return self.rows[0] if self.rows else None
-
-    def scalars(self) -> list[object]:
-        return [row["id"] for row in self.rows]
-
-
-class _NestedBegin:
-    async def __aenter__(self) -> _NestedBegin:
-        return self
-
-    async def __aexit__(self, *_exc: object) -> None:
-        return None
-
-
-class FakeConnection:
-    def __init__(self, results: list[FakeResult]) -> None:
-        self.results = results
-        self.calls: list[tuple[str, Any]] = []
-
-    def begin_nested(self) -> _NestedBegin:
-        return _NestedBegin()
-
-    async def execute(self, statement: object, params: Any = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        return self.results.pop(0)
-
-    async def scalar(self, statement: object, params: Any = None) -> object:
-        result = await self.execute(statement, params)
-        return result.scalar
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    def connect(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        return None
 
 
 def repository(results: list[FakeResult]) -> tuple[SqlOpsRepository, FakeConnection]:
@@ -429,7 +350,7 @@ async def test_system_raw_replay_audit_binds_system_producer_context(
         "app.services.ops_repository.bind_connection_system_audit",
         fake_bind,
     )
-    repo, connection = repository([FakeResult(), FakeResult()])
+    repo, connection = repository([FakeResult(), FakeResult(rowcount=1)])
 
     await repo.audit_raw_replay(
         9,
@@ -514,7 +435,7 @@ async def test_alert_list_is_filtered_and_paginated_with_safe_detail() -> None:
 
 @pytest.mark.asyncio
 async def test_stale_raw_ids_only_include_complete_captures() -> None:
-    repo, connection = repository([FakeResult(rows=[{"id": 4}])])
+    repo, connection = repository([FakeResult(scalars=[4])])
     assert await repo.list_stale_unprocessed_raw_ids() == [4]
     sql = " ".join(connection.calls[0][0].split())
     assert "capture_state='complete'" in sql

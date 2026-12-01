@@ -145,8 +145,9 @@ def check_usage_ledger_invariants(ctx: InvariantContext) -> None:
         "hmac_aliases=frequency_aliases_by_active",
         'await self._release_usage(acceptance, "idempotent-reuse")',
     )
+    ctx.require_fragments(ctx.app / "services/pipeline/factory.py", "UsageLedgerService(")
     for relative in ("api/messages.py", "api/web_messages.py"):
-        ctx.require_fragments(ctx.app / relative, "UsageLedgerService(")
+        ctx.require_fragments(ctx.app / relative, "build_send_pipeline(")
     ctx.require_fragments(
         ctx.app / "services/pipeline_repository.py",
         "commit_usage_reservation(",

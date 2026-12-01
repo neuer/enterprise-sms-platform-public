@@ -16,12 +16,15 @@ from app.services.security_daily.contract import (
 )
 
 
-def _next_schedule(now: datetime) -> datetime:
+def next_schedule(now: datetime) -> datetime:
     local = now.astimezone(SHANGHAI_TZ)
     target = local.replace(hour=8, minute=0, second=0, microsecond=0)
     if target <= local:
         target += timedelta(days=1)
     return target
+
+
+_next_schedule = next_schedule
 
 
 def resolve_configuration_state(

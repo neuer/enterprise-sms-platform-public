@@ -170,11 +170,11 @@ async def test_restart_takeover_during_capture_preserves_bytes_and_stops_old_wor
     from app.services.reply_repository import SqlReplyRepository
     from app.services.report_ingest import ReportIngestService
     from app.services.report_repository import SqlReportRepository
+    from tests.support.crypto_fixtures import make_crypto
     from tests.test_raw_spill_artifact_state import (
         FakeAlerts,
         FakeRepository,
         RecordingGateway,
-        crypto,
         empty_payload,
     )
 
@@ -182,7 +182,7 @@ async def test_restart_takeover_during_capture_preserves_bytes_and_stops_old_wor
     key = f"test:restart:{uuid4().hex}"
     old = HeartbeatLock(redis.lock(key, timeout=3, thread_local=False), ttl_s=3, beat_s=1)
     new = HeartbeatLock(redis.lock(key, timeout=3, thread_local=False), ttl_s=3, beat_s=1)
-    cipher = crypto()
+    cipher = make_crypto(b"r")
 
     class InterruptedGateway(RecordingGateway):
         async def consume(self, body_sink=None):

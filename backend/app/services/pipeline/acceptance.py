@@ -215,7 +215,7 @@ class AcceptanceStagesMixin(AcceptanceIdempotencyMixin):
         if request.biz_id and acceptance.idem_scope is None:
             raise RuntimeError("idempotency scope unavailable")
         if request.biz_id and acceptance.request_hash is None:
-            policy = self._resolve_policy(app, request)
+            policy = self.resolve_policy(app, request)
             acceptance.request_hash_key_version = self.crypto.active_version
             acceptance.request_hash = self._request_hash(
                 request,
@@ -256,7 +256,7 @@ class AcceptanceStagesMixin(AcceptanceIdempotencyMixin):
         app = acceptance.app
         request = acceptance.request
         recipient_count = acceptance.recipient_count
-        policy = self._resolve_policy(app, request)
+        policy = self.resolve_policy(app, request)
         rendered = await self._render(request, self._usage_dept(app, request))
         sign_name = request.sign_name or app.default_sign
         if sign_name is not None and self.signs is not None:

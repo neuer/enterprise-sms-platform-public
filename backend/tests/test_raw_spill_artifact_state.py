@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import os
 import time
@@ -12,7 +11,6 @@ from typing import Any
 
 import pytest
 
-from app.services.crypto import CryptoService
 from app.services.raw_spill import (
     HEADER_QUARANTINE_SUFFIX,
     STREAM_MAGIC,
@@ -22,16 +20,10 @@ from app.services.raw_spill import (
 from app.services.reply_ingest import ReplyIngestService
 from app.services.report_ingest import ReportIngestService
 from app.vendor.zhihui import RawPulledPayload
+from tests.support.crypto_fixtures import make_crypto
+from tests.support.raw_spill_fixtures import leftover_spill_names
 
 FORBIDDEN_EVIDENCE = ("phone", "payload", "ciphertext", "secret", "key", "body", "/")
-
-
-def leftover_names(directory: Path, *suffixes: str) -> list[str]:
-    return [
-        path.name
-        for path in directory.iterdir()
-        if any(path.name.endswith(suffix) for suffix in suffixes)
-    ]
 
 
 def counted_names(directory: Path) -> list[str]:
@@ -47,11 +39,6 @@ def assert_quota(store: RawSpillStore, expected_pending: int) -> None:
     assert len(names) == expected_pending
     assert store.pending_count() == expected_pending
     assert store.can_accept() is (expected_pending < store.max_pending_files)
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"r" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
 
 
 def age_path(path: Path, seconds: float = 120) -> None:
@@ -164,7 +151,7 @@ def header_length(data: bytes) -> int:
 
 def sample_announce_bytes(directory: Path) -> bytes:
     store = RawSpillStore(directory, header_only_min_age_s=0)
-    stream = store.open_stream("report", crypto(), capture_bytes=4096)
+    stream = store.open_stream("report", make_crypto(b"r"), capture_bytes=4096)
     stream.announce(http_status=200, content_encoding="identity")
     payload = stream.path.read_bytes()
     clear_artifacts(directory)
@@ -173,7 +160,7 @@ def sample_announce_bytes(directory: Path) -> bytes:
 
 def sample_data_bytes(directory: Path) -> bytes:
     store = RawSpillStore(directory, header_only_min_age_s=0)
-    stream = store.open_stream("report", crypto(), capture_bytes=4096)
+    stream = store.open_stream("report", make_crypto(b"r"), capture_bytes=4096)
     assert stream.feed(b'{"code":0}') is True
     assert stream.flush() is True
     payload = stream.path.read_bytes()
@@ -183,7 +170,7 @@ def sample_data_bytes(directory: Path) -> bytes:
 
 def sample_terminal_bytes(directory: Path) -> bytes:
     store = RawSpillStore(directory, header_only_min_age_s=0)
-    stream = store.open_stream("report", crypto(), capture_bytes=4096)
+    stream = store.open_stream("report", make_crypto(b"r"), capture_bytes=4096)
     stream.finish(complete=True, http_status=200, content_encoding="identity")
     payload = stream.path.read_bytes()
     clear_artifacts(directory)
@@ -192,7 +179,7 @@ def sample_terminal_bytes(directory: Path) -> bytes:
 
 def sample_announce_then_data_bytes(directory: Path) -> bytes:
     store = RawSpillStore(directory, header_only_min_age_s=0)
-    stream = store.open_stream("report", crypto(), capture_bytes=4096)
+    stream = store.open_stream("report", make_crypto(b"r"), capture_bytes=4096)
     stream.announce(http_status=200, content_encoding="identity")
     announced = stream.path.read_bytes()
     assert stream.feed(b'{"code":0,"data":[{"ok":true}]}') is True
@@ -242,7 +229,7 @@ async def restart(store: RawSpillStore) -> tuple[int, FakeAlerts, FakeRepository
     recovered = await ReportIngestService(
         None,  # type: ignore[arg-type]
         repository,
-        crypto(),
+        make_crypto(b"r"),
         alerts=alerts,
         spill=store,
     ).recover_spills()
@@ -251,7 +238,7 @@ async def restart(store: RawSpillStore) -> tuple[int, FakeAlerts, FakeRepository
 
 def assert_activity_cleared(store: RawSpillStore) -> None:
     assert_quota(store, 0)
-    assert store.list_pending_streams(crypto()) == []
+    assert store.list_pending_streams(make_crypto(b"r")) == []
     assert store.list_pending() == []
 
 
@@ -281,14 +268,16 @@ def test_kill_at_every_byte_of_first_frame_has_terminal_state(
         assert_activity_cleared(store)
         if size == 0:
             assert recovered == 0
-            assert leftover_names(work, HEADER_QUARANTINE_SUFFIX) == []
+            assert leftover_spill_names(work, HEADER_QUARANTINE_SUFFIX) == []
             continue
         if recovered:
             persisted += 1
             assert repository.events
             continue
         isolated += 1
-        assert leftover_names(work, ".cq") or leftover_names(work, HEADER_QUARANTINE_SUFFIX)
+        assert leftover_spill_names(work, ".cq") or leftover_spill_names(
+            work, HEADER_QUARANTINE_SUFFIX
+        )
         evidence_payloads(work)
         assert any(
             item["alert_type"] == "vendor_raw_nonactive_quarantine" for item in alerts.events
@@ -328,8 +317,8 @@ def test_corrupt_spill_leaves_activity_quota(tmp_path: Path) -> None:
     assert_quota(store, 1)
     recovered, alerts, _repository = asyncio.run(restart(store))
     assert recovered == 0
-    assert leftover_names(tmp_path, ".spill") == []
-    assert leftover_names(tmp_path, ".cq")
+    assert leftover_spill_names(tmp_path, ".spill") == []
+    assert leftover_spill_names(tmp_path, ".cq")
     evidence_payloads(tmp_path)
     assert_quota(store, 0)
     stats = store.artifact_stats()
@@ -350,21 +339,21 @@ def test_atomic_write_temps_are_promoted_or_isolated(tmp_path: Path) -> None:
         http_status=200,
         content_encoding="identity",
         payload_enc=payload,
-        crypto=crypto(),
+        crypto=make_crypto(b"r"),
     )
     tmp = final.with_name(final.name + ".tmp")
     final.rename(tmp)
-    assert leftover_names(tmp_path, ".spill") == []
-    store.reclaim_idle("report", crypto())
+    assert leftover_spill_names(tmp_path, ".spill") == []
+    store.reclaim_idle("report", make_crypto(b"r"))
     assert final.exists()
     assert store.list_pending("report")
 
     incomplete = tmp_path / f"report-{'c' * 64}.spill.tmp"
     incomplete.write_bytes(b'{"source":"report"')
     age_path(incomplete)
-    store.reclaim_idle("report", crypto())
+    store.reclaim_idle("report", make_crypto(b"r"))
     assert not incomplete.exists()
-    assert leftover_names(tmp_path, ".cq")
+    assert leftover_spill_names(tmp_path, ".cq")
 
     headerq_tmp = tmp_path / f"report-{'d' * 32}.headerq.tmp"
     headerq_tmp.write_text(
@@ -386,7 +375,7 @@ def test_atomic_write_temps_are_promoted_or_isolated(tmp_path: Path) -> None:
     )
     broken_tmp = tmp_path / f"report-{'f' * 32}.headerq.tmp"
     broken_tmp.write_bytes(b"{not-json")
-    store.reclaim_idle("reply", crypto())
+    store.reclaim_idle("reply", make_crypto(b"r"))
     assert (tmp_path / f"report-{'d' * 32}.headerq").exists()
     assert not headerq_tmp.exists()
     assert not quarantine_tmp.exists()
@@ -403,14 +392,14 @@ def test_reclaim_leaves_fresh_valid_spill_tmp_for_live_writer(tmp_path: Path) ->
         http_status=200,
         content_encoding="identity",
         payload_enc=b"encrypted-raw",
-        crypto=crypto(),
+        crypto=make_crypto(b"r"),
     )
     tmp = final.with_name(final.name + ".tmp")
     final.rename(tmp)
     future_mtime = time_stamp(-60)
     os.utime(tmp, times=(future_mtime, future_mtime))
 
-    store.reclaim_idle("report", crypto())
+    store.reclaim_idle("report", make_crypto(b"r"))
 
     assert tmp.is_file()
     assert not final.exists()
@@ -427,7 +416,7 @@ def test_reclaim_tolerates_writer_winning_tmp_rename(
         http_status=200,
         content_encoding="identity",
         payload_enc=b"encrypted-raw",
-        crypto=crypto(),
+        crypto=make_crypto(b"r"),
     )
     tmp = final.with_name(final.name + ".tmp")
     final.rename(tmp)
@@ -443,11 +432,11 @@ def test_reclaim_tolerates_writer_winning_tmp_rename(
 
     monkeypatch.setattr(os, "replace", replace_after_writer)
 
-    result = store.reclaim_idle("report", crypto())
+    result = store.reclaim_idle("report", make_crypto(b"r"))
 
     assert final.is_file()
     assert not tmp.exists()
-    records = store.list_pending("reply", crypto())
+    records = store.list_pending("reply", make_crypto(b"r"))
     assert len(records) == 1
     assert records[0].payload_sha256 == "d" * 64
     assert records[0].payload_enc == b"encrypted-raw"
@@ -477,11 +466,11 @@ def test_write_tolerates_reclaimer_winning_tmp_rename(
         http_status=200,
         content_encoding="identity",
         payload_enc=b"encrypted-raw",
-        crypto=crypto(),
+        crypto=make_crypto(b"r"),
     )
 
     assert final.is_file()
-    assert store.list_pending("report", crypto())
+    assert store.list_pending("report", make_crypto(b"r"))
 
 
 def test_write_does_not_silence_missing_tmp_without_target(
@@ -507,9 +496,9 @@ def test_write_does_not_silence_missing_tmp_without_target(
             http_status=200,
             content_encoding="identity",
             payload_enc=b"encrypted-raw",
-            crypto=crypto(),
+            crypto=make_crypto(b"r"),
         )
-    assert leftover_names(tmp_path, ".spill", ".spill.tmp") == []
+    assert leftover_spill_names(tmp_path, ".spill", ".spill.tmp") == []
 
 
 def test_reclaim_does_not_silence_missing_tmp_without_target(
@@ -523,7 +512,7 @@ def test_reclaim_does_not_silence_missing_tmp_without_target(
         http_status=200,
         content_encoding="identity",
         payload_enc=b"encrypted-raw",
-        crypto=crypto(),
+        crypto=make_crypto(b"r"),
     )
     tmp = final.with_name(final.name + ".tmp")
     final.rename(tmp)
@@ -539,13 +528,13 @@ def test_reclaim_does_not_silence_missing_tmp_without_target(
     monkeypatch.setattr(os, "replace", remove_then_fail)
 
     with pytest.raises(FileNotFoundError):
-        store.reclaim_idle("report", crypto())
+        store.reclaim_idle("report", make_crypto(b"r"))
     assert not final.exists()
 
 
 def test_stream_delete_reconciles_orphan_markers(tmp_path: Path) -> None:
     store = RawSpillStore(tmp_path, header_only_min_age_s=0)
-    stream = store.open_stream("report", crypto(), capture_bytes=4096)
+    stream = store.open_stream("report", make_crypto(b"r"), capture_bytes=4096)
     source = stream.source
     stream_id = stream.stream_id
     reserve = stream.reservation.path
@@ -569,9 +558,9 @@ def test_stream_delete_reconciles_orphan_markers(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert reserve.exists()
-    store.reclaim_idle("reply", crypto())
-    assert leftover_names(tmp_path, ".reserve") == []
-    assert leftover_names(tmp_path, ".quarantine") == []
+    store.reclaim_idle("reply", make_crypto(b"r"))
+    assert leftover_spill_names(tmp_path, ".reserve") == []
+    assert leftover_spill_names(tmp_path, ".quarantine") == []
     assert headerq.exists()
     assert_quota(store, 0)
     assert store.accounted_usage() == 0
@@ -593,12 +582,12 @@ async def test_32_unreadable_objects_do_not_stop_shared_volume_polls(
     alerts = FakeAlerts()
     service_type = ReportIngestService if source == "report" else ReplyIngestService
     await service_type(
-        gateway, FakeRepository(), crypto(), alerts=alerts, spill=store
+        gateway, FakeRepository(), make_crypto(b"r"), alerts=alerts, spill=store
     ).poll_once()
     assert gateway.calls == 1
     assert_quota(store, 0)
-    assert leftover_names(tmp_path, ".spill") == []
-    assert leftover_names(tmp_path, ".cq")
+    assert leftover_spill_names(tmp_path, ".spill") == []
+    assert leftover_spill_names(tmp_path, ".cq")
     assert store.artifact_stats().quarantine_count >= 1
     assert any(item["alert_type"] == "vendor_raw_nonactive_quarantine" for item in alerts.events)
 
@@ -632,16 +621,16 @@ async def test_32_orphan_markers_do_not_stop_reply(tmp_path: Path) -> None:
     assert_quota(store, 0)
     gateway = RecordingGateway(empty_payload())
     await ReplyIngestService(
-        gateway, FakeRepository(), crypto(), alerts=FakeAlerts(), spill=store
+        gateway, FakeRepository(), make_crypto(b"r"), alerts=FakeAlerts(), spill=store
     ).poll_once()
     assert gateway.calls == 1
-    assert leftover_names(tmp_path, ".reserve", ".quarantine") == []
+    assert leftover_spill_names(tmp_path, ".reserve", ".quarantine") == []
     assert_quota(store, 0)
 
 
 def test_authenticated_prefix_is_never_deleted_as_empty(tmp_path: Path) -> None:
     store = RawSpillStore(tmp_path, header_only_min_age_s=0)
-    stream = store.open_stream("report", crypto(), capture_bytes=4096)
+    stream = store.open_stream("report", make_crypto(b"r"), capture_bytes=4096)
     stream.announce(http_status=200, content_encoding="identity")
     assert stream.feed(b'{"code":0,"data":[{"ok":true}]}') is True
     assert stream.flush() is True
@@ -650,10 +639,10 @@ def test_authenticated_prefix_is_never_deleted_as_empty(tmp_path: Path) -> None:
         handle.flush()
         os.fsync(handle.fileno())
     age_path(stream.path)
-    result = store.reclaim_idle("report", crypto())
+    result = store.reclaim_idle("report", make_crypto(b"r"))
     assert result.header_only == 0
     assert stream.path.exists()
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert recovered
     assert recovered[0].payload_sha256
     assert recovered[0].capture_state in {"truncated", "protocol_invalid"}
@@ -673,7 +662,7 @@ def test_nonactive_quarantine_has_capacity_retention_metrics(tmp_path: Path) -> 
         path = tmp_path / f"report-{index:064x}.spill"
         path.write_bytes(b"corrupt")
         os.utime(path, ns=(fixed_ns, fixed_ns))
-    result = store.reclaim_idle("report", crypto())
+    result = store.reclaim_idle("report", make_crypto(b"r"))
     assert result.isolated >= 2
     stats = store.artifact_stats()
     assert stats.active_count == 0
@@ -682,12 +671,12 @@ def test_nonactive_quarantine_has_capacity_retention_metrics(tmp_path: Path) -> 
     assert stats.capacity_dropped_total >= 1
     assert_quota(store, 0)
 
-    retained = leftover_names(tmp_path, ".cq")
+    retained = leftover_spill_names(tmp_path, ".cq")
     assert retained
     for name in retained:
         age_path(tmp_path / name, seconds=120)
     store.cipherq_retention_s = 30
-    expired = store.reclaim_idle("reply", crypto())
+    expired = store.reclaim_idle("reply", make_crypto(b"r"))
     assert expired.cipherq_expired >= 1
     assert store.artifact_stats().cipherq_count == 0
 
@@ -716,19 +705,19 @@ async def test_quarantine_bytes_do_not_consume_activity_account(tmp_path: Path) 
     assert store.accounted_usage() == 0
     gateway = RecordingGateway(empty_payload())
     await ReplyIngestService(
-        gateway, FakeRepository(), crypto(), alerts=FakeAlerts(), spill=store
+        gateway, FakeRepository(), make_crypto(b"r"), alerts=FakeAlerts(), spill=store
     ).poll_once()
     assert gateway.calls == 1
 
 
 def test_young_unauthenticated_partial_is_not_isolated(tmp_path: Path) -> None:
     store = RawSpillStore(tmp_path)
-    stream = store.open_stream("report", crypto(), capture_bytes=4096)
+    stream = store.open_stream("report", make_crypto(b"r"), capture_bytes=4096)
     with stream.path.open("ab") as handle:
         handle.write(b"\xff\xff\xff\xff\x00")
         handle.flush()
         os.fsync(handle.fileno())
-    result = store.reclaim_idle("report", crypto())
+    result = store.reclaim_idle("report", make_crypto(b"r"))
     assert result.isolated == 0
     assert stream.path.exists()
     assert_quota(store, 1)
@@ -736,15 +725,15 @@ def test_young_unauthenticated_partial_is_not_isolated(tmp_path: Path) -> None:
 
 def test_rewrite_hdr_tmp_is_promoted(tmp_path: Path) -> None:
     store = RawSpillStore(tmp_path)
-    stream = store.open_stream("report", crypto(), capture_bytes=4096)
+    stream = store.open_stream("report", make_crypto(b"r"), capture_bytes=4096)
     stream.announce(http_status=200, content_encoding="identity")
     hdr = stream.path.with_name(stream.path.name + ".hdr")
     hdr.write_bytes(stream.path.read_bytes())
     stream.path.unlink()
-    store.reclaim_idle("report", crypto())
+    store.reclaim_idle("report", make_crypto(b"r"))
     assert stream.path.exists()
     assert not hdr.exists()
     assert store.list_reservations()
-    recovered = store.list_pending_streams(crypto())
+    recovered = store.list_pending_streams(make_crypto(b"r"))
     assert recovered
     assert recovered[0].http_status == 200

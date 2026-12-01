@@ -13,6 +13,7 @@ from scripts_support.maintain_partitions import (
     partition_plan,
     partition_start,
 )
+from tests.support.fake_db import FakeConnection, FakeResult
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
@@ -38,40 +39,10 @@ def test_partition_start_rejects_unowned_or_malformed_names() -> None:
         partition_start('sms_reply_2025_06";DROP TABLE audit_log;--')
 
 
-class FakeResult:
-    def __init__(
-        self,
-        *,
-        scalar: object | None = None,
-        rows: list[dict[str, str]] | None = None,
-    ) -> None:
-        self.scalar = scalar
-        self.rows = rows or []
-
-    def scalar_one(self) -> object:
-        return self.scalar
-
-    def scalar_one_or_none(self) -> object | None:
-        return self.scalar
-
-    def mappings(self) -> list[dict[str, str]]:
-        return self.rows
-
-
-class FakeConnection:
-    def __init__(self, *, lock_acquired: bool = True) -> None:
-        self.lock_acquired = lock_acquired
-        self.statements: list[tuple[str, object | None]] = []
-
-    async def execute(
-        self,
-        statement: object,
-        parameters: object | None = None,
-    ) -> FakeResult:
-        sql = str(statement)
-        self.statements.append((sql, parameters))
+def _partition_connection(*, lock_acquired: bool = True) -> FakeConnection:
+    def handle(sql: str, _parameters: object) -> FakeResult:
         if "pg_try_advisory_xact_lock" in sql:
-            return FakeResult(scalar=self.lock_acquired)
+            return FakeResult(scalar=lock_acquired)
         if "msg_retention_months" in sql:
             return FakeResult(scalar="12")
         if "SELECT now()" in sql:
@@ -107,27 +78,29 @@ class FakeConnection:
             )
         return FakeResult()
 
+    return FakeConnection(handler=handle)
+
 
 @pytest.mark.asyncio
 async def test_concurrent_partition_maintenance_skips_without_ddl() -> None:
-    connection = FakeConnection(lock_acquired=False)
+    connection = _partition_connection(lock_acquired=False)
 
     result = await maintain(connection, future_months=3)
 
     assert result.skipped is True
-    assert len(connection.statements) == 1
+    assert len(connection.calls) == 1
 
 
 @pytest.mark.asyncio
 async def test_partition_dry_run_plans_without_ddl_or_audit() -> None:
-    connection = FakeConnection()
+    connection = _partition_connection()
 
     result = await maintain(connection, dry_run=True, future_months=3)
 
     assert result.ensured == 7
     assert result.dropped == 2
     assert result.dry_run is True
-    sql = "\n".join(statement for statement, _ in connection.statements)
+    sql = "\n".join(statement for statement, _ in connection.calls)
     assert "CREATE TABLE" not in sql
     assert "DROP TABLE" not in sql
     assert "UPDATE sms_batch" not in sql
@@ -137,13 +110,13 @@ async def test_partition_dry_run_plans_without_ddl_or_audit() -> None:
 
 @pytest.mark.asyncio
 async def test_partition_maintenance_executes_safe_plan_and_audits_counts() -> None:
-    connection = FakeConnection()
+    connection = _partition_connection()
 
     result = await maintain(connection, future_months=3)
 
     assert result.ensured == 7
     assert result.dropped == 2
-    sql = "\n".join(statement for statement, _ in connection.statements)
+    sql = "\n".join(statement for statement, _ in connection.calls)
     assert sql.count('CREATE TABLE "public"') == 7
     assert sql.count("DROP TABLE") == 2
     assert 'DROP TABLE "public"."sms_message_2025_06"' in sql
@@ -159,7 +132,7 @@ async def test_partition_maintenance_executes_safe_plan_and_audits_counts() -> N
     assert 'SELECT batch_id FROM "public"."sms_message_2025_06"' in sql
     audit = next(
         parameters
-        for statement, parameters in connection.statements
+        for statement, parameters in connection.calls
         if "INSERT INTO audit_log" in statement
     )
     assert isinstance(audit, dict)
@@ -170,12 +143,12 @@ async def test_partition_maintenance_executes_safe_plan_and_audits_counts() -> N
 
 @pytest.mark.asyncio
 async def test_partition_maintenance_rejects_name_bound_mismatch_before_ddl() -> None:
-    connection = FakeConnection()
+    connection = _partition_connection()
     original_execute = connection.execute
 
     async def mismatched_execute(
         statement: object,
-        parameters: object | None = None,
+        parameters: object = None,
     ) -> FakeResult:
         result = await original_execute(statement, parameters)
         if "FROM pg_inherits" in str(statement):
@@ -189,7 +162,7 @@ async def test_partition_maintenance_rejects_name_bound_mismatch_before_ddl() ->
     with pytest.raises(ValueError, match="does not match"):
         await maintain(connection, future_months=3)
 
-    sql = "\n".join(statement for statement, _ in connection.statements)
+    sql = "\n".join(statement for statement, _ in connection.calls)
     assert "CREATE TABLE" not in sql
     assert "DROP TABLE" not in sql
 

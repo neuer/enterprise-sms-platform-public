@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
-from typing import Annotated, Any, Protocol, cast
+from typing import Annotated, Protocol, TypedDict, cast
 
 from fastapi import Depends, Security
 from fastapi.security import APIKeyHeader
@@ -236,6 +236,27 @@ class ApiAppContext:
     unlimited_quota_exempt_until: datetime | None = None
 
 
+class AppSendPolicy(TypedDict):
+    """数据库应用发送策略行的已校验字段映射。"""
+
+    app_id: int
+    name: str
+    dept: str
+    allowed_categories: str
+    default_sign: str | None
+    daily_quota: int
+    blacklist_check: bool
+    freq_override: dict[str, int] | None
+    rate_limit_per_min: int
+    recipient_limit_per_min: int
+    segment_limit_per_min: int
+    max_in_flight_chunks: int
+    allow_market_api_bulk: bool
+    allowed_ips: tuple[str, ...]
+    ip_allowlist_exempt_until: datetime | None
+    unlimited_quota_exempt_until: datetime | None
+
+
 # 仅发送策略列；内部重发不得复用包含 API Key 凭据的候选查询。
 APP_SEND_POLICY_COLUMNS = """id, name, dept, allowed_categories, default_sign,
  daily_quota, blacklist_check, freq_override, rate_limit_per_min,
@@ -244,57 +265,143 @@ APP_SEND_POLICY_COLUMNS = """id, name, dept, allowed_categories, default_sign,
  unlimited_quota_exempt_until"""
 
 
-def load_app_send_policy(row: RowMapping | Mapping[str, object]) -> dict[str, Any]:
+def _policy_int(
+    values: Mapping[str, object],
+    key: str,
+    minimum: int,
+    maximum: int,
+) -> int:
+    value = values[key]
+    if isinstance(value, bool) or not isinstance(value, int) or type(value) is not int:
+        raise ValueError("invalid app send policy")
+    if not minimum <= value <= maximum:
+        raise ValueError("invalid app send policy")
+    return value
+
+
+def _policy_bool(values: Mapping[str, object], key: str) -> bool:
+    value = values[key]
+    if not isinstance(value, bool):
+        raise ValueError("invalid app send policy")
+    return value
+
+
+def _policy_str(values: Mapping[str, object], key: str) -> str:
+    value = values[key]
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("invalid app send policy")
+    return value
+
+
+def _optional_policy_datetime(values: Mapping[str, object], key: str) -> datetime | None:
+    value = values[key]
+    if value is None:
+        return None
+    if not isinstance(value, datetime) or value.utcoffset() is None:
+        raise ValueError("invalid app send policy")
+    return value
+
+
+def load_app_send_policy(row: RowMapping | Mapping[str, object]) -> AppSendPolicy:
     """严格映射数据库发送策略；遗漏字段与合法空值不得混淆。"""
     values = {key.strip(): row[key.strip()] for key in APP_SEND_POLICY_COLUMNS.split(",")}
-    bounds = {
-        "id": (1, 2**63 - 1), "daily_quota": (0, 100_000_000),
-        "rate_limit_per_min": (1, 60_000),
-        "recipient_limit_per_min": (1, 100_000_000),
-        "segment_limit_per_min": (1, 100_000_000),
-        "max_in_flight_chunks": (1, 100_000),
-    }
-    for key, (minimum, maximum) in bounds.items():
-        value = values[key]
-        if type(value) is not int or not minimum <= value <= maximum:
-            raise ValueError("invalid app send policy")
-    for key in ("blacklist_check", "allow_market_api_bulk"):
-        if type(values[key]) is not bool:
-            raise ValueError("invalid app send policy")
-    for key in ("name", "dept", "allowed_categories"):
-        text_val = values[key]
-        if not isinstance(text_val, str) or not text_val.strip():
-            raise ValueError("invalid app send policy")
-    categories = frozenset(item.strip() for item in str(values["allowed_categories"]).split(","))
+    app_id = _policy_int(values, "id", 1, 2**63 - 1)
+    daily_quota = _policy_int(values, "daily_quota", 0, 100_000_000)
+    rate_limit_per_min = _policy_int(values, "rate_limit_per_min", 1, 60_000)
+    recipient_limit_per_min = _policy_int(values, "recipient_limit_per_min", 1, 100_000_000)
+    segment_limit_per_min = _policy_int(values, "segment_limit_per_min", 1, 100_000_000)
+    max_in_flight_chunks = _policy_int(values, "max_in_flight_chunks", 1, 100_000)
+    blacklist_check = _policy_bool(values, "blacklist_check")
+    allow_market_api_bulk = _policy_bool(values, "allow_market_api_bulk")
+    name = _policy_str(values, "name")
+    dept = _policy_str(values, "dept")
+    allowed_categories = _policy_str(values, "allowed_categories")
+    categories = frozenset(item.strip() for item in allowed_categories.split(","))
     if not categories or not categories.issubset(VALID_CATEGORIES):
         raise ValueError("invalid app send policy")
-    override = values["freq_override"]
-    frequency_bounds = {"verify_per_minute": 100, "verify_per_day": 10_000,
-                        "market_per_day": 1_000}
-    if override is not None:
-        if not isinstance(override, dict) or any(
-            key not in frequency_bounds or type(value) is not int
-            or not 1 <= value <= frequency_bounds[key]
-            for key, value in override.items()
-        ):
+    raw_override = values["freq_override"]
+    freq_override: dict[str, int] | None = None
+    if raw_override is not None:
+        if not isinstance(raw_override, dict):
             raise ValueError("invalid app send policy")
-        values["freq_override"] = dict(override)
-    for key in ("ip_allowlist_exempt_until", "unlimited_quota_exempt_until"):
-        value = values[key]
-        if value is not None and (
-            not isinstance(value, datetime) or value.utcoffset() is None
-        ):
+        frequency_bounds = {
+            "verify_per_minute": 100,
+            "verify_per_day": 10_000,
+            "market_per_day": 1_000,
+        }
+        parsed_override: dict[str, int] = {}
+        for raw_key, raw_val in raw_override.items():
+            if (
+                not isinstance(raw_key, str)
+                or raw_key not in frequency_bounds
+                or isinstance(raw_val, bool)
+                or not isinstance(raw_val, int)
+                or type(raw_val) is not int
+                or not 1 <= raw_val <= frequency_bounds[raw_key]
+            ):
+                raise ValueError("invalid app send policy")
+            parsed_override[raw_key] = raw_val
+        freq_override = parsed_override
+    ip_allowlist_exempt_until = _optional_policy_datetime(values, "ip_allowlist_exempt_until")
+    unlimited_quota_exempt_until = _optional_policy_datetime(
+        values,
+        "unlimited_quota_exempt_until",
+    )
+    default_sign = values["default_sign"]
+    if default_sign is not None and not isinstance(default_sign, str):
+        raise ValueError("invalid app send policy")
+    raw_ips = values["allowed_ips"]
+    allowed_ips: tuple[str, ...] = ()
+    if raw_ips is not None:
+        if not isinstance(raw_ips, (list, tuple)):
             raise ValueError("invalid app send policy")
-    if values["default_sign"] is not None and not isinstance(values["default_sign"], str):
-        raise ValueError("invalid app send policy")
-    ips = values["allowed_ips"]
-    if ips is not None and (
-        not isinstance(ips, (list, tuple)) or any(not isinstance(ip, str) for ip in ips)
-    ):
-        raise ValueError("invalid app send policy")
-    values["allowed_ips"] = tuple(ips or ())
-    values["app_id"] = values.pop("id")
-    return values
+        checked_ips: list[str] = []
+        for ip in raw_ips:
+            if not isinstance(ip, str):
+                raise ValueError("invalid app send policy")
+            checked_ips.append(ip)
+        allowed_ips = tuple(checked_ips)
+    return {
+        "app_id": app_id,
+        "name": name,
+        "dept": dept,
+        "allowed_categories": allowed_categories,
+        "default_sign": default_sign,
+        "daily_quota": daily_quota,
+        "blacklist_check": blacklist_check,
+        "freq_override": freq_override,
+        "rate_limit_per_min": rate_limit_per_min,
+        "recipient_limit_per_min": recipient_limit_per_min,
+        "segment_limit_per_min": segment_limit_per_min,
+        "max_in_flight_chunks": max_in_flight_chunks,
+        "allow_market_api_bulk": allow_market_api_bulk,
+        "allowed_ips": allowed_ips,
+        "ip_allowlist_exempt_until": ip_allowlist_exempt_until,
+        "unlimited_quota_exempt_until": unlimited_quota_exempt_until,
+    }
+
+
+def app_context_from_send_policy(policy: AppSendPolicy) -> ApiAppContext:
+    """从已校验的发送策略字典构造应用上下文。"""
+    categories = frozenset(item.strip() for item in policy["allowed_categories"].split(","))
+    return ApiAppContext(
+        app_id=policy["app_id"],
+        name=policy["name"],
+        dept=policy["dept"],
+        allowed_categories=categories,
+        default_sign=policy["default_sign"],
+        daily_quota=policy["daily_quota"],
+        blacklist_check=policy["blacklist_check"],
+        freq_override=policy["freq_override"],
+        rate_limit_per_min=policy["rate_limit_per_min"],
+        allowed_ips=policy["allowed_ips"],
+        recipient_limit_per_min=policy["recipient_limit_per_min"],
+        segment_limit_per_min=policy["segment_limit_per_min"],
+        max_in_flight_chunks=policy["max_in_flight_chunks"],
+        allow_market_api_bulk=policy["allow_market_api_bulk"],
+        ip_allowlist_exempt_until=policy["ip_allowlist_exempt_until"],
+        unlimited_quota_exempt_until=policy["unlimited_quota_exempt_until"],
+    )
 
 
 class ApiKeyRepository(Protocol):

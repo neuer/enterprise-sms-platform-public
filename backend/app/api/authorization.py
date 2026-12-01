@@ -12,14 +12,33 @@ from app.core.auth.runtime import AuthFacade, get_auth_facade
 from app.core.errors import ApiError
 
 
+def bearer_token(credentials: HTTPAuthorizationCredentials | None) -> str:
+    """提取并校验 Bearer 令牌格式。"""
+    if credentials is None or credentials.scheme.casefold() != "bearer":
+        raise ApiError(401, "UNAUTHORIZED", "缺少有效的 Bearer 令牌", None)
+    return credentials.credentials
+
+
+async def verify_admin_credentials(
+    facade: AuthFacade,
+    credentials: HTTPAuthorizationCredentials | None,
+    *,
+    forbidden_message: str = "仅管理员可操作",
+) -> tuple[JwtClaims, str]:
+    """校验 Bearer 令牌并确认管理员角色，返回 (claims, access_token)。"""
+    token = bearer_token(credentials)
+    claims = await facade.verify(token)
+    if claims.role != "admin":
+        raise ApiError(403, "FORBIDDEN", forbidden_message, None)
+    return claims, token
+
+
 async def require_web_actor(
     facade: Annotated[AuthFacade, Depends(get_auth_facade)],
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
 ) -> JwtClaims:
     """先验证 Bearer 的权威主体；业务构造不得提前访问其依赖。"""
-    if credentials is None or credentials.scheme.casefold() != "bearer":
-        raise ApiError(401, "UNAUTHORIZED", "缺少有效的 Bearer 令牌", None)
-    return await facade.verify(credentials.credentials)
+    return await facade.verify(bearer_token(credentials))
 
 
 WebActor = Annotated[JwtClaims, Depends(require_web_actor)]

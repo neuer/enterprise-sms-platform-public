@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import os
 import socket
 import subprocess
@@ -22,10 +21,10 @@ from sqlalchemy.pool import NullPool
 
 import app.services.report_repository as report_repository_module
 from app.core.jobtrack import JobTracker
-from app.services.crypto import CryptoService
 from app.services.report_ingest import ProtectedReport
 from app.services.report_repository import SqlReportRepository
 from app.services.report_timeout import ReportTimeoutService, ReportTimeoutStorageError
+from tests.support.crypto_fixtures import make_crypto
 
 CREATED_AT = datetime(2026, 7, 15, 8, tzinfo=UTC)
 MINIMAL_SCHEMA = """
@@ -118,13 +117,8 @@ CREATE TABLE IF NOT EXISTS sms_vendor_attempt (
 """
 
 
-def _crypto() -> CryptoService:
-    key = base64.b64encode(b"t" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
-
-
 def _protected_phone() -> Any:
-    return _crypto().protect_phone("13900001111")
+    return make_crypto(b"t").protect_phone("13900001111")
 
 
 class _SharedEngine:
@@ -1172,7 +1166,7 @@ async def test_report_state_deltas_match_facts_without_per_message_aggregation(
 
     engine, repository, _service, nonce = timeout_env
     batch_id = await _add_batch(engine, nonce=nonce, index=80, statuses=["sent"] * size)
-    crypto = _crypto()
+    crypto = make_crypto(b"t")
     reports: list[ProtectedReport] = []
     async with engine.begin() as connection:
         rows = list(

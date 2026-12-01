@@ -2,16 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import inspect
 import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncConnection
 
+import app.services.send_inflight as send_inflight
 from app.core.apikey import ApiAppContext
 from app.core.auth.accounts import (
     ActorPrincipal,
@@ -29,6 +30,7 @@ from app.services.idempotency import (
     IdempotencyFingerprint,
     IdempotencyScope,
 )
+from app.services.idempotency_lifecycle import IDEMPOTENCY_LIVE_SQL
 from app.services.pipeline import (
     AcceptCommitConflict,
     AcceptCommitUnknown,
@@ -44,7 +46,6 @@ from app.services.pipeline import (
     SensitiveWord,
     StoredBatch,
 )
-from app.services.pipeline_repository import IDEMPOTENCY_LIVE_SQL
 from app.services.send_admission import SendAdmissionRejected
 from app.services.send_inflight import (
     ACTIVE_INFLIGHT_STATES,
@@ -62,6 +63,7 @@ from app.services.send_inflight import (
 )
 from app.services.usage_ledger.common import UsageProjectionUnavailable, UsageReservation
 from app.services.usage_subject import UsageSubject
+from tests.support.fake_db import FakeConnection, FakeResult
 
 ADMIN = SecurityPrincipal(1, 10, "admin", "平台部", "admin")
 OPERATOR = SecurityPrincipal(2, 20, "operator01", "平台部", "operator")
@@ -89,26 +91,229 @@ def test_idempotency_live_sql_keeps_unknown_and_unfinished_callback() -> None:
     assert "phone" not in sql
 
 
-def test_inflight_optional_ids_have_explicit_asyncpg_types() -> None:
-    delta_src = inspect.getsource(_apply_reservation_delta)
-    load_src = inspect.getsource(_load_bound_batch)
-    assert "CAST(:next_state AS VARCHAR)" in delta_src
-    assert "CAST(:materialized_chunks AS INTEGER)" in delta_src
-    assert ":next_state IS NOT NULL" not in delta_src
-    assert "CAST(:batch_id AS BIGINT)" in load_src
-    assert ":batch_id IS NOT NULL" not in load_src
+@pytest.mark.asyncio
+async def test_inflight_optional_ids_have_explicit_asyncpg_types() -> None:
+    delta_conn = FakeConnection(
+        [
+            FakeResult(row={"reserved_chunks": 2, "conservation_blocked_at": None}),
+            FakeResult(
+                row={
+                    "id": 11,
+                    "generation": 1,
+                    "app_id": 7,
+                    "state": "materialized",
+                    "batch_id": 99,
+                    "reserved_chunks": 2,
+                    "expired": False,
+                }
+            ),
+            FakeResult(scalar=3),
+            FakeResult(scalar=11),
+        ]
+    )
+    changed = await _apply_reservation_delta(
+        cast(AsyncConnection, delta_conn),
+        operation="split",
+        app_id=7,
+        delta=1,
+        reservation_id=11,
+        generation=1,
+        expected_states=frozenset({"materialized"}),
+        next_state=None,
+        next_reserved_chunks=3,
+        reason=None,
+        materialized_chunks=None,
+        limit=10,
+        unbound_only=False,
+    )
+    assert changed is True
+    delta_sql, delta_params = delta_conn.calls[-1]
+    assert "UPDATE send_inflight_reservation" in delta_sql
+    assert "CAST(:next_state AS VARCHAR)" in delta_sql
+    assert "CAST(:materialized_chunks AS INTEGER)" in delta_sql
+    assert ":next_state IS NOT NULL" not in delta_sql
+    assert delta_params == {
+        "id": 11,
+        "generation": 1,
+        "next_state": None,
+        "occupancy": 3,
+        "materialized_chunks": None,
+        "reason": None,
+    }
+
+    load_conn = FakeConnection(
+        [
+            FakeResult(
+                row={
+                    "id": 99,
+                    "batch_no": "b1",
+                    "app_id": 7,
+                    "biz_id": "biz-1",
+                    "send_inflight_reservation_id": 11,
+                    "request_hash": "hash-1",
+                }
+            )
+        ]
+    )
+    bound = await _load_bound_batch(
+        cast(AsyncConnection, load_conn),
+        reservation_id=11,
+        batch_id=None,
+    )
+    assert bound is not None and bound["batch_no"] == "b1"
+    load_sql, load_params = load_conn.calls[0]
+    assert "CAST(:batch_id AS BIGINT)" in load_sql
+    assert ":batch_id IS NOT NULL" not in load_sql
+    assert load_params == {"batch_id": None, "reservation_id": 11}
 
 
-def test_inflight_mutations_use_conservation_primitive() -> None:
-    for source in (
-        inspect.getsource(release_in_flight_reservation),
-        inspect.getsource(release_unbound_acceptance_reservation),
-        inspect.getsource(materialize_in_flight_reservation),
-        inspect.getsource(reserve_in_flight_chunks),
-        inspect.getsource(expand_in_flight_for_split),
-    ):
-        assert "apply_inflight_delta" in source
-    assert inspect.getsource(apply_inflight_delta).count("def apply_inflight_delta") == 1
+@pytest.mark.asyncio
+async def test_inflight_mutations_use_conservation_primitive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    delegated_ops: list[tuple[str, int]] = []
+    real_apply = apply_inflight_delta
+
+    async def recording_apply(
+        connection: AsyncConnection,
+        **kwargs: Any,
+    ) -> InFlightReservation | bool:
+        delegated_ops.append((str(kwargs["operation"]), int(kwargs["delta"])))
+        return await real_apply(connection, **kwargs)
+
+    monkeypatch.setattr(send_inflight, "apply_inflight_delta", recording_apply)
+
+    reserve_conn = FakeConnection(
+        [
+            FakeResult(),
+            FakeResult(row={"reserved_chunks": 0, "conservation_blocked_at": None}),
+            FakeResult(scalar=2),
+            FakeResult(row={"id": 15, "generation": 1, "reserved_chunks": 2}),
+        ]
+    )
+    reserved = await reserve_in_flight_chunks(
+        cast(AsyncConnection, reserve_conn), app_id=7, estimated=2, limit=10
+    )
+    assert reserved == InFlightReservation(15, 1, 2)
+
+    materialize_conn = FakeConnection(
+        [
+            FakeResult(
+                row={
+                    "id": 15,
+                    "generation": 1,
+                    "app_id": 7,
+                    "reserved_chunks": 2,
+                    "state": "batch_bound",
+                }
+            ),
+            FakeResult(row={"reserved_chunks": 2, "conservation_blocked_at": None}),
+            FakeResult(
+                row={
+                    "id": 15,
+                    "generation": 1,
+                    "app_id": 7,
+                    "state": "batch_bound",
+                    "batch_id": 99,
+                    "reserved_chunks": 2,
+                    "expired": False,
+                }
+            ),
+            FakeResult(scalar=4),
+            FakeResult(scalar=15),
+        ]
+    )
+    await materialize_in_flight_reservation(
+        cast(AsyncConnection, materialize_conn), batch_id=99, actual_chunks=4, limit=10
+    )
+
+    split_conn = FakeConnection(
+        [
+            FakeResult(
+                row={
+                    "id": 15,
+                    "generation": 1,
+                    "app_id": 7,
+                    "reserved_chunks": 4,
+                    "materialized_chunks": 4,
+                    "state": "materialized",
+                }
+            ),
+            FakeResult(row={"reserved_chunks": 4, "conservation_blocked_at": None}),
+            FakeResult(
+                row={
+                    "id": 15,
+                    "generation": 1,
+                    "app_id": 7,
+                    "state": "materialized",
+                    "batch_id": 99,
+                    "reserved_chunks": 4,
+                    "expired": False,
+                }
+            ),
+            FakeResult(scalar=5),
+            FakeResult(scalar=15),
+        ]
+    )
+    assert await expand_in_flight_for_split(
+        cast(AsyncConnection, split_conn), batch_id=99, delta=1, limit=10
+    )
+
+    release_conn = FakeConnection(
+        [
+            FakeResult(row={"reserved_chunks": 5, "conservation_blocked_at": None}),
+            FakeResult(
+                row={
+                    "id": 15,
+                    "generation": 1,
+                    "app_id": 7,
+                    "state": "materialized",
+                    "batch_id": 99,
+                    "reserved_chunks": 5,
+                    "expired": False,
+                }
+            ),
+            FakeResult(scalar=0),
+            FakeResult(scalar=15),
+        ]
+    )
+    assert await release_in_flight_reservation(
+        cast(AsyncConnection, release_conn),
+        reservation_id=15,
+        generation=1,
+        reason="batch-completed",
+        app_id=7,
+    )
+
+    unbound_conn = FakeConnection(
+        [
+            FakeResult(row={"reserved_chunks": 2, "conservation_blocked_at": None}),
+            FakeResult(
+                row={
+                    "id": 16,
+                    "generation": 1,
+                    "app_id": 7,
+                    "state": "reserved",
+                    "batch_id": None,
+                    "reserved_chunks": 2,
+                    "expired": False,
+                }
+            ),
+            FakeResult(scalar=0),
+            FakeResult(scalar=16),
+        ]
+    )
+    assert await release_unbound_acceptance_reservation(
+        cast(AsyncConnection, unbound_conn), reservation_id=16, generation=1, app_id=7
+    )
+
+    assert delegated_ops == [
+        ("reserve", 2),
+        ("materialize", 2),
+        ("split", 1),
+        ("release", 0),
+        ("release", 0),
+    ]
     assert frozenset({"reserved", "batch_bound", "materialized"}) == ACTIVE_INFLIGHT_STATES
     assert (
         frozenset(
@@ -126,10 +331,57 @@ def test_inflight_mutations_use_conservation_primitive() -> None:
     )
 
 
-def test_split_expand_does_not_lock_reservation_before_balance() -> None:
-    source = inspect.getsource(expand_in_flight_for_split)
-    assert "FOR UPDATE" not in source
-    assert "apply_inflight_delta" in source
+@pytest.mark.asyncio
+async def test_split_expand_does_not_lock_reservation_before_balance() -> None:
+    conn = FakeConnection(
+        [
+            FakeResult(
+                row={
+                    "id": 15,
+                    "generation": 1,
+                    "app_id": 7,
+                    "reserved_chunks": 4,
+                    "materialized_chunks": 4,
+                    "state": "materialized",
+                }
+            ),
+            FakeResult(row={"reserved_chunks": 4, "conservation_blocked_at": None}),
+            FakeResult(
+                row={
+                    "id": 15,
+                    "generation": 1,
+                    "app_id": 7,
+                    "state": "materialized",
+                    "batch_id": 99,
+                    "reserved_chunks": 4,
+                    "expired": False,
+                }
+            ),
+            FakeResult(scalar=6),
+            FakeResult(scalar=15),
+        ]
+    )
+    expanded = await expand_in_flight_for_split(
+        cast(AsyncConnection, conn), batch_id=99, delta=2, limit=10
+    )
+    assert expanded is True
+    lookup_sql, lookup_params = conn.calls[0]
+    assert "FROM send_inflight_reservation" in lookup_sql
+    assert "FOR UPDATE" not in lookup_sql
+    assert lookup_params == {"batch_id": 99}
+    locked_sqls = [sql for sql, _ in conn.calls if "FOR UPDATE" in sql]
+    assert len(locked_sqls) == 2
+    assert "FROM send_inflight_balance" in locked_sqls[0]
+    assert "FROM send_inflight_reservation" in locked_sqls[1]
+    assert conn.calls[3][1] == {"app_id": 7, "next_value": 6, "stored": 4}
+    assert conn.calls[4][1] == {
+        "id": 15,
+        "generation": 1,
+        "next_state": None,
+        "occupancy": 6,
+        "materialized_chunks": 6,
+        "reason": None,
+    }
 
 
 def crypto() -> CryptoService:

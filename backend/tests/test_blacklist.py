@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 from collections.abc import Awaitable, Callable
 
 import pytest
@@ -19,13 +18,7 @@ from app.services.blacklist import (
     BlacklistUpsertResult,
     RedisBlacklistCache,
 )
-from app.services.crypto import CryptoService
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"b" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
-
+from tests.support.crypto_fixtures import make_crypto
 
 PRINCIPAL = SecurityPrincipal(1, 11, "admin01", "平台部", "admin")
 
@@ -119,7 +112,7 @@ class FakeCache:
 async def test_blacklist_add_deduplicates_to_hmac_and_audits_count_only() -> None:
     repository = FakeRepository()
     cache = FakeCache()
-    service = BlacklistService(repository, cache, crypto())
+    service = BlacklistService(repository, cache, make_crypto(b"b"))
 
     result = await service.add(
         ["13800138000", "13800138000", "13900139000"],
@@ -143,7 +136,7 @@ async def test_blacklist_add_deduplicates_to_hmac_and_audits_count_only() -> Non
 @pytest.mark.asyncio
 async def test_blacklist_add_reports_updated_when_hmac_already_listed() -> None:
     repository = FakeRepository()
-    service = BlacklistService(repository, FakeCache(), crypto())
+    service = BlacklistService(repository, FakeCache(), make_crypto(b"b"))
 
     first = await service.add(
         ["13800138000"], source="manual", remark=None, principal=PRINCIPAL, ip="10.0.0.8"
@@ -158,7 +151,7 @@ async def test_blacklist_add_reports_updated_when_hmac_already_listed() -> None:
 
 @pytest.mark.asyncio
 async def test_blacklist_add_rejects_invalid_phones_with_line_numbers_only() -> None:
-    service = BlacklistService(FakeRepository(), FakeCache(), crypto())
+    service = BlacklistService(FakeRepository(), FakeCache(), make_crypto(b"b"))
 
     with pytest.raises(ValueError) as caught:
         await service.add(
@@ -177,7 +170,7 @@ async def test_blacklist_add_rejects_invalid_phones_with_line_numbers_only() -> 
 @pytest.mark.asyncio
 async def test_blacklist_list_page_validates_filters() -> None:
     repository = FakeRepository()
-    service = BlacklistService(repository, FakeCache(), crypto())
+    service = BlacklistService(repository, FakeCache(), make_crypto(b"b"))
     await service.add(
         ["13800138000"],
         source="manual",
@@ -200,7 +193,7 @@ async def test_blacklist_list_page_validates_filters() -> None:
 async def test_blacklist_cache_filters_hmac_and_delete_invalidates_once() -> None:
     repository = FakeRepository()
     cache = FakeCache()
-    service = BlacklistService(repository, cache, crypto())
+    service = BlacklistService(repository, cache, make_crypto(b"b"))
     result = await service.add(
         ["13800138000"],
         source="manual",

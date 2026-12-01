@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import json
-import os
 from pathlib import Path
 from typing import Any
 
@@ -26,19 +24,8 @@ from app.services.raw_spill import (
     spill_file_identity_matches,
 )
 from app.services.report_ingest import ReportIngestService
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"r" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
-
-
-def leftover_names(directory: Path, *suffixes: str) -> list[str]:
-    return [
-        name
-        for name in os.listdir(directory)
-        if any(name.endswith(suffix) for suffix in suffixes)
-    ]
+from tests.support.crypto_fixtures import make_crypto, make_rotated_crypto
+from tests.support.raw_spill_fixtures import leftover_spill_names
 
 
 class FakeRepository:
@@ -82,7 +69,7 @@ def _write_spill(
         http_status=http_status,
         content_encoding=content_encoding,
         payload_enc=payload,
-        crypto=service or crypto(),
+        crypto=service or make_crypto(b"r"),
         capture_state=capture_state,
     )
 
@@ -156,7 +143,7 @@ def _recover(
         ReportIngestService(
             None,  # type: ignore[arg-type]
             repository,
-            crypto(),
+            make_crypto(b"r"),
             alerts=sink,
             spill=store,
         ).recover_spills()
@@ -167,7 +154,7 @@ def _recover(
 def test_authenticated_spill_round_trips_capture_state(tmp_path: Path) -> None:
     store = RawSpillStore(tmp_path)
     path = _write_spill(store, capture_state=CAPTURE_TRUNCATED, http_status=500)
-    pending = store.list_pending("report", crypto())
+    pending = store.list_pending("report", make_crypto(b"r"))
     assert len(pending) == 1
     assert pending[0].capture_state == CAPTURE_TRUNCATED
     assert pending[0].http_status == 500
@@ -205,8 +192,8 @@ def test_metadata_bit_flip_fails_auth_and_does_not_persist(tmp_path: Path) -> No
         recovered, repository, alerts = _recover(store)
         assert recovered == 0, field
         assert repository.events == [], field
-        assert leftover_names(work, ".spill") == [], field
-        assert leftover_names(work, ".cq"), field
+        assert leftover_spill_names(work, ".spill") == [], field
+        assert leftover_spill_names(work, ".cq"), field
         assert store.pending_count() == 0, field
         assert any(
             item["alert_type"] == "vendor_raw_nonactive_quarantine" for item in alerts.events
@@ -231,8 +218,8 @@ def test_header_and_payload_swap_fails_auth(tmp_path: Path) -> None:
     recovered, repository, _alerts = _recover(store)
     assert recovered == 0
     assert repository.events == []
-    assert leftover_names(tmp_path, ".spill") == []
-    assert leftover_names(tmp_path, ".cq")
+    assert leftover_spill_names(tmp_path, ".spill") == []
+    assert leftover_spill_names(tmp_path, ".cq")
 
 
 def test_cross_source_header_swap_fails_auth(tmp_path: Path) -> None:
@@ -266,7 +253,7 @@ def test_truncated_cannot_gain_replay_via_header_edit(tmp_path: Path) -> None:
     recovered, repository, _alerts = _recover(store)
     assert recovered == 0
     assert repository.events == []
-    assert leftover_names(tmp_path, ".spill") == []
+    assert leftover_spill_names(tmp_path, ".spill") == []
 
 
 def test_legacy_unauthenticated_spill_enters_human_inventory(tmp_path: Path) -> None:
@@ -287,14 +274,14 @@ def test_legacy_unauthenticated_spill_enters_human_inventory(tmp_path: Path) -> 
     assert is_non_replayable_capture(repository.events[0]["capture_state"])
     assert replay_forbidden_message(CAPTURE_UNKNOWN_LEGACY)
     assert any(item["alert_type"] == "vendor_raw_unknown_legacy" for item in alerts.events)
-    assert leftover_names(tmp_path, ".spill") == []
+    assert leftover_spill_names(tmp_path, ".spill") == []
 
 
 def test_filename_header_and_db_identity_are_consistent(tmp_path: Path) -> None:
     store = RawSpillStore(tmp_path)
     digest = "a" * 64
     path = _write_spill(store, payload=b"id-body", digest=digest, source="report")
-    record = store.list_pending("report", crypto())[0]
+    record = store.list_pending("report", make_crypto(b"r"))[0]
     assert record.path == path
     assert spill_file_identity_matches(record)
     assert record.source == "report"
@@ -325,7 +312,7 @@ def test_auth_failure_does_not_consume_activity_quota(tmp_path: Path) -> None:
     assert repository.events == []
     assert store.pending_count() == 0
     assert store.can_accept() is True
-    assert leftover_names(tmp_path, ".cq")
+    assert leftover_spill_names(tmp_path, ".cq")
     assert any(item["alert_type"] == "vendor_raw_nonactive_quarantine" for item in alerts.events)
     for item in alerts.events:
         detail = item.get("detail") or {}
@@ -346,7 +333,7 @@ def test_auth_failure_does_not_consume_activity_quota(tmp_path: Path) -> None:
 
 def test_stream_spill_and_db_share_authenticated_capture_state(tmp_path: Path) -> None:
     store = RawSpillStore(tmp_path)
-    service = crypto()
+    service = make_crypto(b"r")
     stream = store.open_stream("report", service, capture_bytes=4096)
     stream.announce(http_status=500, content_encoding="identity", protocol_invalid=True)
     assert stream.feed(b'{"code":0,"data":[]}') is True
@@ -377,10 +364,7 @@ def test_stream_spill_and_db_share_authenticated_capture_state(tmp_path: Path) -
 
 
 def test_keyring_try_all_versions_does_not_trust_header_hint(tmp_path: Path) -> None:
-    first = base64.b64encode(b"r" * 32).decode()
-    second = base64.b64encode(b"s" * 32).decode()
-    ring = json.dumps({"active_version": 2, "keys": {"1": first, "2": second}})
-    rotated = CryptoService.from_secret_values(ring, ring)
+    rotated = make_rotated_crypto(b"r", b"s")
     store = RawSpillStore(tmp_path)
     _write_spill(store, payload=b"rotated", digest="7" * 64, service=rotated, key_version=2)
     recovered = asyncio.run(

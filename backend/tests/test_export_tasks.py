@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import os
 from datetime import UTC, datetime
 from pathlib import Path
@@ -8,18 +7,13 @@ from uuid import UUID
 
 import pytest
 
-from app.services.crypto import CryptoService
 from app.services.export_file import ExportFileCodec
 from app.services.export_repository import ExpiredExport, ExportLeaseRef
 from app.tasks.export import cleanup_exports_once, dispatch_exports_once
 from app.tasks.scheduler import build_beat_schedule
+from tests.support.crypto_fixtures import make_crypto
 
 LEASE_ID = UUID("20000000-0000-4000-8000-000000000009")
-
-
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"t" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
 
 
 class FakeRepository:
@@ -91,7 +85,7 @@ async def test_dispatcher_sends_database_ids_to_bulk_queue_adapter() -> None:
 async def test_cleanup_removes_ciphertext_before_clearing_database_reference(
     tmp_path: Path,
 ) -> None:
-    codec = ExportFileCodec(crypto(), tmp_path)
+    codec = ExportFileCodec(make_crypto(b"t"), tmp_path)
     path = await codec.write_csv(3, LEASE_ID, ("phone",), _rows())
     events: list[str] = []
     original = codec.remove_artifact
@@ -134,7 +128,7 @@ def test_export_beat_tasks_use_bulk_queue_and_fixed_intervals() -> None:
 async def test_cleanup_converges_when_interrupted_between_delete_and_clear(
     tmp_path: Path,
 ) -> None:
-    codec = ExportFileCodec(crypto(), tmp_path)
+    codec = ExportFileCodec(make_crypto(b"t"), tmp_path)
     path = await codec.write_csv(3, LEASE_ID, ("phone",), _rows())
     repository = FakeRepository()
     repository._expired = [ExpiredExport(3, str(path))]
@@ -150,7 +144,7 @@ async def test_cleanup_converges_when_interrupted_between_delete_and_clear(
 async def test_cleanup_expires_directory_orphans_after_retention(
     tmp_path: Path,
 ) -> None:
-    codec = ExportFileCodec(crypto(), tmp_path)
+    codec = ExportFileCodec(make_crypto(b"t"), tmp_path)
     old_lease = UUID("30000000-0000-4000-8000-000000000009")
     orphan = await codec.write_csv(4, old_lease, ("phone",), _rows())
     part = tmp_path / f"export-4-{old_lease}.part"

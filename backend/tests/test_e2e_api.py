@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import ast
 import hashlib
 import hmac
-import inspect
 import json
+import re
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import cast
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -84,6 +86,72 @@ class FakeQuotaProbe:
         self.executed.append(sql)
 
 
+class RecordingProbe:
+    def __init__(
+        self,
+        *,
+        values: list[str] | None = None,
+        counts: list[int] | None = None,
+        redis_values: list[int] | None = None,
+    ) -> None:
+        self.values = list(values or [])
+        self.counts = list(counts or [])
+        self.redis_values = list(redis_values or [])
+        self.value_calls: list[tuple[str, dict[str, str]]] = []
+        self.count_calls: list[tuple[str, dict[str, str]]] = []
+        self.executed: list[tuple[str, dict[str, str]]] = []
+        self.redis_keys: list[str] = []
+        self.beat_events: list[str] = []
+
+    def psql_value(self, sql: str, **variables: str) -> str:
+        self.value_calls.append((sql, dict(variables)))
+        return self.values.pop(0)
+
+    def psql_count(self, sql: str, **variables: str) -> int:
+        self.count_calls.append((sql, dict(variables)))
+        return self.counts.pop(0)
+
+    def psql_execute(self, sql: str, **variables: str) -> None:
+        self.executed.append((sql, dict(variables)))
+
+    def redis_int(self, key: str) -> int:
+        self.redis_keys.append(key)
+        return self.redis_values.pop(0)
+
+    def stop_beat(self, rollback: RollbackStack) -> None:
+        rollback.defer(self.start_beat)
+        self.beat_events.append("stop")
+
+    def start_beat(self) -> None:
+        self.beat_events.append("start")
+
+
+def _install_recording_wait(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    max_polls: int = 8,
+) -> list[tuple[str, float, float]]:
+    waits: list[tuple[str, float, float]] = []
+
+    def fake_wait(
+        case_id: str,
+        predicate: Callable[[], object],
+        *,
+        timeout_s: float,
+        interval_s: float = 0.2,
+        **_kwargs: object,
+    ) -> object:
+        waits.append((case_id, timeout_s, interval_s))
+        for _ in range(max_polls):
+            value = predicate()
+            if value is not None:
+                return value
+        raise UatFailure(f"UAT-{case_id} timeout")
+
+    monkeypatch.setattr(e2e_api, "wait_until", fake_wait)
+    return waits
+
+
 def test_case_registry_is_exact_autopilot_subset() -> None:
     expected = tuple([f"{value:02d}" for value in range(5, 21)] + ["24", "25", "26", "27", "29"])
     assert expected == CASE_IDS
@@ -96,8 +164,6 @@ def test_ci_partitions_cover_every_api_case_once_without_shortening_timeouts() -
     assert set(flattened) == set(CASE_IDS)
     assert groups[:2] == [("11", "12"), ("27",)]
     assert e2e_api.ci_case_partition(0) == CASE_IDS
-    assert "timeout_s=130" in inspect.getsource(UatSuite.case_27)
-    assert "time.sleep(6)" in inspect.getsource(UatSuite.case_12)
 
 
 @pytest.mark.parametrize("index", [-1, 4])
@@ -123,14 +189,65 @@ def test_all_autopilot_cases_have_concrete_methods() -> None:
     assert all(callable(getattr(suite, f"case_{case_id}", None)) for case_id in CASE_IDS)
 
 
-def test_unmatched_uat_uses_vendor_contract_and_pseudonym_assertions() -> None:
-    source = inspect.getsource(UatSuite.case_25)
+def test_unmatched_uat_uses_vendor_contract_and_pseudonym_assertions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits = _install_recording_wait(monkeypatch)
+    probe = RecordingProbe(counts=[1, 1])
+    placeholder = UatSuite.stub(run_id="fixed-run")
+    phone = placeholder.phone(25, 0)
+    expected_mask = f"{phone[:3]}****{phone[-4:]}"
+    task_uuid = "20000000-0000-4000-8000-000000000025"
+    api = FakeHttp(
+        [
+            HttpResponse(202, {}),
+            HttpResponse(200, {"total": 0, "items": []}),
+            HttpResponse(200, {"total": 1, "items": [{"phone_mask": expected_mask}]}),
+            HttpResponse(202, {"id": task_uuid, "decrypted": False}),
+        ]
+    )
+    mock = FakeHttp([HttpResponse(200, {})])
+    suite = UatSuite(
+        api,
+        mock,
+        {},
+        probe=cast(ComposeProbe, probe),
+        run_id="fixed-run",
+    )
+    suite._tokens["admin01"] = "admin-token"
 
-    assert 'custom_id = f"legacy{self.run_id}"' in source
-    assert "custom_id ~ '^[0-9a-f]{64}$'" in source
-    assert "vendor_task_id ~ '^[0-9a-f]{64}$'" in source
-    assert "WHERE custom_id=CAST" not in source
-    assert "phone_mask=" not in source
+    suite.case_25()
+
+    assert waits == [("25", 20, 0.5)]
+    assert mock.calls[0][0][:2] == ("POST", "/_mock/state")
+    assert mock.calls[0][1]["payload"] == {
+        "enqueue_report": {
+            "taskId": "legacy-task-fixed-run",
+            "customId": "legacyfixed-run",
+            "phone": phone,
+            "reportStatus": 1,
+        }
+    }
+    assert api.calls[0][0][:2] == ("POST", "/api/v1/web/admin/jobs/poll_report/trigger")
+    assert api.calls[1][0][:2] == ("POST", "/api/v1/web/admin/unmatched-reports")
+    assert api.calls[3][0][:2] == ("POST", "/api/v1/web/admin/unmatched-reports/export")
+    assert api.calls[3][1]["payload"] == {"phone": phone, "decrypted": False}
+
+    unmatched_sql, unmatched_vars = probe.count_calls[0]
+    assert unmatched_vars == {}
+    assert "custom_id ~ '^[0-9a-f]{64}$'" in unmatched_sql
+    assert "vendor_task_id ~ '^[0-9a-f]{64}$'" in unmatched_sql
+    assert "WHERE custom_id=CAST" not in unmatched_sql
+    assert "phone_mask=" not in unmatched_sql
+
+    export_sql, export_vars = probe.count_calls[1]
+    assert export_vars == {"task_public_id": task_uuid}
+    assert "public_id=CAST(:'task_public_id' AS uuid)" in export_sql
+    assert "creator_account_id IS NOT NULL AND scope_resolved" in export_sql
+    assert "NOT (filters ? 'phone')" in export_sql
+    assert "jsonb_array_elements_text(filters->'phone_hmacs')" in export_sql
+    assert "phone_hmac !~ '^[0-9a-f]{64}$'" in export_sql
+    assert "filters::text !~ '1[0-9]{10}'" not in export_sql
 
 
 def test_rollback_stack_runs_lifo_and_reports_only_safe_error_types() -> None:
@@ -181,24 +298,122 @@ def test_wait_for_freq_minute_slack_only_sleeps_near_rollover() -> None:
     assert slept == []
 
 
-def test_uat_07_and_17_cover_scheduled_ci_races() -> None:
-    case_07 = inspect.getsource(UatSuite.case_07)
-    case_17 = inspect.getsource(UatSuite.case_17)
-    assert "wait_for_freq_minute_slack()" in case_07
-    assert 'wait_until("17/uncertain"' in case_17
-    assert "timeout_s=35" in case_17
-    assert 'wait_send("17/send-call"' in case_17
-
-
-def test_uat_19_waits_for_local_vendor_binding_before_manual_sync() -> None:
-    source = inspect.getsource(UatSuite.case_19)
-
-    assert 'wait_until("19", template_syncable' in source
-    assert source.index('wait_until("19", template_syncable') < source.index(
-        'f"/api/v1/web/templates/{template_id}/sync"'
+def test_uat_07_and_17_cover_scheduled_ci_races(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    slack_at_call_count: list[int] = []
+    api_07 = FakeHttp(
+        [
+            HttpResponse(200, {"batch_no": "a" * 32}),
+            HttpResponse(200, {"accepted": 1, "removed_freq_limit": 1}),
+        ]
     )
-    assert 'current.get("vendor_state") in {"pending", "approved", "rejected"}' in source
-    assert 'current.get("vendor_template_id")' in source
+    monkeypatch.setattr(
+        e2e_api,
+        "wait_for_freq_minute_slack",
+        lambda: slack_at_call_count.append(len(api_07.calls)),
+    )
+    suite_07 = UatSuite(api_07, None, {"app-iam": "iam-key"}, run_id="fixed-run")
+    suite_07.case_07()
+    assert slack_at_call_count == [0]
+    first_payload = cast(dict[str, object], api_07.calls[0][1]["payload"])
+    second_payload = cast(dict[str, object], api_07.calls[1][1]["payload"])
+    assert first_payload["mobiles"] == [suite_07.phone(7, 0)]
+    assert second_payload["mobiles"] == [suite_07.phone(7, 0), suite_07.phone(7, 1)]
+
+    waits = _install_recording_wait(monkeypatch)
+    slept: list[float] = []
+    monkeypatch.setattr(time, "sleep", slept.append)
+    batch_no = "c" * 32
+    custom_id = "c" * 24 + "0001"
+    api_17 = FakeHttp(
+        [
+            HttpResponse(200, {"batch_no": batch_no}),
+            HttpResponse(202, {}),
+            HttpResponse(202, {}),
+        ]
+    )
+    mock_17 = FakeHttp(
+        [
+            HttpResponse(200, {"send_latency_ms": 50}),
+            HttpResponse(200, {}),
+            HttpResponse(200, {}),
+            HttpResponse(200, {"send_calls": []}),
+            HttpResponse(200, {"send_calls": [{"customId": custom_id}]}),
+            HttpResponse(200, {"send_calls": [{"customId": custom_id}]}),
+            HttpResponse(200, {"send_calls": [{"customId": custom_id}]}),
+            HttpResponse(200, {}),
+        ]
+    )
+    probe_17 = RecordingProbe(
+        counts=[0],
+        values=["submitting", "uncertain", "0", "1", "uncertain", "submitted"],
+    )
+    suite_17 = UatSuite(
+        api_17,
+        mock_17,
+        {"app-iam": "iam-key"},
+        probe=cast(ComposeProbe, probe_17),
+        run_id="fixed-run",
+    )
+    suite_17._tokens["admin01"] = "admin-token"
+
+    suite_17.case_17()
+
+    assert ("17/uncertain", 35, 0.5) in waits
+    assert ("17/send-call", 15, 0.2) in waits
+    assert ("17/raw", 20, 0.5) in waits
+    assert ("17/submitted", 20, 0.5) in waits
+    assert slept == [pytest.approx(2.2)]
+    assert mock_17.calls[1][1]["payload"] == {"send_latency_ms": 12_000}
+    assert mock_17.calls[2][1]["payload"] == {"send_latency_ms": 0}
+    assert suite_17.rollback.restore() == ()
+    assert mock_17.calls[7][1]["payload"] == {"send_latency_ms": 50}
+
+
+def test_uat_19_waits_for_local_vendor_binding_before_manual_sync(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits = _install_recording_wait(monkeypatch)
+    api = FakeHttp(
+        [
+            HttpResponse(200, {"id": 31}),
+            HttpResponse(200, {"vendor_state": "submitting", "vendor_template_id": None}),
+            HttpResponse(200, {"vendor_state": "pending", "vendor_template_id": ""}),
+            HttpResponse(200, {"vendor_state": "pending", "vendor_template_id": "vt-31"}),
+            HttpResponse(202, {}),
+            HttpResponse(200, {"vendor_state": "pending", "vendor_template_id": "vt-31"}),
+            HttpResponse(200, {"vendor_state": "approved", "vendor_template_id": "vt-31"}),
+            HttpResponse(200, {}),
+            HttpResponse(422, {"code": "TEMPLATE_PARAM_MISMATCH"}),
+        ]
+    )
+    mock = FakeHttp(
+        [
+            HttpResponse(200, {"template_contents": []}),
+            HttpResponse(200, {"template_contents": ["尊敬的{s10}，验证码{s6}"]}),
+        ]
+    )
+    suite = UatSuite(api, mock, {"app-iam": "iam-key"}, run_id="fixed-run")
+    suite._tokens["admin01"] = "admin-token"
+
+    suite.case_19()
+
+    endpoints = [call[0][:2] for call in api.calls]
+    sync_index = endpoints.index(("POST", "/api/v1/web/templates/31/sync"))
+    assert endpoints[:sync_index] == [
+        ("POST", "/api/v1/web/templates"),
+        ("GET", "/api/v1/web/templates/31"),
+        ("GET", "/api/v1/web/templates/31"),
+        ("GET", "/api/v1/web/templates/31"),
+    ]
+    assert endpoints[sync_index + 1 :] == [
+        ("GET", "/api/v1/web/templates/31"),
+        ("GET", "/api/v1/web/templates/31"),
+        ("POST", "/api/v1/messages/send"),
+        ("POST", "/api/v1/messages/send"),
+    ]
+    assert waits == [("19", 15, 0.25), ("19", 15, 0.25), ("19", 15, 0.25)]
 
 
 def test_key_file_requires_fixed_apps_without_echoing_values(tmp_path: Path) -> None:
@@ -213,38 +428,76 @@ def test_phone_space_is_valid_unique_and_not_embedded_in_source() -> None:
     suite = UatSuite.stub(run_id="fixed-run")
     values = {suite.phone(1, index) for index in range(10)}
     assert len(values) == 10
-    assert all(len(value) == 11 and value.startswith("1") and value.isdecimal() for value in values)
+    assert all(
+        len(value) == 11 and value.startswith("1") and value.isdecimal() for value in values
+    )
+
+    for module_name in E2E_MODULE_PARTS:
+        tree = ast.parse((SCRIPTS / module_name).read_text(encoding="utf-8"), filename=module_name)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                assert all(not alias.name.startswith("app") for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module is not None:
+                assert not node.module.startswith("app")
 
     source = _e2e_source()
-    import re
-
     assert re.search(r"(?<!\d)1\d{10}(?!\d)", source) is None
     assert "dev_iam_verify_key" not in source
 
 
-def test_uat_25_checks_export_filter_shape_without_scanning_hmac_digits() -> None:
-    source = _e2e_source()
+def test_uat_24_checks_ciphertext_at_rest_and_masked_authorized_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_recording_wait(monkeypatch)
+    batch_no = "d" * 32
+    custom_id = "d" * 24 + "0001"
+    api = FakeHttp(
+        [
+            HttpResponse(200, {"batch_no": batch_no}),
+            HttpResponse(200, {"content": "验证码******"}),
+        ]
+    )
+    mock = FakeHttp(
+        [HttpResponse(200, {"send_calls": [{"customId": custom_id, "content": "验证码246810"}]})]
+    )
+    probe = RecordingProbe(counts=[1])
+    suite = UatSuite(
+        api,
+        mock,
+        {"app-iam": "iam-key"},
+        probe=cast(ComposeProbe, probe),
+        run_id="fixed-run",
+    )
 
-    assert "filters::text !~ '1[0-9]{10}'" not in source
-    assert "NOT (filters ? 'phone')" in source
-    assert "jsonb_array_elements_text(filters->'phone_hmacs')" in source
-    assert "phone_hmac !~ '^[0-9a-f]{64}$'" in source
-    assert "public_id=CAST(:'task_public_id' AS uuid)" in source
-    assert "creator_account_id IS NOT NULL AND scope_resolved" in source
+    suite.case_24()
 
+    batch_sql, batch_vars = probe.count_calls[0]
+    assert batch_vars == {"batch_no": batch_no}
+    assert "content='[encrypted]'" in batch_sql
+    assert "display_content_enc IS NOT NULL" in batch_sql
+    assert "octet_length(display_content_enc)>32" in batch_sql
+    assert "content LIKE '%******%'" not in batch_sql
 
-def test_uat_24_checks_ciphertext_at_rest_and_masked_authorized_read() -> None:
-    source = _e2e_source()
-    case_24 = source.split("    def case_24(self) -> None:", maxsplit=1)[1].split(
-        "\n    def case_", maxsplit=1
-    )[0]
-
-    assert "content='[encrypted]'" in case_24
-    assert "display_content_enc IS NOT NULL" in case_24
-    assert "octet_length(display_content_enc)>32" in case_24
-    assert 'stored_content = detail.get("content")' in case_24
-    assert '"******" not in stored_content' in case_24
-    assert "content LIKE '%******%'" not in case_24
+    unmasked_suite = UatSuite(
+        FakeHttp(
+            [
+                HttpResponse(200, {"batch_no": batch_no}),
+                HttpResponse(200, {"content": "验证码246810"}),
+            ]
+        ),
+        FakeHttp(
+            [
+                HttpResponse(
+                    200, {"send_calls": [{"customId": custom_id, "content": "验证码246810"}]}
+                )
+            ]
+        ),
+        {"app-iam": "iam-key"},
+        probe=cast(ComposeProbe, RecordingProbe(counts=[1])),
+        run_id="fixed-run",
+    )
+    with pytest.raises(UatFailure, match="UAT-24 persisted OTP was not masked"):
+        unmasked_suite.case_24()
 
 
 def test_compose_probe_uses_argv_variables_and_safe_scalar_counts(tmp_path: Path) -> None:
@@ -325,12 +578,58 @@ def test_callback_signature_verifier_rejects_stale_timestamp() -> None:
     )
 
 
-def test_heartbeat_case_waits_real_interval_without_mutating_history() -> None:
-    source = _e2e_source()
+def test_heartbeat_case_waits_real_interval_without_mutating_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits = _install_recording_wait(monkeypatch)
+    probe = RecordingProbe(counts=[3, 3, 4, 4, 4, 5])
+    api = FakeHttp(
+        [
+            HttpResponse(200, {"token": "admin-token", "user": {"account_id": 1}}),
+            HttpResponse(202, {}),
+            HttpResponse(
+                200, {"items": [{"id": 10, "detail": {"job_name": "dispatch_callbacks"}}]}
+            ),
+            HttpResponse(
+                200, {"items": [{"id": 10, "detail": {"job_name": "dispatch_callbacks"}}]}
+            ),
+            HttpResponse(
+                200,
+                {
+                    "items": [
+                        {"id": 10, "detail": {"job_name": "dispatch_callbacks"}},
+                        {"id": 11, "detail": {"job_name": "dispatch_callbacks"}},
+                    ]
+                },
+            ),
+            HttpResponse(200, [{"job_name": "dispatch_callbacks", "stalled": True}]),
+            HttpResponse(202, {}),
+            HttpResponse(
+                200,
+                [{"job_name": "dispatch_callbacks", "last_status": "success", "stalled": False}],
+            ),
+            HttpResponse(200, {"items": [{"object_id": "dispatch_callbacks"}]}),
+        ]
+    )
+    suite = UatSuite(
+        api,
+        None,
+        {},
+        mock_password="synthetic-password",
+        probe=cast(ComposeProbe, probe),
+        run_id="fixed-run",
+    )
 
-    assert "UPDATE job_run SET started_at" not in source
-    assert 'wait_until("27", stalled_alert, timeout_s=130' in source
-    assert '"provider_code": "ad"' in source
+    suite.case_27()
+
+    login_payload = cast(dict[str, object], api.calls[0][1]["payload"])
+    assert api.calls[0][0][:2] == ("POST", "/api/v1/web/auth/login")
+    assert login_payload["provider_code"] == "ad"
+    assert waits == [("27", 20, 0.5), ("27", 130, 1), ("27", 20, 0.5)]
+    assert probe.executed == []
+    assert probe.beat_events == ["stop", "start"]
+    assert suite.rollback.restore() == ()
+    assert probe.beat_events == ["stop", "start", "start"]
 
 
 def test_role_update_uses_account_id_from_login_response() -> None:
@@ -369,8 +668,6 @@ def test_role_update_uses_account_id_from_login_response() -> None:
         "role": "approver",
         "role_override": True,
     }
-
-
     assert http.calls[1][0][:2] == ("POST", "/api/v1/web/admin/step-up")
     assert http.calls[1][1]["payload"] == {
         "operation": "user_role_change", "target_id": "42",
@@ -382,38 +679,179 @@ def test_role_update_uses_account_id_from_login_response() -> None:
     }
 
 
-def test_callback_dead_case_waits_for_alert_after_dead_state_is_visible() -> None:
-    source = _e2e_source()
-    case_20 = source.split("    def case_20(self) -> None:", maxsplit=1)[1].split(
-        "\n    def case_", maxsplit=1
-    )[0]
+def test_callback_dead_case_waits_for_alert_after_dead_state_is_visible(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits = _install_recording_wait(monkeypatch)
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+    fixed_now = 1_700_000_000
+    monkeypatch.setattr(time, "time", lambda: float(fixed_now))
+    batch_no = "f" * 32
+    custom_id = "f" * 24 + "0001"
+    raw_body = '{"event":"batch.finished"}'
+    ts = str(fixed_now)
+    sig = hmac.new(b"cb-secret", f"{ts}.{raw_body}".encode(), hashlib.sha256).hexdigest()
 
-    assert 'lambda: self._alerts("20", "callback_dead") or None' in case_20
-    assert 'if not self._alerts("20", "callback_dead")' not in case_20
-    assert "return callback_task(task_id)" in case_20
+    retry_responses: list[HttpResponse] = []
+    for retry_count in range(1, 6):
+        retry_responses.append(
+            HttpResponse(
+                200,
+                {
+                    "items": [
+                        {"id": 999, "batch_no": batch_no, "retry_count": 0, "status": "dead"},
+                        {
+                            "id": 77,
+                            "batch_no": batch_no,
+                            "retry_count": retry_count,
+                            "status": "retrying",
+                        },
+                    ]
+                },
+            )
+        )
+        if retry_count < 5:
+            retry_responses.append(HttpResponse(202, {}))
+
+    api = FakeHttp(
+        [
+            HttpResponse(200, {"token": "app-grant"}),
+            HttpResponse(200, {"id": 9, "api_key": "cb-key", "callback_secret": "cb-secret"}),
+            HttpResponse(200, {"batch_no": batch_no}),
+            HttpResponse(202, {}),
+            HttpResponse(
+                200,
+                {
+                    "items": [
+                        {"id": 77, "batch_no": batch_no, "retry_count": 0, "status": "pending"}
+                    ]
+                },
+            ),
+            HttpResponse(202, {}),
+            *retry_responses,
+            HttpResponse(202, {}),
+            HttpResponse(
+                200,
+                {
+                    "items": [
+                        {"id": 999, "batch_no": batch_no, "status": "pending"},
+                        {"id": 77, "batch_no": batch_no, "status": "dead"},
+                    ]
+                },
+            ),
+            HttpResponse(200, {"items": []}),
+            HttpResponse(200, {"items": [{"id": 1}]}),
+            HttpResponse(200, {}),
+            HttpResponse(202, {}),
+            HttpResponse(200, {"items": [{"id": 77, "batch_no": batch_no, "status": "done"}]}),
+        ]
+    )
+    mock = FakeHttp(
+        [
+            HttpResponse(
+                200,
+                {"callback_failures": 0, "callback_status": 200, "callback_count": 0},
+            ),
+            HttpResponse(200, {}),
+            HttpResponse(200, {"send_calls": [{"customId": custom_id}]}),
+            HttpResponse(200, {}),
+            HttpResponse(200, [{"raw_body": raw_body, "timestamp": ts, "signature": sig}]),
+        ]
+    )
+    probe = RecordingProbe()
+    suite = UatSuite(
+        api,
+        mock,
+        {},
+        mock_password="synthetic-password",
+        probe=cast(ComposeProbe, probe),
+        run_id="fixed-run",
+    )
+    suite._tokens["admin01"] = "admin-token"
+
+    suite.case_20()
+
+    assert ("20-dead", 15, 0.25) in waits
+    assert ("20-alert", 15, 0.25) in waits
+    assert ("20-done", 15, 0.25) in waits
+    alert_calls = [
+        call for call in api.calls if str(call[0][1]).startswith("/api/v1/web/admin/alerts?")
+    ]
+    assert len(alert_calls) == 2
 
 
-def test_approval_expiration_case_waits_for_alert_after_expired_state_is_visible() -> None:
-    source = _e2e_source()
-    case_12 = source.split("    def case_12(self) -> None:", maxsplit=1)[1].split(
-        "\n    def case_", maxsplit=1
-    )[0]
+def test_approval_expiration_case_waits_for_alert_after_expired_state_is_visible(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits = _install_recording_wait(monkeypatch)
+    slept: list[float] = []
+    monkeypatch.setattr(time, "sleep", slept.append)
+    batch_no = "b" * 32
+    api = FakeHttp(
+        [
+            config_rows("market_approval_threshold", "50"),
+            config_rows("market_approval_threshold", "50"),
+            HttpResponse(200, {"token": "config-grant"}),
+            HttpResponse(200, []),
+            HttpResponse(
+                200,
+                {"batch_no": batch_no, "status": "pending_approval", "quota_cost": 1},
+            ),
+            HttpResponse(202, {}),
+            HttpResponse(200, {"status": "pending_approval"}),
+            HttpResponse(200, {"status": "expired"}),
+            HttpResponse(200, {"items": []}),
+            HttpResponse(200, {"items": [{"detail": {"batch_no": batch_no}}]}),
+        ]
+    )
+    probe = RecordingProbe(redis_values=[10, 10, 11, 11, 10])
+    suite = UatSuite(
+        api,
+        None,
+        {},
+        probe=cast(ComposeProbe, probe),
+        run_id="fixed-run",
+    )
+    suite._tokens.update({"admin01": "admin-token", "operator01": "operator-token"})
+    monkeypatch.setattr(suite, "_wait_admission_ready_for_volume", lambda *_args: None)
 
-    assert 'wait_until("12", quota_refunded, timeout_s=15' in case_12
-    assert 'wait_until("12", expiration_alert, timeout_s=15' in case_12
-    assert "redis_int(quota_key) != before" not in case_12
-    assert 'raise UatFailure("UAT-12 expiration alert missing")' not in case_12
+    suite.case_12()
+
+    assert slept == [6]
+    assert waits == [
+        ("12", 15, 0.25),
+        ("12", 15, 0.5),
+        ("12", 15, 0.25),
+        ("12", 15, 0.25),
+    ]
+    assert len(probe.redis_keys) == 5
 
 
-def test_scheduled_cancel_case_waits_for_durable_usage_release_projection() -> None:
-    source = _e2e_source()
-    case_15 = source.split("    def case_15(self) -> None:", maxsplit=1)[1].split(
-        "\n    def case_", maxsplit=1
-    )[0]
+def test_scheduled_cancel_case_waits_for_durable_usage_release_projection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits = _install_recording_wait(monkeypatch)
+    batch_no = "e" * 32
+    api = FakeHttp(
+        [
+            HttpResponse(200, {"batch_no": batch_no, "status": "scheduled"}),
+            HttpResponse(200, {}),
+            HttpResponse(200, {"status": "cancelled"}),
+        ]
+    )
+    probe = RecordingProbe(values=["2"], redis_values=[10, 11, 10])
+    suite = UatSuite(
+        api,
+        None,
+        {"app-oa": "oa-key"},
+        probe=cast(ComposeProbe, probe),
+        run_id="fixed-run",
+    )
 
-    assert 'wait_until("15", quota_refunded, timeout_s=15' in case_15
-    assert "redis_int(quota_key) != before" not in case_15
-    assert 'raise UatFailure("UAT-15 quota was not refunded")' not in case_15
+    suite.case_15()
+
+    assert waits == [("15", 15, 0.25)]
+    assert len(probe.redis_keys) == 3
 
 
 def test_approval_threshold_does_not_send_before_admission_is_ready(
@@ -482,11 +920,13 @@ def test_approval_expiration_case_requires_reserve_refund_and_alert(
             raise UatFailure(f"UAT-{case_id} timeout")
         return value
 
+    slept: list[float] = []
     monkeypatch.setattr(e2e_api, "wait_until", immediate_wait)
-    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(time, "sleep", slept.append)
 
     if should_pass:
         suite.case_12()
+        assert slept == [6]
     else:
         with pytest.raises(UatFailure, match="UAT-12"):
             suite.case_12()
@@ -618,44 +1058,120 @@ def test_run_emits_safe_per_case_progress(capsys: pytest.CaptureFixture[str]) ->
     assert json.loads(capsys.readouterr().out) == {"case": "05", "status": "success"}
 
 
-def test_fault_barrier_waits_for_queued_batches_and_chunks_that_can_still_send() -> None:
-    source = _e2e_source()
+def test_fault_barrier_waits_for_queued_batches_and_chunks_that_can_still_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits = _install_recording_wait(monkeypatch)
+    probe = RecordingProbe(counts=[2, 0])
+    suite = UatSuite(None, None, {}, probe=cast(ComposeProbe, probe), run_id="fixed-run")
 
-    barrier = source[source.index("def _wait_send_pipeline_idle") : source.index("def case_05")]
-    assert "FROM sms_batch b" in barrier
-    assert "b.status = 'queued'" in barrier
-    assert "c.batch_id = b.id" in barrier
-    assert (
-        "c.status IN ('pending','submitting','retrying','split_capacity_blocked','failover_pending')"  # noqa: E501
-        in barrier
+    suite._wait_send_pipeline_idle("16")
+
+    assert waits == [("16", 30, 0.5)]
+    assert len(probe.count_calls) == 2
+    barrier_sql, barrier_vars = probe.count_calls[0]
+    assert barrier_vars == {}
+    assert "FROM sms_batch b" in barrier_sql
+    assert "b.status = 'queued'" in barrier_sql
+    assert "c.batch_id = b.id" in barrier_sql
+    expected_states = (
+        "c.status IN ('pending','submitting','retrying',"
+        "'split_capacity_blocked','failover_pending')"
     )
-    assert "b.status = 'sending'" not in barrier
+    assert expected_states in barrier_sql
+    assert "b.status = 'sending'" not in barrier_sql
 
 
-def test_volume_case_waits_for_open_or_expired_recovery_hold() -> None:
-    source = _e2e_source()
+def test_volume_case_waits_for_open_or_expired_recovery_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits = _install_recording_wait(monkeypatch)
+    ticks = iter([10.0, 12.0, 16.0])
+    api = FakeHttp(
+        [
+            HttpResponse(503, {"code": "DEPENDENCY_UNAVAILABLE"}),
+            HttpResponse(200, {}),
+        ]
+    )
+    probe = RecordingProbe(values=["wait", "wait", "ready", "ready", "ready", "ready"])
+    suite = UatSuite(
+        api,
+        None,
+        {"app-iam": "iam-key"},
+        probe=cast(ComposeProbe, probe),
+        run_id="fixed-run",
+        clock=lambda: next(ticks),
+    )
 
-    helper = source[source.index("def _refresh_admission_snapshot") : source.index("def case_05")]
-    assert "state='open' AND valid_until > now()" in helper
-    assert "FROM send_admission_state WHERE scope='send'" in helper
-    assert "reason_code='recovery_hold'" in helper
-    assert "hold_until=now() - interval '1 second'" in helper
-    assert "hold_until IS NULL OR hold_until <= now()" not in helper
-    assert "persist_until_open" in helper
-    assert "timeout_s=75" in helper
-    assert "timeout_s=15" not in helper[helper.index("def _wait_admission_ready_for_volume") :]
-    assert 'category="verify"' in helper
-    assert 'category="notice"' not in helper
-    refresh_start = helper.index("def _refresh_admission_snapshot")
-    refresh = helper[refresh_start : helper.index("def _seed_completed_admission_hold")]
-    assert "self.api_send(" in refresh
-    assert "self._expect(" not in refresh
-    assert "900 + nonce" in helper
-    assert "nonce % 9" not in helper
-    assert 'self._wait_admission_ready_for_volume("08")' in source
-    assert 'self._wait_admission_ready_for_volume("26")' in source
-    assert 'self._wait_admission_ready_for_volume("18")' not in source
-    assert 'self._force_resume_and_verify_unpaused("18")' in source
+    suite._wait_admission_ready_for_volume("08")
+
+    assert waits == [("08", 75, 0.5)]
+    open_sql, _ = probe.value_calls[0]
+    assert "state='open' AND valid_until > now()" in open_sql
+    assert "FROM send_admission_state WHERE scope='send'" in open_sql
+    seed_sql, _ = probe.executed[0]
+    assert "reason_code='recovery_hold'" in seed_sql
+    assert "hold_until=now() - interval '1 second'" in seed_sql
+    assert "hold_until IS NULL OR hold_until <= now()" not in seed_sql
+    first_refresh = cast(dict[str, object], api.calls[0][1]["payload"])
+    second_refresh = cast(dict[str, object], api.calls[1][1]["payload"])
+    assert first_refresh["category"] == "verify"
+    assert first_refresh["mobiles"] == [suite.phone(8, 900)]
+    assert second_refresh["mobiles"] == [suite.phone(8, 901)]
+
+    cold_26 = UatSuite(FakeHttp([]), None, {}, run_id="fixed-run")
+    monkeypatch.setattr(
+        cold_26,
+        "_wait_admission_ready_for_volume",
+        lambda case_id: (_ for _ in ()).throw(UatFailure(f"blocked-{case_id}")),
+    )
+    with pytest.raises(UatFailure, match="blocked-26"):
+        cold_26.case_26()
+
+    batch_18 = "1" * 32
+    resent_18 = "2" * 32
+    api_18 = FakeHttp(
+        [
+            HttpResponse(200, {"resumed_batches": 0, "paused_codes": []}),
+            HttpResponse(200, {"realtime_code": None, "bulk_code": None}),
+            HttpResponse(200, {"batch_no": batch_18}),
+            HttpResponse(202, {}),
+            HttpResponse(200, {"failed": 1}),
+            HttpResponse(
+                200,
+                {
+                    "batch_no": resent_18,
+                    "resend_of": batch_18,
+                    "accepted": 1,
+                    "status": "queued",
+                },
+            ),
+        ]
+    )
+    mock_18 = FakeHttp(
+        [
+            HttpResponse(200, {"send_calls": [{"customId": batch_18[:24] + "0001"}]}),
+            HttpResponse(200, {"send_calls": [{"customId": resent_18[:24] + "0001"}]}),
+            HttpResponse(200, {"send_calls": [{"customId": resent_18[:24] + "0001"}]}),
+        ]
+    )
+    probe_18 = RecordingProbe(counts=[0], values=["2"], redis_values=[5, 6])
+    suite_18 = UatSuite(
+        api_18,
+        mock_18,
+        {"app-oa": "oa-key"},
+        probe=cast(ComposeProbe, probe_18),
+        run_id="fixed-run",
+    )
+    suite_18._tokens["admin01"] = "admin-token"
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(
+        suite_18,
+        "_wait_admission_ready_for_volume",
+        lambda _case_id: (_ for _ in ()).throw(AssertionError("case_18 must not wait volume")),
+    )
+    suite_18.case_18()
+    assert api_18.calls[0][0][:2] == ("POST", "/api/v1/web/admin/queue/resume?force=true")
 
 
 def test_force_resume_cleanup_verifies_pause_codes_are_cleared() -> None:
@@ -719,7 +1235,7 @@ def test_role_uat_does_not_write_without_reauthentication_grant(response: HttpRe
 @pytest.mark.parametrize("path", ["/api/v1/web/auth/login", "/api/v1/web/admin/step-up"])
 @pytest.mark.parametrize("delay", [15, 45, 300])
 def test_authentication_uat_obeys_explicit_admission_retry(
-    path: str, delay: int, monkeypatch,
+    path: str, delay: int, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     busy = HttpResponse(429, {"code": "RATE_LIMITED", "detail": {
         "auth_admission_retry": True, "retry_after_seconds": delay,
@@ -727,7 +1243,7 @@ def test_authentication_uat_obeys_explicit_admission_retry(
     success = HttpResponse(200, {"token": "synthetic-token"})
     http = FakeHttp([busy, success])
     suite = UatSuite(http, None, {})
-    delays = []
+    delays: list[float] = []
     monkeypatch.setattr(e2e_api.time, "sleep", delays.append)
     assert suite._authentication_request(path, payload={}) == success
     assert delays == [delay]
@@ -742,24 +1258,26 @@ def test_authentication_uat_obeys_explicit_admission_retry(
     (429, {"auth_admission_retry": True, "retry_after_seconds": True}),
 ])
 def test_authentication_uat_never_retries_other_rejections(
-    status: int, detail, monkeypatch,
+    status: int, detail: object, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     response = HttpResponse(status, {"code": "RATE_LIMITED", "detail": detail})
     http = FakeHttp([response])
     suite = UatSuite(http, None, {})
-    delays = []
+    delays: list[float] = []
     monkeypatch.setattr(e2e_api.time, "sleep", delays.append)
     assert suite._authentication_request("/api/v1/web/auth/login", payload={}) == response
     assert delays == [] and len(http.calls) == 1
 
 
-def test_authentication_uat_retry_budget_is_bounded(monkeypatch) -> None:
+def test_authentication_uat_retry_budget_is_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     busy = HttpResponse(429, {"code": "RATE_LIMITED", "detail": {
         "auth_admission_retry": True, "retry_after_seconds": 150,
     }})
     http = FakeHttp([busy, busy, busy])
     suite = UatSuite(http, None, {})
-    delays = []
+    delays: list[float] = []
     monkeypatch.setattr(e2e_api.time, "sleep", delays.append)
     assert suite._authentication_request("/api/v1/web/auth/login", payload={}) == busy
     assert delays == [150, 150] and len(http.calls) == 3
@@ -792,7 +1310,7 @@ def test_web_send_fixture_biz_id_cannot_collide_with_phone_detection(
     from app.core.sensitive_text import reject_phone_business_id
 
     http = FakeHttp([HttpResponse(200, {})])
-    suite = UatSuite(http, None, {}, run_id="fixed-run")  # type: ignore[arg-type]
+    suite = UatSuite(http, None, {}, run_id="fixed-run")
     suite._tokens["operator01"] = "synthetic-token"
     monkeypatch.setattr(e2e_api, "uuid4", lambda: UUID(hex=nonce))
     suite.web_send(

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -8,7 +7,6 @@ import pytest
 
 from app.core.auth.accounts import SecurityPrincipal
 from app.core.auth.export_authorization import ExportDownloadAuthorization
-from app.services.crypto import CryptoService
 from app.services.export import (
     ExportFilterSet,
     ExportForbidden,
@@ -17,6 +15,7 @@ from app.services.export import (
     ExportTaskInfo,
     ExportTooLarge,
 )
+from tests.support.crypto_fixtures import make_rotated_crypto
 
 PUBLIC_ID = UUID("c0a80101-0000-4000-8000-000000000134")
 COLLIDING_BATCH_NO = UUID("a1234567-8901-4abc-8abc-abcdefabcdef").hex
@@ -29,15 +28,6 @@ def principal(
     dept: str = "平台部",
 ) -> SecurityPrincipal:
     return SecurityPrincipal(account_id, account_id + 100, login_name, dept, role)  # type: ignore[arg-type]
-
-
-def crypto() -> CryptoService:
-    key1 = base64.b64encode(b"1" * 32).decode()
-    key2 = base64.b64encode(b"2" * 32).decode()
-    return CryptoService.from_secret_values(
-        '{"active_version":2,"keys":{"1":"' + key1 + '","2":"' + key2 + '"}}',
-        '{"active_version":2,"keys":{"1":"' + key1 + '","2":"' + key2 + '"}}',
-    )
 
 
 class FakeRepository:
@@ -148,7 +138,7 @@ class FakeRepository:
 @pytest.mark.asyncio
 async def test_masked_export_normalizes_phone_to_all_hmac_versions_and_department() -> None:
     repository = FakeRepository()
-    service = ExportService(repository, crypto(), retention_days=7)
+    service = ExportService(repository, make_rotated_crypto(), retention_days=7)
 
     task = await service.create(
         ExportRequestFilters(phone="13800138000", category="notice"),
@@ -168,7 +158,7 @@ async def test_masked_export_normalizes_phone_to_all_hmac_versions_and_departmen
 @pytest.mark.asyncio
 async def test_decrypted_export_and_cross_department_require_elevated_role() -> None:
     repository = FakeRepository()
-    service = ExportService(repository, crypto(), retention_days=7)
+    service = ExportService(repository, make_rotated_crypto(), retention_days=7)
     with pytest.raises(ExportForbidden):
         await service.create(
             ExportRequestFilters(),
@@ -187,7 +177,7 @@ async def test_decrypted_export_and_cross_department_require_elevated_role() -> 
 @pytest.mark.asyncio
 async def test_admin_can_scope_export_and_row_limit_is_enforced_before_creation() -> None:
     repository = FakeRepository(count=100_001)
-    service = ExportService(repository, crypto(), retention_days=7)
+    service = ExportService(repository, make_rotated_crypto(), retention_days=7)
     with pytest.raises(ExportTooLarge):
         await service.create(
             ExportRequestFilters(dept="财务部"),
@@ -201,7 +191,7 @@ async def test_admin_can_scope_export_and_row_limit_is_enforced_before_creation(
 
 @pytest.mark.asyncio
 async def test_export_time_range_must_be_aware_and_ordered() -> None:
-    service = ExportService(FakeRepository(), crypto(), retention_days=7)
+    service = ExportService(FakeRepository(), make_rotated_crypto(), retention_days=7)
     with pytest.raises(ValueError, match="timezone"):
         await service.create(
             ExportRequestFilters(start=datetime(2026, 7, 1)),
@@ -222,7 +212,7 @@ async def test_export_time_range_must_be_aware_and_ordered() -> None:
 @pytest.mark.asyncio
 async def test_status_access_passes_stable_subject_and_explicit_scope() -> None:
     repository = FakeRepository()
-    service = ExportService(repository, crypto(), retention_days=7)
+    service = ExportService(repository, make_rotated_crypto(), retention_days=7)
     task = await service.get(
         PUBLIC_ID,
         principal=principal(21, "approver-a", "approver"),
@@ -242,7 +232,7 @@ async def test_status_access_passes_stable_subject_and_explicit_scope() -> None:
 @pytest.mark.asyncio
 async def test_download_access_is_rechecked_and_transactionally_audited() -> None:
     repository = FakeRepository()
-    service = ExportService(repository, crypto(), retention_days=7)
+    service = ExportService(repository, make_rotated_crypto(), retention_days=7)
 
     actor = principal(21, "approver-a", "approver")
     expected = await service.precheck_downloadable(PUBLIC_ID, principal=actor)
@@ -276,7 +266,7 @@ async def test_download_access_is_rechecked_and_transactionally_audited() -> Non
 @pytest.mark.asyncio
 async def test_unmatched_dataset_is_admin_only_and_roundtrips_safe_filters() -> None:
     repository = FakeRepository()
-    service = ExportService(repository, crypto(), retention_days=7)
+    service = ExportService(repository, make_rotated_crypto(), retention_days=7)
     with pytest.raises(ExportForbidden):
         await service.create(
             ExportRequestFilters(dataset="unmatched", phone="13800138000"),
@@ -303,7 +293,7 @@ async def test_unmatched_dataset_is_admin_only_and_roundtrips_safe_filters() -> 
 
 @pytest.mark.asyncio
 async def test_exclusive_end_survives_normalization_and_rejects_ambiguous_end() -> None:
-    service = ExportService(FakeRepository(), crypto(), retention_days=7)
+    service = ExportService(FakeRepository(), make_rotated_crypto(), retention_days=7)
     start = datetime.fromisoformat("2026-01-31T00:00:00+08:00")
     end = datetime.fromisoformat("2026-02-01T00:00:00+08:00")
     value = service._normalize(
@@ -328,7 +318,7 @@ def test_unknown_persisted_dataset_fails_closed(dataset) -> None:
 @pytest.mark.parametrize("marker", ["13800138000", "prefix13800138000suffix"])
 async def test_export_rejects_phone_in_metadata_before_query(field: str, marker: str) -> None:
     repository = FakeRepository(count=0)
-    service = ExportService(repository, crypto(), retention_days=30)
+    service = ExportService(repository, make_rotated_crypto(), retention_days=30)
     with pytest.raises(ValueError) as error:
         await service.create(
             ExportRequestFilters(**{field: marker}),
@@ -347,7 +337,7 @@ async def test_export_keeps_canonical_batch_reference_with_numeric_collision() -
     batch_no = COLLIDING_BATCH_NO
     payload = ExportFiltersModel(batch_no=batch_no)
     repository = FakeRepository()
-    service = ExportService(repository, crypto(), retention_days=30)
+    service = ExportService(repository, make_rotated_crypto(), retention_days=30)
     await service.create(
         ExportRequestFilters(batch_no=payload.batch_no),
         decrypted=False,
@@ -401,7 +391,7 @@ def test_persisted_export_filters_cannot_bypass_metadata_validation() -> None:
 @pytest.mark.parametrize("dept", ["", "   "])
 async def test_non_admin_empty_scope_never_creates_export(role: str, dept: str) -> None:
     repository = FakeRepository()
-    service = ExportService(repository, crypto(), retention_days=7)
+    service = ExportService(repository, make_rotated_crypto(), retention_days=7)
     with pytest.raises(ValueError):
         principal(1, "synthetic-user", role, dept)
     # 显式构造旧版本坏快照，独立验证服务兜底；生产构造已在上一断言拒绝。

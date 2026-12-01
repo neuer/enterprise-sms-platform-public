@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
@@ -19,6 +19,7 @@ from app.services.idempotency import (
     IdempotencyFingerprint,
     IdempotencyScope,
 )
+from app.services.runtime_policy import RuntimePolicy
 from app.services.uncertain_source import UncertainSourceProof
 from app.services.usage_ledger.common import FrequencyDecisionItem, UsageReservation
 from app.services.usage_subject import UsageSubject
@@ -134,6 +135,27 @@ class PipelineConfig:
     test_send_max: int = 5
     max_schedule_ahead_days: int = 90
     vendor_batch_size: int = 500
+
+    @classmethod
+    def from_mapping(cls, values: Mapping[str, str]) -> PipelineConfig:
+        """从 sys_config 键值映射构建流水线配置。"""
+        policy = RuntimePolicy.from_mapping(values)
+        return cls(
+            unsubscribe_suffix=policy.unsubscribe_suffix,
+            unsubscribe_auto_append=policy.unsubscribe_auto_append,
+            verify_otp_mask=policy.verify_otp_mask,
+            verify_per_minute=policy.verify_freq_per_minute,
+            verify_per_day=policy.verify_freq_per_day,
+            market_per_day=policy.market_freq_per_day,
+            dept_daily_quota=int(values.get("dept_daily_quota", "0")),
+            market_window=policy.market_send_window,
+            sensitive_hit_action=policy.sensitive_hit_action,
+            approval_threshold=policy.approval_threshold,
+            market_approval_threshold=policy.market_approval_threshold,
+            approval_expire_hours=policy.approval_expire_hours,
+            test_send_max=policy.test_send_max,
+            vendor_batch_size=max(1, int(values.get("vendor_batch_size", "500"))),
+        )
 
 
 @dataclass(frozen=True, slots=True)

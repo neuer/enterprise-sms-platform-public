@@ -40,7 +40,7 @@ class SendAdmissionMixin:
     admission_guard: SendAdmissionPort | None
 
     @staticmethod
-    def _resolve_policy(
+    def resolve_policy(
         app: ApiAppContext,
         request: SendRequest,
     ) -> CategoryPolicy:
@@ -49,6 +49,8 @@ class SendAdmissionMixin:
             app.allowed_categories,
             notice_blacklist=app.blacklist_check,
         )
+
+    _resolve_policy = resolve_policy
 
     @staticmethod
     def _is_system_resend(request: SendRequest) -> bool:

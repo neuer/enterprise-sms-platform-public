@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from app.api.admin_step_up import AdminStepUp, AdminStepUpToken
 from app.api.auth import ERROR_RESPONSE, bearer_scheme
+from app.api.authorization import bearer_token, verify_admin_credentials
 from app.core.audit import audited
 from app.core.auth.accounts import AccountSourceConflict
 from app.core.auth.admin_authorization import AdminAuthorization
@@ -111,22 +112,6 @@ class PasswordResetModel(StrictModel):
     )
 
 
-def _token(credentials: HTTPAuthorizationCredentials | None) -> str:
-    if credentials is None or credentials.scheme.casefold() != "bearer":
-        raise ApiError(401, "UNAUTHORIZED", "缺少有效的 Bearer 令牌", None)
-    return credentials.credentials
-
-
-async def _admin(
-    facade: AuthFacade,
-    credentials: HTTPAuthorizationCredentials | None,
-) -> JwtClaims:
-    claims = await facade.verify(_token(credentials))
-    if claims.role != "admin":
-        raise ApiError(403, "FORBIDDEN", "仅管理员可管理用户", None)
-    return claims
-
-
 async def require_admin(
     facade: Annotated[AuthFacade, Depends(get_auth_facade)],
     credentials: Annotated[
@@ -136,7 +121,12 @@ async def require_admin(
 ) -> JwtClaims:
     """在构造管理员业务依赖前完成 Bearer 与角色校验。"""
 
-    return await _admin(facade, credentials)
+    claims, _ = await verify_admin_credentials(
+        facade,
+        credentials,
+        forbidden_message="仅管理员可管理用户",
+    )
+    return claims
 
 
 async def get_user_management_service(
@@ -468,6 +458,6 @@ async def revoke_user_sessions(
         Depends(bearer_scheme),
     ],
 ) -> Response:
-    token = _token(credentials)
+    token = bearer_token(credentials)
     await facade.force_logout(token, account_id, _ip(request))
     return Response(status_code=200)
