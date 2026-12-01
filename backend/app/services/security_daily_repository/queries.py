@@ -8,7 +8,7 @@ from typing import cast
 from sqlalchemy import RowMapping, text
 
 from app.core.query_bounds import ensure_page_offset
-from app.core.runtime_resources import ManagedAsyncEngine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.security_daily import (
     SHANGHAI_TZ,
     DeliveryStatus,
@@ -60,11 +60,8 @@ def _record(row: RowMapping, *, include_payload: bool) -> SecurityDailyReportRec
     )
 
 
-class _SqlSecurityDailyQueriesMixin:
+class _SqlSecurityDailyQueriesMixin(SqlRepositoryBase):
     """封装安全日报概览卡片、历史列表与单条详情读取。"""
-
-    def _engine(self) -> ManagedAsyncEngine:
-        raise NotImplementedError
 
     async def configuration(self) -> SecurityDailyConfiguration:
         raise NotImplementedError

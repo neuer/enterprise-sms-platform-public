@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 import inspect
-from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -41,6 +40,7 @@ from app.services.sign_repository import SqlSignRepository
 from app.services.template_repository import SqlTemplateRepository
 from app.services.uncertain import UncertainChunk
 from app.services.uncertain_repository import SqlUncertainRepository
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 OPERATOR = SecurityPrincipal(1, 10, "operator01", "业务一部", "operator")
 
@@ -60,96 +60,6 @@ def batch_content(batch_no: str, content: str) -> bytes:
             object_id=batch_no,
         ),
     )
-
-
-class FakeResult:
-    def __init__(
-        self,
-        *,
-        rows: list[dict[str, object]] | None = None,
-        scalar: object = None,
-        scalars: Iterable[object] = (),
-        rowcount: int = 0,
-    ) -> None:
-        self.rows = rows or []
-        self.scalar = scalar
-        self.scalar_values = list(scalars)
-        self.rowcount = rowcount
-
-    def mappings(self) -> FakeResult:
-        return self
-
-    def __iter__(self) -> Iterator[dict[str, object]]:
-        return iter(self.rows)
-
-    def first(self) -> dict[str, object] | None:
-        return self.rows[0] if self.rows else None
-
-    def one(self) -> dict[str, object]:
-        assert len(self.rows) == 1
-        return self.rows[0]
-
-    def one_or_none(self) -> dict[str, object] | None:
-        assert len(self.rows) <= 1
-        return self.rows[0] if self.rows else None
-
-    def scalar_one(self) -> object:
-        return self.scalar
-
-    def scalar_one_or_none(self) -> object:
-        return self.scalar
-
-    def all(self) -> list[dict[str, object]]:
-        return list(self.rows)
-
-    def scalars(self) -> list[object]:
-        return self.scalar_values
-
-
-class FakeConnection:
-    def __init__(
-        self,
-        results: list[FakeResult],
-        *,
-        scalar_values: list[object] | None = None,
-    ) -> None:
-        self.results = results
-        self.scalar_values = scalar_values or []
-        self.calls: list[tuple[str, object]] = []
-
-    async def execute(self, statement: object, params: object = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        return self.results.pop(0)
-
-    async def scalar(self, statement: object, params: object = None) -> object:
-        self.calls.append((str(statement), params))
-        return self.scalar_values.pop(0)
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-        self.disposed = False
-
-    def connect(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        self.disposed = True
 
 
 def bind_engine(
@@ -204,12 +114,11 @@ async def test_template_renderer_uses_global_template_id(
             )
         ]
     )
-    engine = FakeEngine(connection)
-    monkeypatch.setattr(pipeline_repository_module, "database_engine", lambda _url: engine)
     renderer = SqlTemplateRenderer(
         cast(Any, SimpleNamespace(database_url="postgresql+asyncpg://unused")),
         content_crypto(),
     )
+    bind_engine(monkeypatch, renderer, connection)
 
     assert await renderer.render(17, ["用户"], "平台技术部") == "尊敬的用户"
     sql, params = connection.calls[0]

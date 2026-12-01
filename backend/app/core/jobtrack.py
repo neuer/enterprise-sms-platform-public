@@ -16,7 +16,8 @@ from typing import ParamSpec, Protocol, TypeVar, cast
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.runtime_resources import database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.core.worker_runtime import run_worker_async
 from app.services.alert_repository import SqlAlertService
 from app.settings import Settings, get_settings
@@ -129,14 +130,8 @@ def sanitize_error(error: BaseException) -> str:
     return value[:MAX_ERROR_LENGTH]
 
 
-class SqlJobRunRepository:
+class SqlJobRunRepository(SqlRepositoryBase):
     """使用短生命周期 asyncpg 连接持久化任务追踪记录。"""
-
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def start(self, job_name: str, started_at: datetime) -> int:
         engine = self._engine()

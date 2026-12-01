@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-from collections.abc import Iterator
 from datetime import datetime
 from typing import Any, TypedDict, cast
 from uuid import UUID
@@ -20,40 +19,9 @@ from app.services.callback_repository import (
 )
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.scheduling_repository import SqlSchedulingRepository
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 APPROVER = SecurityPrincipal(2, 20, "approver01", "研发部", "approver")
-
-
-class FakeResult:
-    def __init__(
-        self,
-        scalar: object = None,
-        rows: list[dict[str, object]] | None = None,
-        scalar_values: list[object] | None = None,
-    ) -> None:
-        self.scalar = scalar
-        self.rows = rows or []
-        self.scalar_values = scalar_values or []
-
-    def scalar_one_or_none(self) -> object:
-        return self.scalar
-
-    def mappings(self) -> FakeResult:
-        return self
-
-    def scalars(self) -> Iterator[object]:
-        return iter(self.scalar_values)
-
-    def one(self) -> dict[str, object]:
-        assert len(self.rows) == 1
-        return self.rows[0]
-
-    def one_or_none(self) -> dict[str, object] | None:
-        assert len(self.rows) <= 1
-        return self.rows[0] if self.rows else None
-
-    def __iter__(self) -> Iterator[dict[str, object]]:
-        return iter(self.rows)
 
 
 class ReportEventArgs(TypedDict):
@@ -63,45 +31,6 @@ class ReportEventArgs(TypedDict):
     report_status: int
     report_desc: str
     report_time: datetime
-
-
-class FakeConnection:
-    def __init__(self, results: list[FakeResult]) -> None:
-        self.results = results
-        self.calls: list[tuple[str, Any]] = []
-
-    async def execute(self, statement: object, params: Any = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        return self.results.pop(0)
-
-    async def scalar(self, statement: object, params: Any = None) -> object:
-        self.calls.append((str(statement), params))
-        return self.results.pop(0).scalar
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    def connect(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        return None
 
 
 def test_report_event_key_is_stable_non_pii_and_binds_all_event_fields() -> None:

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Iterator
+from collections.abc import Awaitable
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -10,8 +10,8 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from app.core import sql_repository as sql_repository_module
 from app.core.auth.accounts import SecurityPrincipal
-from app.services import outbox_repository as outbox_repository_module
 from app.services.outbox import (
     OutboxClaim,
     OutboxDispatcher,
@@ -27,6 +27,7 @@ from app.services.sign_repository import SqlSignRepository
 from app.services.template_repository import SqlTemplateRepository
 from app.tasks import celery_app
 from app.tasks import outbox as outbox_task_module
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 WAIT_FOR_CALLS = 0
 
@@ -530,7 +531,7 @@ def test_outbox_repository_always_uses_process_shared_pool(
     shared_engine = object()
     settings = type("SettingsStub", (), {"database_url": "postgresql+asyncpg://test"})()
     monkeypatch.setattr(
-        outbox_repository_module,
+        sql_repository_module,
         "database_engine",
         lambda _database_url: shared_engine,
     )
@@ -846,70 +847,15 @@ async def test_celery_publisher_fixes_task_id_to_outbox_event(
     ]
 
 
-class _FakeResult:
-    def __init__(
-        self,
-        *,
-        scalar: object = None,
-        rows: list[dict[str, object]] | None = None,
-    ) -> None:
-        self.scalar = scalar
-        self.rows = rows or []
-
-    def scalar_one(self) -> object:
-        return self.scalar
-
-    def mappings(self) -> _FakeResult:
-        return self
-
-    def __iter__(self) -> Iterator[dict[str, object]]:
-        return iter(self.rows)
-
-    def one_or_none(self) -> dict[str, object] | None:
-        return self.rows[0] if self.rows else None
-
-
-class _FakeConnection:
-    def __init__(self, results: list[_FakeResult]) -> None:
-        self.results = results
-        self.calls: list[tuple[str, Any]] = []
-
-    async def execute(self, statement: object, params: Any = None) -> _FakeResult:
-        self.calls.append((str(statement), params))
-        return self.results.pop(0)
-
-
-class _FakeContext:
-    def __init__(self, connection: _FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> _FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class _FakeEngine:
-    def __init__(self, connection: _FakeConnection) -> None:
-        self.connection = connection
-
-    def connect(self) -> _FakeContext:
-        return _FakeContext(self.connection)
-
-    def begin(self) -> _FakeContext:
-        return _FakeContext(self.connection)
-
-
 @pytest.mark.asyncio
 async def test_list_events_sql_filters_state_dead_first_and_hides_args(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     moment = datetime(2026, 7, 12, 8, 0, tzinfo=UTC)
-    connection = _FakeConnection(
+    connection = FakeConnection(
         [
-            _FakeResult(scalar=1),
-            _FakeResult(
+            FakeResult(scalar=1),
+            FakeResult(
                 rows=[
                     {
                         "id": "c0a80101-0000-4000-8000-000000000134",
@@ -932,9 +878,9 @@ async def test_list_events_sql_filters_state_dead_first_and_hides_args(
         ]
     )
     monkeypatch.setattr(
-        outbox_repository_module,
+        sql_repository_module,
         "database_engine",
-        lambda _database_url: _FakeEngine(connection),
+        lambda _database_url: FakeEngine(connection),
     )
     settings = type("SettingsStub", (), {"database_url": "postgresql+asyncpg://test"})()
     repository = SqlOutboxRepository(settings)
@@ -988,18 +934,18 @@ async def test_retry_dead_audit_references_batch_no_without_aggregate_id(
 ) -> None:
     """聚合主键含手机号外形片段时审计不得重复写入；批次只以顶层 batch_no 引用。"""
 
-    connection = _FakeConnection(
+    connection = FakeConnection(
         [
-            _FakeResult(
+            FakeResult(
                 rows=[{"aggregate_type": aggregate_type, "aggregate_id": aggregate_id}]
             ),
-            _FakeResult(),
+            FakeResult(),
         ]
     )
     monkeypatch.setattr(
-        outbox_repository_module,
+        sql_repository_module,
         "database_engine",
-        lambda _database_url: _FakeEngine(connection),
+        lambda _database_url: FakeEngine(connection),
     )
     settings = type("SettingsStub", (), {"database_url": "postgresql+asyncpg://test"})()
     repository = SqlOutboxRepository(settings)

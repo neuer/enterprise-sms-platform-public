@@ -10,13 +10,13 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.auth.accounts import ActorPrincipal
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.batch_query import BatchAccessScope, BatchNotFound
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.idempotency import resend_supplement_biz_id
 from app.services.pipeline.contracts import BatchResponse, FailedSourceReference, SendRequest
 from app.services.resend_eligibility import ResendBlocked, read_coverage
-from app.settings import Settings, get_settings
+from app.settings import Settings
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,7 +37,7 @@ class SupplementSubmit:
     idempotent: bool
 
 
-class ResendSupplementService:
+class ResendSupplementService(SqlRepositoryBase):
     """预览冻结未覆盖消息，确认后只把该集合送进原发送流水线。"""
 
     def __init__(
@@ -45,11 +45,8 @@ class ResendSupplementService:
         crypto: CryptoService,
         settings: Settings | None = None,
     ) -> None:
+        super().__init__(settings)
         self.crypto = crypto
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def preview(self, batch_no: str, scope: BatchAccessScope) -> SupplementPreview:
         engine = self._engine()

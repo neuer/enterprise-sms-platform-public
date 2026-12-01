@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
 from datetime import UTC, datetime
-from typing import Any
 
 import pytest
 
@@ -16,6 +14,7 @@ from app.services.auth_provider import (
 )
 from app.services.auth_provider_repository import SqlAuthProviderRepository
 from app.services.user_management import LastAdminProtected
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 AUTHORIZATION = AdminAuthorization(1, 11, 1, "local", None)
 
@@ -41,70 +40,6 @@ def provider_row(**updates: object) -> dict[str, object]:
     }
     row.update(updates)
     return row
-
-
-class FakeMappings:
-    def __init__(self, rows: list[dict[str, object]]) -> None:
-        self.rows = rows
-
-    def __iter__(self) -> Iterator[dict[str, object]]:
-        return iter(self.rows)
-
-    def one_or_none(self) -> dict[str, object] | None:
-        assert len(self.rows) <= 1
-        return self.rows[0] if self.rows else None
-
-
-class FakeResult:
-    def __init__(
-        self,
-        rows: list[dict[str, object]] | None = None,
-        *,
-        scalar: object | None = None,
-    ) -> None:
-        self.rows = rows or []
-        self.scalar = scalar
-
-    def mappings(self) -> FakeMappings:
-        return FakeMappings(self.rows)
-
-    def scalar_one_or_none(self) -> object | None:
-        return self.scalar
-
-
-class FakeConnection:
-    def __init__(self, results: list[FakeResult]) -> None:
-        self.results = results
-        self.calls: list[tuple[str, Any]] = []
-
-    async def execute(self, statement: object, params: Any = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        return self.results.pop(0)
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    def connect(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        return None
 
 
 def repository(results: list[FakeResult]) -> tuple[SqlAuthProviderRepository, FakeConnection]:

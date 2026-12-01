@@ -159,17 +159,21 @@ async def _load_source_api_app(
     if app_id is None or app_id < 1:
         raise _conflict("源应用不可用")
     row = (
-        await connection.execute(
-            text(
-                f"""
+        (
+            await connection.execute(
+                text(
+                    f"""
                 SELECT {APP_SEND_POLICY_COLUMNS}, status
                 FROM app
                 WHERE id=:id AND usage_subject_kind='api_app'
                 """
-            ),
-            {"id": int(app_id)},
+                ),
+                {"id": int(app_id)},
+            )
         )
-    ).mappings().one_or_none()
+        .mappings()
+        .one_or_none()
+    )
     if row is None or int(row["status"]) != 1:
         raise _conflict("源应用不可用")
     try:
@@ -220,11 +224,15 @@ async def _require_active_dual_control(
 async def _lock_resolution_source(connection: AsyncConnection, resolution_id: int) -> None:
     """所有多表处置路径与报告统一为 chunk→batch→resolution，禁止反向等待。"""
     identity = (
-        await connection.execute(
-            text("SELECT chunk_id,batch_id FROM sms_uncertain_resolution WHERE id=:id"),
-            {"id": resolution_id},
+        (
+            await connection.execute(
+                text("SELECT chunk_id,batch_id FROM sms_uncertain_resolution WHERE id=:id"),
+                {"id": resolution_id},
+            )
         )
-    ).mappings().one_or_none()
+        .mappings()
+        .one_or_none()
+    )
     if identity is None:
         raise _not_found()
     for table, key in (("sms_chunk", "chunk_id"), ("sms_batch", "batch_id")):
@@ -237,11 +245,15 @@ async def _lock_resolution_source(connection: AsyncConnection, resolution_id: in
         {"id": resolution_id},
     )
     current = (
-        await connection.execute(
-            text("SELECT chunk_id,batch_id FROM sms_uncertain_resolution WHERE id=:id"),
-            {"id": resolution_id},
+        (
+            await connection.execute(
+                text("SELECT chunk_id,batch_id FROM sms_uncertain_resolution WHERE id=:id"),
+                {"id": resolution_id},
+            )
         )
-    ).mappings().one_or_none()
+        .mappings()
+        .one_or_none()
+    )
     if current is None or dict(current) != dict(identity):
         raise _conflict("重发源上下文已变化")
 
@@ -295,10 +307,12 @@ async def lock_uncertain_resend(
     return current, context, app_ctx
 
 
-async def _child_relation(
+async def load_child_relation(
     connection: AsyncConnection,
     resolution_id: int,
 ) -> RowMapping | None:
+    """读取已记录的 uncertain 重发子批次及关联批次上下文。"""
+
     return (
         (
             await connection.execute(
@@ -315,11 +329,16 @@ async def _child_relation(
     )
 
 
-def _check_child_context(
+_child_relation = load_child_relation
+
+
+def verify_child_context(
     row: RowMapping,
     current: UncertainResolution,
     context: UncertainResendContext,
 ) -> None:
+    """校验已关联子批次的代际、应用、部门、渠道、类别与创建主体一致性。"""
+
     if int(row["generation"]) != current.effect_generation:
         raise _conflict("处置 generation 已变化")
     if (
@@ -331,6 +350,9 @@ def _check_child_context(
         or (current.child_batch_id is not None and current.child_batch_id != row["child_batch_id"])
     ):
         raise _conflict("重发子批次来源冲突")
+
+
+_check_child_context = verify_child_context
 
 
 async def bind_uncertain_child(
@@ -356,7 +378,7 @@ async def bind_uncertain_child(
             "recovered": recovered,
         },
     )
-    winner = await _child_relation(connection, current.id)
+    winner = await load_child_relation(connection, current.id)
     if (
         winner is None
         or int(winner["child_batch_id"]) != child_id
@@ -486,8 +508,9 @@ async def _lock_not_accepted(
     """按 chunk→batch→resolution 锁定本次批准，拒绝错配及旧代际。"""
     await _lock_resolution_source(connection, resolution_id)
     row = (
-        await connection.execute(
-            text("""
+        (
+            await connection.execute(
+                text("""
         SELECT r.*,c.status chunk_status,c.batch_id chunk_batch_id,
           b.app_id actual_app_id,b.dept actual_dept,b.channel actual_channel,
           b.category actual_category,b.usage_reservation_id,b.segments,
@@ -497,9 +520,12 @@ async def _lock_not_accepted(
         LEFT JOIN usage_reservation u ON u.id=b.usage_reservation_id
         WHERE r.id=:id
     """),
-            {"id": resolution_id},
+                {"id": resolution_id},
+            )
         )
-    ).mappings().one_or_none()
+        .mappings()
+        .one_or_none()
+    )
     if row is None or (
         row["effect_generation"] != generation
         or row["chunk_id"] != chunk_id
@@ -541,11 +567,15 @@ async def _apply_not_accepted(
         connection, resolution_id, chunk_id, batch_id, generation
     )
     allocation = (
-        await connection.execute(
-            text("SELECT * FROM usage_chunk_allocation WHERE chunk_id=:chunk_id"),
-            {"chunk_id": chunk_id},
+        (
+            await connection.execute(
+                text("SELECT * FROM usage_chunk_allocation WHERE chunk_id=:chunk_id"),
+                {"chunk_id": chunk_id},
+            )
         )
-    ).mappings().one_or_none()
+        .mappings()
+        .one_or_none()
+    )
     if allocation is None or (
         allocation["batch_id"] != batch_id
         or allocation["reservation_id"] != current["usage_reservation_id"]
@@ -554,11 +584,15 @@ async def _apply_not_accepted(
         raise _conflict("not_accepted_allocation_conflict")
     # 不把未知来源的旧行或其他 generation 的事实自动提升为本代批准。
     existing = (
-        await connection.execute(
-            text("SELECT * FROM usage_chunk_release WHERE resolution_id=:id"),
-            {"id": resolution_id},
+        (
+            await connection.execute(
+                text("SELECT * FROM usage_chunk_release WHERE resolution_id=:id"),
+                {"id": resolution_id},
+            )
         )
-    ).mappings().one_or_none()
+        .mappings()
+        .one_or_none()
+    )
     proof = {
         "resolution_id": resolution_id,
         "chunk_id": chunk_id,

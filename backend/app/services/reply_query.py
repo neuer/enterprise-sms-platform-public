@@ -10,12 +10,12 @@ from typing import Literal, Protocol
 from sqlalchemy import text
 
 from app.core.auth.accounts import SecurityPrincipal
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.blacklist import BlacklistEntry
 from app.services.blacklist_repository import upsert_blacklist_entries
 from app.services.content_protection import decrypt_reply_content
 from app.services.crypto import CryptoService
-from app.settings import Settings, get_settings
+from app.settings import Settings
 
 PAGE_SIZE = 20
 
@@ -133,17 +133,14 @@ class ReplyQueryService:
             raise ReplyNotFound("回复不存在")
 
 
-class SqlReplyQueryRepository:
+class SqlReplyQueryRepository(SqlRepositoryBase):
     def __init__(
         self,
         settings: Settings | None = None,
         crypto: CryptoService | None = None,
     ) -> None:
-        self.settings = settings or get_settings()
+        super().__init__(settings)
         self.crypto = crypto
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def list_page(
         self,

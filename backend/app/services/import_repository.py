@@ -15,13 +15,11 @@ from app.core.audit import AuditEvent, insert_audit
 from app.core.auth.accounts import SecurityPrincipal
 from app.core.bounded_executor import run_bounded
 from app.core.runtime_resources import (
-    ManagedAsyncEngine,
     bind_connection_audit_subject,
     bind_connection_system_audit,
-    database_engine,
 )
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.imports import ImportPhone, ImportResult
-from app.settings import Settings, get_settings
 
 _IMPORT_SUFFIXES = frozenset({".csv", ".xlsx"})
 
@@ -104,14 +102,8 @@ async def consume_import_reservation(
         raise ImportStateConflict("导入包预留已失效，请重试")
 
 
-class SqlImportRepository:
+class SqlImportRepository(SqlRepositoryBase):
     RESERVATION_LEASE_SECONDS = 300
-
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def persist(
         self,

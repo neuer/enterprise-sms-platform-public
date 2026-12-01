@@ -13,11 +13,8 @@ from app.core.auth.session_policy import AuthSessionPolicy
 from app.core.auth.session_policy_sync import POLICY_SELECT, policy_from_mapping
 from app.core.errors import ApiError
 from app.core.query_bounds import ensure_page_offset
-from app.core.runtime_resources import (
-    ManagedAsyncEngine,
-    bind_connection_audit_subject,
-    database_engine,
-)
+from app.core.runtime_resources import bind_connection_audit_subject
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.admin import (
     SENSITIVE_CONFIG_KEYS,
     AuditQuery,
@@ -36,7 +33,7 @@ from app.services.sensitive_config import (
     AlertCredentialCipher,
     encrypt_wecom_webhook,
 )
-from app.settings import Settings, get_settings
+from app.settings import Settings
 
 CONFIG_SELECT = """
 SELECT key,value,value_type,description,updated_by,updated_at
@@ -58,7 +55,7 @@ def _config(row: RowMapping) -> ConfigRow:
     )
 
 
-class SqlAdminRepository:
+class SqlAdminRepository(SqlRepositoryBase):
     """系统配置更新和 config_update 审计在同一事务提交。"""
 
     def __init__(
@@ -67,7 +64,7 @@ class SqlAdminRepository:
         *,
         credential_cipher: AlertCredentialCipher | None = None,
     ) -> None:
-        self.settings = settings or get_settings()
+        super().__init__(settings)
         self.credential_cipher = credential_cipher
 
     def _credential_cipher(self) -> AlertCredentialCipher:
@@ -79,9 +76,6 @@ class SqlAdminRepository:
 
     def _config(self, row: RowMapping) -> ConfigRow:
         return _config(row)
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def list_configs(self) -> tuple[ConfigRow, ...]:
         engine = self._engine()

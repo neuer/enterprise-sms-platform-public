@@ -4,21 +4,14 @@ from __future__ import annotations
 
 from sqlalchemy import text
 
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.alert import alert_reference
 from app.services.alert_repository import SqlAlertService
 from app.services.callback_repository import enqueue_batch_finished
 from app.services.uncertain import RawCandidate, UncertainChunk
-from app.settings import Settings, get_settings
 
 
-class SqlUncertainRepository:
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
-
+class SqlUncertainRepository(SqlRepositoryBase):
     async def list_uncertain(self) -> list[UncertainChunk]:
         engine = self._engine()
         async with engine.connect() as connection:

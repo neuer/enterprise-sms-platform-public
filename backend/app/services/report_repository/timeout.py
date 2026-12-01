@@ -8,6 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.runtime_resources import ManagedAsyncEngine
+from app.core.sql_repository import SqlRepositoryBase
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,11 +35,8 @@ async def _apply_local_timeouts(
     )
 
 
-class _SqlReportTimeoutMixin:
+class _SqlReportTimeoutMixin(SqlRepositoryBase):
     """封装无报告置 unknown 扫描的纯 SQL 查询、抢占与退避写入。"""
-
-    def _engine(self) -> ManagedAsyncEngine:
-        raise NotImplementedError
 
     async def report_timeout_hours(self) -> int:
         return await self.require_report_timeout_hours()

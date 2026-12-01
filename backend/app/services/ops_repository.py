@@ -16,11 +16,10 @@ from app.core.jobtrack import JobSpec
 from app.core.query_bounds import ensure_page_offset
 from app.core.redis_eval import RedisEval
 from app.core.runtime_resources import (
-    ManagedAsyncEngine,
     bind_connection_audit_subject,
     bind_connection_system_audit,
-    database_engine,
 )
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.ops import (
     AlertLevel,
     AlertQuery,
@@ -65,7 +64,7 @@ from app.services.raw_replay import (
     RawReplayConflict,
     RawReplayRecord,
 )
-from app.settings import Settings, get_settings
+from app.settings import Settings
 
 
 def _is_unique_violation(error: BaseException) -> bool:
@@ -89,7 +88,7 @@ class OpsControlRedis(RedisEval, Protocol):
     async def mget(self, *keys: str) -> Sequence[str | None]: ...
 
 
-class SqlOpsRepository:
+class SqlOpsRepository(SqlRepositoryBase):
     """查询绝不选择 raw 密文或 unmatched 号码保护字段。"""
 
     def __init__(
@@ -97,14 +96,11 @@ class SqlOpsRepository:
         settings: Settings | None = None,
         redis: OpsControlRedis | None = None,
     ) -> None:
-        self.settings = settings or get_settings()
+        super().__init__(settings)
         self.redis: OpsControlRedis = redis or Redis.from_url(
             self.settings.redis_control_url,
             decode_responses=True,
         )
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def audit_job_trigger(
         self,

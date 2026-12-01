@@ -7,7 +7,7 @@ from datetime import date, datetime
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.reporting import (
     ReportFilterNotReady,
     ReportingData,
@@ -18,7 +18,6 @@ from app.services.reporting import (
     ReportingTrendSeries,
 )
 from app.services.stats import STAT_TEST_SCOPE_VERSION, success_rate, success_rate_sql
-from app.settings import Settings, get_settings
 
 BUCKET_SQL = {
     "day": "s.stat_date",
@@ -88,14 +87,8 @@ def _missing_date(value: object) -> date:
     raise TypeError("missing stat date must be a date")
 
 
-class SqlReportingRepository:
+class SqlReportingRepository(SqlRepositoryBase):
     """一个只读一致快照内返回至多六个维度、六条紧凑趋势和一页明细。"""
-
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def _ensure_filtered_scope_ready(
         self, connection: AsyncConnection, query: ReportingQuery

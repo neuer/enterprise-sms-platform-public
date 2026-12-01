@@ -14,7 +14,7 @@ from app.core.audit import AuditEvent, insert_audit
 from app.core.auth.accounts import SecurityPrincipal
 from app.core.correlation import current_correlation_id
 from app.core.query_bounds import ensure_page_offset
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services import callback_batch_event as batch_events
 from app.services.callback import (
     CallbackMaterial,
@@ -31,7 +31,6 @@ from app.services.callback_retry_eligibility import (
 from app.services.callback_worker import CallbackClaim, CallbackLeaseLost
 from app.services.outbox import OutboxEventSpec
 from app.services.outbox_repository import enqueue_outbox
-from app.settings import Settings, get_settings
 
 SAFE_ERROR = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 
@@ -214,14 +213,10 @@ def _safe_error(error: str | None) -> str | None:
     return error if SAFE_ERROR.fullmatch(error) else "CallbackError"
 
 
-class SqlCallbackRepository:
+class SqlCallbackRepository(SqlRepositoryBase):
     """callback PostgreSQL 事实源；每次执行使用独立 UUID fencing token。"""
 
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url_for("callback"))
+    _db_role = "callback"
 
     async def due_ids(self, limit: int = 100) -> list[int]:
         engine = self._engine()

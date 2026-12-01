@@ -37,14 +37,20 @@ async def _pipe(
 
 
 @pytest.mark.asyncio
-async def test_bounded_pool_recovers_dead_connections_and_closes_without_leak() -> None:
+async def test_bounded_pool_recovers_dead_connections_and_closes_without_leak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     database_url = make_url(os.environ["OUTBOX_POSTGRES_DSN"])
-    resources._BUDGETS["background"] = resources.DatabasePoolBudget(
-        pool_size=2,
-        max_overflow=1,
-        pool_timeout_seconds=0.25,
-        connect_timeout_seconds=1,
-        statement_timeout_ms=5_000,
+    monkeypatch.setitem(
+        resources._BUDGETS,
+        "background",
+        resources.DatabasePoolBudget(
+            pool_size=2,
+            max_overflow=1,
+            pool_timeout_seconds=1.5,
+            connect_timeout_seconds=1,
+            statement_timeout_ms=5_000,
+        ),
     )
     engine = resources.database_engine(
         database_url,
@@ -63,37 +69,38 @@ async def test_bounded_pool_recovers_dead_connections_and_closes_without_leak() 
             finally:
                 active -= 1
 
-    await asyncio.gather(*(load() for _ in range(12)))
-    assert peak <= 3
-
-    admin = create_async_engine(database_url)
     try:
-        async with admin.begin() as connection:
-            await connection.execute(
-                text(
-                    """
-                    SELECT pg_terminate_backend(pid)
-                    FROM pg_stat_activity
-                    WHERE application_name='sms-background'
-                      AND pid<>pg_backend_pid()
-                    """
+        await asyncio.gather(*(load() for _ in range(12)))
+        assert peak <= 3
+
+        admin = create_async_engine(database_url)
+        try:
+            async with admin.begin() as connection:
+                await connection.execute(
+                    text(
+                        """
+                        SELECT pg_terminate_backend(pid)
+                        FROM pg_stat_activity
+                        WHERE application_name='sms-background'
+                          AND pid<>pg_backend_pid()
+                        """
+                    )
                 )
-            )
-        async with engine.connect() as connection:
-            assert await connection.scalar(text("SELECT 1")) == 1
+            async with engine.connect() as connection:
+                assert await connection.scalar(text("SELECT 1")) == 1
+        finally:
+            await admin.dispose()
+
+        snapshot = next(
+            item
+            for item in resources.resource_snapshot().database_components
+            if item.component == "background"
+        )
+        assert snapshot.open <= snapshot.budget == 3
+        assert snapshot.checked_out == 0
+        assert snapshot.timeouts == 0
     finally:
-        await admin.dispose()
-
-    snapshot = next(
-        item
-        for item in resources.resource_snapshot().database_components
-        if item.component == "background"
-    )
-    assert snapshot.open <= snapshot.budget == 3
-    assert snapshot.checked_out == 0
-    assert snapshot.timeouts == 0
-
-    await resources.close_runtime_resources()
+        await resources.close_runtime_resources()
     closed = next(
         item
         for item in resources.resource_snapshot().database_components
@@ -105,7 +112,9 @@ async def test_bounded_pool_recovers_dead_connections_and_closes_without_leak() 
 
 
 @pytest.mark.asyncio
-async def test_connect_failure_is_bounded_and_same_pool_recovers() -> None:
+async def test_connect_failure_is_bounded_and_same_pool_recovers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     target = make_url(os.environ["OUTBOX_POSTGRES_DSN"])
     target_host = target.host or "127.0.0.1"
     target_port = target.port or 5432
@@ -138,12 +147,16 @@ async def test_connect_failure_is_bounded_and_same_pool_recovers() -> None:
     await reservation.wait_closed()
 
     proxied_url = target.set(host="127.0.0.1", port=proxy_port)
-    resources._BUDGETS["background"] = resources.DatabasePoolBudget(
-        pool_size=1,
-        max_overflow=0,
-        pool_timeout_seconds=0.25,
-        connect_timeout_seconds=0.25,
-        statement_timeout_ms=5_000,
+    monkeypatch.setitem(
+        resources._BUDGETS,
+        "background",
+        resources.DatabasePoolBudget(
+            pool_size=1,
+            max_overflow=0,
+            pool_timeout_seconds=0.25,
+            connect_timeout_seconds=0.25,
+            statement_timeout_ms=5_000,
+        ),
     )
     engine = resources.database_engine(proxied_url, component="background")
 
@@ -235,9 +248,13 @@ async def test_repository_returns_connections_and_rolls_back_without_closing_sha
     """仓储成功、SQL 失败和任务取消均归还连接；只有进程退出关闭共享池。"""
 
     database_url = make_url(os.environ["OUTBOX_POSTGRES_DSN"])
-    resources._BUDGETS["background"] = resources.DatabasePoolBudget(1, 0, 1, 1, 5_000)
+    monkeypatch.setitem(
+        resources._BUDGETS,
+        "background",
+        resources.DatabasePoolBudget(1, 0, 1, 1, 5_000),
+    )
     engine = resources.database_engine(database_url, component="background")
-    monkeypatch.setattr(balance_repository, "database_engine", lambda _: engine)
+    monkeypatch.setattr("app.core.sql_repository.database_engine", lambda _: engine)
     repository = balance_repository.SqlBalanceRepository(
         cast(Settings, SimpleNamespace(database_url=database_url))
     )

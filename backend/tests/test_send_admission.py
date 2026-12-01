@@ -20,6 +20,7 @@ from app.services.send_admission import (
     transition_admission_state,
 )
 from app.services.send_admission_repository import SqlSendAdmissionRepository
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 
 def facts(**overrides: Any) -> SendAdmissionFacts:
@@ -604,47 +605,8 @@ async def test_transition_alert_failure_does_not_block_authorize() -> None:
     assert error.value.retry_after_s == 60
 
 
-class FakeResult:
-    def __init__(self, row: dict[str, object]) -> None:
-        self.row = row
-
-    def mappings(self) -> FakeResult:
-        return self
-
-    def one(self) -> dict[str, object]:
-        return self.row
-
-
-class FakeConnection:
-    def __init__(self, row: dict[str, object]) -> None:
-        self.row = row
-        self.calls: list[tuple[str, object]] = []
-
-    async def execute(self, statement: object, params: object = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        return FakeResult(self.row)
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    def connect(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)
+def _row_connection(row: dict[str, object]) -> FakeConnection:
+    return FakeConnection(handler=lambda _sql, _params: FakeResult(row))
 
 
 class FakeRedis:
@@ -659,7 +621,7 @@ class FakeRedis:
 
 @pytest.mark.asyncio
 async def test_repository_loads_same_keys_as_current_alerts() -> None:
-    connection = FakeConnection(
+    connection = _row_connection(
         {
             "outbox_active": 12,
             "outbox_shared_active": 12,
@@ -726,7 +688,7 @@ async def test_repository_only_fail_closes_stale_heartbeats_in_production() -> N
     }
 
     async def load_with(*, production: bool) -> SendAdmissionFacts:
-        connection = FakeConnection(row)
+        connection = _row_connection(row)
         repository = SqlSendAdmissionRepository(
             settings=type(
                 "S",
@@ -753,7 +715,7 @@ async def test_repository_only_fail_closes_stale_heartbeats_in_production() -> N
 
 @pytest.mark.asyncio
 async def test_repository_fail_closes_on_invalid_vendor_counter() -> None:
-    connection = FakeConnection(
+    connection = _row_connection(
         {
             "outbox_active": 0,
             "outbox_shared_active": 0,
@@ -779,7 +741,7 @@ async def test_repository_fail_closes_on_invalid_vendor_counter() -> None:
 
 @pytest.mark.asyncio
 async def test_repository_records_transition_without_pii() -> None:
-    connection = FakeConnection({})
+    connection = _row_connection({})
     repository = SqlSendAdmissionRepository(
         settings=type(
             "S", (), {"database_url": "postgresql+asyncpg://x", "redis_control_url": "redis://x"}

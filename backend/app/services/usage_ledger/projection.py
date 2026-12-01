@@ -13,11 +13,8 @@ from uuid import UUID, uuid4
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.core.runtime_resources import (
-    ManagedAsyncEngine,
-    bind_connection_system_audit,
-    database_engine,
-)
+from app.core.runtime_resources import bind_connection_system_audit
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.usage_ledger.common import (
     UsageDrift,
     UsageProjectionUnavailable,
@@ -25,7 +22,6 @@ from app.services.usage_ledger.common import (
     UsageReservationConflict,
     shanghai_day,
 )
-from app.settings import Settings
 
 APPLY_PROJECTION_LUA = """
 local current_version = tonumber(redis.call('GET', KEYS[2]) or '-1')
@@ -393,15 +389,11 @@ async def _change_projections(
     )
 
 
-class UsageProjectionMixin:
+class UsageProjectionMixin(SqlRepositoryBase):
     """UsageLedgerService 的投影维护；PostgreSQL 事实不可确认时失败关闭。"""
 
     redis: UsageRedis
-    settings: Settings
     clock: Callable[[], datetime]
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def _claim_rebuild_lock(self, connection: AsyncConnection, date_key: str) -> str:
         """数据库会话锁决定 Owner；Redis 屏障覆盖跨日及普通投影写入。"""

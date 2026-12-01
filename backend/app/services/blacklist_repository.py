@@ -8,14 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.core.audit import AuditEvent, insert_audit
 from app.core.auth.accounts import SecurityPrincipal
 from app.core.query_bounds import ensure_page_offset
-from app.core.runtime_resources import (
-    ManagedAsyncEngine,
-    bind_connection_audit_subject,
-    database_engine,
-)
+from app.core.runtime_resources import bind_connection_audit_subject
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.blacklist import BlacklistEntry, BlacklistPage, BlacklistUpsertResult
 from app.services.dispatch_blacklist import bump_blacklist_generation, lock_blacklist_subjects
-from app.settings import Settings, get_settings
 
 
 def _escape_like(value: str) -> str:
@@ -176,13 +172,7 @@ async def upsert_blacklist_entries(
     return BlacklistUpsertResult(added=len(entries) - updated, updated=updated)
 
 
-class SqlBlacklistRepository:
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
-
+class SqlBlacklistRepository(SqlRepositoryBase):
     async def list_page(
         self,
         *,

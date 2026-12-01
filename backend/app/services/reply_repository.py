@@ -6,7 +6,7 @@ from datetime import datetime
 
 from sqlalchemy import text
 
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.raw_lease import (
     FENCED_METADATA_SQL,
     PERSIST_LEASE_COLUMNS,
@@ -29,12 +29,12 @@ from app.services.raw_parse import (
     persist_column_values,
 )
 from app.services.reply_ingest import ProtectedReply
-from app.settings import Settings, get_settings
+from app.settings import Settings
 
 
-class SqlReplyRepository:
+class SqlReplyRepository(SqlRepositoryBase):
     def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
+        super().__init__(settings)
         self._leases: dict[int, RawProcessingLease] = {}
 
     def remember_lease(self, lease: RawProcessingLease) -> None:
@@ -42,9 +42,6 @@ class SqlReplyRepository:
 
     def _lease_for(self, raw_id: int, lease: RawProcessingLease | None) -> RawProcessingLease:
         return require_lease(lease or self._leases.get(raw_id), raw_id)
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def persist_raw(self, **values: object) -> int:
         """独立事务提交完整 GetReply 密文，返回后才允许解析。"""

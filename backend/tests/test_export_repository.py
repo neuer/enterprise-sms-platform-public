@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
 from uuid import UUID
 
 import pytest
@@ -16,83 +15,12 @@ from app.services.export_repository import (
     ExportLeaseRef,
     SqlExportRepository,
 )
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 PUBLIC_ID = UUID("c0a80101-0000-4000-8000-000000000134")
 LEASE_ID = UUID("20000000-0000-4000-8000-000000000009")
 APPROVER = SecurityPrincipal(21, 121, "approver-a", "平台部", "approver")
 VIEWER = SecurityPrincipal(11, 111, "viewer-a", "平台部", "viewer")
-
-
-class FakeResult:
-    def __init__(
-        self,
-        *,
-        rows: list[dict[str, object]] | None = None,
-        scalar: object | None = None,
-    ) -> None:
-        self.rows = rows or []
-        self.scalar = scalar
-
-    def mappings(self) -> FakeResult:
-        return self
-
-    def first(self) -> dict[str, object] | None:
-        return self.rows[0] if self.rows else None
-
-    def one(self) -> dict[str, object]:
-        assert len(self.rows) == 1
-        return self.rows[0]
-
-    def one_or_none(self) -> dict[str, object] | None:
-        assert len(self.rows) <= 1
-        return self.rows[0] if self.rows else None
-
-    def scalar_one(self) -> object:
-        return self.scalar
-
-    def scalar_one_or_none(self) -> object | None:
-        return self.scalar
-
-    def scalars(self) -> list[object]:
-        return [self.scalar] if self.scalar is not None else []
-
-    def __iter__(self):  # type: ignore[no-untyped-def]
-        return iter(self.rows)
-
-
-class FakeConnection:
-    def __init__(self, results: list[FakeResult]) -> None:
-        self.results = results
-        self.calls: list[tuple[str, Any]] = []
-
-    async def execute(self, statement: object, params: Any = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        return self.results.pop(0)
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    def connect(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        return None
 
 
 def bind(repository: SqlExportRepository, connection: FakeConnection) -> None:

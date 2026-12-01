@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 from uuid import UUID
 
 import pytest
 
 import app.services.callback_batch_event as recovery_module
+from app.core import sql_repository as sql_repository_module
 from app.core.auth.accounts import SecurityPrincipal
 from app.services.callback_batch_event import (
     CallbackSnapshotUnavailable,
@@ -21,55 +21,12 @@ from app.services.callback_retry_eligibility import (
     RETRY_BLOCK_REASON_SQL,
     diagnosis_sql,
 )
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 EVENT_ID = UUID("40000000-0000-4000-8000-000000000021")
 CORRELATION_ID = UUID("50000000-0000-4000-8000-000000000021")
 ADMIN = SecurityPrincipal(1, 10, "admin", "平台部", "admin")
 ROOT = Path(__file__).resolve().parents[2]
-
-
-class FakeResult:
-    def __init__(self, rows: list[dict[str, object]] | None = None) -> None:
-        self.rows = rows or []
-
-    def mappings(self) -> FakeResult:
-        return self
-
-    def one_or_none(self) -> dict[str, object] | None:
-        assert len(self.rows) <= 1
-        return self.rows[0] if self.rows else None
-
-
-class FakeConnection:
-    def __init__(self, results: list[FakeResult]) -> None:
-        self.results = results
-        self.calls: list[tuple[str, Any]] = []
-
-    async def execute(self, statement: object, params: Any = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        return self.results.pop(0)
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_exc: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        return None
 
 
 class StubSettings:
@@ -83,7 +40,7 @@ def _service(
     monkeypatch: pytest.MonkeyPatch,
 ) -> FinishedRecoveryService:
     monkeypatch.setattr(
-        recovery_module,
+        sql_repository_module,
         "database_engine",
         lambda _url: FakeEngine(connection),
     )

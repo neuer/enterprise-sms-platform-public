@@ -13,46 +13,7 @@ from app.services.sign_management import SignStateConflict
 from app.services.sign_repository import SqlSignRepository
 from app.services.template_management import TemplateStateConflict
 from app.services.template_repository import SqlTemplateRepository
-
-
-class FakeResult:
-    def __init__(self, scalar: object = None) -> None:
-        self.scalar = scalar
-
-    def scalar_one_or_none(self) -> object:
-        return self.scalar
-
-
-class FakeConnection:
-    def __init__(self, results: list[FakeResult]) -> None:
-        self.results = results
-        self.calls: list[tuple[str, Any]] = []
-
-    async def execute(self, statement: object, params: Any = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        return self.results.pop(0)
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        return None
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 
 @pytest.mark.parametrize(

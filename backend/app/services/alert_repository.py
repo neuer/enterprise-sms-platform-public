@@ -7,7 +7,7 @@ from typing import TypedDict
 
 from sqlalchemy import text
 
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.alert import AlertRouting, AlertService, SmtpRouting, safe_alert_routing
 from app.services.outbox import OutboxEventSpec
 from app.services.outbox_repository import enqueue_outbox
@@ -26,7 +26,7 @@ class AlertEventRow(TypedDict):
     dedup_key: str | None
 
 
-class SqlAlertRepository:
+class SqlAlertRepository(SqlRepositoryBase):
     """以 alert_log 为事实源，四小时内同 dedup_key 仅声明一次。"""
 
     def __init__(
@@ -35,7 +35,7 @@ class SqlAlertRepository:
         *,
         credential_cipher: AlertCredentialCipher | None = None,
     ) -> None:
-        self.settings = settings or get_settings()
+        super().__init__(settings)
         self.credential_cipher = credential_cipher
 
     def _credential_cipher(self) -> AlertCredentialCipher:
@@ -44,9 +44,6 @@ class SqlAlertRepository:
                 self.settings.alert_credential_private_key_file
             )
         return self.credential_cipher
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def load_channel_availability(self) -> tuple[bool, bool]:
         """只读取渠道是否配置，不向告警生产者暴露 reusable credential。"""

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -10,6 +9,7 @@ import app.services.alert_repository as alert_repository_module
 from app.services.alert_repository import SqlAlertRepository
 from app.services.sensitive_config import AlertCredentialCipher, encrypt_wecom_webhook
 from app.settings import Settings
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 PRIVATE_KEY = X25519PrivateKey.from_private_bytes(b"w" * 32)
 PUBLIC_CIPHER = AlertCredentialCipher(public_key=PRIVATE_KEY.public_key())
@@ -18,74 +18,6 @@ PRIVATE_CIPHER = AlertCredentialCipher(private_key=PRIVATE_KEY)
 
 def protected_webhook(value: str) -> str:
     return encrypt_wecom_webhook(value, PUBLIC_CIPHER)
-
-
-class FakeResult:
-    def __init__(
-        self,
-        *,
-        rows: list[dict[str, object]] | None = None,
-        scalar: object = None,
-    ) -> None:
-        self.rows = rows or []
-        self.scalar = scalar
-
-    def mappings(self) -> FakeResult:
-        return self
-
-    def __iter__(self) -> Iterator[dict[str, object]]:
-        return iter(self.rows)
-
-    def one(self) -> dict[str, object]:
-        assert len(self.rows) == 1
-        return self.rows[0]
-
-    def scalar_one_or_none(self) -> object:
-        return self.scalar
-
-
-class FakeConnection:
-    def __init__(self, results: list[FakeResult]) -> None:
-        self.results = results
-        self.calls: list[tuple[str, Any]] = []
-        self.options: dict[str, object] = {}
-
-    async def execute(self, statement: object, params: Any = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        return self.results.pop(0)
-
-    async def execution_options(self, **options: object) -> FakeConnection:
-        self.options = options
-        return self
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self)
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-        self.disposed = False
-
-    def connect(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        self.disposed = True
 
 
 def bind(repository: SqlAlertRepository, connection: FakeConnection) -> FakeEngine:

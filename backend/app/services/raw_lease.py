@@ -448,7 +448,11 @@ class RawLeaseHeartbeat:
 
         self._stopped.set()
         if self._task is not None:
-            self._task.cancel()
+            if self._lost is not None and not self._task.done():
+                with suppress(TimeoutError, asyncio.CancelledError, RawLeaseLost, Exception):
+                    await asyncio.wait_for(asyncio.shield(self._task), timeout=1.0)
+            if not self._task.done():
+                self._task.cancel()
             with suppress(asyncio.CancelledError, RawLeaseLost, Exception):
                 await self._task
 

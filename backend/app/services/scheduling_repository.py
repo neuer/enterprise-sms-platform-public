@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.batch_query import BatchAccessScope
 from app.services.callback_repository import enqueue_batch_finished
 from app.services.category import (
@@ -19,7 +19,6 @@ from app.services.outbox import OutboxEventSpec
 from app.services.outbox_repository import enqueue_outbox
 from app.services.scheduling import ScheduledBatch
 from app.services.usage_ledger import request_usage_release_for_batch
-from app.settings import Settings, get_settings
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
@@ -32,13 +31,7 @@ def _shanghai_iso(value: datetime) -> str:
     return value.astimezone(SHANGHAI).isoformat()
 
 
-class SqlSchedulingRepository:
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
-
+class SqlSchedulingRepository(SqlRepositoryBase):
     async def claim_due(self) -> list[ScheduledBatch]:
         engine = self._engine()
         async with engine.begin() as connection:

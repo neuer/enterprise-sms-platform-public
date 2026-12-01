@@ -8,7 +8,7 @@ from datetime import datetime
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.core.runtime_resources import ManagedAsyncEngine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.report_ingest import ProtectedReport, ReportApplyResult
 from app.services.report_projection import (
     TRUSTED_REPORT_EVIDENCE,
@@ -19,11 +19,8 @@ from app.vendor.routing import report_may_apply
 LOGGER = logging.getLogger("app.services.report_repository")
 
 
-class _SqlReportApplyMixin:
+class _SqlReportApplyMixin(SqlRepositoryBase):
     """封装状态报告匹配、单调投影更新与批次计数联动。"""
-
-    def _engine(self) -> ManagedAsyncEngine:
-        raise NotImplementedError
 
     @staticmethod
     async def _persist_event(

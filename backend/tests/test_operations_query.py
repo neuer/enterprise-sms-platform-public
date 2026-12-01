@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import base64
 import json
-from collections.abc import Iterator
 from datetime import UTC, datetime
-from typing import Any, TypedDict
+from typing import TypedDict
 
 import pytest
 
@@ -20,6 +19,7 @@ from app.services.operations_query import (
     SqlOperationsQueryRepository,
     Timeline,
 )
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 
 def crypto() -> CryptoService:
@@ -185,65 +185,6 @@ async def test_timeline_uses_hmac_candidates_and_authorized_decrypt_is_ephemeral
             principal=principal,
             ip="127.0.0.1",
         )
-
-
-class FakeResult:
-    def __init__(
-        self,
-        *,
-        rows: list[dict[str, object]] | None = None,
-        scalar: object | None = None,
-    ) -> None:
-        self.rows = rows or []
-        self.scalar = scalar
-
-    def mappings(self) -> FakeResult:
-        return self
-
-    def __iter__(self) -> Iterator[dict[str, object]]:
-        return iter(self.rows)
-
-    def scalar_one(self) -> object:
-        assert self.scalar is not None
-        return self.scalar
-
-    def first(self) -> dict[str, object] | None:
-        return self.rows[0] if self.rows else None
-
-
-class FakeConnection:
-    def __init__(self, results: list[FakeResult]) -> None:
-        self.results = results
-        self.calls: list[tuple[str, Any]] = []
-
-    async def execute(self, statement: object, params: Any = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        return self.results.pop(0)
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    def connect(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        return None
 
 
 def bind(repository: SqlOperationsQueryRepository, connection: FakeConnection) -> None:

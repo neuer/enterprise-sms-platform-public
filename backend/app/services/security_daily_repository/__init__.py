@@ -15,11 +15,7 @@ from app.core.audit import audit_uuid_ref
 from app.core.auth.accounts import SecurityPrincipal
 from app.core.auth.admin_authorization import AdminAuthorization, hold_admin_authorization
 from app.core.errors import ApiError
-from app.core.runtime_resources import (
-    ManagedAsyncEngine,
-    bind_connection_system_audit,
-    database_engine,
-)
+from app.core.runtime_resources import bind_connection_system_audit
 from app.services.security_daily import (
     MAX_RESEND_RECIPIENTS,
     SHANGHAI_TZ,
@@ -50,7 +46,6 @@ from app.services.security_daily_repository.queries import (
     _record,
     _SqlSecurityDailyQueriesMixin,
 )
-from app.settings import Settings, get_settings
 
 __all__ = [
     "SENDER_ADDRESS",
@@ -81,12 +76,6 @@ class SqlSecurityDailyRepository(
     SecurityDailyRepository,
 ):
     """按当前组件职责使用 accept/send 身份；自动路径只读非敏感配置投影。"""
-
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def generation_config(self) -> tuple[bool, int]:
         """读取日报生成开关与 UI 配置的收件人数。"""

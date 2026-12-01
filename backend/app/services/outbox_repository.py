@@ -15,7 +15,7 @@ from app.core.audit import AUDIT_BATCH_NO, validate_audit_payload
 from app.core.auth.accounts import SecurityPrincipal
 from app.core.correlation import current_correlation_id
 from app.core.query_bounds import ensure_page_offset
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.outbox import (
     OUTBOX_CAPACITY_AGE_ELIGIBLE_SQL,
     OUTBOX_CAPACITY_AGE_SQL,
@@ -29,7 +29,6 @@ from app.services.outbox import (
     OutboxStats,
     validate_spec,
 )
-from app.settings import Settings, get_settings
 
 SAFE_ERROR = re.compile(r"^[A-Za-z][A-Za-z0-9_.]{0,63}$")
 
@@ -152,13 +151,7 @@ async def enqueue_outbox(
     return UUID(str(row["id"]))
 
 
-class SqlOutboxRepository:
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
-
+class SqlOutboxRepository(SqlRepositoryBase):
     async def lease_due(self, *, limit: int, lease_seconds: int) -> list[OutboxLease]:
         if not 1 <= limit <= 1000 or lease_seconds < 5:
             raise ValueError("invalid outbox lease request")

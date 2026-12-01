@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.auth.accounts import SecurityPrincipal
 from app.core.query_bounds import ensure_page_offset
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.approval import ApprovalCase
 from app.services.callback_repository import enqueue_batch_finished
 from app.services.category import (
@@ -27,7 +27,7 @@ from app.services.crypto import CryptoService
 from app.services.outbox import OutboxEventSpec
 from app.services.outbox_repository import enqueue_outbox
 from app.services.usage_ledger import request_usage_release_for_batch
-from app.settings import Settings, get_settings
+from app.settings import Settings
 
 CASE_SELECT = """
 SELECT p.id approval_id,trim(b.batch_no) batch_no,p.applicant,
@@ -146,17 +146,14 @@ def _case(row: RowMapping) -> ApprovalCase:
     )
 
 
-class SqlApprovalRepository:
+class SqlApprovalRepository(SqlRepositoryBase):
     def __init__(
         self,
         settings: Settings | None = None,
         crypto: CryptoService | None = None,
     ) -> None:
-        self.settings = settings or get_settings()
+        super().__init__(settings)
         self.crypto = crypto
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def list_page(
         self,

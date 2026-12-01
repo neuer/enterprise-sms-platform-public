@@ -8,12 +8,11 @@ from typing import Protocol, cast
 from sqlalchemy import text
 
 from app.core.auth.accounts import ActorPrincipal
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.batch_query import BatchAccessScope, BatchNotFound
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.pipeline.contracts import FailedSourceReference, SendRequest
 from app.services.resend_eligibility import ResendBlocked, read_coverage
-from app.settings import Settings, get_settings
 
 RESEND_FAILED_BIZ_ID = "failed-recipients-v1"
 
@@ -58,14 +57,8 @@ class ResendRepository(Protocol):
     ) -> ExistingResend | None: ...
 
 
-class SqlResendRepository:
+class SqlResendRepository(SqlRepositoryBase):
     """只在受限 scope 内读取原批次和 failed 号码密文。"""
-
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def existing_result(
         self, batch_no: str, scope: BatchAccessScope, channel: str

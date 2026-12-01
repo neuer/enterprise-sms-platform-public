@@ -5,19 +5,16 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+import app.services.uncertain_resolution as uncertain_resolution_module
 from app.core.auth.accounts import ActorPrincipal, SecurityPrincipal, UncertainEffectPrincipal
-from app.core.runtime_resources import (
-    ManagedAsyncEngine,
-    bind_connection_system_audit,
-    database_engine,
-    redis_client,
-)
+from app.core.runtime_resources import bind_connection_system_audit, redis_client
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.approval_repository import record_pending_approval_alert
 from app.services.blacklist import RedisBlacklistCache
 from app.services.blacklist_repository import SqlBlacklistRepository
@@ -28,6 +25,7 @@ from app.services.idempotency import (
     IdempotencyClaimRow,
     IdempotencyFingerprint,
     IdempotencyScope,
+    uncertain_resend_biz_id,
 )
 from app.services.idempotency_claim_sql import (
     RELEASE_IDEMPOTENCY_CLAIM_SQL,
@@ -51,152 +49,172 @@ from app.services.pipeline import (
     StoredBatch,
     audit_sensitive_hit,
 )
+from app.services.resend_eligibility import reject_open_receipts
+from app.services.resend_supplement_commit import commit_resend, lock_supplement
 from app.services.runtime_policy import CONFIG_SPECS
+from app.services.send_inflight import (
+    AcceptCommitResolution,
+    InFlightInvariantViolation,
+    InFlightReservation,
+    bind_in_flight_reservation,
+    conservation_error,
+    mark_conservation_blocked,
+    release_in_flight_reservation,
+    release_unbound_acceptance_reservation,
+    reserve_in_flight_chunks,
+    resolve_ambiguous_acceptance_commit,
+)
 from app.services.sensitive import SENSITIVE_WORD_REVISION_KEY, sensitive_word_index
 from app.services.template import render_template
+from app.services.uncertain_approval import load_approval_applicant
+from app.services.uncertain_resolution import (
+    UncertainResolution,
+    UncertainResolutionConflict,
+)
+from app.services.uncertain_source import verify_source_proof
 from app.services.usage_ledger import commit_usage_reservation, shanghai_day
-from app.settings import Settings, get_settings
-
-if TYPE_CHECKING:
-    from app.services.send_inflight import AcceptCommitResolution, InFlightReservation
+from app.settings import Settings
 
 PIPELINE_CONFIG_KEYS = tuple(sorted(set(CONFIG_SPECS) | {"vendor_batch_size"}))
 
 
-async def insert_pipeline_batch(
-    store: SqlPipelineStore,
+async def _verify_failed_resend_source(
     connection: AsyncConnection,
     command: BatchCommand,
-    batch_no: str,
-) -> int | StoredBatch:
-    uncertain = None
-    if command.resend_of and not isinstance(command.principal, UncertainEffectPrincipal):
-        source = (
-            (
-                await connection.execute(
-                    text("""
+) -> StoredBatch | None:
+    """锁定失败重发源批次，校验来源资格、补发幂等锁、未决回执与失败消息快照。"""
+
+    source = (
+        (
+            await connection.execute(
+                text("""
             SELECT id,channel,dept,category,is_test,app_id,status FROM sms_batch
             WHERE batch_no=:batch_no FOR UPDATE
         """),
-                    {"batch_no": command.resend_of},
-                )
+                {"batch_no": command.resend_of},
             )
-            .mappings()
-            .one_or_none()
         )
-        if (
-            source is None
-            or not command.failed_sources
-            or source["channel"] != command.channel
-            or source["dept"] != command.dept
-            or source["category"] != command.category
-            or source["is_test"] != command.is_test
-            or (command.channel == "api" and source["app_id"] != command.app_id)
-        ):
-            raise AcceptCommitConflict("原批次重发来源资格已变化")
-        if command.resend_supplement_id is not None:
-            from app.services.resend_supplement_commit import lock_supplement
-
-            existing = await lock_supplement(connection, command, int(source["id"]))
-            if existing is not None:
-                return existing
-        from app.services.resend_eligibility import reject_open_receipts
-
-        await reject_open_receipts(connection, int(source["id"]), str(source["status"]))
-        # 回执使用相同批次锁；锁内新快照验证全部原消息，不能只检查先前读出的 failed。
-        rows = (
-            (
-                await connection.execute(
-                    text("""
+        .mappings()
+        .one_or_none()
+    )
+    if (
+        source is None
+        or not command.failed_sources
+        or source["channel"] != command.channel
+        or source["dept"] != command.dept
+        or source["category"] != command.category
+        or source["is_test"] != command.is_test
+        or (command.channel == "api" and source["app_id"] != command.app_id)
+    ):
+        raise AcceptCommitConflict("原批次重发来源资格已变化")
+    if command.resend_supplement_id is not None:
+        existing = await lock_supplement(connection, command, int(source["id"]))
+        if existing is not None:
+            return existing
+    await reject_open_receipts(connection, int(source["id"]), str(source["status"]))
+    # 回执使用相同批次锁；锁内新快照验证全部原消息，不能只检查先前读出的 failed。
+    rows = (
+        (
+            await connection.execute(
+                text("""
             SELECT id,created_at,status,trim(phone_hmac) AS phone_hmac,key_version
             FROM sms_message WHERE batch_id=:batch_id AND id=ANY(CAST(:ids AS bigint[]))
         """),
-                    {
-                        "batch_id": source["id"],
-                        "ids": [item.message_id for item in command.failed_sources],
-                    },
-                )
+                {
+                    "batch_id": source["id"],
+                    "ids": [item.message_id for item in command.failed_sources],
+                },
             )
-            .mappings()
-            .all()
         )
-        actual = {
-            (int(row["id"]), row["created_at"], str(row["phone_hmac"]), int(row["key_version"]))
-            for row in rows
-            if row["status"] == "failed"
-        }
-        expected = {
-            (item.message_id, item.created_at, item.phone_hmac, item.key_version)
-            for item in command.failed_sources
-        }
-        if actual != expected or len(rows) != len(expected):
-            raise AcceptCommitConflict("原批次失败消息已变化，请刷新后重试")
-    if isinstance(command.principal, UncertainEffectPrincipal):
-        from app.services.idempotency import uncertain_resend_biz_id
-        from app.services.uncertain_resolution import (
-            UncertainResolutionConflict,
-            _check_child_context,
-            _child_relation,
-            lock_uncertain_resend,
-        )
+        .mappings()
+        .all()
+    )
+    actual = {
+        (int(row["id"]), row["created_at"], str(row["phone_hmac"]), int(row["key_version"]))
+        for row in rows
+        if row["status"] == "failed"
+    }
+    expected = {
+        (item.message_id, item.created_at, item.phone_hmac, item.key_version)
+        for item in command.failed_sources
+    }
+    if actual != expected or len(rows) != len(expected):
+        raise AcceptCommitConflict("原批次失败消息已变化，请刷新后重试")
+    return None
 
-        uncertain, context, _app = await lock_uncertain_resend(connection, command.principal)
-        if (
-            command.app_id != context.usage_subject.app_id
-            or command.channel != context.source_channel
-            or command.dept != context.source_dept
-            or command.category != context.source_category
-            or command.scope_kind != "uncertain-resend"
-            or command.scope_id != str(uncertain.id)
-            or command.biz_id
-            != uncertain_resend_biz_id(uncertain.id, uncertain.effect_generation)
-            or command.resend_of is not None
-        ):
-            raise UncertainResolutionConflict("重发命令来源无法证明")
-        relation = await _child_relation(connection, uncertain.id)
-        if relation is not None:
-            if not relation["provenance_verified"]:
-                raise UncertainResolutionConflict("重发子批次来源冲突")
-            _check_child_context(relation, uncertain, context)
-            existing_no = await connection.scalar(
-                text("SELECT batch_no FROM sms_batch WHERE id=:id"),
-                {"id": relation["child_batch_id"]},
-            )
-            return StoredBatch(str(existing_no).strip(), True)
-        if uncertain.child_batch_id is not None:
-            raise UncertainResolutionConflict("重发子批次来源无法证明")
-        from app.services.uncertain_source import verify_source_proof
 
-        if store.crypto is None:
-            store.crypto = CryptoService.from_settings(store.settings)
-        await verify_source_proof(
-            connection,
-            store.crypto,
-            command.uncertain_source_proof,
-            resolution_id=uncertain.id,
-            generation=uncertain.effect_generation,
-            batch_id=uncertain.batch_id,
-            chunk_id=uncertain.chunk_id,
-            accepted=command.messages,
+async def _verify_uncertain_resend_provenance(
+    store: SqlPipelineStore,
+    connection: AsyncConnection,
+    command: BatchCommand,
+    principal: UncertainEffectPrincipal,
+) -> UncertainResolution | StoredBatch:
+    """锁定双人批准处置单并核验重发子批次来源及接收人密码学证明。"""
+
+    uncertain, context, _app = await uncertain_resolution_module.lock_uncertain_resend(
+        connection, principal
+    )
+    if (
+        command.app_id != context.usage_subject.app_id
+        or command.channel != context.source_channel
+        or command.dept != context.source_dept
+        or command.category != context.source_category
+        or command.scope_kind != "uncertain-resend"
+        or command.scope_id != str(uncertain.id)
+        or command.biz_id != uncertain_resend_biz_id(uncertain.id, uncertain.effect_generation)
+        or command.resend_of is not None
+    ):
+        raise UncertainResolutionConflict("重发命令来源无法证明")
+    relation = await uncertain_resolution_module.load_child_relation(connection, uncertain.id)
+    if relation is not None:
+        if not relation["provenance_verified"]:
+            raise UncertainResolutionConflict("重发子批次来源冲突")
+        uncertain_resolution_module.verify_child_context(relation, uncertain, context)
+        existing_no = await connection.scalar(
+            text("SELECT batch_no FROM sms_batch WHERE id=:id"),
+            {"id": relation["child_batch_id"]},
         )
-    if command.biz_id:
-        # 旧结果清理与状态写入共用批次锁；DELETE 使用获得锁后的新语句快照。
-        await connection.execute(
-            text("""
+        return StoredBatch(str(existing_no).strip(), True)
+    if uncertain.child_batch_id is not None:
+        raise UncertainResolutionConflict("重发子批次来源无法证明")
+    if store.crypto is None:
+        store.crypto = CryptoService.from_settings(store.settings)
+    await verify_source_proof(
+        connection,
+        store.crypto,
+        command.uncertain_source_proof,
+        resolution_id=uncertain.id,
+        generation=uncertain.effect_generation,
+        batch_id=uncertain.batch_id,
+        chunk_id=uncertain.chunk_id,
+        accepted=command.messages,
+    )
+    return uncertain
+
+
+async def _prune_expired_idempotency_record(
+    connection: AsyncConnection,
+    command: BatchCommand,
+) -> None:
+    """锁定关联旧批次后清理已不再存活的同名幂等记录。"""
+
+    # 旧结果清理与状态写入共用批次锁；DELETE 使用获得锁后的新语句快照。
+    params = {
+        "scope_kind": command.scope_kind,
+        "scope_id": command.scope_id,
+        "biz_id": command.biz_id,
+    }
+    await connection.execute(
+        text("""
             SELECT b.id FROM sms_batch b JOIN idempotency_record i ON i.batch_id=b.id
             WHERE i.scope_kind=:scope_kind AND i.scope_id=:scope_id AND i.biz_id=:biz_id
             FOR UPDATE OF b
         """),
-            {
-                "scope_kind": command.scope_kind,
-                "scope_id": command.scope_id,
-                "biz_id": command.biz_id,
-            },
-        )
-
-        await connection.execute(
-            text(
-                """
+        params,
+    )
+    await connection.execute(
+        text(
+            """
                 DELETE FROM idempotency_record i
                 USING sms_batch b
                 WHERE i.batch_id=b.id
@@ -204,16 +222,21 @@ async def insert_pipeline_batch(
                   AND i.biz_id=:biz_id
                   AND NOT
                 """
-                + IDEMPOTENCY_LIVE_SQL
-                + """
+            + IDEMPOTENCY_LIVE_SQL
+            + """
                 """
-            ),
-            {
-                "scope_kind": command.scope_kind,
-                "scope_id": command.scope_id,
-                "biz_id": command.biz_id,
-            },
-        )
+        ),
+        params,
+    )
+
+
+async def _insert_batch_and_bind_reservations(
+    connection: AsyncConnection,
+    command: BatchCommand,
+    batch_no: str,
+) -> int:
+    """插入 sms_batch 主记录并提交重发动作、配额预留与在途容量绑定。"""
+
     result = await connection.execute(
         text(
             """
@@ -244,9 +267,7 @@ async def insert_pipeline_batch(
             "category": command.category,
             "channel": command.channel,
             "app_id": command.app_id,
-            "creator": (
-                command.principal.actor_name if command.principal is not None else None
-            ),
+            "creator": (command.principal.actor_name if command.principal is not None else None),
             "creator_account_id": (
                 command.principal.account_id
                 if isinstance(command.principal, SecurityPrincipal)
@@ -281,8 +302,6 @@ async def insert_pipeline_batch(
     )
     batch_id = int(result.scalar_one())
     if command.resend_of is not None:
-        from app.services.resend_supplement_commit import commit_resend
-
         await commit_resend(connection, command, batch_id)
     if command.usage_reservation_id is not None:
         await commit_usage_reservation(
@@ -291,8 +310,6 @@ async def insert_pipeline_batch(
             batch_id=batch_id,
         )
     if command.inflight_reservation_id is not None:
-        from app.services.send_inflight import bind_in_flight_reservation
-
         if command.inflight_reservation_generation is None:
             raise ValueError("in-flight reservation generation missing")
         await bind_in_flight_reservation(
@@ -302,6 +319,16 @@ async def insert_pipeline_batch(
             batch_id=batch_id,
             app_id=int(command.app_id or 0),
         )
+    return batch_id
+
+
+async def _insert_batch_messages(
+    connection: AsyncConnection,
+    command: BatchCommand,
+    batch_id: int,
+) -> None:
+    """批量写入号码受保护四列明细。"""
+
     await connection.execute(
         text(
             """
@@ -323,13 +350,24 @@ async def insert_pipeline_batch(
             for item in command.messages
         ],
     )
-    if command.biz_id:
-        if command.idempotency_claim_token and command.idempotency_claim_generation is not None:
-            claimed = (
-                (
-                    await connection.execute(
-                        text(
-                            """
+
+
+async def _commit_idempotency_record(
+    connection: AsyncConnection,
+    command: BatchCommand,
+    batch_id: int,
+) -> None:
+    """核验存活幂等 Claim、写入 idempotency_record 并将 Claim 推进为完成态。"""
+
+    has_claim = bool(
+        command.idempotency_claim_token and command.idempotency_claim_generation is not None
+    )
+    if has_claim:
+        claimed = (
+            (
+                await connection.execute(
+                    text(
+                        """
                         SELECT token, generation
                         FROM idempotency_claim
                         WHERE scope_kind=:scope_kind
@@ -339,26 +377,26 @@ async def insert_pipeline_batch(
                           AND expires_at > now()
                         FOR UPDATE
                         """
-                        ),
-                        {
-                            "scope_kind": command.scope_kind,
-                            "scope_id": command.scope_id,
-                            "biz_id": command.biz_id,
-                        },
-                    )
+                    ),
+                    {
+                        "scope_kind": command.scope_kind,
+                        "scope_id": command.scope_id,
+                        "biz_id": command.biz_id,
+                    },
                 )
-                .mappings()
-                .one_or_none()
             )
-            if (
-                claimed is None
-                or str(claimed["token"]).strip() != command.idempotency_claim_token
-                or int(claimed["generation"]) != command.idempotency_claim_generation
-            ):
-                raise RuntimeError("idempotency claim lost")
-        await connection.execute(
-            text(
-                """
+            .mappings()
+            .one_or_none()
+        )
+        if (
+            claimed is None
+            or str(claimed["token"]).strip() != command.idempotency_claim_token
+            or int(claimed["generation"]) != command.idempotency_claim_generation
+        ):
+            raise RuntimeError("idempotency claim lost")
+    await connection.execute(
+        text(
+            """
                 INSERT INTO idempotency_record (
                   app_id, scope_kind, scope_id, biz_id, batch_id,
                   request_hash, request_hash_key_version,
@@ -370,23 +408,23 @@ async def insert_pipeline_batch(
                            now() + interval '24 hours')
                 )
                 """
-            ),
-            {
-                "app_id": command.app_id,
-                "scope_kind": command.scope_kind,
-                "scope_id": command.scope_id,
-                "biz_id": command.biz_id,
-                "batch_id": batch_id,
-                "request_hash": command.request_hash,
-                "request_hash_key_version": command.request_hash_key_version,
-                "scheduled_at": command.scheduled_at,
-            },
-        )
-        if command.idempotency_claim_token and command.idempotency_claim_generation is not None:
-            completed = (
-                await connection.execute(
-                    text(
-                        """
+        ),
+        {
+            "app_id": command.app_id,
+            "scope_kind": command.scope_kind,
+            "scope_id": command.scope_id,
+            "biz_id": command.biz_id,
+            "batch_id": batch_id,
+            "request_hash": command.request_hash,
+            "request_hash_key_version": command.request_hash_key_version,
+            "scheduled_at": command.scheduled_at,
+        },
+    )
+    if has_claim:
+        completed = (
+            await connection.execute(
+                text(
+                    """
                         UPDATE idempotency_claim SET
                           state='completed',
                           batch_id=:batch_id,
@@ -403,24 +441,33 @@ async def insert_pipeline_batch(
                           AND expires_at > now()
                         RETURNING id
                         """
-                    ),
-                    {
-                        "scope_kind": command.scope_kind,
-                        "scope_id": command.scope_id,
-                        "biz_id": command.biz_id,
-                        "token": command.idempotency_claim_token,
-                        "generation": command.idempotency_claim_generation,
-                        "batch_id": batch_id,
-                    },
-                )
-            ).scalar_one_or_none()
-            if completed is None:
-                raise RuntimeError("idempotency claim lost")
+                ),
+                {
+                    "scope_kind": command.scope_kind,
+                    "scope_id": command.scope_id,
+                    "biz_id": command.biz_id,
+                    "token": command.idempotency_claim_token,
+                    "generation": command.idempotency_claim_generation,
+                    "batch_id": batch_id,
+                },
+            )
+        ).scalar_one_or_none()
+        if completed is None:
+            raise RuntimeError("idempotency claim lost")
+
+
+async def _enqueue_approval_or_ready_outbox(
+    connection: AsyncConnection,
+    command: BatchCommand,
+    batch_id: int,
+    batch_no: str,
+    uncertain: UncertainResolution | None,
+) -> None:
+    """按批次状态创建待审批工单告警或入队 Outbox 事件，并绑定 uncertain 子批次。"""
+
     if command.status == "pending_approval":
         applicant = command.principal
         if isinstance(applicant, UncertainEffectPrincipal):
-            from app.services.uncertain_approval import load_approval_applicant
-
             if uncertain is None:
                 raise ValueError("待审批重发缺少已验证处置单")
             applicant = await load_approval_applicant(connection, uncertain)
@@ -473,9 +520,20 @@ async def insert_pipeline_batch(
             ),
         )
     if uncertain is not None:
-        from app.services.uncertain_resolution import bind_uncertain_child
+        await uncertain_resolution_module.bind_uncertain_child(
+            connection, uncertain, batch_id, recovered=False
+        )
 
-        await bind_uncertain_child(connection, uncertain, batch_id, recovered=False)
+
+async def _record_send_audit_and_consume_import(
+    connection: AsyncConnection,
+    command: BatchCommand,
+    batch_id: int,
+    batch_no: str,
+) -> None:
+    """写入无 PII 发送审计日志，并在需要时消费导入包预留。"""
+
+    is_uncertain_effect = isinstance(command.principal, UncertainEffectPrincipal)
     if isinstance(command.principal, UncertainEffectPrincipal):
         await bind_connection_system_audit(
             connection,
@@ -507,24 +565,14 @@ async def insert_pipeline_batch(
             "actor": command.principal.actor_name,
             "actor_subject_kind": command.principal.subject_kind,
             "actor_account_id": (
-                None
-                if isinstance(command.principal, UncertainEffectPrincipal)
-                else command.principal.actor_account_id
+                None if is_uncertain_effect else command.principal.actor_account_id
             ),
             "actor_identity_id": (
-                None
-                if isinstance(command.principal, UncertainEffectPrincipal)
-                else command.principal.actor_identity_id
+                None if is_uncertain_effect else command.principal.actor_identity_id
             ),
-            "actor_app_id": (
-                None
-                if isinstance(command.principal, UncertainEffectPrincipal)
-                else command.principal.actor_app_id
-            ),
+            "actor_app_id": None if is_uncertain_effect else command.principal.actor_app_id,
             "role": (
-                command.principal.role
-                if isinstance(command.principal, SecurityPrincipal)
-                else None
+                command.principal.role if isinstance(command.principal, SecurityPrincipal) else None
             ),
             "batch_no": batch_no,
             "after": json.dumps(after_val),
@@ -539,10 +587,40 @@ async def insert_pipeline_batch(
             batch_id=batch_id,
             principal=command.principal,
         )
+
+
+async def insert_pipeline_batch(
+    store: SqlPipelineStore,
+    connection: AsyncConnection,
+    command: BatchCommand,
+    batch_no: str,
+) -> int | StoredBatch:
+    """在同一事务内编排重发溯源、幂等锁清理、批次明细入库、Outbox 投递与无 PII 审计。"""
+
+    uncertain: UncertainResolution | None = None
+    if command.resend_of and not isinstance(command.principal, UncertainEffectPrincipal):
+        existing_supplement = await _verify_failed_resend_source(connection, command)
+        if existing_supplement is not None:
+            return existing_supplement
+    if isinstance(command.principal, UncertainEffectPrincipal):
+        provenance = await _verify_uncertain_resend_provenance(
+            store, connection, command, command.principal
+        )
+        if isinstance(provenance, StoredBatch):
+            return provenance
+        uncertain = provenance
+    if command.biz_id:
+        await _prune_expired_idempotency_record(connection, command)
+    batch_id = await _insert_batch_and_bind_reservations(connection, command, batch_no)
+    await _insert_batch_messages(connection, command, batch_id)
+    if command.biz_id:
+        await _commit_idempotency_record(connection, command, batch_id)
+    await _enqueue_approval_or_ready_outbox(connection, command, batch_id, batch_no, uncertain)
+    await _record_send_audit_and_consume_import(connection, command, batch_id, batch_no)
     return batch_id
 
 
-class SqlPipelineStore:
+class SqlPipelineStore(SqlRepositoryBase):
     """在同一事务创建批次、消息三列、幂等记录与无 PII 审计。"""
 
     def __init__(
@@ -550,11 +628,8 @@ class SqlPipelineStore:
         settings: Settings | None = None,
         crypto: CryptoService | None = None,
     ) -> None:
-        self.settings = settings or get_settings()
+        super().__init__(settings)
         self.crypto = crypto
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def load_config(self, dept: str) -> dict[str, str]:
         """每次读取策略所需键与当前部门配额，不跨请求缓存配置或凭据。"""
@@ -627,27 +702,14 @@ class SqlPipelineStore:
             )
 
     async def reserve_in_flight_chunks(
-        self,
-        app_id: int,
-        estimated: int,
-        limit: int,
+        self, app_id: int, estimated: int, limit: int
     ) -> InFlightReservation:
         if estimated < 1 or limit < 1:
             raise ValueError("in-flight reservation bounds invalid")
-        from app.services.send_inflight import (
-            InFlightInvariantViolation,
-            conservation_error,
-            mark_conservation_blocked,
-            reserve_in_flight_chunks,
-        )
-
         try:
             async with self._engine().begin() as connection:
                 return await reserve_in_flight_chunks(
-                    connection,
-                    app_id=app_id,
-                    estimated=estimated,
-                    limit=limit,
+                    connection, app_id=app_id, estimated=estimated, limit=limit
                 )
         except InFlightInvariantViolation:
             async with self._engine().begin() as connection:
@@ -661,19 +723,8 @@ class SqlPipelineStore:
             raise InFlightInvariantViolation("reserve") from exc
 
     async def release_in_flight_reservation(
-        self,
-        reservation_id: int,
-        generation: int,
-        reason: str,
-        app_id: int | None = None,
+        self, reservation_id: int, generation: int, reason: str, app_id: int | None = None
     ) -> bool:
-        from app.services.send_inflight import (
-            InFlightInvariantViolation,
-            conservation_error,
-            mark_conservation_blocked,
-            release_in_flight_reservation,
-        )
-
         try:
             async with self._engine().begin() as connection:
                 return await release_in_flight_reservation(
@@ -694,25 +745,12 @@ class SqlPipelineStore:
             raise InFlightInvariantViolation("release") from exc
 
     async def release_unbound_acceptance_reservation(
-        self,
-        reservation_id: int,
-        generation: int,
-        app_id: int,
+        self, reservation_id: int, generation: int, app_id: int
     ) -> bool:
-        from app.services.send_inflight import (
-            InFlightInvariantViolation,
-            conservation_error,
-            mark_conservation_blocked,
-            release_unbound_acceptance_reservation,
-        )
-
         try:
             async with self._engine().begin() as connection:
                 return await release_unbound_acceptance_reservation(
-                    connection,
-                    reservation_id=reservation_id,
-                    generation=generation,
-                    app_id=app_id,
+                    connection, reservation_id=reservation_id, generation=generation, app_id=app_id
                 )
         except (InFlightInvariantViolation, IntegrityError) as exc:
             if isinstance(exc, IntegrityError) and not conservation_error(exc):
@@ -734,8 +772,6 @@ class SqlPipelineStore:
         biz_id: str,
         request_hash: str,
     ) -> AcceptCommitResolution:
-        from app.services.send_inflight import resolve_ambiguous_acceptance_commit
-
         try:
             async with self._engine().begin() as connection:
                 return await resolve_ambiguous_acceptance_commit(
@@ -749,8 +785,6 @@ class SqlPipelineStore:
                     request_hash=request_hash,
                 )
         except (SQLAlchemyError, OSError, TimeoutError, RuntimeError, ValueError):
-            from app.services.send_inflight import AcceptCommitResolution
-
             return AcceptCommitResolution("UNKNOWN")
 
     async def blacklisted(self, phone_hmacs: set[str]) -> set[str]:
@@ -828,17 +862,7 @@ class SqlPipelineStore:
                 return await reclaim_completed_result(connection, params, previous["batch_id"])
 
             row = (
-                await connection.execute(
-                    text(RESERVE_IDEMPOTENCY_CLAIM_SQL),
-                    {
-                        "scope_kind": scope.kind,
-                        "scope_id": scope.id,
-                        "biz_id": biz_id,
-                        "token": token,
-                        "fingerprint": fingerprint,
-                        "ttl_s": ttl_s,
-                    },
-                )
+                await connection.execute(text(RESERVE_IDEMPOTENCY_CLAIM_SQL), params)
             ).scalar_one_or_none()
         return int(row) if row is not None else None
 
@@ -901,9 +925,7 @@ class SqlPipelineStore:
         return row is not None
 
     async def load_idempotency_claim(
-        self,
-        scope: IdempotencyScope,
-        biz_id: str,
+        self, scope: IdempotencyScope, biz_id: str
     ) -> IdempotencyClaimRow | None:
         """区分有效工作、真正过期结果与来源不足的完成操作。"""
         async with self._engine().connect() as connection:
@@ -911,11 +933,7 @@ class SqlPipelineStore:
                 (
                     await connection.execute(
                         text(CLAIM_RESULT_SQL),
-                        {
-                            "scope_kind": scope.kind,
-                            "scope_id": scope.id,
-                            "biz_id": biz_id,
-                        },
+                        {"scope_kind": scope.kind, "scope_id": scope.id, "biz_id": biz_id},
                     )
                 )
                 .mappings()
@@ -1115,7 +1133,7 @@ class SqlPipelineStore:
             return str(value) if value is not None else None
 
 
-class SqlTemplateRenderer:
+class SqlTemplateRenderer(SqlRepositoryBase):
     """只渲染厂商已审核通过的模板。"""
 
     def __init__(
@@ -1123,7 +1141,7 @@ class SqlTemplateRenderer:
         settings: Settings | None = None,
         crypto: CryptoService | None = None,
     ) -> None:
-        self.settings = settings or get_settings()
+        super().__init__(settings)
         self.crypto = crypto
 
     def _crypto(self) -> CryptoService:
@@ -1146,7 +1164,7 @@ class SqlTemplateRenderer:
               AND (length(vendor_template_id)<10
                 OR vendor_template_id<='2147483647')"""
         )
-        async with database_engine(self.settings.database_url).connect() as connection:
+        async with self._engine().connect() as connection:
             result = await connection.execute(
                 text(
                     f"""

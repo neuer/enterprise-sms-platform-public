@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
 from uuid import UUID
 
 import pytest
@@ -16,6 +14,7 @@ from app.services.admin import AuditQuery, ConfigUpdate, InvalidAdminQuery, conf
 from app.services.admin_repository import SqlAdminRepository
 from app.services.admin_step_up import AdminIntent, admin_intent
 from app.services.sensitive_config import AlertCredentialCipher, encrypt_wecom_webhook
+from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 
 NOW = datetime(2026, 7, 12, 8, tzinfo=UTC)
 CORRELATION_ID = UUID("30000000-0000-4000-8000-000000000009")
@@ -44,60 +43,6 @@ def isolated_authority_guard(monkeypatch):
             yield connection
 
     monkeypatch.setattr("app.services.admin_repository.hold_admin_authorization", accepted)
-
-
-class FakeResult:
-    def __init__(self, rows: list[dict[str, object]] | None = None, scalar: object = None) -> None:
-        self.rows = rows or []
-        self.scalar = scalar
-
-    def mappings(self) -> FakeResult:
-        return self
-
-    def __iter__(self) -> Iterator[dict[str, object]]:
-        return iter(self.rows)
-
-    def scalar_one(self) -> object:
-        return self.scalar
-
-    def one(self) -> dict[str, object]:
-        assert len(self.rows) == 1
-        return self.rows[0]
-
-
-class FakeConnection:
-    def __init__(self, results: list[FakeResult]) -> None:
-        self.results = results
-        self.calls: list[tuple[str, Any]] = []
-
-    async def execute(self, statement: object, params: Any = None) -> FakeResult:
-        self.calls.append((str(statement), params))
-        return self.results.pop(0)
-
-
-class FakeContext:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    async def __aenter__(self) -> FakeConnection:
-        return self.connection
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
-
-
-class FakeEngine:
-    def __init__(self, connection: FakeConnection) -> None:
-        self.connection = connection
-
-    def connect(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    def begin(self) -> FakeContext:
-        return FakeContext(self.connection)
-
-    async def dispose(self) -> None:
-        return None
 
 
 def repository(results: list[FakeResult]) -> tuple[SqlAdminRepository, FakeConnection]:

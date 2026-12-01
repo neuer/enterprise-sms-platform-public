@@ -10,7 +10,7 @@ from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.auth.accounts import SecurityPrincipal, UncertainEffectPrincipal
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.idempotency import IdempotencyScope, uncertain_resend_biz_id
 from app.services.pipeline import SendRequest
@@ -30,15 +30,17 @@ from app.services.uncertain_resolution.effects import (
     _require_active_dual_control,
     _resolution_source_dept,
     bind_uncertain_child,
+    load_child_relation,
     lock_uncertain_resend,
     reevaluate_confirmed_unused_batch,
+    verify_child_context,
 )
 from app.services.uncertain_source import prepare_source_proof
 from app.services.usage_ledger import (
     request_usage_release_for_batch as request_usage_release_for_batch,
 )
 from app.services.usage_subject import UsageSubject, require_source_dept
-from app.settings import Settings, get_settings
+from app.settings import Settings
 
 __all__ = [
     "APPROVED_EFFECT_STATES",
@@ -66,9 +68,11 @@ __all__ = [
     "_resolution_source_dept",
     "_row",
     "bind_uncertain_child",
+    "load_child_relation",
     "lock_uncertain_resend",
     "reevaluate_confirmed_unused_batch",
     "request_usage_release_for_batch",
+    "verify_child_context",
 ]
 
 ResolutionAction = Literal[
@@ -121,17 +125,14 @@ class UncertainResolution:
     source_dept: str | None = None
 
 
-class UncertainResolutionService:
+class UncertainResolutionService(SqlRepositoryBase):
     def __init__(
         self,
         crypto: CryptoService,
         settings: Settings | None = None,
     ) -> None:
+        super().__init__(settings)
         self.crypto = crypto
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def propose(
         self,
@@ -215,14 +216,18 @@ class UncertainResolutionService:
             engine = self._engine()
             async with engine.connect() as connection:
                 row = (
-                    await connection.execute(
-                        text("""
+                    (
+                        await connection.execute(
+                            text("""
                         SELECT * FROM sms_uncertain_resolution
                         WHERE id=:id AND state='manual_intervention_required'
                     """),
-                        {"id": resolution_id},
+                            {"id": resolution_id},
+                        )
                     )
-                ).mappings().one_or_none()
+                    .mappings()
+                    .one_or_none()
+                )
             if row is not None:
                 return _row(row)
             raise
@@ -231,9 +236,10 @@ class UncertainResolutionService:
         engine = self._engine()
         async with engine.begin() as connection:
             current = (
-                await connection.execute(
-                    text(
-                        """
+                (
+                    await connection.execute(
+                        text(
+                            """
                             SELECT id,chunk_id,batch_id,action,state,
                               proposer_account_id,confirmer_account_id,
                               child_batch_id,effect_generation,effect_error,
@@ -242,10 +248,13 @@ class UncertainResolutionService:
                             FROM sms_uncertain_resolution
                             WHERE id=:id FOR UPDATE
                             """
-                    ),
-                    {"id": resolution_id},
+                        ),
+                        {"id": resolution_id},
+                    )
                 )
-            ).mappings().one_or_none()
+                .mappings()
+                .one_or_none()
+            )
             if current is None:
                 raise UncertainResolutionNotFound
             if str(current["state"]) in {"effect_applied", "closed"}:
@@ -253,9 +262,10 @@ class UncertainResolutionService:
             if str(current["state"]) not in APPROVED_EFFECT_STATES:
                 raise UncertainResolutionConflict("处置单不可执行")
             updated = (
-                await connection.execute(
-                    text(
-                        """
+                (
+                    await connection.execute(
+                        text(
+                            """
                             UPDATE sms_uncertain_resolution
                             SET state='applying', effect_error=NULL
                             WHERE id=:id AND state=ANY(:states)
@@ -263,13 +273,16 @@ class UncertainResolutionService:
                               proposer_account_id,confirmer_account_id,
                               child_batch_id,effect_generation,effect_error
                             """
-                    ),
-                    {
-                        "id": resolution_id,
-                        "states": list(APPROVED_EFFECT_STATES),
-                    },
+                        ),
+                        {
+                            "id": resolution_id,
+                            "states": list(APPROVED_EFFECT_STATES),
+                        },
+                    )
                 )
-            ).mappings().one_or_none()
+                .mappings()
+                .one_or_none()
+            )
             if updated is None:
                 raise UncertainResolutionConflict("处置单不可执行")
             merged = dict(updated)
@@ -300,9 +313,9 @@ class UncertainResolutionService:
             locked, context, app_ctx = await lock_uncertain_resend(
                 connection, _effect_principal(current)
             )
-            relation = await _child_relation(connection, locked.id)
+            relation = await load_child_relation(connection, locked.id)
             if relation is not None and bool(relation["provenance_verified"]):
-                _check_child_context(relation, locked, context)
+                verify_child_context(relation, locked, context)
                 return int(relation["child_batch_id"])
             candidates = await _legacy_resend_candidates(connection, locked)
             request = await self._build_resend(
@@ -317,7 +330,7 @@ class UncertainResolutionService:
                 if len(candidates) != 1:
                     raise UncertainResolutionConflict("重发子批次来源冲突")
                 candidate = candidates[0]
-                _check_child_context(candidate, locked, context)
+                verify_child_context(candidate, locked, context)
                 if not bool(candidate["system_audit"]):
                     raise UncertainResolutionConflict("重发子批次来源无法证明")
                 pipeline = await _pipeline(app_ctx)
@@ -344,10 +357,10 @@ class UncertainResolutionService:
             locked, context, _app_ctx = await lock_uncertain_resend(
                 connection, _effect_principal(current)
             )
-            relation = await _child_relation(connection, locked.id)
+            relation = await load_child_relation(connection, locked.id)
             if relation is None or not bool(relation["provenance_verified"]):
                 raise UncertainResolutionConflict("重发子批次缺少可信创建关系")
-            _check_child_context(relation, locked, context)
+            verify_child_context(relation, locked, context)
             return int(relation["child_batch_id"])
 
     async def _close_resend(
@@ -468,19 +481,23 @@ class UncertainResolutionService:
             )
             if updated is None:
                 current = (
-                    await connection.execute(
-                        text(
-                            """
+                    (
+                        await connection.execute(
+                            text(
+                                """
                                 SELECT id,chunk_id,batch_id,action,state,
                                   proposer_account_id,confirmer_account_id,
                                   child_batch_id,effect_generation,effect_error
                                 FROM sms_uncertain_resolution
                                 WHERE id=:id
                                 """
-                        ),
-                        {"id": resolution_id},
+                            ),
+                            {"id": resolution_id},
+                        )
                     )
-                ).mappings().one()
+                    .mappings()
+                    .one()
+                )
                 if str(current["state"]) == state:
                     return _row(current)
                 raise UncertainResolutionConflict("处置单状态已变化")
@@ -497,23 +514,28 @@ class UncertainResolutionService:
         usage_subject: UsageSubject,
     ) -> SendRequest:
         batch = (
-            await connection.execute(
-                text(
-                    """
+            (
+                await connection.execute(
+                    text(
+                        """
                     SELECT trim(b.batch_no) batch_no,b.category,b.channel,b.dept,
                            b.send_content_enc,b.sign_name,b.consent_confirmed,b.is_test
                     FROM sms_chunk c
                     JOIN sms_batch b ON b.id=c.batch_id
                     WHERE c.id=:chunk_id AND c.status='unknown_terminal'
                     """
-                ),
-                {"chunk_id": chunk_id},
+                    ),
+                    {"chunk_id": chunk_id},
+                )
             )
-        ).mappings().one()
+            .mappings()
+            .one()
+        )
         phones = (
-            await connection.execute(
-                text(
-                    """
+            (
+                await connection.execute(
+                    text(
+                        """
                     SELECT id,created_at,batch_id,chunk_id,status,report_status,
                       report_time,report_event_key,phone_enc,trim(phone_hmac) phone_hmac,key_version
                     FROM sms_message
@@ -521,10 +543,13 @@ class UncertainResolutionService:
                       AND report_status IS DISTINCT FROM 1
                     ORDER BY id,created_at
                     """
-                ),
-                {"chunk_id": chunk_id},
+                    ),
+                    {"chunk_id": chunk_id},
+                )
             )
-        ).mappings().all()
+            .mappings()
+            .all()
+        )
         mobiles = tuple(
             self.crypto.decrypt_phone(
                 bytes(item["phone_enc"]),

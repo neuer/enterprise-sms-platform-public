@@ -7,9 +7,8 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.stats import STAT_TEST_SCOPE_VERSION
-from app.settings import Settings, get_settings
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
@@ -124,14 +123,8 @@ BACKFILL_SQL = text(
 )
 
 
-class SqlStatsRepository:
+class SqlStatsRepository(SqlRepositoryBase):
     """使用按日期 advisory lock 在单事务内完整替换日报快照。"""
-
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def aggregate_day(self, stat_date: date) -> int:
         """在同一把日锁和同一事务内写入 all 与 test/normal，并记下完成标记。

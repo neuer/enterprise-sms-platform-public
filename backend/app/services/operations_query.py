@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.core.audit import AuditEvent, insert_audit
 from app.core.auth.accounts import SecurityPrincipal
 from app.core.query_bounds import ensure_page_offset
-from app.core.runtime_resources import ManagedAsyncEngine, database_engine
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.batch_query import BatchAccessScope
 from app.services.content_protection import (
     decrypt_batch_display_content,
@@ -27,7 +27,7 @@ from app.services.message_display import (
     display_status_predicate,
     ensure_display_status,
 )
-from app.settings import Settings, get_settings
+from app.settings import Settings
 
 
 class QueryNotFound(LookupError):
@@ -223,7 +223,7 @@ class OperationsQueryService:
         return self.crypto.decrypt_phone(protected[0], protected[1], protected[2])
 
 
-class SqlOperationsQueryRepository:
+class SqlOperationsQueryRepository(SqlRepositoryBase):
     """PostgreSQL 查询事实源；普通查询永不投影手机号密文或 HMAC。"""
 
     def __init__(
@@ -231,11 +231,8 @@ class SqlOperationsQueryRepository:
         settings: Settings | None = None,
         crypto: CryptoService | None = None,
     ) -> None:
-        self.settings = settings or get_settings()
+        super().__init__(settings)
         self.crypto = crypto
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url)
 
     async def _phone_badge(
         self,

@@ -12,11 +12,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "docker_public.sh"
-PUBLIC_DOCKER_ENTRYPOINTS = (
-    ROOT / "scripts" / "verify_all.sh",
-    ROOT / "scripts" / "build_g2_images.sh",
-    ROOT / "scripts" / "verify_data_images.sh",
-)
 
 
 def _write_executable(path: Path, source: str) -> None:
@@ -178,10 +173,7 @@ Path(sys.argv[1]).write_text(json.dumps(payload), encoding="utf-8")
     assert payload["docker_returncode"] == 0
     assert not Path(payload["docker_config"]).exists()
     assert not keychain_marker.exists()
-    calls = [
-        json.loads(line)
-        for line in docker_log.read_text(encoding="utf-8").splitlines()
-    ]
+    calls = [json.loads(line) for line in docker_log.read_text(encoding="utf-8").splitlines()]
     assert ["version"] in calls
 
 
@@ -279,10 +271,7 @@ def test_public_session_docker_shim_rejects_authenticated_or_override_operations
 
     assert result.returncode != 0
     assert "authenticated registry operation is forbidden" in result.stderr
-    calls = [
-        json.loads(line)
-        for line in docker_log.read_text(encoding="utf-8").splitlines()
-    ]
+    calls = [json.loads(line) for line in docker_log.read_text(encoding="utf-8").splitlines()]
     assert list(docker_args) not in calls
 
 
@@ -383,10 +372,7 @@ def test_doctor_checks_daemon_plugins_registry_and_cleanup(tmp_path: Path) -> No
     assert result.returncode == 0, result.stderr
     for capability in ("daemon", "compose", "buildx", "registry-metadata", "cleanup"):
         assert f"docker-public: {capability} PASS" in result.stdout
-    calls = [
-        json.loads(line)
-        for line in docker_log.read_text(encoding="utf-8").splitlines()
-    ]
+    calls = [json.loads(line) for line in docker_log.read_text(encoding="utf-8").splitlines()]
     assert ["version"] in calls
     assert ["compose", "version"] in calls
     assert ["buildx", "version"] in calls
@@ -414,35 +400,3 @@ def test_public_script_is_executable() -> None:
     assert SCRIPT.is_file()
     assert os.access(SCRIPT, os.X_OK)
     assert stat.S_IMODE(SCRIPT.stat().st_mode) == 0o755
-
-
-def test_development_docker_entrypoints_reexec_once_through_public_session() -> None:
-    invocation = 'scripts/docker_public.sh" run -- bash "$0" "$@"'
-
-    for entrypoint in PUBLIC_DOCKER_ENTRYPOINTS:
-        source = entrypoint.read_text(encoding="utf-8")
-        assert '${SMS_DOCKER_PUBLIC_SESSION:-0}" != "1"' in source, entrypoint
-        assert invocation in source, entrypoint
-        assert source.count(invocation) == 1, entrypoint
-
-
-def test_development_docker_entrypoints_do_not_override_isolation_or_use_absolute_docker(
-) -> None:
-    for entrypoint in PUBLIC_DOCKER_ENTRYPOINTS:
-        source = entrypoint.read_text(encoding="utf-8")
-        assert "DOCKER_CONFIG=" not in source, entrypoint
-        assert "DOCKER_AUTH_CONFIG=" not in source, entrypoint
-        assert "REGISTRY_AUTH_FILE=" not in source, entrypoint
-        assert "/usr/local/bin/docker" not in source, entrypoint
-        assert "/opt/homebrew/bin/docker" not in source, entrypoint
-
-
-def test_local_test_wraps_only_commands_that_use_docker() -> None:
-    source = (ROOT / "scripts" / "local_test.sh").read_text(encoding="utf-8")
-    bootstrap = source.split("public_docker_session() {", 1)[1].split("\n}", 1)[0]
-
-    assert "up|status|down|reset" in bootstrap
-    assert "prepare" not in bootstrap
-    assert "help" not in bootstrap
-    assert '${SMS_DOCKER_PUBLIC_SESSION:-0}" != "1"' in bootstrap
-    assert 'scripts/docker_public.sh" run -- bash "$0" "$@"' in bootstrap

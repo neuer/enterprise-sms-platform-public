@@ -29,10 +29,9 @@ from app.core.runtime_resources import (
     ManagedAsyncEngine,
     bind_connection_audit_subject,
     bind_connection_system_audit,
-    database_engine,
 )
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.admin_invariant import ensure_effective_admin, lock_admin_invariant
-from app.settings import Settings, get_settings
 
 SECURITY_SESSION_SELECT = """
 SELECT
@@ -520,16 +519,11 @@ class UserRepository(Protocol):
     async def audit_refresh(self, actor: PlatformAccount, ip: str) -> None: ...
 
 
-class SqlUserRepository:
+class SqlUserRepository(SqlRepositoryBase):
     """账号写入、版本失效与无敏感审计均使用稳定 account_id。"""
 
+    _db_role = "auth"
     _audit_login = staticmethod(audit_human_login)
-
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
-
-    def _engine(self) -> ManagedAsyncEngine:
-        return database_engine(self.settings.database_url_for("auth"))
 
     async def find_local_account(
         self,
