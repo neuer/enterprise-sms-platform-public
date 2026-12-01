@@ -20,7 +20,6 @@ CLEANUP_TABLES = (
     "idempotency",
     "jobs",
     "worker_lease_events",
-    "send_db_failure_events",
     "callbacks",
     "callback_events",
     "usage_frequency",

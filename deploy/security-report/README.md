@@ -17,7 +17,6 @@
 > `current` 与 launcher-last bootstrap 均完成并读回前，生产 No-Go 不得关闭。
 > V1 目标正常发布权威是内部 Git + 私有 Registry + 发布证据；下文
 > `deploy/security-report-*` 和 `/opt/sms-platform/...` 仅保留开发/预生产语境。
-> 详见 [P0-A 生产控制加固](../../docs/security-hardening/p0a-production-control/hardening.md)。
 
 这个目录负责把已经通过 `render_security_daily_report.py` 校验的脱敏 JSON 日报发送到固定 Resend HTTPS 端点。日常配置全部在平台管理员的 `/security-daily` 页面完成，不需要手工维护 Resend secret 或收件人文件。
 

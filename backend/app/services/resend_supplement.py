@@ -14,7 +14,7 @@ from app.core.runtime_resources import ManagedAsyncEngine, database_engine
 from app.services.batch_query import BatchAccessScope, BatchNotFound
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.idempotency import resend_supplement_biz_id
-from app.services.pipeline_contracts import BatchResponse, FailedSourceReference, SendRequest
+from app.services.pipeline.contracts import BatchResponse, FailedSourceReference, SendRequest
 from app.services.resend_eligibility import ResendBlocked, read_coverage
 from app.settings import Settings, get_settings
 

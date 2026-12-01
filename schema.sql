@@ -572,22 +572,17 @@ CREATE TABLE app (
              OR api_key_prev_hash_version BETWEEN 1 AND 32767),
     CONSTRAINT ck_app_api_key_hash_algorithm
       CHECK (api_key_hash_algorithm IS NULL
-             OR api_key_hash_algorithm IN (
-               'legacy_sha256','legacy_data_hmac_pepper_v1','api_pepper'
-             )),
+             OR api_key_hash_algorithm IN ('legacy_sha256','api_pepper')),
     CONSTRAINT ck_app_api_key_prev_hash_algorithm
       CHECK (api_key_prev_hash_algorithm IS NULL
-             OR api_key_prev_hash_algorithm IN (
-               'legacy_sha256','legacy_data_hmac_pepper_v1','api_pepper'
-             )),
+             OR api_key_prev_hash_algorithm IN ('legacy_sha256','api_pepper')),
     CONSTRAINT ck_app_api_key_algorithm_version
       CHECK (
         (api_key_hash_algorithm IS NULL AND api_key_hash_version IS NULL)
         OR (api_key_hash_algorithm='api_pepper'
             AND api_key_hash_version IS NOT NULL)
-        OR (api_key_hash_algorithm IN (
-              'legacy_sha256','legacy_data_hmac_pepper_v1'
-            ) AND api_key_hash_version IS NULL)
+        OR (api_key_hash_algorithm='legacy_sha256'
+            AND api_key_hash_version IS NULL)
       ),
     CONSTRAINT ck_app_api_key_prev_algorithm_version
       CHECK (
@@ -595,9 +590,8 @@ CREATE TABLE app (
          AND api_key_prev_hash_version IS NULL)
         OR (api_key_prev_hash_algorithm='api_pepper'
             AND api_key_prev_hash_version IS NOT NULL)
-        OR (api_key_prev_hash_algorithm IN (
-              'legacy_sha256','legacy_data_hmac_pepper_v1'
-            ) AND api_key_prev_hash_version IS NULL)
+        OR (api_key_prev_hash_algorithm='legacy_sha256'
+            AND api_key_prev_hash_version IS NULL)
       ),
     CONSTRAINT ck_app_recipient_limit_per_min
       CHECK (recipient_limit_per_min BETWEEN 1 AND 100000000),
@@ -1365,11 +1359,6 @@ CREATE INDEX idx_chunk_submitted_timeout
     ON sms_chunk(submitted_at)
     WHERE submitted_at IS NOT NULL;
 
-CREATE TABLE sms_message_2026_07 PARTITION OF sms_message
-    FOR VALUES FROM ('2026-07-01+08') TO ('2026-08-01+08');
-CREATE TABLE sms_message_2026_08 PARTITION OF sms_message
-    FOR VALUES FROM ('2026-08-01+08') TO ('2026-09-01+08');
-
 -- 显式补发只认领尚未覆盖的原消息。不含手机号明文。
 CREATE TABLE sms_resend_supplement (
     id              UUID PRIMARY KEY,
@@ -1443,9 +1432,6 @@ CREATE TABLE sms_reply (
 ) PARTITION BY RANGE (created_at);
 CREATE INDEX idx_reply_hmac ON sms_reply(phone_hmac, created_at);
 CREATE INDEX idx_reply_event ON sms_reply(event_key);
-
-CREATE TABLE sms_reply_2026_07 PARTITION OF sms_reply
-    FOR VALUES FROM ('2026-07-01+08') TO ('2026-08-01+08');
 
 -- ─────────────── 厂商原始报文落地（拉走即消费的兜底） ───────────────
 CREATE TABLE raw_vendor_log (
@@ -1954,25 +1940,6 @@ END
 $$;
 REVOKE ALL ON FUNCTION bump_blacklist_policy_generation() FROM PUBLIC;
 
--- 历史自由文本命中手机号时，迁移先加密保存原值，再收敛在线字段。
--- 该表不授予任何运行角色，只允许 sms_owner 受控恢复。
-CREATE TABLE sensitive_metadata_archive (
-    source_table  VARCHAR(32)  NOT NULL,
-    source_row    VARCHAR(128) NOT NULL,
-    source_column VARCHAR(32)  NOT NULL,
-    value_enc     BYTEA       NOT NULL,
-    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (source_table, source_row, source_column),
-    CONSTRAINT ck_sensitive_metadata_archive_source CHECK (
-      (source_table='sms_batch' AND source_column='remark')
-      OR (source_table='blacklist' AND source_column='remark')
-      OR (source_table='approval' AND source_column='reason')
-      OR (source_table='sms_template' AND source_column='vendor_reject_reason')
-      OR (source_table='sms_sign' AND source_column='vendor_reject_reason')
-    )
-);
-REVOKE ALL ON sensitive_metadata_archive FROM PUBLIC;
-
 CREATE TABLE sensitive_word (
     id         BIGSERIAL PRIMARY KEY,
     word       VARCHAR(64) NOT NULL UNIQUE,
@@ -2183,7 +2150,7 @@ AFTER UPDATE OF callback_url,callback_secret_enc,
   callback_report_enabled,status ON app
 FOR EACH ROW EXECUTE FUNCTION revoke_callback_tasks_on_app_change();
 
--- worker 的无 PII 租约事实；运行角色只追加，过期明细仅由受限压缩函数归档。poll_report/poll_reply 的 task_id=1 表示单例轮询源。
+-- worker 的无 PII 租约事实；运行角色只追加，过期明细仅由受限清理函数删除。poll_report/poll_reply 的 task_id=1 表示单例轮询源。
 CREATE TABLE worker_lease_event (
     id          BIGSERIAL PRIMARY KEY,
     task_kind   VARCHAR(16) NOT NULL
@@ -2201,44 +2168,36 @@ CREATE TABLE worker_lease_event (
 );
 CREATE INDEX idx_worker_lease_event_metrics
     ON worker_lease_event(task_kind,event_type,created_at);
+CREATE INDEX idx_worker_lease_event_retention ON worker_lease_event(created_at,id);
 
--- 发送失败观测不含 SQL、参数、厂商内容或凭据；业务失败回读不依赖它。
+-- 发送失败观测不含 SQL、参数、厂商内容或凭据；紧凑维度计数表（最多 10 行），业务失败回读不依赖它。
 CREATE TABLE send_db_failure_event (
-    id UUID PRIMARY KEY,
     phase VARCHAR(16) NOT NULL CHECK (phase IN ('claim','finalize')),
     reason VARCHAR(24) NOT NULL CHECK (reason IN (
         'cas_lost','db_deadlock','db_timeout','db_connection','unexpected'
     )),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    event_count BIGINT NOT NULL CHECK (event_count >= 1),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (phase, reason)
 );
-CREATE INDEX idx_send_db_failure_event_metrics ON send_db_failure_event(phase,reason);
 
--- 运行观测明细按保留期压缩，累计维度保留；只由固定函数维护。
-CREATE TABLE worker_lease_event_rollup (
-            task_kind VARCHAR(16) NOT NULL CHECK (task_kind IN (
-                'callback','export','raw','poll_report','poll_reply'
-            )),
-            event_type VARCHAR(24) NOT NULL CHECK (event_type IN (
-                'acquired','takeover','heartbeat_lost','fencing_miss','dead','manual_retry',
-                'extend_rejected','owner_lost','renewal_unavailable',
-                'release_unavailable','deadline_elapsed'
-            )),
-            event_count BIGINT NOT NULL CHECK (event_count>=0),
-            PRIMARY KEY (task_kind,event_type)
-        );
-
-CREATE TABLE send_db_failure_event_rollup (
-            phase VARCHAR(16) NOT NULL CHECK (phase IN ('claim','finalize')),
-            reason VARCHAR(24) NOT NULL CHECK (reason IN (
-                'cas_lost','db_deadlock','db_timeout','db_connection','unexpected'
-            )),
-            event_count BIGINT NOT NULL CHECK (event_count>=0),
-            PRIMARY KEY (phase,reason)
-        );
-
-CREATE INDEX idx_worker_lease_event_retention ON worker_lease_event(created_at,id);
-
-CREATE INDEX idx_send_db_failure_event_retention ON send_db_failure_event(created_at,id);
+CREATE FUNCTION record_send_db_failure(p_phase text, p_reason text)
+RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+BEGIN
+    IF p_phase IS NULL OR p_phase NOT IN ('claim','finalize')
+       OR p_reason IS NULL OR p_reason NOT IN (
+           'cas_lost','db_deadlock','db_timeout','db_connection','unexpected'
+       ) THEN
+        RAISE EXCEPTION 'invalid send database event' USING ERRCODE = '22023';
+    END IF;
+    INSERT INTO public.send_db_failure_event(phase, reason, event_count, updated_at)
+    VALUES (p_phase, p_reason, 1, now())
+    ON CONFLICT (phase, reason) DO UPDATE
+    SET event_count = public.send_db_failure_event.event_count + 1,
+        updated_at = now();
+END
+$$;
 
 CREATE FUNCTION compact_runtime_events(
             p_stream text, p_cutoff timestamptz, p_limit integer
@@ -2250,7 +2209,7 @@ CREATE FUNCTION compact_runtime_events(
             expiry timestamptz;
             affected bigint;
         BEGIN
-            IF p_stream IS NULL OR p_stream NOT IN ('worker_lease','send_db_failure')
+            IF p_stream IS NULL OR p_stream <> 'worker_lease'
                OR p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 1000
                OR p_cutoff IS NULL OR NOT isfinite(p_cutoff)
                OR p_cutoff>clock_timestamp() THEN
@@ -2266,43 +2225,14 @@ CREATE FUNCTION compact_runtime_events(
                 RAISE EXCEPTION 'invalid runtime event retention policy' USING ERRCODE='22023';
             END IF;
             expiry := p_cutoff-make_interval(days=>retention_days);
-            IF p_stream='worker_lease' THEN
-                WITH due AS MATERIALIZED (
-                    SELECT id FROM public.worker_lease_event WHERE created_at<expiry
-                    ORDER BY created_at,id LIMIT p_limit FOR UPDATE SKIP LOCKED
-                ), removed AS (
-                    DELETE FROM public.worker_lease_event e USING due
-                    WHERE e.id=due.id RETURNING e.task_kind,e.event_type
-                ), accumulated AS (
-                    INSERT INTO public.worker_lease_event_rollup(task_kind,event_type,event_count)
-                    SELECT task_kind,event_type,count(*) FROM removed
-                    GROUP BY task_kind,event_type ORDER BY task_kind,event_type
-                    ON CONFLICT (task_kind,event_type) DO UPDATE
-                    SET event_count=public.worker_lease_event_rollup.event_count
-                        +EXCLUDED.event_count
-                    RETURNING event_count
-                )
-                SELECT count(*) INTO affected FROM removed
-                WHERE (SELECT count(*) FROM accumulated)>=0;
-            ELSE
-                WITH due AS MATERIALIZED (
-                    SELECT id FROM public.send_db_failure_event WHERE created_at<expiry
-                    ORDER BY created_at,id LIMIT p_limit FOR UPDATE SKIP LOCKED
-                ), removed AS (
-                    DELETE FROM public.send_db_failure_event e USING due
-                    WHERE e.id=due.id RETURNING e.phase,e.reason
-                ), accumulated AS (
-                    INSERT INTO public.send_db_failure_event_rollup(phase,reason,event_count)
-                    SELECT phase,reason,count(*) FROM removed
-                    GROUP BY phase,reason ORDER BY phase,reason
-                    ON CONFLICT (phase,reason) DO UPDATE
-                    SET event_count=public.send_db_failure_event_rollup.event_count
-                        +EXCLUDED.event_count
-                    RETURNING event_count
-                )
-                SELECT count(*) INTO affected FROM removed
-                WHERE (SELECT count(*) FROM accumulated)>=0;
-            END IF;
+            WITH due AS MATERIALIZED (
+                SELECT id FROM public.worker_lease_event WHERE created_at<expiry
+                ORDER BY created_at,id LIMIT p_limit FOR UPDATE SKIP LOCKED
+            ), removed AS (
+                DELETE FROM public.worker_lease_event e USING due
+                WHERE e.id=due.id RETURNING e.id
+            )
+            SELECT count(*) INTO affected FROM removed;
             RETURN affected;
         END
         $$;
@@ -2953,7 +2883,7 @@ INSERT INTO sys_config (key, value, value_type, description) VALUES
 ('anomaly_min_total',         '500',   'int',  '异常检测最小绝对量(双条件防小基数误报)'),
 ('anomaly_scan_minutes',      '60',    'int',  '异常扫描间隔(分钟)'),
 ('job_history_days',          '30',    'int',  'job_run 任务运行记录保留天数'),
-('runtime_event_retention_days','30',  'int',  '运行观测事件明细保留天数；累计值长期保留'),
+('runtime_event_retention_days','30',  'int',  'worker 租约观测事件明细保留天数'),
 -- v1.6.27 新增
 ('usage_projection_reconcile_seconds','300','int','配额/频控投影漂移巡检间隔(重启beat生效)'),
 ('usage_ledger_retention_days','90',   'int',  '已过期配额/频控事实账本保留天数'),
@@ -3312,9 +3242,7 @@ BEGIN
            AND NEW.action IN (
              'account_source_conflict','auth_account_locked','auth_ip_banned'))
           OR (session_user='sms_accept' AND (
-            (NEW.actor='vendor-test-reconciler' AND NEW.action IN (
-              'vendor_test_operation_completed','vendor_test_operation_batch_attached'))
-            OR (NEW.actor='security-report-collector' AND NEW.action IN (
+            (NEW.actor='security-report-collector' AND NEW.action IN (
               'security_daily_generated','security_daily_generation_unavailable'))
             OR (NEW.actor='security-report-mailer'
                 AND NEW.action='security_daily_delivery_result')
@@ -3365,8 +3293,6 @@ BEGIN
           OR
           (NEW.actor='vendor-state-sync'
            AND NEW.action IN ('template_sync','sign_sync','sign_adopt'))
-          OR (NEW.actor='vendor-test-reconciler' AND NEW.action IN (
-            'vendor_test_operation_completed','vendor_test_operation_batch_attached'))
           OR (NEW.actor='system-reconcile' AND NEW.action='raw_replay')
           OR (NEW.actor IN ('system:usage-projection','system:usage-projection-auto')
               AND NEW.action='usage_projection_rebuild')
@@ -3870,10 +3796,11 @@ REVOKE ALL ON FUNCTION lock_idempotency_result_batch() FROM PUBLIC;
 -- 生命周期事实由 CAS 推进，不允许发送角色删除。
 REVOKE DELETE ON sms_uncertain_resolution, sms_uncertain_child, usage_chunk_allocation, usage_chunk_release, send_inflight_balance, send_inflight_reservation, send_inflight_reconcile_fact, send_admission_state, send_runtime_heartbeat FROM sms_send;
 
--- 发送事务观测：仅 send 追加，metrics 只读固定聚合维度。
+-- 发送事务观测：仅 send 经受限函数原子累加（只写不读），metrics 只读固定聚合维度与计数。
 REVOKE ALL ON send_db_failure_event FROM PUBLIC;
-GRANT INSERT ON send_db_failure_event TO sms_send;
-GRANT SELECT (phase,reason) ON send_db_failure_event TO sms_metrics;
+GRANT SELECT (phase,reason,event_count) ON send_db_failure_event TO sms_metrics;
+REVOKE ALL ON FUNCTION record_send_db_failure(text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION record_send_db_failure(text,text) TO sms_send;
 
 -- 只暴露授权锁和布尔结果，不授予业务角色身份表读写权限。
 CREATE OR REPLACE FUNCTION lock_business_authorization(
@@ -3919,9 +3846,6 @@ $$;
 REVOKE ALL ON FUNCTION lock_business_authorization(bigint,bigint,bigint,text,text,text,text,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION lock_business_authorization(bigint,bigint,bigint,text,text,text,text,text) TO sms_accept,sms_export;
 
--- 观测压缩函数以 owner 短事务执行；运行角色不获得明细删除或累计表写权限。
-REVOKE ALL ON worker_lease_event_rollup,send_db_failure_event_rollup FROM PUBLIC;
+-- 观测保留期清理函数以 owner 短事务执行；运行角色不获得明细直接删除权限。
 REVOKE ALL ON FUNCTION compact_runtime_events(text,timestamptz,integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION compact_runtime_events(text,timestamptz,integer) TO sms_send;
-GRANT SELECT(task_kind,event_type,event_count) ON worker_lease_event_rollup TO sms_metrics;
-GRANT SELECT(phase,reason,event_count) ON send_db_failure_event_rollup TO sms_metrics;

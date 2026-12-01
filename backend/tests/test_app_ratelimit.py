@@ -5,22 +5,17 @@ from datetime import UTC, datetime
 import pytest
 
 from app.services.app_ratelimit import (
-    COST_MIGRATION_TTL_SECONDS,
+    COST_BUCKET_TTL_SECONDS,
     COST_WINDOW_SECONDS,
     WEIGHTED_WINDOW_LUA,
-    WRITER_CUTOVER_MARKER_KEY,
     ApplicationRateLimiter,
     ApplicationRateLimitExceeded,
     ControlPlaneUnavailable,
 )
-from app.services.app_ratelimit_cutover import (
-    CUTOVER_ADMISSION_REASON,
-    CUTOVER_SAFETY_MARGIN_SECONDS,
-)
 from tests.support.lua_redis import AsyncLuaRedis, LuaRedis
 
 
-def test_weighted_cost_lua_uses_fixed_time_buckets() -> None:
+def test_weighted_cost_lua_uses_pure_60s_ring_buckets() -> None:
     assert "ZRANGE" not in WEIGHTED_WINDOW_LUA
     assert "ZADD" not in WEIGHTED_WINDOW_LUA
     assert "HGETALL" not in WEIGHTED_WINDOW_LUA
@@ -28,14 +23,10 @@ def test_weighted_cost_lua_uses_fixed_time_buckets() -> None:
     assert "redis.call('TIME')" in WEIGHTED_WINDOW_LUA
     assert "for slot = 0, 59" in WEIGHTED_WINDOW_LUA
     assert "last_epoch" in WEIGHTED_WINDOW_LUA
-    assert "KEYS[3]" in WEIGHTED_WINDOW_LUA
-    assert "KEYS[5]" in WEIGHTED_WINDOW_LUA
+    assert "KEYS[1]" in WEIGHTED_WINDOW_LUA
+    assert "KEYS[2]" in WEIGHTED_WINDOW_LUA
+    assert "KEYS[3]" not in WEIGHTED_WINDOW_LUA
     assert "redis.call('TYPE'" in WEIGHTED_WINDOW_LUA
-    assert "if v1_rec > recipients then" in WEIGHTED_WINDOW_LUA
-    assert "rec_add = rec_add + (v1_rec - v2_rec)" in WEIGHTED_WINDOW_LUA
-    assert "marker_state ~= 'active_v2'" in WEIGHTED_WINDOW_LUA
-    assert "HSET', marker_key, 'state'" not in WEIGHTED_WINDOW_LUA
-    assert "max 不是混跑" in WEIGHTED_WINDOW_LUA
     assert "redis.call('DEL'" not in WEIGHTED_WINDOW_LUA
     assert "redis.call('KEYS'" not in WEIGHTED_WINDOW_LUA
     assert "redis.call('SCAN'" not in WEIGHTED_WINDOW_LUA
@@ -55,16 +46,13 @@ async def test_weighted_cost_keys_stay_under_control_acl_prefix() -> None:
         recipient_limit=100,
         segment_limit=100,
     )
-    keys = redis.calls[0][2:7]
-    assert keys == (
+    call = redis.calls[0]
+    assert call[1] == 2
+    assert call[2:4] == (
         "ratelimit:app:7:recipients:v2",
         "ratelimit:app:7:segments:v2",
-        "ratelimit:app:7:recipients:buckets",
-        "ratelimit:app:7:segments:buckets",
-        WRITER_CUTOVER_MARKER_KEY,
     )
-    assert redis.calls[0][1] == 5
-    assert str(COST_MIGRATION_TTL_SECONDS) in redis.calls[0]
+    assert call[4:] == ("100", "3", "100", "3", str(COST_BUCKET_TTL_SECONDS))
 
 
 class FakeRedis:
@@ -89,7 +77,7 @@ async def test_application_sliding_window_uses_app_key_and_atomic_lua() -> None:
     call = redis.calls[0]
     assert call[1:3] == (1, "ratelimit:app:7")
     assert call[-2:] == ("60", "request-1")
-    assert "redis.call('TIME')" in call[0]
+    assert "redis.call('TIME')" in str(call[0])
 
 
 @pytest.mark.asyncio
@@ -102,16 +90,16 @@ class WeightedRedis:
     def __init__(self) -> None:
         self.totals: dict[str, int] = {}
 
-    async def eval(self, script: object, numkeys: object, *args: object) -> int:
-        if int(numkeys) < 2:
+    async def eval(self, _script: object, numkeys: object, *args: object) -> int:
+        if int(str(numkeys)) < 2:
             return 1
         recipient_key = str(args[0])
         segment_key = str(args[1])
-        argv_at = int(numkeys)
-        recipient_limit = int(args[argv_at])
-        recipient_weight = int(args[argv_at + 1])
-        segment_limit = int(args[argv_at + 2])
-        segment_weight = int(args[argv_at + 3])
+        argv_at = int(str(numkeys))
+        recipient_limit = int(str(args[argv_at]))
+        recipient_weight = int(str(args[argv_at + 1]))
+        segment_limit = int(str(args[argv_at + 2]))
+        segment_weight = int(str(args[argv_at + 3]))
         next_recipients = self.totals.get(recipient_key, 0) + recipient_weight
         next_segments = self.totals.get(segment_key, 0) + segment_weight
         if next_recipients > recipient_limit or next_segments > segment_limit:
@@ -191,7 +179,7 @@ async def test_long_sms_counts_estimated_segments() -> None:
 @pytest.mark.asyncio
 async def test_send_cost_redis_errors_fail_closed() -> None:
     class BoomRedis:
-        async def eval(self, *args: object) -> int:
+        async def eval(self, *_args: object) -> int:
             raise RuntimeError("redis down")
 
     with pytest.raises(ControlPlaneUnavailable):
@@ -212,130 +200,82 @@ async def test_replay_bucket_uses_independent_key() -> None:
     assert redis.calls[0][1:3] == (1, "ratelimit:app:7:replay")
 
 
-class CostWindowRedis(LuaRedis):
-    """真实 Lua 解释 v1 Hash + v2 环形槽；测试里预先放入已冻结的 active_v2 marker。"""
-
-    def __init__(self, now_sec: int, *, seed_active: bool = True) -> None:
-        super().__init__(now_sec)
-        if seed_active:
-            self.seed_hash(
-                WRITER_CUTOVER_MARKER_KEY,
-                {
-                    "schema_version": "1",
-                    "generation": "1",
-                    "target_writer_version": "2",
-                    "minimum_writer_version": "2",
-                    "fence_time": str(now_sec - 80),
-                    "not_before": str(now_sec - 15),
-                    "state": "active_v2",
-                    "release_binding": "rel-676",
-                    "admission_reason": CUTOVER_ADMISSION_REASON,
-                    "window_seconds": str(COST_WINDOW_SECONDS),
-                    "safety_margin_seconds": str(CUTOVER_SAFETY_MARGIN_SECONDS),
-                },
-            )
-
-
-def _limiter(redis: CostWindowRedis) -> ApplicationRateLimiter:
+def _limiter(redis: LuaRedis) -> ApplicationRateLimiter:
     return ApplicationRateLimiter(AsyncLuaRedis(redis), nonce=lambda: "n")
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("used", [0, 100, 5_000, 9_900, 10_000])
-async def test_v1_recipient_usage_is_inherited_by_v2(used: int) -> None:
+async def test_ring_window_accumulates_and_expires_after_60_seconds() -> None:
     now = 1_778_000_000
-    redis = CostWindowRedis(now)
-    if used:
-        redis.seed_hash("ratelimit:app:7:recipients:buckets", {str(now): str(used)})
-        redis.seed_hash("ratelimit:app:7:segments:buckets", {str(now): str(used)})
+    redis = LuaRedis(now)
     limiter = _limiter(redis)
-    remaining = 10_000 - used
-    if remaining:
-        await limiter.consume_send_cost(
-            app_id=7,
-            recipient_count=remaining,
-            segment_count=remaining,
-            recipient_limit=10_000,
-            segment_limit=10_000,
-        )
-    with pytest.raises(ApplicationRateLimitExceeded):
-        await limiter.consume_send_cost(
-            app_id=7,
-            recipient_count=1,
-            segment_count=1,
-            recipient_limit=10_000,
-            segment_limit=10_000,
-        )
-    assert redis.hashes.get("ratelimit:app:7:recipients:buckets", {}) == (
-        {str(now): str(used)} if used else {}
-    )
-    assert redis.deleted == []
-
-
-@pytest.mark.asyncio
-async def test_v1_full_recipients_with_partial_segments_rejects_without_v2_write() -> None:
-    now = 1_778_000_100
-    redis = CostWindowRedis(now)
-    redis.seed_hash("ratelimit:app:7:recipients:buckets", {str(now): "10000"})
-    redis.seed_hash("ratelimit:app:7:segments:buckets", {str(now): "100"})
-    with pytest.raises(ApplicationRateLimitExceeded):
-        await _limiter(redis).consume_send_cost(
-            app_id=7,
-            recipient_count=1,
-            segment_count=1,
-            recipient_limit=10_000,
-            segment_limit=10_000,
-        )
-    assert "ratelimit:app:7:recipients:v2" not in redis.hashes
-
-
-@pytest.mark.asyncio
-async def test_v1_full_segments_with_partial_recipients_rejects() -> None:
-    now = 1_778_000_200
-    redis = CostWindowRedis(now)
-    redis.seed_hash("ratelimit:app:7:recipients:buckets", {str(now): "100"})
-    redis.seed_hash("ratelimit:app:7:segments:buckets", {str(now): "10000"})
-    with pytest.raises(ApplicationRateLimitExceeded):
-        await _limiter(redis).consume_send_cost(
-            app_id=7,
-            recipient_count=1,
-            segment_count=1,
-            recipient_limit=10_000,
-            segment_limit=10_000,
-        )
-
-
-@pytest.mark.asyncio
-async def test_static_v1_baseline_uses_max_after_old_writers_are_fenced() -> None:
-    now = 1_778_000_300
-    redis = CostWindowRedis(now)
-    redis.seed_hash("ratelimit:app:7:recipients:buckets", {str(now): "4000"})
-    redis.seed_hash("ratelimit:app:7:segments:buckets", {str(now): "4000"})
-    slot = now % 60
-    redis.seed_hash(
-        "ratelimit:app:7:recipients:v2",
-        {f"e{slot}": str(now), f"w{slot}": "4000", "last_epoch": str(now)},
-    )
-    redis.seed_hash(
-        "ratelimit:app:7:segments:v2",
-        {f"e{slot}": str(now), f"w{slot}": "4000", "last_epoch": str(now)},
-    )
-    await _limiter(redis).consume_send_cost(
+    await limiter.consume_send_cost(
         app_id=7,
         recipient_count=6_000,
         segment_count=6_000,
         recipient_limit=10_000,
         segment_limit=10_000,
     )
-    assert redis.hashes["ratelimit:app:7:recipients:v2"][f"w{slot}"] == "10000"
+    redis.now_sec = now + 30
+    await limiter.consume_send_cost(
+        app_id=7,
+        recipient_count=4_000,
+        segment_count=4_000,
+        recipient_limit=10_000,
+        segment_limit=10_000,
+    )
+    with pytest.raises(ApplicationRateLimitExceeded):
+        await limiter.consume_send_cost(
+            app_id=7,
+            recipient_count=1,
+            segment_count=1,
+            recipient_limit=10_000,
+            segment_limit=10_000,
+        )
+    redis.now_sec = now + COST_WINDOW_SECONDS
+    await limiter.consume_send_cost(
+        app_id=7,
+        recipient_count=6_000,
+        segment_count=6_000,
+        recipient_limit=10_000,
+        segment_limit=10_000,
+    )
 
 
 @pytest.mark.asyncio
-async def test_malformed_or_future_v1_fails_closed() -> None:
+async def test_full_recipients_or_segments_rejects_without_mutating_slots() -> None:
+    now = 1_778_000_100
+    slot = now % 60
+    redis = LuaRedis(now)
+    redis.seed_hash(
+        "ratelimit:app:7:recipients:v2",
+        {f"e{slot}": str(now), f"w{slot}": "10000", "last_epoch": str(now)},
+    )
+    redis.seed_hash(
+        "ratelimit:app:7:segments:v2",
+        {f"e{slot}": str(now), f"w{slot}": "100", "last_epoch": str(now)},
+    )
+    before = dict(redis.hashes["ratelimit:app:7:segments:v2"])
+    with pytest.raises(ApplicationRateLimitExceeded):
+        await _limiter(redis).consume_send_cost(
+            app_id=7,
+            recipient_count=1,
+            segment_count=1,
+            recipient_limit=10_000,
+            segment_limit=10_000,
+        )
+    assert redis.hashes["ratelimit:app:7:segments:v2"] == before
+
+
+@pytest.mark.asyncio
+async def test_malformed_or_wrong_type_ring_state_fails_closed() -> None:
     now = 1_778_000_400
-    broken = CostWindowRedis(now)
-    broken.seed_hash("ratelimit:app:7:recipients:buckets", {str(now): "abc"})
-    broken.seed_hash("ratelimit:app:7:segments:buckets", {str(now): "1"})
+    slot = now % 60
+    broken = LuaRedis(now)
+    broken.seed_hash(
+        "ratelimit:app:7:recipients:v2",
+        {f"e{slot}": str(now), f"w{slot}": "abc"},
+    )
     with pytest.raises(ControlPlaneUnavailable):
         await _limiter(broken).consume_send_cost(
             app_id=7,
@@ -345,20 +285,8 @@ async def test_malformed_or_future_v1_fails_closed() -> None:
             segment_limit=10_000,
         )
 
-    future = CostWindowRedis(now)
-    future.seed_hash("ratelimit:app:7:recipients:buckets", {str(now + 5): "1"})
-    future.seed_hash("ratelimit:app:7:segments:buckets", {})
-    with pytest.raises(ControlPlaneUnavailable):
-        await _limiter(future).consume_send_cost(
-            app_id=7,
-            recipient_count=1,
-            segment_count=1,
-            recipient_limit=10_000,
-            segment_limit=10_000,
-        )
-
-    wrong_type = CostWindowRedis(now)
-    wrong_type.seed_string("ratelimit:app:7:recipients:buckets", "nope")
+    wrong_type = LuaRedis(now)
+    wrong_type.seed_string("ratelimit:app:7:recipients:v2", "nope")
     with pytest.raises(ControlPlaneUnavailable):
         await _limiter(wrong_type).consume_send_cost(
             app_id=7,
@@ -370,49 +298,22 @@ async def test_malformed_or_future_v1_fails_closed() -> None:
 
 
 @pytest.mark.asyncio
-async def test_migration_marker_is_not_written_by_business_traffic() -> None:
-    now = 1_778_000_500
-    redis = CostWindowRedis(now)
-    limiter = _limiter(redis)
-    first = dict(redis.hashes[WRITER_CUTOVER_MARKER_KEY])
-    await limiter.consume_send_cost(
-        app_id=7,
-        recipient_count=1,
-        segment_count=1,
-        recipient_limit=10_000,
-        segment_limit=10_000,
-    )
-    await limiter.consume_send_cost(
-        app_id=7,
-        recipient_count=1,
-        segment_count=1,
-        recipient_limit=10_000,
-        segment_limit=10_000,
-    )
-    assert redis.hashes[WRITER_CUTOVER_MARKER_KEY] == first
-    assert first["state"] == "active_v2"
-    assert WRITER_CUTOVER_MARKER_KEY not in redis.expires
-
-
-@pytest.mark.asyncio
-async def test_two_new_writers_share_inherited_v1_budget() -> None:
+async def test_two_writers_share_ring_budget() -> None:
     now = 1_778_000_600
-    redis = CostWindowRedis(now)
-    redis.seed_hash("ratelimit:app:7:recipients:buckets", {str(now): "8000"})
-    redis.seed_hash("ratelimit:app:7:segments:buckets", {str(now): "8000"})
+    redis = LuaRedis(now)
     first = _limiter(redis)
     second = _limiter(redis)
     await first.consume_send_cost(
         app_id=7,
-        recipient_count=1_000,
-        segment_count=1_000,
+        recipient_count=5_000,
+        segment_count=5_000,
         recipient_limit=10_000,
         segment_limit=10_000,
     )
     await second.consume_send_cost(
         app_id=7,
-        recipient_count=1_000,
-        segment_count=1_000,
+        recipient_count=5_000,
+        segment_count=5_000,
         recipient_limit=10_000,
         segment_limit=10_000,
     )

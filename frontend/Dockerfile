@@ -16,9 +16,9 @@ RUN VITE_APP_VERSION="$(tr -d '\n' < /VERSION)" npm run build
 FROM nginx:stable-alpine@sha256:3bc3836dc0be3b811f238210360bf8e7ca8a2d0effdae46160bf1f3578710051
 
 # Retained signed packages; installation never consults a mutable mirror.
-RUN --network=none --mount=type=bind,source=deploy/vendor-apk/web,target=/apks,ro \
+RUN --network=none --mount=type=bind,source=deploy/vendor-apk,target=/apks,ro \
     --mount=type=bind,source=deploy/install-retained-apk.sh,target=/install-retained-apk.sh,ro \
-    sh /install-retained-apk.sh
+    sh /install-retained-apk.sh web
 
 ARG APP_VERSION
 ARG GIT_SHA

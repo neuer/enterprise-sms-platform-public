@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import os
 import re
 from collections.abc import AsyncIterator
@@ -403,64 +402,3 @@ async def test_concurrent_first_reports_from_different_chunks_initialize_once(
     await assert_facts(engine, "completed")
     assert len(calls) == 2
     assert sum(len(call.message_statements) for call in calls) == 1
-
-
-async def test_migration_upgrade_and_downgrade_preserve_facts_and_trigger_boundary(
-    active_env: ActiveCountEnvironment, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """在合成表上执行实际 0111 双向 DDL，验证 nullable 懒初始化与失效触发器。"""
-
-    path = ROOT / "backend/migrations/versions/0111_report_batch_active_count.py"
-    spec = importlib.util.spec_from_file_location("active_count_revision_test", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    upgrade: list[Any] = []
-    downgrade: list[Any] = []
-    with monkeypatch.context() as capture:
-        capture.setattr(module.op, "execute", upgrade.append)
-        module.upgrade()
-        capture.setattr(module.op, "execute", downgrade.append)
-        module.downgrade()
-
-    async with active_env.engine.begin() as connection:
-        for statement in downgrade:
-            await connection.execute(text(str(statement)))
-        assert await connection.scalar(text(
-            "SELECT to_regprocedure('invalidate_legacy_batch_active_count()') IS NULL"
-        ))
-        await connection.execute(text(
-            "INSERT INTO sms_batch(id,batch_no,status,delivered,failed,unknown_cnt) "
-            "VALUES(1,'migration-history','sending',7,2,1)"
-        ))
-        for statement in upgrade:
-            await connection.execute(text(str(statement)))
-        row = (await connection.execute(text(
-            "SELECT delivered,failed,unknown_cnt,active_message_count,active_message_count_token "
-            "FROM sms_batch WHERE id=1"
-        ))).one()
-        assert tuple(row) == (7, 2, 1, None, None), "升级不回填或改变历史事实"
-        await connection.execute(text(
-            "UPDATE sms_batch SET active_message_count=2,"
-            "active_message_count_token=gen_random_uuid() WHERE id=1"
-        ))
-        await connection.execute(text("UPDATE sms_batch SET delivered=8 WHERE id=1"))
-        assert await connection.scalar(text(
-            "SELECT active_message_count IS NULL AND active_message_count_token IS NULL "
-            "FROM sms_batch WHERE id=1"
-        )), "实际迁移创建的旧 writer 触发器必须有效"
-        for statement in downgrade:
-            await connection.execute(text(str(statement)))
-        assert tuple((await connection.execute(text(
-            "SELECT delivered,failed,unknown_cnt FROM sms_batch WHERE id=1"
-        ))).one()) == (8, 2, 1)
-        assert await connection.scalar(text(
-            "SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() "
-            "AND table_name='sms_batch' AND column_name LIKE 'active_message_count%'"
-        )) == 0
-        for statement in upgrade:
-            await connection.execute(text(str(statement)))
-        assert await connection.scalar(text(
-            "SELECT active_message_count IS NULL AND active_message_count_token IS NULL "
-            "FROM sms_batch WHERE id=1"
-        ))

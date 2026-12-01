@@ -630,14 +630,11 @@ jobs:
           G2_DOCKER_CACHE_DIR: ${{ runner.temp }}/g2-buildkit-cache
           G2_COLD_BUILD: ${{ github.event_name == 'schedule' && '1' || '0' }}
         run: bash scripts/build_g2_images.sh
-      - name: Verify isolated release recovery
+      - name: Verify data image persistence and roles
         run: |
-          sudo env PATH="$PATH" \
-            SMS_RELEASE_CONTROL_API_IMAGE=sms-platform-api:local \
-            SMS_RELEASE_CONTROL_WEB_IMAGE=sms-platform-web:local \
-            SMS_RELEASE_CONTROL_POSTGRES_IMAGE=sms-platform-postgres:local \
-            SMS_RELEASE_CONTROL_REDIS_IMAGE=sms-platform-redis:local \
-            bash scripts/verify_release_control.sh
+          POSTGRES_IMAGE=sms-platform-postgres:local \
+          REDIS_IMAGE=sms-platform-redis:local \
+          bash scripts/verify_data_images.sh
 
   ci-gate:
     # 同仓 PR 的占位检查必须使用不同名称，精确提交验证只能采信真正执行的 ci-gate。

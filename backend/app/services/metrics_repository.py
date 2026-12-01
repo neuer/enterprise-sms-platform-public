@@ -13,22 +13,16 @@ from app.services.outbox import (
 )
 from app.settings import Settings, get_settings
 
-# 明细与累计值必须在一条语句的同一 MVCC 快照内读取，压缩提交不能漏计或双计。
 WORKER_LEASE_EVENT_TOTALS_SQL = """
-    SELECT task_kind,event_type,sum(event_count) count FROM (
-        SELECT task_kind,event_type,count(event_type) event_count FROM worker_lease_event
-        GROUP BY task_kind,event_type
-        UNION ALL
-        SELECT task_kind,event_type,event_count FROM worker_lease_event_rollup
-    ) persisted GROUP BY task_kind,event_type ORDER BY task_kind,event_type
+    SELECT task_kind,event_type,count(event_type) count
+    FROM worker_lease_event
+    GROUP BY task_kind,event_type
+    ORDER BY task_kind,event_type
 """
 SEND_DB_FAILURE_EVENT_TOTALS_SQL = """
-    SELECT phase,reason,sum(event_count) count FROM (
-        SELECT phase,reason,count(reason) event_count FROM send_db_failure_event
-        GROUP BY phase,reason
-        UNION ALL
-        SELECT phase,reason,event_count FROM send_db_failure_event_rollup
-    ) persisted GROUP BY phase,reason ORDER BY phase,reason
+    SELECT phase,reason,event_count count
+    FROM send_db_failure_event
+    ORDER BY phase,reason
 """
 
 

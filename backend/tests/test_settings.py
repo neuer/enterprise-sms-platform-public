@@ -777,12 +777,8 @@ def test_runtime_credentials_are_read_from_configured_files(tmp_path: Path) -> N
         "data_aes_key",
         "data_hmac_key",
         "api_key_pepper_key",
-        "api_key_legacy_hmac_pepper",
         "jwt_secret",
         "ldap_bind_password",
-    )
-    worker_readable = tuple(
-        name for name in credential_names if name != "api_key_legacy_hmac_pepper"
     )
     kwargs: dict[str, object] = {
         "_env_file": None,
@@ -799,17 +795,11 @@ def test_runtime_credentials_are_read_from_configured_files(tmp_path: Path) -> N
 
     settings = module.Settings(**kwargs)
 
-    for name in worker_readable:
+    for name in credential_names:
         assert settings.credential(name) == f"{name}-value"
-    with pytest.raises(RuntimeError, match="legacy api key pepper"):
-        settings.credential("api_key_legacy_hmac_pepper")
-    api_settings = module.Settings(**{**kwargs, "sms_component": "api"})
-    assert api_settings.credential("api_key_legacy_hmac_pepper") == (
-        "api_key_legacy_hmac_pepper-value"
-    )
     with pytest.raises(KeyError):
         settings.credential("unknown")
-    missing_legacy = module.Settings(
+    missing_optional = module.Settings(
         _env_file=None,
         environment="test",
         sms_component="worker",
@@ -817,9 +807,9 @@ def test_runtime_credentials_are_read_from_configured_files(tmp_path: Path) -> N
         debug=True,
         auth_mock=True,
         vendor_mock=True,
-        api_key_legacy_hmac_pepper_file=tmp_path / "missing-legacy-pepper",
+        api_key_pepper_key_file=tmp_path / "missing-pepper",
     )
-    assert missing_legacy.optional_credential("api_key_legacy_hmac_pepper") is None
+    assert missing_optional.optional_credential("api_key_pepper_key") is None
 
 
 def test_api_component_cannot_read_vendor_credentials(tmp_path: Path) -> None:

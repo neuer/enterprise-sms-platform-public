@@ -150,9 +150,9 @@ def _parse_run_args() -> argparse.Namespace:
             "migrate",
             "partition-maintenance",
             "init-admin",
-            "continuity",
             "release",
-            "test-update",
+            "host-lifecycle",
+            "security-report",
         ),
         required=True,
     )

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from app.services.send_admission import SendAdmissionFacts, decide
-from app.services.usage_ledger_frequency_subjects import (
+from app.services.usage_ledger.frequency_subjects import (
     _ensure_frequency_subjects_many,
 )
 
@@ -26,7 +26,6 @@ from perf_capacity import (  # noqa: E402
     scenario_recipient_count,
     validate_report_payload,
 )
-from perf_fault_matrix import FAULT_CASES, assert_matrix  # noqa: E402
 from test_frequency_batch_sql import RecordingConnection, decision_item  # noqa: E402
 
 
@@ -108,17 +107,6 @@ def test_10000_recipients_requires_real_postgres(monkeypatch: pytest.MonkeyPatch
     require_real_postgres(10_000)
 
 
-def test_fault_matrix_forbids_automatic_resend() -> None:
-    assert_matrix()
-    assert {item.name for item in FAULT_CASES} >= {
-        "vendor_success_response_lost",
-        "vendor_success_mark_submitted_failed",
-        "redis_flush_projection_rebuild",
-        "worker_broker_backlog_drain",
-    }
-    assert all(item.auto_resend is False for item in FAULT_CASES)
-
-
 def test_admission_keeps_small_requests_from_unbounded_starvation() -> None:
     facts = SendAdmissionFacts(
         outbox_active=250,
@@ -150,7 +138,7 @@ def test_performance_docs_bind_layered_gates() -> None:
     document = (ROOT / "docs/PERFORMANCE.md").read_text(encoding="utf-8")
     for token in (
         "perf_capacity.py",
-        "perf_fault_matrix.py",
+        "perf_smoke.py",
         "recipients_10000",
         "frequency_hmac_alias_merge",
         "OUTBOX_POSTGRES_DSN",

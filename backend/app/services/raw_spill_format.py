@@ -478,6 +478,20 @@ def is_non_replayable_capture(state: str | None) -> bool:
     return normalize_capture_state(state) in NON_REPLAYABLE_CAPTURE_STATES
 
 
+def replay_forbidden_message(capture_state: str) -> str | None:
+    """返回禁止普通重放的中文原因；complete / complete_too_large 返回 None。"""
+
+    if capture_state == CAPTURE_TRUNCATED:
+        return "截断 raw 不得当作正常可重放"
+    if capture_state == CAPTURE_PROTOCOL_INVALID:
+        return "截断或协议异常 raw 不得当作正常可重放"
+    if capture_state == CAPTURE_UNKNOWN_LEGACY:
+        return "未分类历史 raw 不得当作正常可重放，需人工盘点后再提升"
+    if capture_state not in {CAPTURE_COMPLETE, CAPTURE_COMPLETE_TOO_LARGE}:
+        return "该完整性状态不得当作正常可重放"
+    return None
+
+
 def durable_persist_capture_state(record: RawSpillRecord) -> str:
     """只有认证过的 capture_state 可以进入库；未认证格式一律 unknown_legacy。"""
 

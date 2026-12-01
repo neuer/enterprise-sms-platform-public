@@ -15,7 +15,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 def test_retained_packages_match_complete_dual_architecture_manifest() -> None:
     manifest = json.loads((ASSETS / "manifest.json").read_text())
     assert manifest["schema_version"] == 1
-    expected: set[Path] = set()
+    expected_pool: set[Path] = set()
+    seen_component_entries: set[tuple[str, str, str]] = set()
     components: dict[str, dict[str, set[tuple[str, str]]]] = {}
     checksums: dict[Path, list[str]] = {}
     for record in manifest["packages"]:
@@ -27,16 +28,19 @@ def test_retained_packages_match_complete_dual_architecture_manifest() -> None:
         assert record["license"]
         filename = f"{record['package']}-{record['version']}.apk"
         assert filename == record["filename"]
-        path = ASSETS / component / architecture / filename
-        assert path not in expected
-        expected.add(path)
+        entry_key = (component, architecture, filename)
+        assert entry_key not in seen_component_entries
+        seen_component_entries.add(entry_key)
+        path = ASSETS / "pool" / architecture / filename
+        expected_pool.add(path)
         assert not path.is_symlink()
         assert hashlib.sha256(path.read_bytes()).hexdigest() == record["sha256"]
-        checksums.setdefault(path.parent, []).append(f"{record['sha256']}  {filename}")
+        checksum_dir = ASSETS / component / architecture
+        checksums.setdefault(checksum_dir, []).append(f"{record['sha256']}  {filename}")
         components.setdefault(component, {}).setdefault(architecture, set()).add(
             (record["package"], record["version"])
         )
-    assert expected == set(ASSETS.glob("**/*.apk"))
+    assert expected_pool == set(ASSETS.glob("**/*.apk"))
     assert set(components) == {"web", "postgres", "api"}
     for architectures in components.values():
         assert set(architectures) == {"x86_64", "aarch64"}
@@ -125,7 +129,7 @@ def test_xml_libraries_retained_for_images_that_ship_them(
 
 @pytest.mark.parametrize(
     "path",
-    ["deploy/vendor-apk/web/x86_64/libexpat-2.10.0-r0.apk", "deploy/install-retained-apk.sh"],
+    ["deploy/vendor-apk/pool/x86_64/libexpat-2.10.0-r0.apk", "deploy/install-retained-apk.sh"],
 )
 def test_retained_package_changes_require_release_control(path: str) -> None:
     from classify_ci_changes import classify_paths

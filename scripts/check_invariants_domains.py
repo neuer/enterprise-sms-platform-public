@@ -69,13 +69,11 @@ def check_outbox_invariants(ctx: InvariantContext) -> None:
         "principal=claims.principal",
     )
     ctx.require_fragments(
-        ctx.root / "backend/migrations/versions/0027_transactional_outbox.py",
+        ctx.root / "schema.sql",
         "ck_outbox_args_scalar_refs",
         "ck_outbox_args_no_pii",
         "ck_outbox_refs_no_pii",
         "'app.tasks.outbox.deliver_alert'",
-        "REVOKE DELETE,TRUNCATE ON outbox_event FROM sms_app",
-        "cannot downgrade transactional outbox with unfinished events",
     )
     compose = ctx.require_fragments(
         ctx.root / "deploy/docker-compose.yml",
@@ -162,12 +160,11 @@ def check_usage_ledger_invariants(ctx: InvariantContext) -> None:
         "reconcile_usage_facts(",
     )
     ctx.require_fragments(
-        ctx.root / "backend/migrations/versions/0028_usage_fact_ledger.py",
+        ctx.root / "schema.sql",
         "usage_projection_version_seq",
         "uk_usage_reservation_active_request",
         "ck_usage_request_key_no_pii",
         "release_event_id VARCHAR(192) UNIQUE",
-        "cannot downgrade usage fact ledger with active reservations",
     )
     ctx.require_fragments(ctx.root / "openapi.yaml", "USAGE_PROJECTION_UNAVAILABLE")
     ctx.require_fragments(
@@ -229,11 +226,6 @@ def check_worker_fencing_invariants(ctx: InvariantContext) -> None:
         "list_root_artifacts",
         "clear_file",
     )
-    ctx.require_fragments(
-        ctx.root / "backend/migrations/versions/0029_worker_fencing_leases.py",
-        'revision = "0029_worker_fencing_leases"',
-        "cannot downgrade worker fencing with lease evidence",
-    )
 
 
 def check_vendor_event_invariants(ctx: InvariantContext) -> None:
@@ -265,11 +257,6 @@ def check_vendor_event_invariants(ctx: InvariantContext) -> None:
         ctx.app / "services/reply_ingest.py",
         "hmac_candidates[min(hmac_candidates)]",
         "reply_time.astimezone(UTC)",
-    )
-    ctx.require_fragments(
-        ctx.root / "backend/migrations/versions/0030_vendor_event_facts.py",
-        'revision = "0030_vendor_event_facts"',
-        "cannot downgrade vendor event facts with ingested evidence",
     )
     ctx.require_fragments(
         ctx.app / "services/vendor_event_audit.py",
@@ -304,11 +291,6 @@ def check_import_reservation_invariants(ctx: InvariantContext) -> None:
         "command.import_reservation_id",
     )
     ctx.require_fragments(
-        ctx.root / "backend/migrations/versions/0031_import_reservation_state.py",
-        'revision = "0031_import_reservation_state"',
-        "cannot downgrade import reservation state with active evidence",
-    )
-    ctx.require_fragments(
         ctx.root / "schema.sql",
         "CONSTRAINT ck_import_task_reservation_state",
         "CONSTRAINT uk_import_reservation_id",
@@ -341,11 +323,6 @@ def check_async_import_invariants(ctx: InvariantContext) -> None:
         "append_parse_batch",
         "release_parse",
         'tracked_job("dispatch_imports", expect_interval_s=30)',
-    )
-    ctx.require_fragments(
-        ctx.root / "backend/migrations/versions/0032_async_import_runtime.py",
-        'revision = "0032_async_import_runtime"',
-        "cannot downgrade async import runtime with staged evidence",
     )
     ctx.require_fragments(
         ctx.root / "schema.sql",

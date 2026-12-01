@@ -69,7 +69,7 @@ def test_every_main_push_forces_full_checks(tmp_path: Path) -> None:
         ("frontend/src/stores/session.ts", (False, True, False)),
         ("frontend/src/api/sessionGeneration.ts", (False, True, False)),
         ("backend/app/main.py", (True, True, True)),
-        ("backend/migrations/versions/0013_example.py", (True, False, True)),
+        ("backend/migrations/versions/0002_example.py", (True, False, True)),
         ("backend/uv.lock", (True, False, True)),
         ("deploy/docker-compose.yml", (True, True, True)),
         ("deploy/scripts/release_manager.py", (True, False, True)),
@@ -78,8 +78,7 @@ def test_every_main_push_forces_full_checks(tmp_path: Path) -> None:
         ("scripts/classify_ci_changes.py", (True, True, True)),
         ("deploy/scripts/protected_path_policy.py", (True, True, True)),
         ("scripts/verify_ci_results.py", (True, True, True)),
-        ("scripts/verify_vendor_live_test.sh", (True, True, True)),
-        ("backend/app/services/vendor_test_budget.py", (True, True, True)),
+        ("scripts/test_rebuild.sh", (True, True, True)),
         ("deploy/scripts/vendor_test_manager.py", (True, True, True)),
         ("deploy/scripts/test_update_manager.py", (True, True, True)),
         (".github/workflows/ci.yml", (True, True, True)),
@@ -183,21 +182,21 @@ def test_progress_is_an_ordinary_doc_without_reducing_mixed_change_risk() -> Non
         "backend/app/cli.py",
         "backend/app/settings.py",
         "backend/app/services/pipeline.py",
+        "backend/app/services/pipeline/__init__.py",
+        "backend/app/services/pipeline/contracts.py",
         "backend/app/services/reconcile_repository.py",
         "backend/app/vendor/zhihui.py",
         "backend/app/vendor/codes.py",
         "backend/app/tasks/send.py",
+        "backend/app/tasks/send/__init__.py",
         "backend/app/tasks/send_repository.py",
+        "backend/app/tasks/send_repository/__init__.py",
         "backend/app/services/billing.py",
-        "backend/app/services/vendor_test_guard.py",
-        "backend/app/services/vendor_test_budget.py",
-        "backend/app/services/vendor_test_pause.py",
-        "backend/migrations/versions/0016_vendor_live_test_budget.py",
         "deploy/docker-compose.yml",
         "deploy/scripts/vendor_test_files.py",
         "deploy/scripts/vendor_test_manager.py",
         "deploy/scripts/test_update_manager.py",
-        "scripts/verify_vendor_live_test.sh",
+        "scripts/test_rebuild.sh",
     ],
 )
 def test_vendor_live_high_risk_paths_always_select_full_ci_and_g2(path: str) -> None:
@@ -228,7 +227,6 @@ def test_vendor_live_high_risk_paths_always_select_full_ci_and_g2(path: str) -> 
         "backend/app/services/pipeline_repository.py",
         "backend/app/services/raw_replay.py",
         "backend/app/services/raw_spill.py",
-        "backend/app/services/raw_capture_legacy.py",
         "backend/app/services/ops_repository.py",
         "backend/app/outbox_dispatcher.py",
         "backend/app/models/__init__.py",
@@ -257,7 +255,7 @@ def test_backend_security_and_pii_paths_select_backend_and_g2(path: str) -> None
         "deploy/postgres.Dockerfile",
         "deploy/redis.Dockerfile",
         ".github/workflows/release-gate.yml",
-        "scripts/create_offline_image_index.py",
+        "scripts/verify_image_security.py",
     ],
 )
 def test_dependency_image_and_release_changes_select_security_gate(path: str) -> None:
@@ -269,11 +267,11 @@ def test_dependency_image_and_release_changes_select_security_gate(path: str) ->
     [
         "deploy/docker-compose.init-admin.yml",
         "deploy/docker-compose.production-restart.yml",
-        "deploy/scripts/offline_image_archive.py",
-        "scripts/create_offline_image_index.py",
+        "deploy/scripts/release_manager.py",
+        "scripts/verify_data_images.sh",
     ],
 )
-def test_offline_release_changes_select_release_control(path: str) -> None:
+def test_release_and_data_image_changes_select_release_control(path: str) -> None:
     result = classify_paths([path])
 
     assert result.release_control is True
@@ -493,7 +491,7 @@ def test_ordinary_backend_pull_request_uses_fast_backend_only(tmp_path: Path) ->
     ("path", "expected"),
     [
         (
-            "backend/app/services/raw_capture_legacy.py",
+            "backend/app/services/raw_spill.py",
             (True, False, True, True, "backend-critical"),
         ),
         (
@@ -570,8 +568,8 @@ def test_reviewed_ordinary_dashboard_stays_backend_only() -> None:
 
 def test_deleting_protected_domain_file_keeps_g2(tmp_path: Path) -> None:
     repo = init_repo(tmp_path)
-    before_sha = commit_file(repo, "backend/app/services/raw_capture_legacy.py", "old")
-    git(repo, "rm", "--", "backend/app/services/raw_capture_legacy.py")
+    before_sha = commit_file(repo, "backend/app/services/raw_spill.py", "old")
+    git(repo, "rm", "--", "backend/app/services/raw_spill.py")
     git(repo, "commit", "-m", "delete")
     head_sha = git(repo, "rev-parse", "HEAD")
 
@@ -592,7 +590,6 @@ def test_deleting_protected_domain_file_keeps_g2(tmp_path: Path) -> None:
     [
         "backend/app/services/usage_ledger.py",
         "backend/app/services/raw_spill.py",
-        "backend/app/services/raw_capture_legacy.py",
         "backend/app/services/ops_repository.py",
     ],
 )

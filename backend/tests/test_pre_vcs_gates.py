@@ -135,9 +135,9 @@ def test_send_inflight_service_requires_vendor_recovery_and_ruff() -> None:
 
 def test_auth_migration_without_inflight_tokens_skips_vendor_recovery() -> None:
     result = plan(
-        ["backend/migrations/versions/0109_auth_session_policy.py"],
+        ["backend/migrations/versions/0002_auth_session_policy.py"],
         diffs={
-            "backend/migrations/versions/0109_auth_session_policy.py": (
+            "backend/migrations/versions/0002_auth_session_policy.py": (
                 "+ op.add_column('auth_session_policy', sa.Column('x', sa.Int()))\n"
             )
         },
@@ -149,9 +149,9 @@ def test_auth_migration_without_inflight_tokens_skips_vendor_recovery() -> None:
 
 def test_sms_chunk_alter_in_migration_requires_vendor_recovery() -> None:
     result = plan(
-        ["backend/migrations/versions/0110_chunk_lease.py"],
+        ["backend/migrations/versions/0002_chunk_lease.py"],
         diffs={
-            "backend/migrations/versions/0110_chunk_lease.py": (
+            "backend/migrations/versions/0002_chunk_lease.py": (
                 "+ op.execute('ALTER TABLE sms_chunk ADD COLUMN lease_owner text')\n"
             )
         },

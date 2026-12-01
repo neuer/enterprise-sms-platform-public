@@ -18,7 +18,7 @@ from app.services.category import policy_for_category
 from app.services.crypto import CryptoService
 from app.services.outbox import OutboxEventSpec
 from app.services.outbox_repository import enqueue_outbox
-from app.services.usage_ledger_projection import (
+from app.services.usage_ledger.projection import (
     _change_projections,
     _lock_projection_keys,
     _ProjectionChange,

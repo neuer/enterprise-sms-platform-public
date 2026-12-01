@@ -47,10 +47,7 @@ class UnknownDigestAlgorithmError(RuntimeError):
         super().__init__("api key digest algorithm is unavailable")
 
 
-API_KEY_ALGORITHMS = frozenset(
-    {"legacy_sha256", "legacy_data_hmac_pepper_v1", "api_pepper"}
-)
-LEGACY_DATA_HMAC_PEPPER_DOMAIN = b"sms-api-key-pepper-v1"
+API_KEY_ALGORITHMS = frozenset({"legacy_sha256", "api_pepper"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,30 +60,6 @@ class IssuedApiKeyDigest:
 def _legacy_key_digest(key: str) -> str:
     # API Key 是高熵随机令牌，不是口令；SHA-256 仅作等长摘要比对。
     return hashlib.sha256(key.encode("utf-8")).hexdigest()  # codeql[py/weak-sensitive-data-hashing]
-
-
-def derive_legacy_data_hmac_pepper(material: str) -> bytes:
-    """由旧 data_hmac_key 文件原文派生历史 pepper；不得使用当前 keyring JSON。"""
-
-    return hmac.new(
-        LEGACY_DATA_HMAC_PEPPER_DOMAIN,
-        material.encode("utf-8"),
-        hashlib.sha256,
-    ).digest()
-
-
-def load_legacy_data_hmac_pepper(settings: Settings | None = None) -> bytes | None:
-    """读取独立只读历史 pepper；缺失或 tombstone 时不得回退到当前 data_hmac_key。
-
-    文件必须保存创建旧摘要时使用的 `data_hmac_key` 原始文本；本函数再按
-    `HMAC-SHA256("sms-api-key-pepper-v1", raw_text)` 派生，禁止误存已派生的 32 字节。
-    """
-
-    selected = settings or get_settings()
-    raw = selected.optional_credential("api_key_legacy_hmac_pepper")
-    if not raw or raw == "!":
-        return None
-    return derive_legacy_data_hmac_pepper(raw)
 
 
 def load_api_key_pepper_keyring(settings: Settings | None = None) -> ParsedKeyring | None:
@@ -159,11 +132,6 @@ def _algorithm_digest(
 ) -> str:
     if algorithm == "legacy_sha256":
         return _legacy_key_digest(key)
-    if algorithm == "legacy_data_hmac_pepper_v1":
-        pepper = load_legacy_data_hmac_pepper(settings)
-        if pepper is None:
-            raise UnknownDigestAlgorithmError()
-        return _peppered_digest(key, pepper)
     if algorithm == "api_pepper":
         if version is None:
             raise UnknownDigestAlgorithmError()

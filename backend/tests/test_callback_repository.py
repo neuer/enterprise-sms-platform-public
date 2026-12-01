@@ -519,20 +519,16 @@ async def test_manual_dead_retry_is_audited_and_rejects_invalid_state() -> None:
 def test_callback_authority_mutations_trigger_transactional_task_revocation() -> None:
     root = Path(__file__).parents[2]
     schema = (root / "schema.sql").read_text(encoding="utf-8")
-    migration = (root / "backend/migrations/versions/0055_callback_revocation.py").read_text(
-        encoding="utf-8"
-    )
 
-    for source in (schema, migration):
-        assert "revoke_callback_tasks_on_app_change" in source
-        assert "AFTER UPDATE OF callback_url,callback_secret_enc" in source
-        assert "status='dead'" in source
-        assert "last_error='CallbackConfigRevoked'" in source
-        assert "lease_id=NULL" in source and "lease_expires_at=NULL" in source
-        assert "status IN ('pending','retrying')" in source
-        assert "event='message.report'" in source
-        assert "SECURITY DEFINER" in source
-        assert "REVOKE ALL ON FUNCTION" in source
+    assert "revoke_callback_tasks_on_app_change" in schema
+    assert "AFTER UPDATE OF callback_url,callback_secret_enc" in schema
+    assert "status='dead'" in schema
+    assert "last_error='CallbackConfigRevoked'" in schema
+    assert "lease_id=NULL" in schema and "lease_expires_at=NULL" in schema
+    assert "status IN ('pending','retrying')" in schema
+    assert "event='message.report'" in schema
+    assert "SECURITY DEFINER" in schema
+    assert "REVOKE ALL ON FUNCTION" in schema
 
 
 @pytest.mark.asyncio

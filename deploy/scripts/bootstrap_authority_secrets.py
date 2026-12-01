@@ -29,7 +29,7 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 import prepare_runtime_secrets  # noqa: E402
-from failover_common import read_root_generation_id_file  # noqa: E402
+from restore_drill import read_root_generation_id_file  # noqa: E402
 
 DEFAULT_AUTHORITY_DIR: Final = Path("/etc/sms-platform/secrets")
 DEFAULT_BACKUP_SECRETS_DIR: Final = Path("/etc/sms-platform/backup-secrets")
@@ -384,10 +384,7 @@ def plan(
     )
     existing: set[str] = set()
     if auth_exists:
-        allowed = (
-            prepare_runtime_secrets.CANONICAL_SECRET_NAMES
-            | prepare_runtime_secrets.CONDITIONAL_SECRET_NAMES
-        )
+        allowed = prepare_runtime_secrets.CANONICAL_SECRET_NAMES
         for entry in sorted(paths.authority_dir.iterdir(), key=lambda item: item.name):
             if entry.name not in allowed:
                 raise AuthoritySecretsBootstrapError("authority directory has unexpected entry")

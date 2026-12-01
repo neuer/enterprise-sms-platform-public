@@ -140,7 +140,7 @@ def tracked_files() -> list[str]:
 
 
 def test_issue_427_paths_are_classified_full_and_not_skipped() -> None:
-    raw = classify_paths(["backend/app/services/raw_capture_legacy.py"])
+    raw = classify_paths(["backend/app/services/raw_spill.py"])
     ops = classify_paths(["backend/app/services/ops_repository.py"])
     app = classify_paths(["frontend/src/App.vue"])
 
@@ -187,7 +187,7 @@ def test_ops_repository_uses_existing_backend_critical_postgres_gate() -> None:
     from gate_policy import isolated_paths
 
     selected = isolated_paths(ROOT)
-    for name in ("test_raw_capture_legacy_postgres.py", "test_raw_replay_eligibility_postgres.py",
+    for name in ("test_raw_replay_eligibility_postgres.py",
                  "test_raw_replay_fencing_postgres.py"):
         assert f"backend/tests/integration/{name}" in selected
     assert "--gate-shard postgres" in postgres_gate
@@ -275,7 +275,7 @@ def test_reverse_enum_does_not_filter_by_manifest_membership_first(
 def test_reviewed_ordinary_is_an_explicit_downgrade() -> None:
     assert security_domain_category("backend/app/services/dashboard.py") is None
     assert protected_change_category("backend/app/services/dashboard.py") is None
-    assert "backend/app/services/raw_capture_legacy.py" not in REVIEWED_ORDINARY_EXACT
+    assert "backend/app/services/raw_spill.py" not in REVIEWED_ORDINARY_EXACT
     assert "backend/app/services/ops_repository.py" not in REVIEWED_ORDINARY_EXACT
     assert "frontend/src/App.vue" not in REVIEWED_ORDINARY_EXACT
     for path in ISSUE_427_FRONTEND_SECURITY_VIEWS:

@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.runtime_resources import ManagedAsyncEngine, database_engine
 from app.tasks.send_repository import SqlChunkStore
-from app.tasks.send_repository_contracts import (
+from app.tasks.send_repository.contracts import (
     SendAttemptDependencies,
     SendPayloadDependencies,
     SendTransactionEngine,

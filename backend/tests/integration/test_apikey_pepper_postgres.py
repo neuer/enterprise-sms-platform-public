@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import hmac
 import os
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -19,7 +18,6 @@ from app.core.apikey import (
     ApiKeyAuthenticator,
     InvalidApiKey,
     SqlApiKeyRepository,
-    derive_legacy_data_hmac_pepper,
     issue_api_key_record,
 )
 from app.core.health import ApiKeyPepperReferenceCheck
@@ -220,15 +218,13 @@ async def test_pepper_bound_key_survives_data_hmac_rotation_and_legacy_sha256(
 
 
 @pytest.mark.asyncio
-async def test_unclassified_hmac_digest_requires_deploy_inventory(
+async def test_unclassified_sha256_digest_requires_deploy_inventory(
     tmp_path,
 ) -> None:
     database_url = make_url(os.environ["OUTBOX_POSTGRES_DSN"])
-    old_hmac = b64(b"h")
     settings = settings_with_secrets(
         tmp_path / "legacy",
         api_key_pepper_key=b64(b"p"),
-        api_key_legacy_hmac_pepper=old_hmac,
     )
     db_settings = cast(
         Any,
@@ -241,18 +237,14 @@ async def test_unclassified_hmac_digest_requires_deploy_inventory(
     repository = SqlAppRepository(db_settings)
     key_repository = SqlApiKeyRepository(db_settings)
     nonce = uuid4().hex
-    key = f"hmac-{nonce}-with-enough-entropy"
-    digest = hmac.new(
-        derive_legacy_data_hmac_pepper(old_hmac),
-        key.encode(),
-        hashlib.sha256,
-    ).hexdigest()
+    key = f"sha256-{nonce}-with-enough-entropy"
+    digest = hashlib.sha256(key.encode()).hexdigest()
     app_id = await _insert_app(
         repository,
         key=key,
         digest=digest,
         version=None,
-        name="hmac-" + nonce.translate(str.maketrans("0123456789", "ghijklmnop")),
+        name="sha-" + nonce.translate(str.maketrans("0123456789", "ghijklmnop")),
         algorithm=None,
     )
     try:
@@ -263,7 +255,7 @@ async def test_unclassified_hmac_digest_requires_deploy_inventory(
                 text(
                     """
                     UPDATE sys_config
-                       SET value='legacy_data_hmac_pepper_v1'
+                       SET value='legacy_sha256'
                      WHERE key='api_key_unclassified_algorithms'
                     """
                 )

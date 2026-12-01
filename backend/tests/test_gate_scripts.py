@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import runpy
 import stat
 import subprocess
 import sys
@@ -231,16 +232,6 @@ def test_dev_check_avoids_duplicate_frontend_typecheck_and_classifies_shell() ->
     assert "scripts/local_test.sh prepare" in source.split("run_contract() {", maxsplit=1)[1]
 
 
-def test_release_control_terms_the_lifecycle_lock_holder_directly() -> None:
-    control = (ROOT / "scripts/verify_release_control.sh").read_text(encoding="utf-8")
-
-    assert "release_activate_interruptibly()" in control
-    assert 'exec python3 "$PLATFORM/deploy/scripts/run_with_lifecycle_lock.py"' in control
-    assert "--operation release" in control
-    assert "release_activate_interruptibly term-resume &" in control
-    assert "release_activate term-resume &" not in control
-
-
 def test_g2_gate_scrapes_required_prometheus_families() -> None:
     all_gate = (ROOT / "scripts/verify_all.sh").read_text(encoding="utf-8")
 
@@ -304,11 +295,6 @@ def test_g2_gate_does_not_execute_performance_loads() -> None:
         line.startswith("uv run --project backend python scripts/perf_smoke.py")
         for line in all_gate.splitlines()
     )
-
-
-def test_g2_does_not_invoke_shared_test_vendor_scale() -> None:
-    all_gate = (ROOT / "scripts/verify_all.sh").read_text(encoding="utf-8")
-    assert "perf_vendor_scale.py" not in all_gate
 
 
 def test_release_gate_is_pinned_fail_closed_and_scans_all_release_images() -> None:
@@ -395,12 +381,12 @@ def test_release_gate_binds_evidence_to_machine_readable_trivy_results() -> None
     assert "mktemp -d" in release
     assert "--format json" in release
     assert 'scan_path="$scan_work_dir/$name.json"' in release
-    assert release.index("--format json") < release.index('render_release_evidence.py" release')
+    assert release.index("--format json") < release.index('REPORT_OUT="$report_path"')
     assert "--format cyclonedx" in release
     assert "scripts/canonicalize_sbom.py" in release
     assert "SOURCE_DATE_EPOCH=0" in release
-    assert "--sbom api" in release
-    assert "--workflow-repository" in release
+    assert "SBOM_DIR=" in release
+    assert "GITHUB_REPOSITORY" in release
 
 
 def test_reproducible_build_helper_is_not_in_the_temporary_release_workflow() -> None:
@@ -464,8 +450,7 @@ def test_release_gate_promotes_same_image_ids_without_repeating_trivy() -> None:
     assert "docker pull --platform linux/amd64" in release
     assert "@sha256:" in release
     assert "RELEASE_SOURCE_REPORT" in release
-    assert "--promotion-source" in release
-    assert 'render_release_evidence.py" promote' in release
+    assert "promotion source image ID mismatch" in release
     promoted_branch = release.split("else\n  printf '\\n复用候选 commit", maxsplit=1)[1]
     assert "docker run --rm" not in promoted_branch
 
@@ -665,50 +650,29 @@ def test_release_and_data_gates_accept_only_optional_absolute_report_path() -> N
         'for absolute_path in "$report_path" "$sbom_dir" "$archive_dir" "$scan_dir"; do' in release
     )
     assert 'rm -f -- "$report_path"' in release
-    assert "render_release_evidence.py" in release
+    assert 'REPORT_OUT="$report_path"' in release
 
     assert 'report_path=""' in data
     assert 'if [ "$#" -eq 0 ]; then' in data
     assert 'elif [ "$#" -eq 2 ] && [ "$1" = "--report" ]; then' in data
     assert 'case "$report_path" in' in data
     assert 'rm -f -- "$report_path"' in data
-    assert "render_release_evidence.py" in data
+    assert 'REPORT_OUT="$report_path"' in data
 
-    assert release.index('exit "$scan_status"') < release.index(
-        'render_release_evidence.py" release'
-    )
+    assert release.index('exit "$scan_status"') < release.index('REPORT_OUT="$report_path"')
     assert data.index('if [ "$redis_marker" != "persisted" ]; then') < data.index(
-        'render_release_evidence.py" data-images'
+        'REPORT_OUT="$report_path"'
     )
 
 
-def test_g2_runs_release_control_smoke_as_a_non_substitute_control_plane_check() -> None:
-    all_gate = (ROOT / "scripts/verify_all.sh").read_text(encoding="utf-8")
-
-    assert "verify_release_control.sh" in all_gate
-    assert "does not replace the Trivy release gate" in all_gate
-
-
-def test_g2_release_control_reuses_stage_five_amd64_images() -> None:
+def test_g2_runs_data_image_smoke_as_a_non_substitute_control_plane_check() -> None:
     all_gate = (ROOT / "scripts/verify_all.sh").read_text(encoding="utf-8")
     stage_nine = all_gate.split("stage_9(){", maxsplit=1)[1].split("\n}", maxsplit=1)[0]
 
-    for image in (
-        "sms-platform-api:local",
-        "sms-platform-web:local",
-        "sms-platform-postgres:local",
-        "sms-platform-redis:local",
-    ):
-        assert image in stage_nine
-    assert "docker image inspect" in stage_nine
-    assert "linux/amd64" in stage_nine
-    for variable in (
-        "SMS_RELEASE_CONTROL_API_IMAGE",
-        "SMS_RELEASE_CONTROL_WEB_IMAGE",
-        "SMS_RELEASE_CONTROL_POSTGRES_IMAGE",
-        "SMS_RELEASE_CONTROL_REDIS_IMAGE",
-    ):
-        assert variable in stage_nine
+    assert "verify_data_images.sh" in stage_nine
+    assert "does not replace the Trivy release gate" in stage_nine
+    assert "POSTGRES_IMAGE=sms-platform-postgres:local" in stage_nine
+    assert "REDIS_IMAGE=sms-platform-redis:local" in stage_nine
 
 
 def _write_fake_gate_tools(tmp_path: Path) -> Path:
@@ -1340,3 +1304,66 @@ def test_metrics_gate_consumes_large_response_and_rejects_invalid_family(tmp_pat
         assert "Broken pipe" not in result.stderr
         if expected:
             assert f"Prometheus 指标缺失: {names[0]}" in result.stderr
+
+
+def test_spec_consistency_and_nginx_pinned_image_checks_in_process(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """在测试进程内验证规格一致性脚本与 Nginx/Python 固定摘要提取。"""
+    namespace = runpy.run_path(str(ROOT / "scripts/check_spec_consistency.py"))
+    captured = capsys.readouterr()
+    assert namespace["errors"] == []
+    assert "规格一致性检查通过" in captured.out
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import verify_nginx_admission
+
+    assert "@sha256:" in verify_nginx_admission.image_ref("frontend/Dockerfile", "nginx")
+    assert "@sha256:" in verify_nginx_admission.image_ref("backend/Dockerfile", "python")
+    with pytest.raises(RuntimeError, match="candidate pinned image missing"):
+        verify_nginx_admission.image_ref("frontend/Dockerfile", "nonexistent-image")
+
+
+def test_export_public_snapshot_exports_clean_tree_and_rejects_existing_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """在测试进程内验证公开快照导出的成功闭环与已存在目录拒绝分支。"""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import export_public_snapshot
+
+    repo = tmp_path / "mini-repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "test@localhost"], cwd=repo, check=True)
+    (repo / "README.md").write_text("# Snapshot Test\n", encoding="utf-8")
+    (repo / "internal_note.txt").write_text("exclude me\n", encoding="utf-8")
+    policy_data = json.loads((ROOT / "public-repository.json").read_text(encoding="utf-8"))
+    policy_data["required_public_files"] = ["README.md"]
+    policy_data["excluded_paths"] = [*policy_data.get("excluded_paths", []), "internal_note.txt"]
+    policy_file = tmp_path / "policy.json"
+    policy_file.write_text(json.dumps(policy_data), encoding="utf-8")
+    subprocess.run(["git", "add", "README.md", "internal_note.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+
+    out_dir = tmp_path / "exported"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "export_public_snapshot.py",
+            "--repository",
+            str(repo),
+            "--ref",
+            "HEAD",
+            "--output",
+            str(out_dir),
+            "--policy",
+            str(policy_file),
+        ],
+    )
+    assert export_public_snapshot.main() == 0
+    assert (out_dir / "PUBLIC-SNAPSHOT.json").is_file()
+    assert not (out_dir / "internal_note.txt").exists()
+    assert export_public_snapshot.main() == 1
+

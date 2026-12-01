@@ -20,7 +20,6 @@ from app.settings import Settings, get_settings
 
 RUNTIME_EVENT_STREAMS = {
     "worker_lease_events": "worker_lease",
-    "send_db_failure_events": "send_db_failure",
 }
 
 # 固定 cutoff 同时约束对象到期、消费/解析租约，运行期间新到期对象留给下轮。

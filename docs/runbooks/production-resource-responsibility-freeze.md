@@ -13,8 +13,7 @@
 > `/etc/sms-platform/production-control-approved/<commit>`（`root:root 0444`，精确 41 字节
 > `<commit>\n`）与 `/var/lib/sms-platform/security-report`的审核后所有权/模式；
 > manager/snapshot/`current` 先就绪，stable launcher 最后原子替换，重跑幂等。
-> 本补充不改变本文 `draft / external-verification-required` 状态。详见
-> [P0-A 生产控制加固](../security-hardening/p0a-production-control/hardening.md)。
+> 本补充不改变本文 `draft / external-verification-required` 状态。
 
 ## 1. 文档状态、适用范围与完成定义
 
@@ -207,8 +206,7 @@ Engine、Compose、containerd、内核或 systemd 变化，都要按新包锁在
 发布、备份恢复和回退演练。无人值守自动重启、直接运行公共安装脚本以及无 snapshot 版本的
 `apt upgrade` 均禁止。
 
-`production_host_preflight.py base/runtime` 只证明脚本明确列出的 OS/架构/资源/Python/systemd/
-时间/工具和 Docker runtime 子集；退出 0 **不证明** APT 来源、精确 package lock、sshd、NTP
+`host_python_preflight.py lifecycle` 与 `storage_preflight.py` 只证明脚本明确列出的 Python 3.12、数据目录所有权/权限与可用磁盘空间子集；退出 0 **不证明** APT 来源、精确 package lock、sshd、NTP
 来源、fail2ban、sysctl、firewall、日志轮转或补丁 SOP 已合格。这些必须由公司基线自身的只读
 readback 与另一名自然人复核。
 
@@ -273,9 +271,8 @@ LVM 或 ext4，当前工具会失败关闭；必须先变更本决策、实现�
 ### 5.2 破坏性步骤的人工边界
 
 磁盘识别、`mkfs`、fstab 写入和首次 mount 是 VMware/宿主管理员的审批变更，**不由任何应用
-初始化脚本自动执行，也不由代码发布或开机任务执行**。经审批可使用
-[生产宿主磁盘置备工具](../../deploy/production-storage-initialization.md) 作为 root 人工入口；该
-工具不属于应用初始化，必须绑定 root-only 清单、实时计划摘要和控制 TTY 逐盘确认。固定顺序
+初始化脚本自动执行，也不由代码发布或开机任务执行**。挂载完成后由 root 执行
+[存储手册](../../deploy/storage.md) 中的 `initialize_production_storage.py` 幂等创建子目录与权限回执。固定顺序
 如下：
 
 1. 在 vCenter 记录四块新数据 VMDK 的资产 ID、容量、controller/unit 与 datastore；guest 执行
@@ -606,50 +603,27 @@ inventory 的 application-only release 可进入后续评估。固定旧提交�
    不得启动 Docker 或进入 Gate 2。
 
 ```bash
-sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/production_host_preflight.py base
+sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/initialize_production_storage.py verify
 sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/storage_preflight.py --mode startup
 ```
 
 ### Gate 2：安装仓库宿主资产
 
-使用 Gate 1 已由 production operator 检出的精确、干净候选。先预览、再安装、最后读回固定
-wrapper、preflight、systemd unit 和非 secret 配置样例：
+使用 Gate 1 已由 production operator 检出的精确、干净候选。以 `install` 安装固定 wrapper、preflight、systemd unit 和非 secret 配置，并验证语法与宿主 Python 3.12 环境：
 
 ```bash
-sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/install_production_host_assets.py plan \
-  --expected-commit <40位候选commit>
-sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/install_production_host_assets.py apply \
-  --expected-commit <40位候选commit> \
-  --confirm-dedicated-production-host \
-  --confirm-vcenter-storage-reviewed
-sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/install_production_host_assets.py status
+sudo install -o root -g root -m 0755 /opt/sms-platform/deploy/scripts/storage_preflight.py /usr/local/sbin/sms-storage-preflight
+sudo ln -sfn /opt/sms-platform/deploy/sms-compose /usr/local/sbin/sms-compose
+sudo systemd-analyze verify /etc/systemd/system/sms-platform.service
+sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/host_python_preflight.py lifecycle
 ```
 
-安装中断后只允许用同一候选 commit 恢复或回滚，禁止手工猜测删除已发布目标：
+安装后人工核对 `/etc/sms-platform/compose.env` 与 lifecycle 配置，运行 `systemd-analyze verify`、`sms-storage-preflight` 和宿主 Python preflight；首个 bootstrap 前平台与四个 timer 保持 disabled/inactive。
+
+首次安装完成上述读回后，人工 `daemon-reload` 并先启动一次 storage preflight，再解除 containerd/Docker 的 mask 并启动二者；随后立即复验存储预检：
 
 ```bash
-sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/install_production_host_assets.py resume \
-  --expected-commit <40位候选commit>
-sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/install_production_host_assets.py rollback \
-  --expected-commit <40位候选commit> \
-  --confirm-rollback-this-install
-```
-
-尖括号必须替换为将要安装的 40 位候选 commit，不能原样执行。
-宿主资产安装器只支持当前首装与同一首装事务的恢复；绑定旧提交的两套修复 profile、
-`--from-commit` 与 `upgrade-accept` 已退役。已完成的旧版状态仍可只读核验。
-发现旧升级 intent 或暂存文件时，当前入口失败关闭并保留文件，按
-[部署手册](../../deploy/README.md#安装受控包装器与-systemd) 建立单独恢复变更。
-该脚本只安装固定仓库资产，不执行 APT、Git、`mkfs`、mount、fstab、Docker、systemd
-生命周期、secret、`.env` 或 release。安装后人工核对 `/etc/sms-platform/compose.env`
-与 lifecycle 配置，运行 `systemd-analyze verify`、`sms-storage-preflight` 和宿主 Python
-preflight；首个 bootstrap 前平台与四个 timer 保持 disabled/inactive。
-
-首次安装完成上述读回后，人工 `daemon-reload` 并先启动一次 storage preflight，
-再解除 containerd/Docker 的 mask 并启动二者；随后立即执行：
-
-```bash
-sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/production_host_preflight.py runtime
+sudo /usr/local/sbin/sms-storage-preflight --mode startup
 ```
 
 runtime 失败时停止 Docker并调查存储/daemon 配置；不得继续上传/导入离线包或用 raw Compose 验证。

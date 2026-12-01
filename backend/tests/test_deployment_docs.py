@@ -35,9 +35,6 @@ PRODUCTION_SECRETS = {
     "redis_control_password",
     "redis_tls_server_key",
 }
-CONDITIONAL_PRODUCTION_SECRETS = {
-    "api_key_legacy_hmac_pepper",
-}
 REDIS_SECRET_NAMES = {
     "redis_broker_password",
     "redis_auth_password",
@@ -110,19 +107,18 @@ def test_compose_and_secret_runbook_cover_exact_production_secrets() -> None:
     assert (
         set(compose_secrets)
         == (PRODUCTION_SECRETS - REDIS_SECRET_NAMES)
-        | CONDITIONAL_PRODUCTION_SECRETS
         | COMPOSE_INTERNAL_SECRET_ALIASES
         | COMPOSE_DIRECT_REDIS_SECRETS
     )
     assert {Path(item["file"]).name for item in compose_secrets.values()} == (
-        PRODUCTION_SECRETS | CONDITIONAL_PRODUCTION_SECRETS
+        PRODUCTION_SECRETS
         | {f"redis_broker_{role}_password" for role in
            ("realtime", "report", "bulk", "callback", "beat", "dispatcher")}
         | {"redis_broker_users.acl"}
     )
 
     runbook = read_required("secrets.md")
-    for name in PRODUCTION_SECRETS | CONDITIONAL_PRODUCTION_SECRETS:
+    for name in PRODUCTION_SECRETS:
         assert f"`{name}`" in runbook
     assert "0600" in runbook
     assert "生产通用 `sms-compose exec` 已失败关闭" in runbook
@@ -183,7 +179,7 @@ def test_deployment_index_documents_systemd_install_recovery_and_rollback() -> N
 
     for token in (
         "/etc/sms-platform/compose.env",
-        "install_production_host_assets.py apply",
+        "initialize_production_storage.py apply",
         "mode 为 `0600`",
         "/usr/local/sbin/sms-compose",
         "/usr/local/sbin/sms-storage-preflight",
@@ -279,17 +275,15 @@ def test_unified_four_image_release_runbooks_close_operator_contract() -> None:
     for token in (
         "## 四镜像统一发布",
         "manifest.json",
-        "render_release_evidence.py",
-        "create_release_manifest.py",
+        "verify_release.sh",
+        "verify_data_images.sh",
         "gate_type=release",
-        "gate_type=release_control_smoke",
         "不替代 Trivy",
         "development archive",
         "production preloaded digest",
         "release prepare --manifest",
         "release activate --release-id",
         "release status --release-id",
-        "release resume --release-id",
         "release rollback --release-id",
         "维护窗口",
         "quiesce_backend",
@@ -307,7 +301,7 @@ def test_unified_four_image_release_runbooks_close_operator_contract() -> None:
         "破坏性迁移",
         "首次引导",
         "不自动 prune",
-        "deploy_release_remote.py",
+        "release_manager.py",
         "工具沙箱",
     ):
         assert token in index
@@ -357,18 +351,15 @@ def test_production_release_reuses_candidate_scan_for_same_promoted_image_ids() 
         "scan_report_sha256",
         "image ID 与候选逐一相等",
         "相同内容不重复扫描",
-        "create_release_manifest.py",
+        "release_manager.py",
     ):
         assert token in index
-    assert "再用 `render_release_evidence.py release` 生成" not in index
-    assert "python3 scripts/render_release_evidence.py release" not in index
 
 
 def test_remote_release_runbook_requires_mode_git_systemd_and_browser_acceptance() -> None:
     index = read_required("README.md")
 
     for token in (
-        "uv run --project backend python scripts/deploy_release_remote.py",
         "SMS_SECRETS_MODE",
         "systemctl is-active",
         "git status --porcelain",
@@ -436,7 +427,7 @@ def test_backup_runbook_streams_encryption_and_verifies_isolated_restore() -> No
         "historical_ciphertext_validation",
         "crypto_probe_receipts.pre_migration",
         "post_migration",
-        "counts.encrypted_columns=16",
+        "counts.encrypted_columns=15",
         "counts.encrypted_rows=0",
         "app.callback_secret_enc",
         "not_applicable_empty",
@@ -496,7 +487,6 @@ def test_vendor_runbook_requires_primary_confirmation_and_defers_standby() -> No
 def test_failover_runbook_closes_daily_sync_and_manual_cutover_safety() -> None:
     runbook = read_required("failover.md")
     for token in (
-        "sync_standby.py",
         "restore_drill.py",
         "不授权启用",
         "available=true",
@@ -636,11 +626,11 @@ def test_production_resource_freeze_closes_host_resource_and_raci_inputs() -> No
     ):
         assert token in runbook
 
-    assert "production_host_preflight.py" in runbook
-    assert "install_production_host_assets.py" in runbook
+    assert "initialize_production_storage.py" in runbook
+    assert "host_python_preflight.py" in runbook
     assert (
         "sudo /usr/bin/python3 "
-        "/opt/sms-platform/deploy/scripts/production_host_preflight.py base" in runbook
+        "/opt/sms-platform/deploy/scripts/initialize_production_storage.py verify" in runbook
     )
     assert (
         "sudo /usr/bin/python3 "

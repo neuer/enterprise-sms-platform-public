@@ -5,7 +5,7 @@ from __future__ import annotations
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.services.pipeline_contracts import AcceptCommitConflict, BatchCommand, StoredBatch
+from app.services.pipeline.contracts import AcceptCommitConflict, BatchCommand, StoredBatch
 
 
 async def lock_supplement(

@@ -34,20 +34,14 @@ WEB_PORT=28080 API_PORT=28000 MOCK_VENDOR_PORT=29028 scripts/local_test.sh up
 显式设置 `SMS_DEV_API_PORT=1`，且实际 `.env` 的 `ENVIRONMENT` 必须是 development。
 此端口授权只接受单行环境配置，`ENVIRONMENT` 必须是唯一的等号赋值；冒号、裸键、
 多行值或 shell 环境冲突均拒绝，不按猜测结果开放端口。
-`perf_smoke.py`、`perf_vendor_scale.py`、`security_acceptance.py` 和 `e2e_api.py` 的默认
+`perf_smoke.py`、`security_acceptance.py` 和 `e2e_api.py` 的默认
 8000 URL 只适用于该开发覆盖；其他环境按对应入口地址及授权流程执行。
 
 入口限额回归可运行 `python scripts/verify_nginx_admission.py`：使用候选 Dockerfile 的
 固定镜像摘要，在无外网、无宿主发布端口的临时容器中验证单来源/共享 NAT、全局、导入
 与受信代理边界。它不启动平台、不连接厂商，也不替代完整 G2 和最终镜像漏洞扫描。
 
-首次切换会停止 API writer，确认没有旧 writer/在途受理后，按 Redis 时间等待完整
-60 秒成本窗口与 5 秒安全余量。脚本只对已确认的窗口等待作有限重试，其他协调失败立即
-退出，不执行 seed 或打印整体就绪。保留数据后再次运行 `up` 可继续协调，同一版本已完成
-的切换保持幂等；不要为此 reset 或手工创建 Redis marker。
-
-本地开发的 writer 投影位于各仓库 `.test-update/writer-cutover/state.json`，启动检查与
-切换共用该路径，Nginx 代理配置也默认写入 `.test-update/trusted-proxies.conf`，无需写系统目录。
+本地开发的 Nginx 代理配置默认写入 `.test-update/trusted-proxies.conf`，无需写系统目录。
 该选择要求显式本地开发模式与实际 development 配置一致；共享测试、生产及固定部署入口继续使用部署专用路径。
 
 后续启动保留的数据卷使用 `up`：

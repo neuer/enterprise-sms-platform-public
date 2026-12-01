@@ -1087,7 +1087,7 @@ async def test_sms_accept_http_resolution_audit_rolls_back_with_business(
             await real_insert_audit(connection, event)
 
         monkeypatch.setattr(
-            "app.services.uncertain_resolution_decision.insert_audit", fail_confirm
+            "app.services.uncertain_resolution.decision.insert_audit", fail_confirm
         )
         with pytest.raises(RuntimeError, match="synthetic confirm audit failure"):
             await _post(
@@ -1102,7 +1102,7 @@ async def test_sms_accept_http_resolution_audit_rolls_back_with_business(
             await real_insert_audit(connection, event)
 
         monkeypatch.setattr(
-            "app.services.uncertain_resolution_decision.insert_audit", fail_propose
+            "app.services.uncertain_resolution.decision.insert_audit", fail_propose
         )
         with pytest.raises(RuntimeError, match="synthetic propose audit failure"):
             await _post(

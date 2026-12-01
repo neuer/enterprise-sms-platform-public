@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any
 
 from app.services.crypto import CryptoService
-from app.services.raw_capture_legacy import replay_forbidden_message
 from app.services.raw_spill import (
     CAPTURE_COMPLETE,
     CAPTURE_PROTOCOL_INVALID,
@@ -23,6 +22,7 @@ from app.services.raw_spill import (
     RawSpillStore,
     durable_persist_capture_state,
     is_non_replayable_capture,
+    replay_forbidden_message,
     spill_file_identity_matches,
 )
 from app.services.report_ingest import ReportIngestService

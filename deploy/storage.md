@@ -85,10 +85,7 @@ Docker data-root 承载并随 named volume 跨容器重建保留，不进入业�
 `lsblk -o NAME,SIZE,TYPE,FSTYPE,UUID,MOUNTPOINTS` 双向核对每块 VMDK，记录设备序列号、
 UUID 和用途。不得根据易漂移的 `/dev/sdX` 名称猜测目标，更不得在含数据设备上执行格式化。
 
-本仓库提供的 [生产宿主磁盘置备工具操作手册](production-storage-initialization.md) 是上述人工
-审批变更的专用 root 操作入口，不是应用初始化或发布自动化。其 `plan`/`status` 只读，`apply`
-必须绑定 root-only 清单、实时计划摘要和控制 TTY 逐盘确认，并为断电恢复预先固定 XFS UUID；
-不得把该工具接入 `sms-compose`、测试服务器更新、systemd 开机任务或任何无人值守流程。
+由宿主管理员在审批窗口内完成五盘 VMDK 文件系统创建与 `/etc/fstab` 挂载后，使用单文件幂等初始化器 `deploy/scripts/initialize_production_storage.py`（`plan` / `apply` / `verify`）创建八个固定持久化子目录、设置精确 UID/GID 与 `0700` 权限并落盘 `/etc/sms-platform/production-storage-state.json`；不得把磁盘格式化接入 `sms-compose`、测试服务器更新或 systemd 开机任务。
 
 空生产主机的顺序固定为：
 

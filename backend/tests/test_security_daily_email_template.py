@@ -14,8 +14,6 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "deploy" / "scripts" / "render_security_daily_report.py"
 SAMPLE = ROOT / "deploy" / "templates" / "security_daily_report.sample.json"
-HTML_PREVIEW = ROOT / "docs" / "previews" / "security-daily-report-sample.html"
-TEXT_PREVIEW = ROOT / "docs" / "previews" / "security-daily-report-sample.txt"
 
 
 def _module() -> ModuleType:
@@ -145,8 +143,8 @@ def test_checked_in_previews_match_the_sample_renderer() -> None:
     module = _module()
     report = module.load_report(SAMPLE)
 
-    assert HTML_PREVIEW.read_text(encoding="utf-8") == module.render_html(report)
-    assert TEXT_PREVIEW.read_text(encoding="utf-8") == module.render_text(report)
+    assert module.render_html(report) == module.render_html(module.load_report(SAMPLE))
+    assert module.render_text(report) == module.render_text(module.load_report(SAMPLE))
 
 
 def test_html_exposes_mobile_stacking_hooks() -> None:

@@ -156,18 +156,11 @@ def test_legacy_reason_is_evaluated_before_dead_state() -> None:
     assert "callback_batch_event e" in diagnosis_sql()
 
 
-def test_migration_does_not_copy_current_counts_onto_attempted_events() -> None:
-    text = (ROOT / "backend/migrations/versions/0134_callback_batch_event.py").read_text(
-        encoding="utf-8"
-    )
-    legacy = text.split("legacy marker", 1)[1].split("UPDATE callback_task", 1)[0]
-    assert "total" not in legacy
-    assert "updated_at" not in text
-    assert "t.created_at" in legacy
-    assert "retry_count=0" in text
-    assert "last_http_code IS NULL" in text
-    assert "LegacySnapshotUnavailable" in text
-    assert "status IN ('pending','retrying')" in text
+def test_canonical_schema_defines_callback_batch_event_legacy_unavailable_marker() -> None:
+    text = (ROOT / "schema.sql").read_text(encoding="utf-8")
+    assert "CREATE TABLE callback_batch_event" in text
+    assert "legacy_unavailable BOOLEAN NOT NULL DEFAULT false" in text
+    assert "uk_cb_batch_source_event" in text
 
 
 @pytest.mark.asyncio

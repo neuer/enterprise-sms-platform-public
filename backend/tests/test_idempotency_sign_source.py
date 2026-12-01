@@ -11,7 +11,7 @@ from app.services.category import policy_for_category
 from app.services.crypto import CryptoService
 from app.services.idempotency import IdempotencyConflict, IdempotencyFingerprint
 from app.services.pipeline import SendPipeline
-from app.services.pipeline_contracts import SendRequest
+from app.services.pipeline.contracts import SendRequest
 
 
 def pipeline() -> SendPipeline:

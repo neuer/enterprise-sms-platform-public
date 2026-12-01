@@ -56,6 +56,10 @@ jobs:
       - name: Verify independent mailer image
         run: |
           python3 scripts/verify_image_security.py --scope mailer --output "$RUNNER_TEMP/mailer-image-security"
+      - name: Attest immutable release evidence
+        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35 # v4.0.0
+        with:
+          subject-path: ${{ runner.temp }}/release-evidence/release-gate.json
       - name: Upload independent mailer evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -63,55 +67,7 @@ jobs:
           path: ${{ runner.temp }}/mailer-image-security
           if-no-files-found: error
           retention-days: 90
-      - name: Save the single-build release checkpoint
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-checkpoint-${{ github.sha }}
-          path: ${{ runner.temp }}/release-evidence
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
-          overwrite: true
-
-  close-release:
-    name: close-release
-    needs: build-scan
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Checkout immutable release candidate
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-      - name: Download the single-build release checkpoint
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-checkpoint-${{ github.sha }}
-          path: ${{ runner.temp }}/release-evidence
-      - name: Restore private evidence modes
-        run: |
-          chmod 0700 \
-            "$RUNNER_TEMP/release-evidence" \
-            "$RUNNER_TEMP/release-evidence/images" \
-            "$RUNNER_TEMP/release-evidence/scans" \
-            "$RUNNER_TEMP/release-evidence/sboms"
-          chmod 0600 \
-            "$RUNNER_TEMP/release-evidence/release-gate.json" \
-            "$RUNNER_TEMP/release-evidence/images/"*.tar \
-            "$RUNNER_TEMP/release-evidence/scans/"*.json \
-            "$RUNNER_TEMP/release-evidence/sboms/"*.cdx.json
-      - name: Close and bind the offline image evidence set
-        run: |
-          python3 scripts/create_offline_image_index.py \
-            --commit "$GITHUB_SHA" \
-            --release-gate "$RUNNER_TEMP/release-evidence/release-gate.json" \
-            --archive-dir "$RUNNER_TEMP/release-evidence/images" \
-            --scan-dir "$RUNNER_TEMP/release-evidence/scans" \
-            --sbom-dir "$RUNNER_TEMP/release-evidence/sboms" \
-            --output "$RUNNER_TEMP/release-evidence/offline-image-index.json"
-      - name: Attest immutable release evidence
-        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35 # v4.0.0
-        with:
-          subject-path: ${{ runner.temp }}/release-evidence/offline-image-index.json
-      - name: Upload the closed offline release evidence directory
+      - name: Upload release evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-evidence-${{ github.sha }}-${{ github.run_attempt }}

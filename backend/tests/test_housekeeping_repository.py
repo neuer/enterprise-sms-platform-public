@@ -70,11 +70,10 @@ def repository(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("table", ("worker_lease_events", "send_db_failure_events"))
-async def test_runtime_compaction_uses_fixed_function_and_shared_page_budget(table: str) -> None:
+async def test_runtime_compaction_uses_fixed_function_and_shared_page_budget() -> None:
     repo, connection = repository([FakeResult(), FakeResult(), FakeResult([{"affected": 5}])])
     result = await repo.cleanup_page(
-        table, LifecyclePolicy(90, 90, 30),
+        "worker_lease_events", LifecyclePolicy(90, 90, 30),
         cutoff=datetime(2020, 1, 1, tzinfo=UTC), cursor=None, limit=5,
     )
     assert result.affected == result.counts.runtime_events == 5
@@ -82,6 +81,7 @@ async def test_runtime_compaction_uses_fixed_function_and_shared_page_budget(tab
     assert "lock_timeout='1s'" in connection.calls[0][0]
     assert "statement_timeout='5s'" in connection.calls[1][0]
     assert "public.compact_runtime_events" in connection.calls[2][0]
+    assert connection.calls[2][1]["stream"] == "worker_lease"
     assert connection.calls[2][1]["limit"] == 5
 
 

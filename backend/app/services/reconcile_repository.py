@@ -152,7 +152,7 @@ class SqlRecoveryRepository:
                 {"chunk_ids": chunk_ids},
             )
         async with engine.begin() as connection:
-            from app.tasks.send_repository_split import retry_capacity_blocked_splits
+            from app.tasks.send_repository.split import retry_capacity_blocked_splits
 
             await retry_capacity_blocked_splits(connection)
         from app.services.send_inflight import (

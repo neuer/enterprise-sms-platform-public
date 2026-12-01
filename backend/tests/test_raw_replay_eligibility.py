@@ -24,7 +24,6 @@ from app.services.raw_parse import (
     RawParseDisposition,
     auto_replay_allowed,
     classify_raw_disposition,
-    historical_sql_case,
     mark_error_column_values,
     persist_column_values,
     reevaluate_disposition,
@@ -49,11 +48,6 @@ from app.vendor.zhihui import VendorApiError, VendorProtocolError
 
 ADMIN = SecurityPrincipal(1, 10, "admin01", "平台部", "admin")
 BACKEND = Path(__file__).resolve().parents[1]
-MIGRATIONS = BACKEND / "migrations/versions"
-
-
-def _normalize_sql(value: str) -> str:
-    return " ".join(value.split())
 
 
 class FakeCrypto:
@@ -324,14 +318,11 @@ def test_processed_is_never_and_not_automatic() -> None:
     assert auto_replay_allowed(replay_eligibility=ELIGIBILITY_NEVER, processed=True) is False
 
 
-def test_migration_0075_uses_historical_sql_case() -> None:
-    parse_sql, eligibility_sql = historical_sql_case()
-    source = (MIGRATIONS / "0075_raw_parse_eligibility.py").read_text(encoding="utf-8")
-    assert 'revision = "0075_raw_parse_eligibility"' in source
-    assert 'down_revision = "0074_raw_legacy_capture"' in source
-    assert _normalize_sql(parse_sql) in _normalize_sql(source)
-    assert _normalize_sql(eligibility_sql) in _normalize_sql(source)
-    assert "DEFAULT 'manual'" in source
+def test_canonical_schema_defines_raw_replay_eligibility_defaults() -> None:
+    schema = (BACKEND.parent / "schema.sql").read_text(encoding="utf-8")
+    assert "parse_state    VARCHAR(24) NOT NULL DEFAULT 'unattempted'" in schema
+    assert "replay_eligibility VARCHAR(16) NOT NULL DEFAULT 'manual'" in schema
+    assert "ck_raw_vendor_replay_eligibility" in schema
 
 
 @pytest.mark.asyncio

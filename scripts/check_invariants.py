@@ -17,9 +17,6 @@ from any_budget import ANY_ROOT, any_budget_violations, collect_any_counts  # no
 from gate_policy import (  # noqa: E402
     EXPLICIT_ANY_BUDGET,
     SIZE_BUDGET_EXCEPTIONS,
-    SPLIT_MODULE_PARTS,
-    logical_module_files,
-    unregistered_split_siblings,
 )
 from single_implementation import (  # noqa: E402
     billing_literal_lines,
@@ -34,13 +31,6 @@ from size_budget import BUDGET_ROOTS, collect_sizes, size_budget_violations  # n
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "backend" / "app"
 errors: list[str] = []
-
-_DEPLOY_LOGICAL_GLOBS: dict[str, str] = {
-    "release_manager.py": "release_manager_*.py",
-    "initialize_production_storage.py": "initialize_production_storage_*.py",
-    "prepare_runtime_secrets.py": "prepare_runtime_secrets_*.py",
-    "restore_drill.py": "restore_drill_*.py",
-}
 
 
 def fail(path: Path, message: str, line: int | None = None) -> None:
@@ -60,19 +50,25 @@ def dotted_name(node: ast.AST) -> str:
     return ""
 
 
-def read_logical_module(path: Path) -> str:
-    """读取逻辑模块全文：已登记拆分的入口按入口 + 拆出文件拼接。"""
+def _resolve_module_files(path: Path) -> tuple[Path, ...]:
+    """解析单文件或同名 Python 子包目录下的全部 .py 文件（__init__.py 优先）。"""
 
-    deploy_scripts = ROOT / "deploy" / "scripts"
-    if path.parent == deploy_scripts and path.name in _DEPLOY_LOGICAL_GLOBS:
-        parts = [path, *sorted(deploy_scripts.glob(_DEPLOY_LOGICAL_GLOBS[path.name]))]
-        return "\n".join(part.read_text(encoding="utf-8") for part in parts if part.is_file())
-    if not path.is_relative_to(APP):
-        return path.read_text(encoding="utf-8")
-    entry = path.relative_to(APP).as_posix()
-    return "\n".join(
-        (APP / part).read_text(encoding="utf-8") for part in logical_module_files(entry)
-    )
+    pkg_dir: Path | None = None
+    if path.is_dir():
+        pkg_dir = path
+    elif path.suffix == ".py" and not path.is_file() and path.with_suffix("").is_dir():
+        pkg_dir = path.with_suffix("")
+    if pkg_dir is not None:
+        files = sorted(pkg_dir.rglob("*.py"))
+        return tuple(sorted(files, key=lambda p: (0 if p == pkg_dir / "__init__.py" else 1, p)))
+    return (path,)
+
+
+def read_logical_module(path: Path) -> str:
+    """读取单文件或标准 Python 子包全文。"""
+
+    parts = _resolve_module_files(path)
+    return "\n".join(part.read_text(encoding="utf-8") for part in parts)
 
 
 def require_fragments(path: Path, *fragments: str) -> str:
@@ -90,13 +86,9 @@ def require_fragments(path: Path, *fragments: str) -> str:
 
 
 def literal_string(path: Path, name: str) -> str | None:
-    """读取模块级字符串常量；禁止动态拼接。已登记拆分的入口在逻辑模块内唯一定义。"""
+    """读取模块级字符串常量；禁止动态拼接。子包内只允许唯一定义。"""
 
-    parts = (
-        [APP / part for part in logical_module_files(path.relative_to(APP).as_posix())]
-        if path.is_relative_to(APP)
-        else [path]
-    )
+    parts = _resolve_module_files(path)
     found: list[ast.expr | None] = []
     for part in parts:
         try:
@@ -140,16 +132,11 @@ def check_vendor_live_invariants() -> None:
         "api/vendor_control_ready.py",
         "services/vendor_control_client.py",
         "services/vendor_control_state.py",
-        "services/vendor_test_budget.py",
-        "services/vendor_test_guard.py",
-        "services/vendor_test_operation.py",
-        "services/vendor_test_operation_repository.py",
-        "services/vendor_test_recipient.py",
-        "services/vendor_test_recipient_repository.py",
-        "services/vendor_test_uat.py",
     ):
         if (APP / retired).exists():
             fail(APP / retired, "真实联调功能已下线，不得恢复该模块")
+    for path in APP.rglob("*vendor_test*.py"):
+        fail(path, "真实联调功能已下线，不得恢复该模块")
     for relative in ("main.py", "api/messages.py"):
         source = require_fragments(APP / relative)
         for forbidden in ("vendor_test", "uat-send"):
@@ -228,71 +215,29 @@ def check_vendor_live_invariants() -> None:
     )
     for high_risk_path in (
         "backend/app/api/messages.py",
-        "backend/app/api/vendor_test.py",
         "backend/app/api/web_messages.py",
         "backend/app/cli.py",
         "backend/app/main.py",
         "backend/app/settings.py",
-        "backend/app/services/pipeline.py",
+        "backend/app/services/pipeline/",
         "backend/app/services/reconcile_repository.py",
-        "backend/app/services/vendor_control_client.py",
-        "backend/app/services/vendor_control_state.py",
         "backend/app/vendor/zhihui.py",
         "backend/app/vendor/codes.py",
-        "backend/app/tasks/send.py",
+        "backend/app/tasks/send/",
         "backend/app/tasks/reconcile.py",
         "backend/app/services/billing.py",
-        "backend/app/services/vendor_test_guard.py",
-        "backend/app/services/vendor_test_budget.py",
-        "backend/app/services/vendor_test_operation.py",
-        "backend/app/services/vendor_test_operation_repository.py",
-        "backend/app/services/vendor_test_pause.py",
-        "backend/app/services/vendor_test_recipient.py",
-        "backend/app/services/vendor_test_recipient_repository.py",
-        "backend/app/services/vendor_test_step_up.py",
-        "backend/app/services/vendor_test_uat.py",
-        "backend/app/tasks/send_repository.py",
-        "backend/migrations/versions/0016_vendor_live_test_budget.py",
-        "backend/migrations/versions/0017_vendor_test_web_console.py",
-        "backend/migrations/versions/0018_vendor_test_operation_vendor_code.py",
-        "backend/migrations/versions/0019_vendor_test_recipient_hmac_alias.py",
-        "backend/vendor_control_protocol.py",
-        "backend/vendor_control_protocol.pyi",
-        "deploy/scripts/install_vendor_credentials.py",
-        "deploy/scripts/vendor_control_agent.py",
-        "deploy/scripts/vendor_control_journal.py",
-        "deploy/scripts/vendor_control_protocol.py",
-        "deploy/scripts/vendor_credential_store.py",
-        "deploy/scripts/vendor_control_reload.py",
-        "deploy/scripts/vendor_seal_sessions.py",
-        "deploy/systemd/vendor-control-agent.service",
-        "deploy/scripts/install_test_secure_access.py",
-        "deploy/scripts/test_secure_access_contract.py",
-        "deploy/scripts/test_secure_access_manager.py",
-        "deploy/scripts/test_secure_access_runtime.py",
-        "deploy/scripts/cloudflare_tunnel_manager.py",
-        "deploy/systemd/sms-platform-test-secure-access.service",
-        "deploy/systemd/sms-platform-cloudflare-tunnel.service",
+        "backend/app/tasks/send_repository/",
         "deploy/sms-compose",
         "scripts/check_invariants.py",
         "scripts/check_invariants_domains.py",
         "scripts/classify_ci_changes.py",
         "frontend/src/api/admin.ts",
-        "frontend/src/components/VendorCredentialDialog.vue",
-        "frontend/src/components/VendorTestConsole.vue",
-        "frontend/src/components/VendorTestRecipientDialog.vue",
-        "frontend/src/components/VendorTestUatPanel.vue",
-        "frontend/src/lib/vendorSeal.ts",
         "frontend/src/views/ConfigView.vue",
         "openapi.yaml",
         "schema.sql",
         "deploy/docker-compose.yml",
     ):
-        covered_by_secure_prefix = (
-            high_risk_path.startswith("deploy/scripts/test_secure_access_")
-            and "deploy/scripts/test_secure_access_" in update_contract
-        )
-        if high_risk_path not in update_contract and not covered_by_secure_prefix:
+        if high_risk_path not in update_contract:
             fail(
                 ROOT / "deploy/scripts/protected_path_policy.py",
                 f"vendor-live 保护清单缺少高风险路径 {high_risk_path}",
@@ -304,17 +249,16 @@ def check_vendor_live_invariants() -> None:
         '"$seen_debug" != 1 || "$env_debug" != 0',
         '"$seen_auth_mock" != 1 || "$env_auth_mock" != 0',
         '"$seen_vendor_mock" != 1 || "$env_vendor_mock" != 0',
-        "reject_production_control_plane test-update",
     )
-    for retired in ("vendor-test", "secure-access", "cloudflare-tunnel", "vendor-agent-preflight"):
+    for retired in (
+        "vendor-test",
+        "test-update",
+        "secure-access",
+        "cloudflare-tunnel",
+        "vendor-agent-preflight",
+    ):
         if retired in wrapper:
             fail(ROOT / "deploy/sms-compose", f"已退役的测试主机控制入口不得恢复: {retired}")
-    update_dispatch = wrapper.split("dispatch_test_update()", maxsplit=1)[-1].split(
-        "run_locked_operation()", maxsplit=1
-    )[0]
-    for forbidden in ("restore", "rollback", "mock-vendor", "reset --hard", "down -v"):
-        if forbidden in update_dispatch:
-            fail(ROOT / "deploy/sms-compose", f"快速更新包装器禁止 {forbidden}")
     require_fragments(
         ROOT / "scripts/classify_ci_changes.py",
         "protected_change_category",
@@ -401,37 +345,6 @@ def check_any_budget() -> None:
         collect_any_counts(ROOT, paths), EXPLICIT_ANY_BUDGET
     ):
         fail(ROOT / path, message)
-
-
-def check_split_module_registry() -> None:
-    """拆分模块的登记表必须与磁盘一致，且拆出文件继承入口的 vendor-live 保护。"""
-
-    sys.path.insert(0, str(ROOT / "deploy" / "scripts"))
-    from protected_path_policy import protected_change_category  # noqa: E402
-
-    registry = ROOT / "scripts" / "gate_policy.py"
-    app_files = frozenset(p.relative_to(APP).as_posix() for p in APP.rglob("*.py"))
-    for entry, parts in SPLIT_MODULE_PARTS.items():
-        entry_path = APP / entry
-        if not entry_path.is_file():
-            fail(registry, f"拆分模块入口不存在: {entry}")
-            continue
-        prefix = f"{entry_path.stem}_"
-        for part in parts:
-            part_path = APP / part
-            if part_path.parent != entry_path.parent or not part_path.name.startswith(prefix):
-                fail(registry, f"拆出文件必须与入口同目录且以 {prefix} 开头: {part}")
-            if not part_path.is_file():
-                fail(registry, f"登记的拆出文件不存在: {part}")
-        if protected_change_category(f"backend/app/{entry}") == "vendor-live":
-            for part in parts:
-                if protected_change_category(f"backend/app/{part}") != "vendor-live":
-                    fail(
-                        ROOT / "deploy/scripts/protected_path_policy.py",
-                        f"vendor-live 入口拆出的文件未进入 vendor-live 保护: {part}",
-                    )
-    for relative, entry in unregistered_split_siblings(app_files):
-        fail(APP / relative, f"拆分文件未登记到 gate_policy.SPLIT_MODULE_PARTS[{entry!r}]")
 
 
 def check_protected_path_policy_invariants() -> None:
@@ -566,7 +479,7 @@ def check_single_implementation_invariants() -> None:
                 if path != home:
                     for line in finder(source):
                         fail(path, message, line)
-            if path.parent == APP / "tasks":
+            if path.is_relative_to(APP / "tasks"):
                 tasks.update(celery_task_tracking(source))
         except SyntaxError:
             continue
@@ -584,7 +497,6 @@ def check_single_implementation_invariants() -> None:
 check_vendor_live_invariants()
 check_single_implementation_invariants()
 check_protected_path_policy_invariants()
-check_split_module_registry()
 check_size_budget()
 check_any_budget()
 check_outbox_invariants()

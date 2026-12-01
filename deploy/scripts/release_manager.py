@@ -1,368 +1,377 @@
 #!/usr/bin/env python3
-"""四镜像统一发布状态机。"""
+"""单机四镜像原子发布管理器：支持 bootstrap / prepare / activate / rollback / status。"""
 
 from __future__ import annotations
 
 import argparse
 import json
-import os as os
-import signal
-import subprocess as subprocess
-import sys
-from collections.abc import Sequence
+import os
+import re
+import secrets
+import stat
+import subprocess
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
-from typing import Literal
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.modules.setdefault("release_manager", sys.modules[__name__])
-
-import release_manager_bundle as _bundle  # noqa: E402
-import release_manager_contracts as _contracts  # noqa: E402
-import release_manager_recovery as _recovery  # noqa: E402
-from release_manager_activation import _ReleaseActivationMixin  # noqa: E402
-from release_manager_bundle import _ReleaseBundleValidationMixin  # noqa: E402
-from release_manager_contracts import (  # noqa: E402
-    _BASE_COMPOSE_FILE,
-    _GIT_SAFE_CONFIG,
-    _MAX_JSON_BYTES,
-    _PRODUCTION_ENVIRONMENT_FILE,
-    _PRODUCTION_OPERATOR_GID,
-    _PRODUCTION_OPERATOR_UID,
-    _PRODUCTION_REDIS_HA_MODES,
-    _PRODUCTION_RELEASE_ROOT,
-    _PRODUCTION_RESTART_COMPOSE_FILE,
-    _PRODUCTION_STORAGE_COMPOSE_FILE,
-    _REDIS_HA_MODE_KEY,
-    _REDIS_TLS_COMPOSE_FILE,
-    _SMOKE_PARENT_RE,
-    ROOT,
-    CommandRunner,
-    ReconciliationDecision,
-    ReleaseManagerError,
-    ReleaseStep,
-    ReleaseStepKind,
-    RuntimeObservation,
-    SubprocessRunner,
-    _is_normalized_absolute_root,
-    _read_safe_bytes,
-    _release_root_error,
-    _ReleaseInterrupted,
-    activation_commands,
-    build_activation_plan,
-)
-from release_manager_core import (  # noqa: E402
-    _validate_cli_release_root,
-    _validate_production_environment_file,
-    reconcile_release,
-)
-from release_manager_recovery import (  # noqa: E402
-    _ReleaseRecoveryMixin,
-    _serialize_recovery_cli_result,
-)
-from release_manifest import (  # noqa: E402
-    ReleaseManifest,
-    ReleaseManifestError,
-    load_manifest,
-)
-from release_store import (  # noqa: E402
-    ReleaseState,
-    ReleaseStore,
-    ReleaseStoreError,
-)
-
-__all__ = [
-    "CommandRunner",
-    "ROOT",
-    "ReconciliationDecision",
-    "ReleaseManager",
-    "ReleaseManagerError",
-    "ReleaseState",
-    "ReleaseStep",
-    "ReleaseStepKind",
-    "ReleaseStore",
-    "ReleaseStoreError",
-    "RuntimeObservation",
-    "SubprocessRunner",
-    "activation_commands",
-    "build_activation_plan",
-    "load_manifest",
-    "main",
-    "reconcile_release",
-]
-
-# 保留既有模块级内部符号与信任根锚点，兼容外部脚本及测试 monkeypatch。
-_ActivationStepError = _contracts._ActivationStepError
-_FinalRuntimeError = _contracts._FinalRuntimeError
-_OFFLINE_IMAGE_INSPECT_FORMAT = _contracts._OFFLINE_IMAGE_INSPECT_FORMAT
-_OFFLINE_SIGNING_KEY_ID = _contracts._OFFLINE_SIGNING_KEY_ID
-_OFFLINE_SIGNING_PUBLIC_KEY = _contracts._OFFLINE_SIGNING_PUBLIC_KEY
-_OFFLINE_SIGNING_TRUST_GID = _contracts._OFFLINE_SIGNING_TRUST_GID
-_OFFLINE_SIGNING_TRUST_MODE = _contracts._OFFLINE_SIGNING_TRUST_MODE
-_OFFLINE_SIGNING_TRUST_UID = _contracts._OFFLINE_SIGNING_TRUST_UID
-_OPENSSL = _contracts._OPENSSL
-_PRODUCTION_STORAGE_BIND_PATHS = _contracts._PRODUCTION_STORAGE_BIND_PATHS
-_BASE_COMPOSE_FILE = _BASE_COMPOSE_FILE
-_GIT_SAFE_CONFIG = _GIT_SAFE_CONFIG
-_MAX_JSON_BYTES = _MAX_JSON_BYTES
-_PRODUCTION_ENVIRONMENT_GID = _contracts._PRODUCTION_ENVIRONMENT_GID
-_PRODUCTION_ENVIRONMENT_UID = _contracts._PRODUCTION_ENVIRONMENT_UID
-_PRODUCTION_OPERATOR_GID = _PRODUCTION_OPERATOR_GID
-_PRODUCTION_OPERATOR_UID = _PRODUCTION_OPERATOR_UID
-_PRODUCTION_REDIS_HA_MODES = _PRODUCTION_REDIS_HA_MODES
-_PRODUCTION_RELEASE_ROOT = _PRODUCTION_RELEASE_ROOT
-_PRODUCTION_RESTART_COMPOSE_FILE = _PRODUCTION_RESTART_COMPOSE_FILE
-_PRODUCTION_STORAGE_COMPOSE_FILE = _PRODUCTION_STORAGE_COMPOSE_FILE
-_REDIS_HA_MODE_KEY = _REDIS_HA_MODE_KEY
-_REDIS_TLS_COMPOSE_FILE = _REDIS_TLS_COMPOSE_FILE
-_SMOKE_PARENT_RE = _SMOKE_PARENT_RE
-_ReleaseActivationMixin = _ReleaseActivationMixin
-_ReleaseBundleValidationMixin = _ReleaseBundleValidationMixin
-_ReleaseInterrupted = _ReleaseInterrupted
-ReleaseManifest = ReleaseManifest
-ReleaseManifestError = ReleaseManifestError
-_copy_atomic = _bundle._copy_atomic
-_expected_bundle_names = _bundle._expected_bundle_names
-_public_recovery_topology = _recovery._public_recovery_topology
-_read_offline_trust_bytes = _bundle._read_offline_trust_bytes
-_read_safe_bytes = _read_safe_bytes
-_release_root_error = _release_root_error
-_validate_production_environment_file = _validate_production_environment_file
-_validate_staging_bundle = _bundle._validate_staging_bundle
-
-_CONTAINER_HEALTH_FORMAT = (
-    '{{if (index .State "Health")}}'
-    '{{(index .State "Health").Status}}'
-    "{{else}}{{.State.Status}}{{end}}"
+RELEASE_ID_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$")
+HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
+IMAGE_DIGEST_RE = re.compile(r"^[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}$")
+DEFAULT_RELEASE_ROOT = Path("/var/lib/sms-platform/releases")
+DEFAULT_READYZ_URL = "http://127.0.0.1:8000/readyz"
+IMAGE_ENV_MAP = {
+    "api": "SMS_API_IMAGE", "web": "SMS_WEB_IMAGE",
+    "postgres": "SMS_POSTGRES_IMAGE", "redis": "SMS_REDIS_IMAGE",
+}
+MANAGED_SERVICES: tuple[str, ...] = (
+    "postgres", "redis", "redis-auth", "redis-control", "api",
+    "worker-realtime", "worker-report", "worker-bulk", "worker-callback",
+    "outbox-dispatcher", "beat", "web",
 )
 
 
-class ReleaseManager(_ReleaseRecoveryMixin):
-    """在现有 lifecycle 控制面后持久化并验证单次发布。"""
-
-    _CONTAINER_HEALTH_FORMAT = _CONTAINER_HEALTH_FORMAT
-
-
-def _resolve_cli_roots(
-    *,
-    root: Path | None,
-    platform_root: Path | None,
-    control_root: Path | None,
-    mode: Literal["development", "production"],
-) -> tuple[Path, Path]:
-    """开发保留单根兼容；生产必须显式绑定两个不同的绝对根。"""
-
-    if root is not None:
-        if mode != "development" or platform_root is not None or control_root is not None:
-            raise ReleaseManagerError("release roots are invalid")
-        return root, root
-    if platform_root is None or control_root is None:
-        raise ReleaseManagerError("release roots are invalid")
-    if mode == "production" and (
-        not _is_normalized_absolute_root(platform_root)
-        or not _is_normalized_absolute_root(control_root)
-        or platform_root.absolute() == control_root.absolute()
-    ):
-        raise ReleaseManagerError("release roots are invalid")
-    return platform_root, control_root
+class ReleaseState(StrEnum):
+    PREPARED = "prepared"
+    ACTIVATING = "activating"
+    SUCCEEDED = "succeeded"
+    ROLLING_BACK = "rolling_back"
+    ROLLED_BACK = "rolled_back"
+    FAILED = "failed"
 
 
-def _resolve_cli_environment_file(
-    *,
-    environment_file: Path | None,
-    platform_root: Path,
-    mode: Literal["development", "production"],
-) -> Path:
-    """生产固定 root-owned 权威文件；开发固定 checkout 内 .env。"""
-
-    if mode == "production":
-        if environment_file != _PRODUCTION_ENVIRONMENT_FILE:
-            raise ReleaseManagerError("production environment file is invalid")
-        return _PRODUCTION_ENVIRONMENT_FILE
-    expected = platform_root.absolute() / ".env"
-    if environment_file is not None and environment_file.absolute() != expected:
-        raise ReleaseManagerError("development environment file is invalid")
-    return expected
+ALLOWED_TRANSITIONS: dict[ReleaseState, frozenset[ReleaseState]] = {
+    ReleaseState.PREPARED: frozenset({ReleaseState.ACTIVATING}),
+    ReleaseState.ACTIVATING: frozenset(
+        {ReleaseState.SUCCEEDED, ReleaseState.ROLLING_BACK, ReleaseState.FAILED}
+    ),
+    ReleaseState.ROLLING_BACK: frozenset({ReleaseState.ROLLED_BACK, ReleaseState.FAILED}),
+    ReleaseState.SUCCEEDED: frozenset(),
+    ReleaseState.ROLLED_BACK: frozenset(),
+    ReleaseState.FAILED: frozenset(),
+}
 
 
-def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="四镜像统一发布状态机")
-    parser.add_argument("--root", type=Path)
-    parser.add_argument("--platform-root", type=Path)
-    parser.add_argument("--control-root", type=Path)
-    parser.add_argument("--environment-file", type=Path)
-    parser.add_argument("--release-root", required=True, type=Path)
-    parser.add_argument("--mode", choices=("development", "production"), required=True)
-    subparsers = parser.add_subparsers(dest="action", required=True)
-    prepare = subparsers.add_parser("prepare")
-    prepare.add_argument("--manifest", required=True, type=Path)
-    bootstrap = subparsers.add_parser("bootstrap")
-    bootstrap.add_argument("--manifest", required=True, type=Path)
-    bootstrap.add_argument(
-        "--confirm-empty-host",
-        action="store_true",
-        help="confirm that the fixed production Compose project and volumes are empty",
-    )
-    recovery_start = subparsers.add_parser("start-recovery")
-    recovery_start.add_argument("--manifest", required=True, type=Path)
-    recovery_start.add_argument("--snapshot-manifest", required=True, type=Path)
-    recovery_start.add_argument("--snapshot-manifest-sha256", required=True)
-    recovery_start.add_argument("--runtime-secrets-target", required=True)
-    recovery_start.add_argument(
-        "--confirm-recovered-host",
-        action="store_true",
-        help="confirm that this non-empty host is the fenced recovery target",
-    )
-    recovery_observe = subparsers.add_parser("observe-recovery")
-    recovery_observe.add_argument("--manifest", required=True, type=Path)
-    recovery_observe.add_argument("--snapshot-manifest", required=True, type=Path)
-    recovery_observe.add_argument("--snapshot-manifest-sha256", required=True)
-    recovery_observe.add_argument("--output", required=True, type=Path)
-    recovery_observe.add_argument("--runtime-secrets-target", required=True)
-    recovery_observe.add_argument("--confirm-recovered-host", action="store_true")
-    recovery_adopt = subparsers.add_parser("adopt-recovery")
-    recovery_adopt.add_argument("--manifest", required=True, type=Path)
-    recovery_adopt.add_argument("--snapshot-manifest", required=True, type=Path)
-    recovery_adopt.add_argument("--snapshot-manifest-sha256", required=True)
-    recovery_adopt.add_argument("--restore-receipt", required=True, type=Path)
-    recovery_adopt.add_argument("--restore-receipt-sha256", required=True)
-    recovery_adopt.add_argument("--gap-fence-evidence", required=True, type=Path)
-    recovery_adopt.add_argument("--gap-fence-sha256", required=True)
-    recovery_adopt.add_argument("--runtime-secrets-target", required=True)
-    recovery_adopt.add_argument(
-        "--confirm-recovered-host",
-        action="store_true",
-        help="confirm that this non-empty host was restored and fenced under an approved change",
-    )
-    recovery_resume = subparsers.add_parser("resume-recovery")
-    recovery_resume.add_argument(
-        "--stage",
-        choices=("api", "callback", "workers", "outbox", "beat", "web"),
-        required=True,
-    )
-    recovery_resume.add_argument("--runtime-secrets-target", required=True)
-    recovery_resume.add_argument(
-        "--confirm-recovered-host",
-        action="store_true",
-    )
-    forward = subparsers.add_parser("prepare-forward-rollback")
-    forward.add_argument("--source-release-id", required=True)
-    forward.add_argument("--manifest", required=True, type=Path)
-    subparsers.add_parser("start-gate")
-    for action in ("activate", "status", "resume", "rollback"):
-        command = subparsers.add_parser(action)
-        command.add_argument("--release-id", required=True)
-    return parser
+class ReleaseError(RuntimeError):
+    """单机发布契约校验、切换或回滚异常。"""
+
+
+def transition_release_state(current: ReleaseState, target: ReleaseState) -> ReleaseState:
+    if target not in ALLOWED_TRANSITIONS[current]:
+        raise ReleaseError(f"illegal release state transition: {current} -> {target}")
+    return target
+
+
+def _atomic_write(path: Path, raw: bytes, *, mode: int = 0o600) -> None:
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    tmp = path.parent / f".tmp-{path.name}-{secrets.token_hex(8)}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
+    try:
+        os.write(fd, raw)
+        os.fchmod(fd, mode)
+        os.fsync(fd)
+    except Exception:
+        os.close(fd)
+        tmp.unlink(missing_ok=True)
+        raise
+    os.close(fd)
+    os.replace(tmp, path)
+
+
+def _atomic_write_json(path: Path, payload: Mapping[str, object]) -> None:
+    raw = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    _atomic_write(path, raw.encode())
+
+
+def validate_manifest(manifest_path: Path) -> dict[str, object]:
+    try:
+        st = os.lstat(manifest_path)
+    except OSError as exc:
+        raise ReleaseError("manifest file is missing") from exc
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise ReleaseError("manifest must be a regular non-symlink file")
+    raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ReleaseError("manifest must be a JSON object")
+    rel_id, git_sha = raw.get("release_id"), raw.get("git_sha")
+    if not isinstance(rel_id, str) or ".." in rel_id or not RELEASE_ID_RE.fullmatch(rel_id):
+        raise ReleaseError("manifest release_id is invalid")
+    if not isinstance(git_sha, str) or not HEX40_RE.fullmatch(git_sha):
+        raise ReleaseError("manifest git_sha must be 40 lowercase hex chars")
+    images_raw = raw.get("images")
+    if not isinstance(images_raw, dict) or set(images_raw) != set(IMAGE_ENV_MAP):
+        raise ReleaseError("manifest images must declare exact api, web, postgres, redis entries")
+    normalized: dict[str, str] = {}
+    for role in IMAGE_ENV_MAP:
+        entry = images_raw[role]
+        ref = entry.get("ref") if isinstance(entry, dict) else entry
+        if not isinstance(ref, str) or not IMAGE_DIGEST_RE.fullmatch(ref):
+            raise ReleaseError(f"manifest image {role} must be pinned with @sha256:<64-hex>")
+        normalized[role] = ref
+    return {
+        "app_version": str(raw.get("app_version", "")), "git_sha": git_sha,
+        "images": normalized, "managed_services": list(MANAGED_SERVICES),
+        "release_id": rel_id, "schema_revision": str(raw.get("schema_revision", "")),
+    }
+
+
+def _default_probe(url: str, timeout_s: float = 3.0) -> bool:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(urllib.request.Request(url, method="GET"), timeout=timeout_s) as resp:  # noqa: S310
+            return int(resp.status) == 200
+    except (OSError, urllib.error.URLError, ValueError):
+        return False
+
+
+def _default_compose_runner(cmd: Sequence[str]) -> None:
+    lock_fd = os.environ.get("SMS_LIFECYCLE_LOCK_FD", "")
+    pass_fds = (int(lock_fd),) if lock_fd.isdigit() else ()
+    proc = subprocess.run(list(cmd), check=False, capture_output=True, text=True, pass_fds=pass_fds)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        raise ReleaseError(f"compose failed ({proc.returncode}): {detail}")
+
+
+class ReleaseManager:
+    """维护单机版本目录与 current.json 指针，执行迁移、切换、就绪探针与自动回退。"""
+
+    def __init__(
+        self, *, platform_root: Path, environment_file: Path,
+        release_root: Path = DEFAULT_RELEASE_ROOT, mode: str = "production",
+        readyz_url: str = DEFAULT_READYZ_URL,
+        readyz_attempts: int = 15, readyz_interval_s: float = 1.0,
+        compose_runner: Callable[[Sequence[str]], None] | None = None,
+        probe_fn: Callable[[str], bool] | None = None,
+        sleeper: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.platform_root, self.environment_file = platform_root, environment_file
+        self.release_root, self.mode, self.readyz_url = release_root, mode, readyz_url
+        self.readyz_attempts = max(1, readyz_attempts)
+        self.readyz_interval_s = max(0.0, readyz_interval_s)
+        self.compose_runner = compose_runner or _default_compose_runner
+        self.probe_fn = probe_fn or _default_probe
+        self.sleeper = sleeper
+        self.versions_dir = release_root / "versions"
+        self.current_path = release_root / "current.json"
+        self.previous_path = release_root / "previous.json"
+
+    def _version_dir(self, release_id: str) -> Path:
+        if ".." in release_id or not RELEASE_ID_RE.fullmatch(release_id):
+            raise ReleaseError("invalid release_id")
+        return self.versions_dir / release_id
+
+    def _read_json(self, path: Path) -> dict[str, object] | None:
+        if not path.exists():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ReleaseError(f"corrupted release metadata: {path.name}")
+        return data
+
+    def _write_state(
+        self, release_id: str, manifest: Mapping[str, object], state: ReleaseState, note: str = ""
+    ) -> dict[str, object]:
+        vdir = self._version_dir(release_id)
+        existing = self._read_json(vdir / "state.json")
+        if existing is not None and existing.get("state") != state.value:
+            transition_release_state(ReleaseState(str(existing["state"])), state)
+        record: dict[str, object] = {
+            "git_sha": manifest["git_sha"], "images": manifest["images"], "mode": self.mode,
+            "note": note, "release_id": release_id, "state": state.value,
+            "updated_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        }
+        _atomic_write_json(vdir / "state.json", record)
+        return record
+
+    def _update_env_images(self, images: Mapping[str, str]) -> bytes | None:
+        prev = self.environment_file.read_bytes() if self.environment_file.exists() else None
+        lines = prev.decode("utf-8").splitlines() if prev else []
+        targets = {IMAGE_ENV_MAP[r]: ref for r, ref in images.items()}
+        seen, out = set[str](), list[str]()
+        for line in lines:
+            key, sep, _ = line.partition("=")
+            k = key.strip()
+            if sep and k in targets:
+                if k not in seen:
+                    out.append(f"{k}={targets[k]}")
+                    seen.add(k)
+            else:
+                out.append(line)
+        out.extend(f"{k}={ref}" for k, ref in targets.items() if k not in seen)
+        _atomic_write(self.environment_file, ("\n".join(out) + "\n").encode("utf-8"))
+        return prev
+
+    def _compose(self, *args: str) -> None:
+        self.compose_runner([str(self.platform_root / "deploy" / "sms-compose"), *args])
+
+    def _wait_readyz(self) -> None:
+        for attempt in range(self.readyz_attempts):
+            if self.probe_fn(self.readyz_url):
+                return
+            if attempt + 1 < self.readyz_attempts:
+                self.sleeper(self.readyz_interval_s)
+        raise ReleaseError(f"readyz probe failed after {self.readyz_attempts} attempts")
+
+    def prepare(self, manifest_path: Path) -> dict[str, object]:
+        manifest = validate_manifest(manifest_path)
+        rel_id = str(manifest["release_id"])
+        vdir = self._version_dir(rel_id)
+        existing = self._read_json(vdir / "state.json")
+        if existing is not None:
+            same = self._read_json(vdir / "manifest.json") == manifest
+            if not same or existing.get("state") != "prepared":
+                raise ReleaseError(f"release {rel_id} already exists and cannot be overwritten")
+            return existing
+        _atomic_write_json(vdir / "manifest.json", manifest)
+        return self._write_state(rel_id, manifest, ReleaseState.PREPARED)
+
+    def activate(self, release_id: str) -> dict[str, object]:
+        vdir = self._version_dir(release_id)
+        manifest = self._read_json(vdir / "manifest.json")
+        images_obj = None if manifest is None else manifest.get("images")
+        if manifest is None or not isinstance(images_obj, dict):
+            raise ReleaseError(f"release {release_id} is not prepared")
+        current = self._read_json(self.current_path)
+        self._write_state(release_id, manifest, ReleaseState.ACTIVATING)
+        prior_env = self._update_env_images({str(k): str(v) for k, v in images_obj.items()})
+        try:
+            self._compose("run", "--rm", "migrate")
+            self._compose("up", "-d", "--remove-orphans")
+            self._wait_readyz()
+        except Exception as err:
+            current_images = None if current is None else current.get("images")
+            if current is not None and isinstance(current_images, dict):
+                self._write_state(release_id, manifest, ReleaseState.ROLLING_BACK, str(err))
+                try:
+                    if prior_env is not None:
+                        _atomic_write(self.environment_file, prior_env)
+                    else:
+                        prev_imgs = {str(k): str(v) for k, v in current_images.items()}
+                        self._update_env_images(prev_imgs)
+                    self._compose("up", "-d", "--remove-orphans")
+                    self._wait_readyz()
+                    _atomic_write_json(self.current_path, current)
+                    self._write_state(release_id, manifest, ReleaseState.ROLLED_BACK, str(err))
+                except Exception as rb_err:
+                    self._write_state(release_id, manifest, ReleaseState.FAILED, str(rb_err))
+                    msg = f"activation failed ({err}) and rollback failed ({rb_err})"
+                    raise ReleaseError(msg) from rb_err
+                prev_id = current["release_id"]
+                raise ReleaseError(f"activation failed; rolled back to {prev_id}: {err}") from err
+            if prior_env is not None:
+                _atomic_write(self.environment_file, prior_env)
+            self._write_state(release_id, manifest, ReleaseState.FAILED, str(err))
+            raise ReleaseError(f"activation failed with no previous release: {err}") from err
+
+        if current is not None and current.get("release_id") != release_id:
+            _atomic_write_json(self.previous_path, current)
+        succeeded = self._write_state(release_id, manifest, ReleaseState.SUCCEEDED)
+        _atomic_write_json(self.current_path, succeeded)
+        return succeeded
+
+    def bootstrap(self, manifest_path: Path, *, confirm_empty_host: bool) -> dict[str, object]:
+        if not confirm_empty_host:
+            raise ReleaseError("bootstrap requires --confirm-empty-host")
+        if self.current_path.exists():
+            raise ReleaseError("bootstrap refused: current release already exists")
+        return self.activate(str(self.prepare(manifest_path)["release_id"]))
+
+    def rollback(self, release_id: str | None = None) -> dict[str, object]:
+        current = self._read_json(self.current_path)
+        if current is None:
+            raise ReleaseError("cannot rollback without an active current release")
+        prev = self._read_json(self.previous_path)
+        target_id = release_id or (str(prev["release_id"]) if prev else "")
+        if not target_id or target_id == current.get("release_id"):
+            raise ReleaseError("no distinct previous known-good release for rollback")
+        t_manifest = self._read_json(self._version_dir(target_id) / "manifest.json")
+        target_images = None if t_manifest is None else t_manifest.get("images")
+        if t_manifest is None or not isinstance(target_images, dict):
+            raise ReleaseError(f"rollback target {target_id} manifest is unavailable")
+
+        self._update_env_images({str(k): str(v) for k, v in target_images.items()})
+        self._compose("up", "-d", "--remove-orphans")
+        self._wait_readyz()
+        restored: dict[str, object] = {
+            "git_sha": t_manifest["git_sha"], "images": t_manifest["images"], "mode": self.mode,
+            "note": f"rolled_back_from:{current['release_id']}", "release_id": target_id,
+            "state": ReleaseState.SUCCEEDED.value,
+            "updated_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        }
+        _atomic_write_json(self.previous_path, current)
+        _atomic_write_json(self.current_path, restored)
+        return restored
+
+    def status(self, release_id: str | None = None) -> tuple[int, dict[str, object]]:
+        current, previous = self._read_json(self.current_path), self._read_json(self.previous_path)
+        if release_id is not None:
+            target = self._read_json(self._version_dir(release_id) / "state.json")
+            if target is None:
+                return 1, {
+                    "current": current, "error": "release_not_found", "release_id": release_id
+                }
+            ok = target.get("state") in {ReleaseState.PREPARED.value, ReleaseState.SUCCEEDED.value}
+            return (0 if ok else 1), {"current": current, "previous": previous, "target": target}
+        if current is None:
+            return 1, {"current": None, "previous": previous, "status": "uninitialized"}
+        ok = current.get("state") == ReleaseState.SUCCEEDED.value
+        return (0 if ok else 1), {"current": current, "previous": previous, "status": "active"}
+
+    def start_gate(self) -> tuple[int, dict[str, object]]:
+        current = self._read_json(self.current_path)
+        if current is None or current.get("state") != ReleaseState.SUCCEEDED.value:
+            return 1, {"reason": "no_succeeded_current_release", "status": "blocked"}
+        return 0, {"release_id": current.get("release_id"), "status": "passed"}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = _build_parser()
-    arguments = parser.parse_args(argv)
-    try:
-        platform_root, control_root = _resolve_cli_roots(
-            root=arguments.root,
-            platform_root=arguments.platform_root,
-            control_root=arguments.control_root,
-            mode=arguments.mode,
-        )
-        environment_file = _resolve_cli_environment_file(
-            environment_file=arguments.environment_file,
-            platform_root=platform_root,
-            mode=arguments.mode,
-        )
-        release_root = _validate_cli_release_root(
-            arguments.release_root,
-            mode=arguments.mode,
-            platform_root=platform_root,
-        )
-    except ReleaseManagerError as exc:
-        print(f"sms-compose: {exc}", file=sys.stderr)
-        return 1
-    manager = ReleaseManager(
-        platform_root=platform_root,
-        control_root=control_root,
-        environment_file=environment_file,
-        release_root=release_root,
-        mode=arguments.mode,
+    p = argparse.ArgumentParser(description=__doc__)
+    root_def = Path(__file__).resolve().parents[2]
+    p.add_argument("--root", "--platform-root", dest="platform_root", type=Path, default=root_def)
+    p.add_argument("--environment-file", type=Path, default=None)
+    p.add_argument("--release-root", type=Path, default=DEFAULT_RELEASE_ROOT)
+    p.add_argument("--mode", choices=("development", "production"), default="production")
+    url_def = os.environ.get("SMS_RELEASE_READYZ_URL", DEFAULT_READYZ_URL)
+    p.add_argument("--readyz-url", default=url_def)
+    sub = p.add_subparsers(dest="subcommand", required=True)
+    p_boot = sub.add_parser("bootstrap")
+    p_boot.add_argument("--manifest", type=Path, required=True)
+    p_boot.add_argument("--confirm-empty-host", action="store_true")
+    sub.add_parser("prepare").add_argument("--manifest", type=Path, required=True)
+    sub.add_parser("activate").add_argument("--release-id", required=True)
+    sub.add_parser("rollback").add_argument("--release-id", default=None)
+    sub.add_parser("status").add_argument("--release-id", default=None)
+    sub.add_parser("start-gate")
+
+    args = p.parse_args(argv)
+    mgr = ReleaseManager(
+        platform_root=args.platform_root,
+        environment_file=args.environment_file or (args.platform_root / ".env"),
+        release_root=args.release_root, mode=args.mode, readyz_url=args.readyz_url,
     )
-    managed_signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
-    previous_handlers = {signum: signal.getsignal(signum) for signum in managed_signals}
     try:
-        for signum in managed_signals:
-            signal.signal(signum, manager.request_stop)
-        if arguments.action == "start-gate":
-            manager.assert_production_start_allowed()
-        elif arguments.action == "prepare":
-            manager.prepare(arguments.manifest)
-        elif arguments.action == "bootstrap":
-            print(
-                json.dumps(
-                    manager.bootstrap(
-                        arguments.manifest,
-                        confirmed_empty_host=arguments.confirm_empty_host,
-                    ),
-                    sort_keys=True,
-                )
-            )
-        elif arguments.action == "start-recovery":
-            result = manager.start_recovery(
-                arguments.manifest,
-                snapshot_manifest_path=arguments.snapshot_manifest,
-                snapshot_manifest_sha256=arguments.snapshot_manifest_sha256,
-                runtime_secrets_target=arguments.runtime_secrets_target,
-                confirmed_recovered_host=arguments.confirm_recovered_host,
-            )
-            print(_serialize_recovery_cli_result(arguments.action, result))
-        elif arguments.action == "observe-recovery":
-            result = manager.observe_recovery(
-                arguments.manifest,
-                snapshot_manifest_path=arguments.snapshot_manifest,
-                snapshot_manifest_sha256=arguments.snapshot_manifest_sha256,
-                output_path=arguments.output,
-                runtime_secrets_target=arguments.runtime_secrets_target,
-                confirmed_recovered_host=arguments.confirm_recovered_host,
-            )
-            print(_serialize_recovery_cli_result(arguments.action, result))
-        elif arguments.action == "adopt-recovery":
-            result = manager.adopt_recovery(
-                arguments.manifest,
-                snapshot_manifest_path=arguments.snapshot_manifest,
-                snapshot_manifest_sha256=arguments.snapshot_manifest_sha256,
-                restore_receipt_path=arguments.restore_receipt,
-                restore_receipt_sha256=arguments.restore_receipt_sha256,
-                gap_fence_path=arguments.gap_fence_evidence,
-                gap_fence_sha256=arguments.gap_fence_sha256,
-                runtime_secrets_target=arguments.runtime_secrets_target,
-                confirmed_recovered_host=arguments.confirm_recovered_host,
-            )
-            print(_serialize_recovery_cli_result(arguments.action, result))
-        elif arguments.action == "resume-recovery":
-            result = manager.resume_recovery(
-                stage=arguments.stage,
-                runtime_secrets_target=arguments.runtime_secrets_target,
-                confirmed_recovered_host=arguments.confirm_recovered_host,
-            )
-            print(
-                _serialize_recovery_cli_result(
-                    arguments.action,
-                    result,
-                )
-            )
-        elif arguments.action == "prepare-forward-rollback":
-            manager.prepare_forward_rollback(
-                arguments.source_release_id,
-                arguments.manifest,
-            )
-        elif arguments.action == "status":
-            print(json.dumps(manager.status(arguments.release_id), sort_keys=True))
+        if args.subcommand == "bootstrap":
+            code, out = 0, mgr.bootstrap(args.manifest, confirm_empty_host=args.confirm_empty_host)
+        elif args.subcommand == "prepare":
+            code, out = 0, mgr.prepare(args.manifest)
+        elif args.subcommand == "activate":
+            code, out = 0, mgr.activate(args.release_id)
+        elif args.subcommand == "rollback":
+            code, out = 0, mgr.rollback(args.release_id)
+        elif args.subcommand == "status":
+            code, out = mgr.status(args.release_id)
         else:
-            getattr(manager, arguments.action)(arguments.release_id)
-    except ReleaseManagerError as exc:
-        print(f"sms-compose: {exc}", file=sys.stderr)
+            code, out = mgr.start_gate()
+    except Exception as exc:
+        err = {"error": str(exc), "status": "failed"}
+        print(json.dumps(err, ensure_ascii=False, sort_keys=True))
         return 1
-    finally:
-        for signum in managed_signals:
-            signal.signal(signum, previous_handlers[signum])
-    return 0
+    print(json.dumps(out, ensure_ascii=False, sort_keys=True))
+    return code
 
 
 if __name__ == "__main__":

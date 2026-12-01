@@ -3,7 +3,6 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source "$ROOT/scripts/lib/writer_cutover.sh"
 ENV_FILE="${LOCAL_ENV_FILE:-$ROOT/.env}"
 SECRETS_DIR="${LOCAL_SECRETS_DIR:-$ROOT/deploy/secrets}"
 WEB_PORT="${WEB_PORT:-18180}"
@@ -295,8 +294,6 @@ up() {
   validate_dev_env
   ensure_dev_secrets
   compose up -d --build
-  activate_writer_cutover
-  compose up -d api
   wait_url API "http://localhost:${API_PORT}/readyz"
   wait_url 'Mock vendor' "http://localhost:${MOCK_VENDOR_PORT}/_mock/state"
   check_mock_catalog

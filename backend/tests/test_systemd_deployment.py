@@ -336,7 +336,7 @@ def test_systemd_runbook_serializes_release_mutations_with_unit_lifecycle() -> N
 
     for token in (
         "systemd 不直接执行 release",
-        "release activate/resume/rollback",
+        "release activate/rollback",
         "同一个 lifecycle flock",
         "不得并发执行 systemctl restart",
         "不得并发执行 systemctl stop",

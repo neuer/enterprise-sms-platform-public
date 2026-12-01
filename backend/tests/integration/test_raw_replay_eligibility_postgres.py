@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import os
-from pathlib import Path
 
 import pytest
 from sqlalchemy import text
@@ -13,7 +11,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
-from app.services.raw_parse import persist_column_values
+from app.services.raw_parse import historical_sql_case, persist_column_values
 from app.services.raw_spill import (
     CAPTURE_COMPLETE,
     CAPTURE_PROTOCOL_INVALID,
@@ -25,37 +23,15 @@ pytestmark = pytest.mark.skipif(
     reason="requires isolated migrated PostgreSQL",
 )
 
-BACKEND = Path(__file__).resolve().parents[2]
-REVISION_0075 = BACKEND / "migrations/versions/0075_raw_parse_eligibility.py"
 
+def _historical_backfill_sql() -> str:
+    """按 raw_parse.historical_sql_case 构造行级状态回填 SQL。"""
 
-def _0075_backfill_sql() -> str:
-    """取出 0075 回填 UPDATE，不调用 Alembic，不改共享库 schema。"""
-
-    spec = importlib.util.spec_from_file_location(
-        "rev_0075_raw_parse_eligibility", REVISION_0075
+    parse_sql, eligibility_sql = historical_sql_case()
+    return (
+        "UPDATE raw_vendor_log SET "
+        f"parse_state={parse_sql}, replay_eligibility={eligibility_sql}"
     )
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    captured: list[str] = []
-
-    def _capture(statement: object, *_args: object, **_kwargs: object) -> None:
-        captured.append(str(statement))
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(module.op, "execute", _capture)
-        module.upgrade()
-    updates = [
-        sql
-        for sql in captured
-        if "UPDATE raw_vendor_log SET" in sql and "replay_eligibility=" in sql
-    ]
-    assert len(updates) == 1
-    assert "ALTER TABLE" not in updates[0]
-    assert "CREATE INDEX" not in updates[0]
-    assert "GRANT" not in updates[0]
-    return updates[0]
 
 
 async def _insert(
@@ -198,7 +174,7 @@ async def test_http_encoding_json_and_transient_matrix_on_postgres() -> None:
                 assert crash["replay_eligibility"] == "automatic"
                 assert crash["parse_state"] == "unattempted"
 
-                await connection.execute(text(_0075_backfill_sql()))
+                await connection.execute(text(_historical_backfill_sql()))
 
                 json_row = await _load(connection, json_id)
                 envelope = await _load(connection, envelope_id)

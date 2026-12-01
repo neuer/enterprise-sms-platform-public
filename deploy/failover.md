@@ -16,9 +16,8 @@
 恢复业务发送能力并停止 business-RTO，但不恢复新平台数据库、审计、报告或在途状态，不能
 抵扣 RPO，也不是新平台恢复证据。恢复期提交到旧系统的短信不得在新平台补录后自动重发。
 
-后续建成冷备后，冷备节点平时只保存生命周期账本已判定 `available=true` 的加密数据库快照、
-内部 Git 归档、无密钥生产配置和校验清单，**不启动**任何平台容器。Phase 0 不授权启用
-`sync_standby.py` 或另起一套 `pg_dump`；冷备复制必须作为后续独立变更接入同一生命周期账本。
+后续若建设冷备节点，平时只保存生命周期账本已判定 `available=true` 的加密数据库快照、
+内部 Git 归档、无密钥生产配置和校验清单，**不启动**任何平台容器。Phase 0 不授权启用任何自动冷备同步任务或另起一套 `pg_dump`；冷备复制必须作为后续独立变更接入同一生命周期账本。
 
 真实恢复目标、DNS、厂商白名单和生产流量切换需要值班负责人、DBA、安全与网络人员共同
 执行，属于 `[HANDOVER]`。任何步骤不满足时以保持停服或切回旧系统为最安全状态，禁止
@@ -77,9 +76,7 @@
 
 ## 后续冷备同步的实现边界（当前未授权）
 
-Phase 0 的唯一生产备份链是 `sms-backup.timer` 与生命周期账本。当前不得直接启用仓库中的
-`sync_standby.py`，不得临时拼一套 cron、另一只 systemd timer 或第二次 `pg_dump`，否则会产生
-两个互相矛盾的“最新快照”和未经演练的恢复点。冷备同步上线前必须作为独立代码/变更完成：
+Phase 0 的唯一生产备份链是 `sms-backup.timer` 与生命周期账本。当前不启用自动冷备同步，不得临时拼一套 cron、另一只 systemd timer 或第二次 `pg_dump`，否则会产生两个互相矛盾的“最新快照”和未经演练的恢复点。冷备同步上线前必须作为独立代码/变更完成：
 
 1. 只选择生命周期账本中 `integrity_verified=true`、`restore_verified=true`、
    `available=true` 的既有密文快照；不得直接选择名称为 `current` 的目录或刚生成但未演练的文件。
@@ -240,15 +237,15 @@ sudo /usr/bin/env \
 执行一次。schema v2 报告必须包含
 `crypto_probe_receipts.pre_migration`/`post_migration` 两份固定格式 receipt；四个审计
 key 与 recovery bundle 精确比对，全部 public `*_key_version` 引用必须存在于 data
-AES/HMAC keyring。两阶段均校验 [backup-restore.md](backup-restore.md) 列出的 16 个
+AES/HMAC keyring。两阶段均校验 [backup-restore.md](backup-restore.md) 列出的 15 个
 持久密文字段精确闭集，并对每个非空字段的每个实际密钥版本抽一条、按真实认证
 上下文解密；phone 另验 HMAC，raw payload 另验明文 SHA-256。该证据不得外推为
 闭集中所有历史行、历史告警密文/alert pair 或 `audit_log` MAC 已验证。
 
 `checks.historical_ciphertext_validation` 绑定 pre-migration receipt，pre/post 是两份
 独立证据且可能不同。首份 pre-T0 空库报告除 `table_counts.sms_message=0` 外，两份
-receipt 还必须各自满足 `counts.encrypted_columns=16`、`counts.encrypted_rows=0`、
-16 项 `coverage.rows=0` 和 `status=not_applicable_empty`；绑定 pre 的汇总检查也必须为
+receipt 还必须各自满足 `counts.encrypted_columns=15`、`counts.encrypted_rows=0`、
+15 项 `coverage.rows=0` 和 `status=not_applicable_empty`；绑定 pre 的汇总检查也必须为
 `not_applicable_empty`，仅作初始化前门禁。首批最小 notice 后、3 天观察期内必须以
 新生产快照在新的一次性恢复机复验；报告必须为 `table_counts.sms_message>0`，两份
 receipt 与绑定检查均为 `performed`，否则不得扩大到更多应用、verify 或 market。

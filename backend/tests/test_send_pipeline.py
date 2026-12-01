@@ -60,7 +60,7 @@ from app.services.send_inflight import (
     release_unbound_acceptance_reservation,
     reserve_in_flight_chunks,
 )
-from app.services.usage_ledger_common import UsageProjectionUnavailable, UsageReservation
+from app.services.usage_ledger.common import UsageProjectionUnavailable, UsageReservation
 from app.services.usage_subject import UsageSubject
 
 ADMIN = SecurityPrincipal(1, 10, "admin", "平台部", "admin")
@@ -805,7 +805,7 @@ async def test_expired_unlimited_quota_is_rejected_in_production(
     from app.services.pipeline import QuotaExemptionExpired
 
     monkeypatch.setattr(
-        "app.services.pipeline_admission.get_settings",
+        "app.services.pipeline.admission.get_settings",
         lambda: SimpleNamespace(environment="production"),
     )
     store = FakeStore()
@@ -838,7 +838,7 @@ def test_web_channel_skips_expired_unlimited_quota_check(
     from datetime import UTC, datetime, timedelta
 
     monkeypatch.setattr(
-        "app.services.pipeline_admission.get_settings",
+        "app.services.pipeline.admission.get_settings",
         lambda: SimpleNamespace(environment="production"),
     )
     pipeline = SendPipeline(

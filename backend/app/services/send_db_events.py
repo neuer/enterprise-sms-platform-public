@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from uuid import uuid4
 
 from redis.exceptions import RedisError
 from sqlalchemy import text
@@ -45,11 +44,8 @@ async def observe_send_db_failure(
             engine = database_engine(settings.database_url)
             async with engine.begin() as connection:
                 await connection.execute(
-                    text("""
-                        INSERT INTO send_db_failure_event(id,phase,reason)
-                        VALUES(CAST(:id AS uuid),:phase,:reason)
-                    """),
-                    {"id": str(uuid4()), "phase": phase, "reason": reason},
+                    text("SELECT public.record_send_db_failure(:phase, :reason)"),
+                    {"phase": phase, "reason": reason},
                 )
             if alert:
                 await SqlAlertService(settings).emit(

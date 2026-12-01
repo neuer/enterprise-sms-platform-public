@@ -167,7 +167,7 @@ async def test_second_admin_confirm_only_enqueues_effect(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import app.services.uncertain_resolution as module
-    import app.services.uncertain_resolution_decision as decision
+    import app.services.uncertain_resolution.decision as decision
 
     enqueued: list[OutboxEventSpec] = []
 
@@ -596,7 +596,7 @@ async def test_revoked_admin_is_rejected_before_resolution_write(
 async def test_audit_failure_propagates_for_the_same_transaction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import app.services.uncertain_resolution_decision as decision
+    import app.services.uncertain_resolution.decision as decision
 
     async def fail_audit(*_args: object, **_kwargs: object) -> None:
         raise RuntimeError("audit unavailable")
