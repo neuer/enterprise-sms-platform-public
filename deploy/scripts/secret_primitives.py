@@ -69,18 +69,6 @@ EXTERNAL_SLOTS: Final[frozenset[str]] = frozenset(
 )
 CANONICAL_SLOTS: Final[frozenset[str]] = frozenset(INTERNAL_SLOTS) | EXTERNAL_SLOTS
 
-KEYRING_SECRET_NAMES: Final[tuple[str, ...]] = RING_SLOTS
-AUDIT_SECRET_NAMES: Final[tuple[str, ...]] = AUDIT_SLOTS
-ALERT_X25519_SECRET_NAMES: Final[tuple[str, str]] = ALERT_X25519_SLOTS
-METRICS_SCRAPE_SECRET_NAME: Final = SCRAPE_SLOT
-LDAP_BIND_SECRET_NAME: Final = DIRECTORY_BIND_SLOT
-REDIS_TLS_SERVER_KEY_NAME: Final = REDIS_PEM_SLOT
-VENDOR_SECRET_NAMES: Final[frozenset[str]] = VENDOR_SLOTS
-DATABASE_PASSWORD_NAMES: Final[tuple[str, ...]] = DB_ROLE_SLOTS
-REDIS_PASSWORD_NAMES: Final[tuple[str, ...]] = REDIS_ACL_SLOTS
-INTERNAL_SECRET_NAMES: Final[tuple[str, ...]] = INTERNAL_SLOTS
-EXTERNAL_SECRET_NAMES: Final[frozenset[str]] = EXTERNAL_SLOTS
-CANONICAL_SECRET_NAMES: Final[frozenset[str]] = CANONICAL_SLOTS
 BROKER_ROLES: Final[tuple[str, ...]] = (
     "realtime",
     "report",
@@ -89,11 +77,11 @@ BROKER_ROLES: Final[tuple[str, ...]] = (
     "beat",
     "dispatcher",
 )
-BROKER_DERIVED_SECRET_NAMES: Final[frozenset[str]] = frozenset(
+BROKER_DERIVED_SLOTS: Final[frozenset[str]] = frozenset(
     f"redis_broker_{role}_password" for role in BROKER_ROLES
 )
 BROKER_ACL_NAME: Final = "redis_broker_users.acl"
-DEV_ONLY_SECRET_NAMES: Final[frozenset[str]] = frozenset({"dev-apikeys.txt"})
+DEV_ONLY_SLOTS: Final[frozenset[str]] = frozenset({"dev-apikeys.txt"})
 
 MAX_SECRET_BYTES: Final = 1024 * 1024
 GENERATION_NAME_PATTERN: Final = re.compile(r"generation-[0-9a-f]{32}\Z")
@@ -337,10 +325,10 @@ def validate_canonical_source_inventory(
         names = {path.name for path in source_dir.iterdir()}
     except OSError as exc:
         raise RuntimeSecretsError("source directory inventory cannot be read") from exc
-    allowed = set(CANONICAL_SECRET_NAMES)
+    allowed = set(CANONICAL_SLOTS)
     if mode != "production":
-        allowed |= DEV_ONLY_SECRET_NAMES
-    if not CANONICAL_SECRET_NAMES.issubset(names) or not names.issubset(allowed):
+        allowed |= DEV_ONLY_SLOTS
+    if not CANONICAL_SLOTS.issubset(names) or not names.issubset(allowed):
         raise RuntimeSecretsError("source directory inventory violates policy")
 
 

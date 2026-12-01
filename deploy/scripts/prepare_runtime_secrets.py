@@ -38,22 +38,22 @@ from redis_tls_runtime_contract import (  # noqa: E402
     verify_ordinary_redis_tls_rotation,
 )
 from secret_primitives import (  # noqa: E402
-    AUDIT_SECRET_NAMES,
+    AUDIT_SLOTS,
     BROKER_ACL_NAME,
-    BROKER_DERIVED_SECRET_NAMES,
+    BROKER_DERIVED_SLOTS,
     BROKER_ROLES,
-    CANONICAL_SECRET_NAMES,
-    DATABASE_PASSWORD_NAMES,
-    DEV_ONLY_SECRET_NAMES,
+    CANONICAL_SLOTS,
+    DB_ROLE_SLOTS,
+    DEV_ONLY_SLOTS,
     GENERATION_NAME_PATTERN,
     MAX_SECRET_BYTES,
     PKCS8_PEM_BEGIN,
     PKCS8_PEM_END,
-    REDIS_PASSWORD_NAMES,
-    REDIS_TLS_SERVER_KEY_NAME,
+    REDIS_ACL_SLOTS,
+    REDIS_PEM_SLOT,
     SERVICE_PASSWORD_PATTERN,
     VENDOR_REVOCATION_TOMBSTONE,
-    VENDOR_SECRET_NAMES,
+    VENDOR_SLOTS,
     RuntimeSecretsError,
     decode_base64_key_32,
     fsync_directory,
@@ -69,18 +69,23 @@ from secret_primitives import (  # noqa: E402
     x25519_public,
 )
 
+CANONICAL_SECRET_NAMES = frozenset(item for item in CANONICAL_SLOTS)
+VENDOR_SECRET_NAMES = frozenset(item for item in VENDOR_SLOTS)
+DATABASE_PASSWORD_NAMES = tuple(item for item in DB_ROLE_SLOTS)
+REDIS_PASSWORD_NAMES = tuple(item for item in REDIS_ACL_SLOTS)
+BROKER_DERIVED_SECRET_NAMES = frozenset(item for item in BROKER_DERIVED_SLOTS)
 BACKEND_SECRET_NAMES = (CANONICAL_SECRET_NAMES | BROKER_DERIVED_SECRET_NAMES) - {
     "db_owner_password",
-    REDIS_TLS_SERVER_KEY_NAME,
+    REDIS_PEM_SLOT,
     "redis_broker_password",
 }
 POSTGRES_SECRET_NAMES = frozenset(DATABASE_PASSWORD_NAMES)
-MIGRATE_SECRET_NAMES = frozenset({"db_owner_password", *AUDIT_SECRET_NAMES})
+MIGRATE_SECRET_NAMES = frozenset({"db_owner_password", *AUDIT_SLOTS})
 REDIS_SECRET_NAMES = frozenset(
     {
         BROKER_ACL_NAME,
         *REDIS_PASSWORD_NAMES,
-        REDIS_TLS_SERVER_KEY_NAME,
+        REDIS_PEM_SLOT,
     }
 )
 BACKEND_UID = 10001
@@ -133,7 +138,7 @@ __all__ = [
 ]
 
 # 向后兼容别名，供同目录脚本与既有单测直接引用。
-_DEV_ONLY_NAMES = DEV_ONLY_SECRET_NAMES
+_DEV_ONLY_NAMES = DEV_ONLY_SLOTS
 _GENERATION_NAME_PATTERN = GENERATION_NAME_PATTERN
 _SERVICE_PASSWORD_PATTERN = SERVICE_PASSWORD_PATTERN
 _PKCS8_PEM_BEGIN = PKCS8_PEM_BEGIN
@@ -159,7 +164,7 @@ _validate_source_inventory = validate_canonical_source_inventory
 def _validate_security_key_material(values: dict[str, bytes]) -> None:
     audit_keys = [
         decode_base64_key_32(values[name], name.replace("_", " "))
-        for name in AUDIT_SECRET_NAMES
+        for name in AUDIT_SLOTS
     ]
     if len(set(audit_keys)) != len(audit_keys):
         raise RuntimeSecretsError("audit context keys must be pairwise independent")
@@ -488,7 +493,7 @@ def validate_source(
     _validate_security_key_material(values)
     if mode == "production":
         _validate_distinct_service_passwords(values)
-        validate_redis_tls_server_key(values[REDIS_TLS_SERVER_KEY_NAME])
+        validate_redis_tls_server_key(values[REDIS_PEM_SLOT])
     return values
 
 

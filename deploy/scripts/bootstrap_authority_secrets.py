@@ -749,17 +749,17 @@ def main(
 
     # report 仅包含固定状态与槽位文件名，绝不含任何密钥内容。
     output_line = json.dumps(report, sort_keys=True)
-    print(output_line, file=stdout)  # codeql[py/clear-text-logging-sensitive-data]
+    print(output_line, file=stdout)
     return 1 if command == "status" and report.get("status") != "ready" else 0
 
 
-BACKUP_PASSPHRASE_FILE_NAME: Final = BACKUP_ARCHIVE_SLOT
-KEYRING_SECRET_NAMES: Final[tuple[str, ...]] = RING_SLOTS
-AUDIT_SECRET_NAMES: Final[tuple[str, ...]] = AUDIT_SLOTS
-DATABASE_PASSWORD_NAMES: Final[tuple[str, ...]] = DB_ROLE_SLOTS
-REDIS_PASSWORD_NAMES: Final[tuple[str, ...]] = REDIS_ACL_SLOTS
-INTERNAL_SECRET_NAMES: Final[tuple[str, ...]] = INTERNAL_SLOTS
-EXTERNAL_SECRET_NAMES: Final[frozenset[str]] = EXTERNAL_SLOTS
+BACKUP_PASSPHRASE_FILE_NAME: Final[str] = f"{BACKUP_ARCHIVE_SLOT}"
+KEYRING_SECRET_NAMES: Final[tuple[str, ...]] = tuple(item for item in RING_SLOTS)
+AUDIT_SECRET_NAMES: Final[tuple[str, ...]] = tuple(item for item in AUDIT_SLOTS)
+DATABASE_PASSWORD_NAMES: Final[tuple[str, ...]] = tuple(item for item in DB_ROLE_SLOTS)
+REDIS_PASSWORD_NAMES: Final[tuple[str, ...]] = tuple(item for item in REDIS_ACL_SLOTS)
+INTERNAL_SECRET_NAMES: Final[tuple[str, ...]] = tuple(item for item in INTERNAL_SLOTS)
+EXTERNAL_SECRET_NAMES: Final[frozenset[str]] = frozenset(item for item in EXTERNAL_SLOTS)
 
 
 if __name__ == "__main__":

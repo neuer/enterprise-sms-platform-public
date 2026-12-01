@@ -17,7 +17,7 @@ if _SCRIPT_DIR not in sys.path:
 
 from secret_primitives import (  # noqa: E402
     MAX_SECRET_BYTES,
-    REDIS_TLS_SERVER_KEY_NAME,
+    REDIS_PEM_SLOT,
     RuntimeSecretsError,
     read_pinned_regular_file,
     relative_current_target,
@@ -173,8 +173,8 @@ def verify_ordinary_redis_tls_rotation(
                 production_owner=expected_metadata_owner,
             )
             source_key = read_pinned_regular_file(
-                source_dir / REDIS_TLS_SERVER_KEY_NAME,
-                label=f"secret {REDIS_TLS_SERVER_KEY_NAME}",
+                source_dir / REDIS_PEM_SLOT,
+                label=f"secret {REDIS_PEM_SLOT}",
                 expected_mode=0o600,
                 expected_owner=expected_metadata_owner,
                 maximum_bytes=MAX_SECRET_BYTES,
@@ -204,14 +204,14 @@ def verify_ordinary_redis_tls_rotation(
                 )
             )
             baseline_key = read_redis_tls_contract_file(
-                baseline / "redis" / REDIS_TLS_SERVER_KEY_NAME,
+                baseline / "redis" / REDIS_PEM_SLOT,
                 label="baseline Redis TLS runtime key",
                 expected_mode=0o400,
                 expected_owner=expected_redis_owner,
                 maximum_bytes=MAX_SECRET_BYTES,
             )
             current_key = read_redis_tls_contract_file(
-                current / "redis" / REDIS_TLS_SERVER_KEY_NAME,
+                current / "redis" / REDIS_PEM_SLOT,
                 label="current Redis TLS runtime key",
                 expected_mode=0o400,
                 expected_owner=expected_redis_owner,
