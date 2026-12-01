@@ -149,6 +149,7 @@ function handleDrawerChange(event: MediaQueryListEvent): void {
 
 function handleNavSessionClear(): void {
   navigationOpen.value = false
+  passwordDialogOpen.value = false
   navTrigger = null
   approvalBadge.clear()
 }
@@ -408,7 +409,7 @@ async function handlePasswordChanged(): Promise<void> {
               @click="switchTheme"
               >{{ themeMode === "light" ? "☾ 深色" : "☀ 明亮" }}</button
             >
-            <span class="balance" :aria-label="balanceLabel"
+            <span v-if="session.role === 'admin'" class="balance" :aria-label="balanceLabel"
               >余额 <strong>{{ formatNumber(currentBalance) }}</strong></span
             >
             <span class="operator-name"

@@ -111,6 +111,7 @@ def write_manifest(path: Path, payload: dict[str, object]) -> Path:
         ({"https_origin": "https://-bad-host-:18443"}, "manifest_origin_host_invalid"),
         ({"upstream_http": "missing-port"}, "manifest_upstream_invalid"),
         ({"upstream_http": "127.0.0.1:22"}, "manifest_upstream_port_invalid"),
+        ({"upstream_http": "127.0.0.1:8080"}, "manifest_upstream_port_invalid"),
         ({"upstream_http": "not-an-ip:18080"}, "manifest_upstream_ip_invalid"),
         ({"allowed_vpn_cidrs": []}, "manifest_vpn_cidrs_invalid"),
         ({"allowed_vpn_cidrs": ["10.20.0.1/16"]}, "manifest_cidr_invalid"),
@@ -201,9 +202,33 @@ def test_host_baseline_example_manifest_and_rendered_templates_contract() -> Non
     nginx_text = nginx_bytes.decode("utf-8")
 
     assert "80, 443, 8080, 8443, 8000, 9028" in nft_text
+    assert "flush chain ip filter DOCKER-USER" in nft_text
+    assert "flush chain ip6 filter DOCKER-USER" in nft_text
     assert "chain DOCKER-USER" in nft_text
-    assert "ip saddr 10.20.0.0/16 tcp dport { 22, 18081, 18443 } accept" in nft_text
+    vpn_rule = "ip saddr 10.20.0.0/16 tcp dport { 22, 18081, 18443 } accept"
+    assert vpn_rule in nft_text
+    assert nft_text.index(vpn_rule) < nft_text.index("80, 443, 8080, 8443, 8000, 9028")
 
+    # Standard 80/443 ports are reachable by VPN before blocked-port drop!
+    std_manifest = host_baseline.parse_manifest(
+        json.dumps(
+            sample_manifest(
+                http_redirect_port=80,
+                https_listen_port=443,
+                https_origin="https://sms.example.internal",
+            )
+        ).encode("utf-8")
+    )
+    std_nft = provisioner.render_configs(std_manifest)[0].decode("utf-8")
+    assert std_nft.index("tcp dport { 22, 80, 443 } accept") < std_nft.index(
+        "tcp dport { 80, 443, 8080, 8443, 8000, 9028, 18080 } drop"
+    )
+
+    assert "log_format sms_host_pii_safe '$remote_addr [$time_local] $uri $status" in nginx_text
+    assert "access_log /var/log/nginx/access.log sms_host_pii_safe;" in nginx_text
+    assert "ssl_ciphers ECDHE-" in nginx_text
+    assert "client_max_body_size 1m;" in nginx_text
+    assert "location = /api/v1/web/messages/import" in nginx_text
     assert "return 308 https://sms.example.internal:18443$request_uri;" in nginx_text
     assert "ssl_protocols TLSv1.2 TLSv1.3;" in nginx_text
     assert 'Strict-Transport-Security "max-age=31536000; includeSubDomains" always;' in nginx_text
@@ -339,6 +364,42 @@ def test_host_baseline_topology_fences_shell_wrapper_and_subprocess_runner(
         match="topology_conflict_production_five_vmdk",
     ):
         prov.plan()
+
+    # Single-disk storage state initialized via initialize_production_storage --topology-profile
+    # single-disk-standard is accepted by single-disk-standard and rejected by enterprise-5vmdk!
+    (etc_dir / "production-storage-state.json").write_text(
+        '{"topology_profile": "single-disk-standard"}', encoding="utf-8"
+    )
+    assert prov.plan()["topology_profile"] == "single-disk-standard"
+    for bad_state in ("{broken", "[]", '{"topology_profile": "bogus"}'):
+        (etc_dir / "production-storage-state.json").write_text(bad_state, encoding="utf-8")
+        with pytest.raises(host_baseline.HostBaselineError, match="storage_state_invalid"):
+            prov.plan()
+
+    # platform.env proxy trust-chain check enforces SMS_EXTERNAL_TLS_MODE=1 & trusted CIDRs.
+    (etc_dir / "production-storage-state.json").write_text(
+        '{"topology_profile": "single-disk-standard"}', encoding="utf-8"
+    )
+    env_file = etc_dir / "platform.env"
+    env_file.write_text("SMS_EXTERNAL_TLS_MODE=0\n", encoding="utf-8")
+    with pytest.raises(host_baseline.HostBaselineError, match="platform_env_tls_mode_mismatch"):
+        prov.plan()
+    env_file.write_text(
+        "SMS_EXTERNAL_TLS_MODE=1\nSMS_TRUSTED_PROXY_CIDRS=127.0.0.1/32\n", encoding="utf-8"
+    )
+    with pytest.raises(host_baseline.HostBaselineError, match="platform_env_trusted_proxy_missing"):
+        prov.plan()
+    env_file.write_text(
+        "SMS_EXTERNAL_TLS_MODE=1\nSMS_TRUSTED_PROXY_CIDRS=not-a-cidr\n", encoding="utf-8"
+    )
+    with pytest.raises(host_baseline.HostBaselineError, match="platform_env_trusted_proxy_invalid"):
+        prov.plan()
+    env_file.write_text(
+        "SMS_EXTERNAL_TLS_MODE=1\nSMS_TRUSTED_PROXY_CIDRS=127.0.0.1/32,172.31.250.1/32\n",
+        encoding="utf-8",
+    )
+    assert prov.plan()["status"] == "ready"
+    env_file.unlink()
 
     (etc_dir / "production-storage-state.json").unlink()
     (etc_dir / "standard-storage-state.json").write_text("{}", encoding="utf-8")

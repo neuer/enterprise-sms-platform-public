@@ -15,6 +15,7 @@ Group=root
 EnvironmentFile=/etc/sms-platform/lifecycle.env
 LoadCredential=sms-host-mountinfo:/proc/1/mountinfo
 Environment=SMS_STORAGE_HOST_MOUNTINFO_CREDENTIAL=1
+Environment=DRILL_ENV=1
 ExecStartPre=/usr/local/sbin/sms-storage-preflight --mode startup
 ExecStart=/usr/local/sbin/sms-compose host-lifecycle drill
 Restart=on-failure
@@ -41,7 +42,7 @@ CapabilityBoundingSet=CAP_SETUID CAP_SETGID
 DevicePolicy=closed
 DeviceAllow=block-sd r
 DeviceAllow=block-device-mapper r
-ReadWritePaths=/var/lib/sms-platform/runtime/backups /run/docker.sock
+ReadWritePaths=/var/lib/sms-platform/runtime/backups /run/sms-platform /run/docker.sock
 ReadOnlyPaths=/opt/sms-platform /etc/sms-platform /dev/disk/by-uuid /dev/disk/by-id
 StandardOutput=journal
 StandardError=journal

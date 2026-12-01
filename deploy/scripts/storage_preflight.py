@@ -15,6 +15,8 @@ from typing import Literal
 PreflightMode = Literal["startup", "observe", "release"]
 GIB = 1024**3
 DEFAULT_STORAGE_ROOT = Path("/var/lib/sms-platform")
+DEFAULT_ETC_DIR = Path("/etc/sms-platform")
+DEFAULT_DOCKER_ROOT = Path("/var/lib/docker")
 
 
 @dataclass(frozen=True)
@@ -140,14 +142,103 @@ def _inspect_disk_space(
     return free_gib, usage_pct, alerts, errors
 
 
+def _unescape_mountinfo(raw: str) -> str:
+    return (
+        raw.replace(r"\040", " ")
+        .replace(r"\011", "\t")
+        .replace(r"\012", "\n")
+        .replace(r"\134", "\\")
+    )
+
+
+def _should_skip_vmdk_mount_check(etc_dir: Path) -> bool:
+    state_path = etc_dir / "production-storage-state.json"
+    try:
+        st = os.lstat(state_path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return False
+    try:
+        doc = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    return isinstance(doc, dict) and doc.get("topology_profile") == "single-disk-standard"
+
+
+def _resolve_mountinfo_path(explicit: Path | None) -> tuple[Path | None, list[str]]:
+    if explicit is not None:
+        return explicit, []
+    if os.environ.get("SMS_STORAGE_HOST_MOUNTINFO_CREDENTIAL") == "1":
+        cred_dir = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
+        if not cred_dir:
+            return None, ["mountinfo_credential_missing"]
+        return Path(cred_dir) / "sms-host-mountinfo", []
+    raw_env = os.environ.get("SMS_STORAGE_MOUNTINFO_PATH", "").strip()
+    return (Path(raw_env), []) if raw_env else (None, [])
+
+
+def _inspect_mount_isolation(
+    storage_root: Path,
+    *,
+    etc_dir: Path = DEFAULT_ETC_DIR,
+    docker_root: Path = DEFAULT_DOCKER_ROOT,
+    mountinfo_path: Path | None = None,
+) -> list[str]:
+    target_path, cred_errors = _resolve_mountinfo_path(mountinfo_path)
+    if cred_errors or target_path is None or _should_skip_vmdk_mount_check(etc_dir):
+        return cred_errors
+    try:
+        text = target_path.read_text(encoding="utf-8")
+    except OSError:
+        return ["mountinfo_unreadable"]
+
+    mounts: dict[str, tuple[str, str]] = {}
+    for line in text.splitlines():
+        lhs, sep, rhs = line.partition(" - ")
+        if not sep:
+            continue
+        lhs_fields = lhs.split()
+        rhs_fields = rhs.split()
+        if len(lhs_fields) < 5 or len(rhs_fields) < 2:
+            continue
+        mounts[_unescape_mountinfo(lhs_fields[4])] = (lhs_fields[2], rhs_fields[0])
+
+    required = (
+        ("/", None),
+        (str(docker_root), "xfs"),
+        (str(storage_root / "postgres"), "xfs"),
+        (str(storage_root / "redis"), "xfs"),
+        (str(storage_root / "runtime"), "xfs"),
+    )
+    issues: list[str] = []
+    seen_devs: dict[str, str] = {}
+    for mp, req_fs in required:
+        info = mounts.get(mp)
+        if info is None:
+            issues.append(f"mount_missing:{mp}")
+            continue
+        dev_id, fstype = info
+        if dev_id in seen_devs:
+            issues.append(f"mount_shared_device:{mp}:{seen_devs[dev_id]}:{dev_id}")
+        else:
+            seen_devs[dev_id] = mp
+        if req_fs is not None and fstype != req_fs:
+            issues.append(f"mount_fstype_invalid:{mp}:{fstype}!={req_fs}")
+    return issues
+
+
 def run_preflight(
     storage_root: Path = DEFAULT_STORAGE_ROOT,
     *,
     mode: PreflightMode = "startup",
     min_free_gib: float = 5.0,
     allow_current_owner: bool = False,
+    etc_dir: Path = DEFAULT_ETC_DIR,
+    docker_root: Path = DEFAULT_DOCKER_ROOT,
+    mountinfo_path: Path | None = None,
 ) -> dict[str, object]:
-    """校验数据目录存在性、非符号链接、属主/0700 权限与最小可用空间。"""
+    """校验数据目录存在性、非符号链接、属主/0700 权限、五盘挂载隔离与最小可用空间。"""
 
     if min_free_gib <= 0:
         raise ValueError("min_free_gib must be positive")
@@ -159,6 +250,15 @@ def run_preflight(
             errors.extend(
                 _inspect_directory(storage_root, spec, allow_current_owner=allow_current_owner)
             )
+    if not errors:
+        errors.extend(
+            _inspect_mount_isolation(
+                storage_root,
+                etc_dir=etc_dir,
+                docker_root=docker_root,
+                mountinfo_path=mountinfo_path,
+            )
+        )
 
     free_gib = 0.0
     usage_pct = 0.0
@@ -215,6 +315,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=float,
         default=float(os.environ.get("SMS_STORAGE_MIN_FREE_GIB", "5")),
     )
+    parser.add_argument(
+        "--etc-dir",
+        type=Path,
+        default=Path(os.environ.get("SMS_ETC_DIR", str(DEFAULT_ETC_DIR))),
+    )
     parser.add_argument("--allow-current-owner", action="store_true")
     args = parser.parse_args(argv)
 
@@ -224,6 +329,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             mode=args.mode,
             min_free_gib=args.min_free_gib,
             allow_current_owner=args.allow_current_owner,
+            etc_dir=args.etc_dir,
         )
     except Exception as exc:
         print(

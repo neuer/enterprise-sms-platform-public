@@ -5,6 +5,7 @@ import { computed, ref, watch } from "vue"
 import { AuthApiError, passwordPolicyRequest, type PasswordPolicy } from "../api/auth"
 import { useSessionStore } from "../stores/session"
 import { useLatestRead } from "../composables/useLatestRead"
+import { onSessionClearing } from "../composables/useSessionGenerationGuard"
 import { errorText } from "../lib/error"
 
 const props = defineProps<{ modelValue: boolean }>()
@@ -38,6 +39,8 @@ function clearSensitiveFields(): void {
   confirmPassword.value = ""
   errorMessage.value = ""
 }
+
+onSessionClearing(clearSensitiveFields, { runOnDispose: true })
 
 const policyRead = useLatestRead()
 watch(

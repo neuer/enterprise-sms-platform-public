@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from types import SimpleNamespace
 from typing import Any, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
@@ -20,7 +20,7 @@ from app.services.approval_repository import SqlApprovalRepository
 from app.services.export import ExportFilterSet
 from app.services.export_repository import SqlExportRepository
 from app.services.import_repository import ImportStateConflict, SqlImportRepository
-from app.services.imports import ImportPhone, ImportResult
+from app.services.imports import ImportPhone
 
 pytestmark = pytest.mark.skipif(
     "SECURITY_SESSION_POSTGRES_DSN" not in os.environ,
@@ -213,18 +213,25 @@ async def test_stable_principal_survives_rename_and_blocks_login_reuse(
                 decrypted=False,
             )
             export_public_id = str(export_task.public_id)
-            stored_import = await import_repository.persist(
-                ImportResult(
-                    [
-                        ImportPhone(
-                            b"ciphertext-only", "a" * 64, "138****8000", 1, 2
-                        )
-                    ],
-                    [],
-                ),
+            stored_import = await import_repository.register(
                 principal=old_principal,
                 filename="phones.csv",
+                source_size=16,
                 expire_hours=6,
+                ip="127.0.0.1",
+            )
+            assert stored_import.source_file is not None
+            await import_repository.attach_source(
+                UUID(stored_import.import_id), stored_import.source_file
+            )
+            claim = await import_repository.claim_parse(stored_import.import_id)
+            assert claim is not None
+            assert await import_repository.append_parse_batch(
+                claim,
+                (ImportPhone(b"ciphertext-only", "a" * 64, "138****8000", 1, 2),),
+            )
+            assert await import_repository.finish_parse(
+                claim, valid=1, invalid=0, duplicate=0, blacklisted=0, invalid_file=None
             )
             import_id = stored_import.import_id
         async with engine.begin() as connection:

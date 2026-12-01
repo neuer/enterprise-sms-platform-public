@@ -155,9 +155,30 @@ def test_bootstrap_prepare_activate_auto_rollback_and_manual_rollback(tmp_path: 
     assert f"SMS_API_IMAGE=registry.example.com/sms/api@sha256:{'2' * 64}" in env_file.read_text()
 
     # Explicit manual rollback from rel-v2 back to rel-v1 (recorded in previous.json).
+    assert any(cmd[-1] == "probe-workers" for cmd in calls)
     rb_res = mgr.rollback()
     assert rb_res["release_id"] == "rel-v1"
     assert mgr.status()[1]["current"]["release_id"] == "rel-v1"  # type: ignore[index]
+
+    # Manual rollback failure restores prior environment_file bytes cleanly.
+    ready_sequence[:] = [False, False]
+    with pytest.raises(rm.ReleaseError, match="readyz"):
+        mgr.rollback("rel-v2")
+    assert f"SMS_API_IMAGE=registry.example.com/sms/api@sha256:{'1' * 64}" in env_file.read_text()
+
+
+def test_sanitized_child_env_strips_private_wrapper_variables(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SMS_INTERNAL_PLATFORM_ENV_FILE", "/tmp/private.env")
+    monkeypatch.setenv("SMS_AUTH_POLICY_DIR", "/tmp/auth-policy")
+    monkeypatch.setenv("SMS_SECURITY_REPORT_CONTROL_DIR", "/tmp/sec-ctrl")
+    monkeypatch.setenv("SMS_LIFECYCLE_LOCKED", "1")
+    cleaned = rm._sanitized_child_env()
+    assert "SMS_INTERNAL_PLATFORM_ENV_FILE" not in cleaned
+    assert "SMS_AUTH_POLICY_DIR" not in cleaned
+    assert "SMS_SECURITY_REPORT_CONTROL_DIR" not in cleaned
+    assert cleaned["SMS_LIFECYCLE_LOCKED"] == "1"
 
 
 def test_first_release_failure_double_fault_and_cli(

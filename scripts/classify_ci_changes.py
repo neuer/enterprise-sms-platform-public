@@ -64,6 +64,8 @@ CI_CONTROL_SCRIPTS = {
     "scripts/verify_ci_results.py",
     "scripts/gate_policy.py",
     "scripts/check_backend_static.py",
+    "scripts/check_frontend_coverage.py",
+    "scripts/check_operations_coverage.py",
     "scripts/run_backend_tests.sh",
     "scripts/check_gate_contracts.py",
 }

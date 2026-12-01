@@ -20,6 +20,10 @@ from app.services.idempotency_lifecycle import IDEMPOTENCY_LIVE_SQL
 RUNTIME_EVENT_STREAMS = {
     "worker_lease_events": "worker_lease",
 }
+LIFECYCLE_LEDGER_STREAMS = {
+    "usage_chunk_allocations": "usage_chunk_allocation",
+    "idempotency_claims": "idempotency_claim",
+}
 
 # 固定 cutoff 同时约束对象到期、消费/解析租约，运行期间新到期对象留给下轮。
 IMPORT_ELIGIBLE = """
@@ -94,6 +98,12 @@ PLANS = {
         "p.started_at < CAST(:cutoff AS timestamptz)-make_interval(days=>:job_days) "
         "AND p.status<>'running'",
         "jobs",
+    ),
+    "outbox": _DeletePlan(
+        "outbox_event",
+        (("id", "uuid"),),
+        "p.state='completed' AND p.completed_at IS NOT NULL "
+        "AND p.completed_at < CAST(:cutoff AS timestamptz)-make_interval(days=>:job_days)",
     ),
     # 快照随终态任务级联删除。仍被补发事件引用的原任务先保留。
     "callbacks": _DeletePlan(
@@ -253,6 +263,8 @@ class SqlHousekeepingRepository(SqlRepositoryBase):
     ) -> CleanupPage:
         if table in RUNTIME_EVENT_STREAMS:
             return await self._compact_runtime_events_page(table, cutoff=cutoff, limit=limit)
+        if table in LIFECYCLE_LEDGER_STREAMS:
+            return await self._compact_lifecycle_ledgers_page(table, cutoff=cutoff, limit=limit)
         if table not in PLANS or not 1 <= limit <= 1000:
             raise ValueError("invalid housekeeping page")
         plan = PLANS[table]
@@ -331,6 +343,32 @@ class SqlHousekeepingRepository(SqlRepositoryBase):
             )
             count = int(result.mappings().one()["affected"])
             return CleanupPage(count, None, CleanupCounts(runtime_events=count))
+
+    async def _compact_lifecycle_ledgers_page(
+        self, table: str, *, cutoff: datetime, limit: int,
+    ) -> CleanupPage:
+        """通过受限 SECURITY DEFINER 函数回收已终态且过保留期的分片配额分配与幂等 Claim。"""
+        if cutoff.utcoffset() is None or not 1 <= limit <= 1000:
+            raise ValueError("invalid lifecycle ledger compaction page")
+        engine = self._engine()
+        async with engine.begin() as connection:
+            await connection.execute(text("SET LOCAL lock_timeout='1s'"))
+            await connection.execute(text("SET LOCAL statement_timeout='5s'"))
+            result = await connection.execute(
+                text("""
+                        SELECT public.compact_lifecycle_ledgers(
+                            :stream, CAST(:cutoff AS timestamptz), :limit
+                        ) AS affected
+                    """),
+                {"stream": LIFECYCLE_LEDGER_STREAMS[table], "cutoff": cutoff, "limit": limit},
+            )
+            count = int(result.mappings().one()["affected"])
+            counts = (
+                CleanupCounts(idempotency=count)
+                if table == "idempotency_claims"
+                else CleanupCounts(usage=0)
+            )
+            return CleanupPage(count, None, counts)
 
 
     async def _cleanup_idempotency_page(

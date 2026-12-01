@@ -178,9 +178,12 @@ def test_backup_restore_services_are_fail_closed_retried_and_hardened() -> None:
 
     drill_service = read_asset(DRILL_SERVICE)
     assert "ConditionPathExists=/etc/sms-platform/preproduction-restore-host" in drill_service
+    assert "Environment=DRILL_ENV=1" in drill_service
     assert "preproduction isolated restore drill" in drill_service
     assert "isolated database restore engineering deadline" in drill_service
     assert "12h RTO" not in drill_service
+    for lock_service in (BACKUP_SERVICE, DRILL_SERVICE, STATUS_SERVICE, SECURITY_COLLECTOR_SERVICE):
+        assert "/run/sms-platform" in read_asset(lock_service)
     status_service = read_asset(STATUS_SERVICE)
     assert "latest production backup integrity and RPO check" in status_service
     assert "lifecycle_manager.py status" not in status_service
@@ -314,9 +317,6 @@ def test_systemd_environment_contains_only_paths_and_mode() -> None:
         "SMS_PLATFORM_ROOT": "/opt/sms-platform",
         "SMS_SECRETS_MODE": "production",
         "SMS_RUNTIME_ROOT": "/run/sms-platform/secrets",
-        "SMS_VENDOR_CREDENTIAL_ROOT": "/var/lib/sms-platform/vendor-test/credentials",
-        "SMS_VENDOR_TEST_STATE_DIR": "/var/lib/sms-platform/vendor-test",
-        "SMS_VENDOR_CONTROL_SOCKET_DIR": "/run/sms-platform/vendor-control",
     }
 
 

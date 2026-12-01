@@ -285,6 +285,7 @@ export function useLoginController(options: LoginControllerOptions) {
     typing.value = true
     try {
       const result = await session.login(code, account.value, secret)
+      if (disposed) return
       typing.value = false
       netWarn.value = false
       markRead()
@@ -296,8 +297,10 @@ export function useLoginController(options: LoginControllerOptions) {
       mood.value = "fly"
       setStep("done")
       await pause(SUCCESS_PAUSE_MS)
+      if (disposed) return
       await router.replace("/dashboard")
     } catch (error) {
+      if (disposed) return
       typing.value = false
       const message = errorText(error, "登录失败，请稍后重试")
       if (!(error instanceof AuthApiError) || error.status >= 500) {

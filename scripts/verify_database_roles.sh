@@ -172,10 +172,27 @@ result="$(
       (NOT EXISTS (
         SELECT 1 FROM information_schema.role_table_grants
         WHERE grantee='sms_app'
-      ));
+      )),
+      (SELECT bool_and(
+         NOT has_table_privilege(role_name,'audit_context_signing_key','SELECT')
+         AND NOT has_table_privilege(role_name,'audit_context_signing_key','INSERT')
+         AND NOT has_table_privilege(role_name,'audit_context_signing_key','UPDATE')
+         AND NOT has_table_privilege(role_name,'audit_context_signing_key','DELETE')
+       ) FROM runtime),
+      (NOT has_table_privilege('sms_send','sms_uncertain_resolution','DELETE')
+       AND NOT has_table_privilege('sms_send','sms_uncertain_child','DELETE')
+       AND NOT has_table_privilege('sms_send','usage_chunk_allocation','DELETE')
+       AND NOT has_table_privilege('sms_send','usage_chunk_release','DELETE')
+       AND NOT has_table_privilege('sms_send','send_inflight_balance','DELETE')
+       AND NOT has_table_privilege('sms_send','send_inflight_reservation','DELETE')
+       AND NOT has_table_privilege('sms_send','send_inflight_reconcile_fact','DELETE')
+       AND NOT has_table_privilege('sms_send','send_admission_state','DELETE')
+       AND NOT has_table_privilege('sms_send','send_runtime_heartbeat','DELETE')
+       AND has_function_privilege('sms_send','compact_lifecycle_ledgers(text,timestamptz,integer)','EXECUTE')
+       AND NOT has_function_privilege('sms_accept','compact_lifecycle_ledgers(text,timestamptz,integer)','EXECUTE'));
   "
 )"
-  [ "$result" = "t|t|t|t|t|t|t|t|t|t|t|t|t|t|t|t|t|t|t|t" ] || {
+  [ "$result" = "t|t|t|t|t|t|t|t|t|t|t|t|t|t|t|t|t|t|t|t|t|t" ] || {
   echo "数据库运行角色矩阵异常: $result" >&2
   exit 1
 }

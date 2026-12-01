@@ -10,11 +10,11 @@ table inet sms_platform_host {
         ip protocol icmp accept
         ip6 nexthdr ipv6-icmp accept
 
-        # 阻断一切非回环来源直连内部/默认 Web、API 与 Mock 端口
-        iifname != "lo" tcp dport { 80, 443, 8080, 8443, 8000, 9028, {{UPSTREAM_PORT}} } drop
-
         # 仅允许获批公司内网 / VPN 网段访问受控 SSH、HTTP 跳转入口与 HTTPS 终结端口
 {{VPN_ALLOW_RULES}}
+
+        # 阻断一切非回环且未命中获批 VPN 入口规则的直连内部/默认 Web、API 与 Mock 端口
+        iifname != "lo" tcp dport { {{BLOCKED_HOST_PORTS}} } drop
 
         tcp dport { {{SSH_PORT}}, {{HTTP_REDIRECT_PORT}}, {{HTTPS_LISTEN_PORT}} } drop
     }
@@ -22,8 +22,27 @@ table inet sms_platform_host {
 
 table ip filter {
     chain DOCKER-USER {
+    }
+}
+flush chain ip filter DOCKER-USER
+table ip filter {
+    chain DOCKER-USER {
         ct state established,related accept
+        iifname { "lo", "docker0", "br-*" } accept
         iifname != "lo" iifname != "docker0" iifname != "br-*" tcp dport { 80, 443, 8080, 8443, 8000, 9028 } drop
-        return
+        drop
+    }
+}
+
+table ip6 filter {
+    chain DOCKER-USER {
+    }
+}
+flush chain ip6 filter DOCKER-USER
+table ip6 filter {
+    chain DOCKER-USER {
+        ct state established,related accept
+        iifname { "lo", "docker0", "br-*" } accept
+        drop
     }
 }

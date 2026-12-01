@@ -7,8 +7,10 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, with_config
+from pydantic import BaseModel, ConfigDict, Field, model_validator, with_config
 from typing_extensions import TypedDict
+
+from app.core.sensitive_text import PHONE_IN_TEXT
 
 Category = Literal["verify", "notice", "market"]
 IpCidr = Annotated[str, Field(max_length=64)]
@@ -64,6 +66,14 @@ class AppCreateRequest(BaseModel):
     callback_url: str | None = Field(default=None, max_length=256)
     callback_report_enabled: bool = False
 
+    @model_validator(mode="after")
+    def reject_phone_in_metadata(self) -> AppCreateRequest:
+        for field_name in ("name", "dept", "default_sign", "admission_exempt_note", "callback_url"):
+            val = getattr(self, field_name)
+            if isinstance(val, str) and PHONE_IN_TEXT.search(val):
+                raise ValueError(f"{field_name}不得包含手机号")
+        return self
+
 
 class AppUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -89,6 +99,14 @@ class AppUpdateRequest(BaseModel):
     callback_url: str | None = Field(default=None, max_length=256)
     callback_report_enabled: bool = False
     status: Literal[0, 1] = 1
+
+    @model_validator(mode="after")
+    def reject_phone_in_metadata(self) -> AppUpdateRequest:
+        for field_name in ("dept", "default_sign", "admission_exempt_note", "callback_url"):
+            val = getattr(self, field_name)
+            if isinstance(val, str) and PHONE_IN_TEXT.search(val):
+                raise ValueError(f"{field_name}不得包含手机号")
+        return self
 
 
 def canonical_app_parameters(values: Mapping[str, object], *, create: bool) -> dict[str, object]:

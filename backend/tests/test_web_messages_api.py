@@ -273,7 +273,6 @@ def test_import_returns_pending_reference_without_phone_data(
 
     monkeypatch.setattr(api, "ImportFileCodec", FakeCodec)
     monkeypatch.setattr(api.CryptoService, "from_settings", lambda _settings: object())
-    monkeypatch.setattr(api, "_enqueue_import", lambda import_id: None)
     monkeypatch.setattr(api, "run_bounded", run_inline)
     repository = FakeImportRepository()
     client = make_client(repository=repository)

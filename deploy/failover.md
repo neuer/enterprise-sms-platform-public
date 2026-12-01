@@ -81,7 +81,7 @@ Phase 0 的唯一生产备份链是 `sms-backup.timer` 与生命周期账本。�
 1. 只选择生命周期账本中 `integrity_verified=true`、`restore_verified=true`、
    `available=true` 的既有密文快照；不得直接选择名称为 `current` 的目录或刚生成但未演练的文件。
 2. 只复制该快照、manifest、`SHA256SUMS`、恢复报告、精确内部 Git 归档和无 secret 配置；禁止
-   再次导出数据库，禁止传输 25 件 secrets、备份口令、运行态 Redis AOF 或任何明文中间物。
+   再次导出数据库，禁止传输 26 件 secrets、备份口令、运行态 Redis AOF 或任何明文中间物。
 3. 源和目标都必须位于受控备份/冷备存储，不得占用 OS、Docker 或 PostgreSQL VMDK；目标先写
    不可见临时代次，逐文件核对大小和 SHA-256 后再原子发布 generation。
 4. 复制结果回写同一 lifecycle state，保留快照 ID、备份时点、传输时点、目标代次、结果和
@@ -207,16 +207,15 @@ canonical 目录精确 `0700`、其他目录按手册 `0700`，文件精确 `060
 属主、mode、普通/非链接类型和 ID 一致性，不读取 secret 值、长度、摘要或哈希。
 任一读回失败即停止。
 
-只能通过包装器公开参数启动隔离恢复围栏；`--runtime-secrets-target` 是包装器内部
-绑定，操作者不得传入。发布 manifest 必须是已批准的 production no-delta 恢复
+只能通过受控包装器建立基线并收敛到仅数据服务运行；发布 manifest 必须是已批准的 production
 manifest，并与内部 Git/Registry 中的 commit、四镜像 ID 和迁移 head 一致：
 
 ```bash
-sudo /usr/local/sbin/sms-compose release start-recovery \
+sudo /usr/local/sbin/sms-compose release bootstrap \
   --manifest /secure/staging/recovery-release/manifest.json \
-  --snapshot-manifest /var/lib/sms-platform/runtime/backups/imported/<snapshot-id>/manifest.json \
-  --snapshot-manifest-sha256 <64-lowercase-hex> \
-  --confirm-recovered-host
+  --confirm-empty-host
+sudo /usr/local/sbin/sms-compose down
+sudo /usr/local/sbin/sms-compose up -d postgres redis
 
 sudo /usr/bin/env \
   BACKUP_PASSPHRASE_FILE=/etc/sms-platform/backup-secrets/sms-backup-passphrase \
@@ -228,9 +227,9 @@ sudo /usr/bin/env \
   --max-restore-seconds 43200
 ```
 
-`start-recovery` 会只启动 PostgreSQL 与三个 Redis，并确认 api/web/workers/outbox/beat
-与厂商出站仍在围栏中；禁止普通 `up`、手工密钥 prepare、手改 `/run` 或通用
-`sms-compose exec`。隔离演练脚本默认在 `finally` 清理临时库；报告归档后按批准
+上述步骤只保留 PostgreSQL 与三个 Redis 运行，确保 api/web/workers/outbox/beat
+与厂商出站处于停止状态；禁止保持全栈在线、手工密钥 prepare、手改 `/run` 或通用
+`sms-compose exec`。隔离演练脚本通过受控 `db-lifecycle` 动作在 `finally` 清理临时库；报告归档后按批准
 的 VMware 流程整 VM 退役，不手工挑删证据/密钥来把它改回共享预生产。
 
 密码学探针在 manifest Alembic 核对后、migrate/密钥表回填前先执行，迁移后再

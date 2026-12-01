@@ -16,7 +16,7 @@ import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import PhoneMask from "../components/PhoneMask.vue"
 import { useDebouncedEntries } from "../composables/useDebouncedEntries"
 import { usePagedList } from "../composables/usePagedList"
-import { useSessionActionGuard } from "../composables/useSessionGenerationGuard"
+import { onSessionClearing, useSessionActionGuard } from "../composables/useSessionGenerationGuard"
 import { useConfirmActions } from "../lib/confirm"
 import { errorText } from "../lib/error"
 import { BLACKLIST_SOURCE_LABELS } from "../lib/labels"
@@ -113,16 +113,29 @@ function setSource(next: BlacklistSource | "all"): void {
   search()
 }
 
-function openDrawer(): void {
+function clearDraft(): void {
   editorGuard.invalidate()
   phonesText.value = ""
   remark.value = ""
+  flushEntries()
+}
+
+function openDrawer(): void {
+  clearDraft()
   drawerOpen.value = true
 }
 
 watch(drawerOpen, (open) => {
-  if (!open) editorGuard.invalidate()
+  if (!open) clearDraft()
 })
+
+onSessionClearing(
+  () => {
+    drawerOpen.value = false
+    clearDraft()
+  },
+  { runOnDispose: true },
+)
 
 async function add(): Promise<void> {
   // 大文本粘贴后防抖窗口内也可能点击提交：先落盘最新解析，再做校验与组包。
@@ -307,7 +320,7 @@ onMounted(() => void load())
     <ListPagination v-model:page="page" :total="total" testid="blacklist-pagination" @change="load" />
   </section>
 
-  <el-drawer v-model="drawerOpen" class="blacklist-drawer" size="min(440px, 92vw)" :teleported="false">
+  <el-drawer v-model="drawerOpen" class="blacklist-drawer" size="min(440px, 92vw)" :teleported="false" destroy-on-close>
     <template #header>
       <div class="blacklist-drawer-head">
         <div class="blacklist-drawer-title">添加号码到黑名单</div>

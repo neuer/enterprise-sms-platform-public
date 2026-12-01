@@ -117,7 +117,10 @@ class ExportStepUpService:
                     )
                 )
             except Exception:
-                await self.store.delete(token_key)
+                from contextlib import suppress
+
+                with suppress(Exception):
+                    await self.store.delete(token_key)
                 raise
         return token
 

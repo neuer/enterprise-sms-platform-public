@@ -123,8 +123,12 @@ async def test_partition_maintenance_executes_safe_plan_and_audits_counts() -> N
     parent_lock = sql.index('LOCK TABLE ONLY "public"."sms_message"')
     child_lock = sql.index('LOCK TABLE "public"."sms_message_2025_06"')
     invalidate = sql.index("UPDATE sms_batch")
+    del_proj = sql.index("DELETE FROM report_event_projection")
+    del_resend = sql.index("DELETE FROM sms_resend_supplement_member")
+    del_excl = sql.index("DELETE FROM sms_dispatch_exclusion")
+    detach = sql.index('DETACH PARTITION "public"."sms_message_2025_06"')
     drop = sql.index('DROP TABLE "public"."sms_message_2025_06"')
-    assert parent_lock < child_lock < invalidate < drop
+    assert parent_lock < child_lock < invalidate < del_proj < del_resend < del_excl < detach < drop
     assert sql.count("ACCESS EXCLUSIVE MODE NOWAIT") == 2
     assert sql.index("ORDER BY b.id FOR UPDATE OF b NOWAIT") < invalidate
     assert "active_message_count=NULL,active_message_count_token=NULL" in sql

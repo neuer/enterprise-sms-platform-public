@@ -252,7 +252,11 @@ def parse_manifest(raw_bytes: bytes) -> HostBaselineManifest:
     if not sep or not up_host_raw or not up_port_raw.isdigit():
         raise HostBaselineError("manifest_upstream_invalid")
     up_port = int(up_port_raw, 10)
-    if not 1 <= up_port <= 65535 or up_port in {http_redirect_port, https_listen_port, ssh_port}:
+    if (
+        not 1 <= up_port <= 65535
+        or up_port in FORBIDDEN_SERVICE_PORTS
+        or up_port in {http_redirect_port, https_listen_port, ssh_port}
+    ):
         raise HostBaselineError("manifest_upstream_port_invalid")
     unwrapped_host = (
         up_host_raw[1:-1]
@@ -401,19 +405,77 @@ class HostBaselineProvisioner:
             raise HostBaselineError("manifest_read_failed") from exc
         manifest = parse_manifest(raw_bytes)
         self._check_topology_fence(manifest.topology_profile)
+        self._check_platform_env_proxy_contract(manifest)
         return manifest
+
+    def _read_storage_state_profile(self) -> str | None:
+        prod_state_path = self.etc_dir / "production-storage-state.json"
+        if _lstat_optional(prod_state_path) is None:
+            return None
+        try:
+            doc = json.loads(prod_state_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HostBaselineError("storage_state_invalid") from exc
+        if not isinstance(doc, dict):
+            raise HostBaselineError("storage_state_invalid")
+        raw_profile = doc.get("topology_profile", "enterprise-5vmdk")
+        if raw_profile not in ("enterprise-5vmdk", "single-disk-standard"):
+            raise HostBaselineError("storage_state_invalid")
+        return str(raw_profile)
 
     def _check_topology_fence(self, profile: TopologyProfile) -> None:
         _validate_no_symlink_ancestors(self.etc_dir, "etc_dir")
-        has_prod_storage = (
-            _lstat_optional(self.etc_dir / "production-storage-state.json") is not None
-        )
+        stored_profile = self._read_storage_state_profile()
         has_prod_assets = _lstat_optional(self.etc_dir / "production-host-assets.json") is not None
         has_single_disk = _lstat_optional(self.etc_dir / "standard-storage-state.json") is not None
-        if profile == "single-disk-standard" and (has_prod_storage or has_prod_assets):
+        if profile == "single-disk-standard" and (
+            has_prod_assets
+            or (stored_profile is not None and stored_profile != "single-disk-standard")
+        ):
             raise HostBaselineError("topology_conflict_production_five_vmdk")
-        if profile == "enterprise-5vmdk" and has_single_disk:
+        if profile == "enterprise-5vmdk" and (
+            has_single_disk or stored_profile == "single-disk-standard"
+        ):
             raise HostBaselineError("topology_conflict_single_disk_state")
+
+    def _check_platform_env_proxy_contract(self, manifest: HostBaselineManifest) -> None:
+        env_path = self.etc_dir / "platform.env"
+        meta = _lstat_optional(env_path)
+        if meta is None:
+            return
+        if not stat.S_ISREG(meta.st_mode) or stat.S_ISLNK(meta.st_mode):
+            raise HostBaselineError("platform_env_invalid")
+        try:
+            lines = env_path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise HostBaselineError("platform_env_invalid") from exc
+        kv: dict[str, str] = {}
+        for line in lines:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
+                continue
+            key, _, val = stripped.partition("=")
+            kv[key.strip()] = val.strip().strip("'\"")
+        if kv.get("SMS_EXTERNAL_TLS_MODE") != "1":
+            raise HostBaselineError("platform_env_tls_mode_mismatch")
+        raw_cidrs = [
+            item.strip()
+            for item in kv.get("SMS_TRUSTED_PROXY_CIDRS", "").split(",")
+            if item.strip()
+        ]
+        if not raw_cidrs:
+            raise HostBaselineError("platform_env_trusted_proxy_missing")
+        try:
+            nets = [ipaddress.ip_network(item, strict=False) for item in raw_cidrs]
+        except ValueError as exc:
+            raise HostBaselineError("platform_env_trusted_proxy_invalid") from exc
+        required_ips = [ipaddress.ip_address("127.0.0.1"), ipaddress.ip_address("172.31.250.1")]
+        up_host, _, _ = manifest.upstream_http.rpartition(":")
+        unwrapped = up_host[1:-1] if up_host.startswith("[") and up_host.endswith("]") else up_host
+        required_ips.append(ipaddress.ip_address(unwrapped))
+        for req_ip in required_ips:
+            if not any(req_ip.version == net.version and req_ip in net for net in nets):
+                raise HostBaselineError("platform_env_trusted_proxy_missing", str(req_ip))
 
     def render_configs(self, manifest: HostBaselineManifest) -> tuple[bytes, bytes]:
         """渲染 nftables 与 Nginx TLS 配置文件并确保无残留占位符。"""
@@ -435,7 +497,12 @@ class HostBaselineProvisioner:
             family = "ip6" if ":" in cidr else "ip"
             vpn_lines.append(f"        {family} saddr {cidr} tcp dport {ports_expr} accept")
 
+        blocked_ports = [80, 443, 8080, 8443, 8000, 9028]
+        if manifest.upstream_port not in blocked_ports:
+            blocked_ports.append(manifest.upstream_port)
+
         replacements = {
+            "{{BLOCKED_HOST_PORTS}}": ", ".join(str(p) for p in blocked_ports),
             "{{HTTP_REDIRECT_PORT}}": str(manifest.http_redirect_port),
             "{{HTTPS_LISTEN_PORT}}": str(manifest.https_listen_port),
             "{{HTTPS_ORIGIN}}": manifest.https_origin,

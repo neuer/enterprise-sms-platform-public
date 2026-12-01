@@ -333,6 +333,7 @@ class UncertainResolutionService(SqlRepositoryBase):
                 if not bool(candidate["system_audit"]):
                     raise UncertainResolutionConflict("重发子批次来源无法证明")
                 pipeline = await pipeline_factory.build_send_pipeline(
+                    settings=self.settings,
                     dept=app_ctx.dept,
                     include_acceptance_limiter=True,
                 )
@@ -353,6 +354,7 @@ class UncertainResolutionService(SqlRepositoryBase):
             if relation is not None or locked.child_batch_id is not None:
                 raise UncertainResolutionConflict("重发子批次来源无法证明")
         pipeline = await pipeline_factory.build_send_pipeline(
+            settings=self.settings,
             dept=app_ctx.dept,
             include_acceptance_limiter=True,
         )

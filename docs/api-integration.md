@@ -272,7 +272,7 @@ Content-Type: application/json
 
 | 接口 | 方法 | 说明 |
 |---|---|---|
-| `/api/v1/messages/batches/{batch_no}` | GET | 批次状态：`scheduled/queued/sending/completed/failed/cancelled/balance_blocked/expired`（API 渠道不产生审批状态） |
+| `/api/v1/messages/batches/{batch_no}` | GET | 批次状态：`scheduled/queued/sending/completed/completed_unknown/cancelled/balance_blocked/expired`（API 渠道不产生审批状态） |
 | `/api/v1/messages/batches/{batch_no}/details` | GET | 消息明细（手机号仅返回掩码），支持 `status`、`page`、`size` 参数 |
 | `/api/v1/messages/batches/{batch_no}/cancel` | POST | 取消未开始发送的批次（定时/排队），非法状态返回 409 |
 | `/api/v1/messages/batches/{batch_no}/reschedule` | POST | 改期，请求体 `{"scheduled_at":"2026-08-05T10:00:00+08:00"}` |

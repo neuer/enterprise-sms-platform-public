@@ -407,6 +407,8 @@ async def _audit(
     source_task_id: int,
     recovery: FinishedRecovery,
 ) -> None:
+    from app.core.audit import audit_uuid_ref
+
     await insert_audit(
         connection,
         AuditEvent(
@@ -417,7 +419,7 @@ async def _audit(
             object_id=str(recovery.task_id),
             after={
                 "source_task_id": source_task_id,
-                "event_id": str(recovery.event_id),
+                "event_id": audit_uuid_ref(recovery.event_id),
                 "created": recovery.created,
             },
         ),

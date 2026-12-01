@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档版本 | v1.6.45 |
+| 文档版本 | v1.6.51 |
 | 日期 | 2026-08-28 |
 | 状态 | 已评审定稿 |
 | 上游依赖 | 智慧信息-企信版短信网关（vendor.example.invalid，接口文档 V2.1.2） |
@@ -342,7 +342,7 @@ Web(Vue3) ──JWT────▶  │  认证/RBAC │ 发送流水线 │ 管
 | 编号 | 要求 |
 |---|---|
 | NFR-01 | 性能：日均 1万~10万条；API 受理 P95<2000ms（万级批次<3s，含加密与计费计算）；verify 端到端 P95<2s |
-| NFR-02 | 可用性（Phase 0 单主 + 旧系统回退）：一台 12 vCPU/48 GiB 生产 VM 运行 Core、PostgreSQL 与三个 Redis 域的 Compose；**短信发送能力业务 RTO ≤ 12h、平台数据 RPO ≤ 24h**。`outage_start` 取最早的业务不可用证据或受控关闭新入口时刻，发现、决策、冻结和在途分类都计入；首批应用在新平台恢复，或完成“冻结上游与新平台发送面、稳定水位、分类 uncertain/submitted、路由互斥、切到旧系统并做最小发送验收”任一路径后，业务 RTO 才停止。旧系统切回不恢复新平台数据库，不能抵扣 RPO；新平台恢复耗时作为 `platform_recovery_elapsed` 另记。每日加密数据库备份保留 35 天，生产快照只在从预生产资源池按需创建的一次性、空白、隔离恢复机上验证；共享应用预生产不安装生产恢复材料、不承担生产快照恢复演练。冷备节点与备出口暂非首发硬门禁；其未建设意味着主节点、主出口或同园区故障时只能切回旧系统并另行恢复新平台，禁止宣称主备切换或机房级灾备已经具备。目标态仍是 broker/auth/control 三个独立高可用 Redis 故障域；Phase 0 已选同一生产 VM 内三个 `isolated-standalone` 实例，三者必须保持 host:port、数据目录、ACL 身份和密码隔离并强制 TLS 传输，但同时与 Core/PostgreSQL 共享 VM、宿主、维护窗口，Redis 三域共享 Redis VMDK 与 TLS 服务端私钥，是明确接受的共同故障域。生产必须显式设置 `REDIS_HA_MODE=isolated-standalone` 并由正式入口叠加 TLS/持久化合同；真实托管高可用才可设置 `managed`，禁止把单机伪报为 managed。精确最终 SHA 的配置校验、Compose 展开、25 件 secret、三域 ACL/TLS、业务回退演练和正式 release evidence 任一未通过即发布 No-Go。 |
+| NFR-02 | 可用性（Phase 0 单主 + 旧系统回退）：一台 12 vCPU/48 GiB 生产 VM 运行 Core、PostgreSQL 与三个 Redis 域的 Compose；**短信发送能力业务 RTO ≤ 12h、平台数据 RPO ≤ 24h**。`outage_start` 取最早的业务不可用证据或受控关闭新入口时刻，发现、决策、冻结和在途分类都计入；首批应用在新平台恢复，或完成“冻结上游与新平台发送面、稳定水位、分类 uncertain/submitted、路由互斥、切到旧系统并做最小发送验收”任一路径后，业务 RTO 才停止。旧系统切回不恢复新平台数据库，不能抵扣 RPO；新平台恢复耗时作为 `platform_recovery_elapsed` 另记。每日加密数据库备份保留 35 天，生产快照只在从预生产资源池按需创建的一次性、空白、隔离恢复机上验证；共享应用预生产不安装生产恢复材料、不承担生产快照恢复演练。冷备节点与备出口暂非首发硬门禁；其未建设意味着主节点、主出口或同园区故障时只能切回旧系统并另行恢复新平台，禁止宣称主备切换或机房级灾备已经具备。目标态仍是 broker/auth/control 三个独立高可用 Redis 故障域；Phase 0 已选同一生产 VM 内三个 `isolated-standalone` 实例，三者必须保持 host:port、数据目录、ACL 身份和密码隔离并强制 TLS 传输，但同时与 Core/PostgreSQL 共享 VM、宿主、维护窗口，Redis 三域共享 Redis VMDK 与 TLS 服务端私钥，是明确接受的共同故障域。生产必须显式设置 `REDIS_HA_MODE=isolated-standalone` 并由正式入口叠加 TLS/持久化合同；真实托管高可用才可设置 `managed`，禁止把单机伪报为 managed。精确最终 SHA 的配置校验、Compose 展开、26 件 secret、三域 ACL/TLS、业务回退演练和正式 release evidence 任一未通过即发布 No-Go。 |
 | NFR-03 | 安全：生产运行凭据与三个 Redis ACL 密码仅 Docker secrets；DB owner 与 auth/accept/send/callback/export/scheduler/metrics 七职责分离，运行角色非 owner/超级用户、无 DDL 且 audit 不可修改/删除；API Key 哈希+双Key；JWT jti 吊销+强制下线；HTTPS；登录锁定+IP限流；回调 HMAC+CIDR 白名单 |
 | NFR-04 | 合规：PIPL 加密/脱敏/解密审计；等保三级审计只增 36 个月；**营销合规：退订语强制、用户同意留痕、退订即时加黑（12321 投诉可举证）** |
 | NFR-05 | 可观测：JSON 日志（手机号强制掩码）、`/livez`（进程存活）、`/readyz`（接流条件）、受 CIDR+Bearer 双重保护的 Prometheus/运维指标（双队列/速率/厂商错误/uncertain/回调失败/频控剔除数/Outbox积压、失败次数、最老事件年龄、dead-letter、用量投影漂移维度数与绝对差）；漂移日志、告警与解释输出不得包含手机号或 HMAC |
@@ -431,14 +431,14 @@ callback.ready不再贡献全局软降级数量，callback dead不再触发全�
 - 旧系统最小验收成功可停止“短信发送能力业务 RTO”，但不会把新平台数据倒灌旧系统、不会抵扣 RPO；新平台恢复继续按 `deploy/failover.md` 独立计时和记录
 
 ### 10.4 切换检查清单
-- [ ] 生产与测试的空库、数据、25 件 canonical secrets（含三个 Redis ACL 密码和 `redis_tls_server_key`）、API Key 和运行目录隔离证据完成双人复核；新增 TLS 私钥只进入 `current/redis`，不得挂载到 backend
+- [ ] 生产与测试的空库、数据、26 件 canonical secrets（含三个 Redis ACL 密码和 `redis_tls_server_key`）、API Key 和运行目录隔离证据完成双人复核；新增 TLS 私钥只进入 `current/redis`，不得挂载到 backend
 - [ ] 首批 1–2 个低风险 notice 应用、负责人、旧系统切回步骤和至少 3 天观察窗经审批
 - [ ] 每个首批应用的 12 小时持久积压、稳定 `biz_id`、新旧路由互斥和补发审批合同已完成故障演练
 - [ ] 平台 uncertain/unmatched 监控就绪；企业微信与公司邮件真实告警均已送达主接收人和替补
 - [ ] 厂商侧确认：生产凭据、QPS、单次号码上限和主节点固定出口 IP；备出口暂非首发硬门禁但必须列为残余风险
 - [ ] 最近备份年龄≤24h、保留策略为 35 天，且已在与生产 PostgreSQL/VMDK 隔离的资源完成恢复实测并记录数据库恢复耗时；没有冷备时不得把脚本或本地快照描述为主备切换证据
 - [ ] 回退演练：任选一个首批应用完成停新平台 Key→切回旧系统→验证旧服务商→再迁回
-- [ ] 精确最终 SHA 已显式支持 `isolated-standalone`，其 TLS overlay、25 件 secret、三域端点/ACL/AOF、整 VM 故障恢复和 release evidence 全部通过；或已改用三个独立高可用端点。禁止把单机标记为 `managed`，任一证据缺失即 No-Go
+- [ ] 精确最终 SHA 已显式支持 `isolated-standalone`，其 TLS overlay、26 件 secret、三域端点/ACL/AOF、整 VM 故障恢复和 release evidence 全部通过；或已改用三个独立高可用端点。禁止把单机标记为 `managed`，任一证据缺失即 No-Go
 
 ## 附录A：前端页面清单（v1.2，Claude Code 建站基准）
 
@@ -463,7 +463,8 @@ callback.ready不再贡献全局软降级数量，callback dead不再触发全�
 | 15a | /security-daily | 安全日报 | 查看生成/投递状态、配置 Resend Key 与收件人、预览、手动投递与失败重试 | admin |
 | 16 | /audit | 审计日志 | 多条件检索（只读） | admin |
 | 17 | /reports | 统计报表 | 日/周/月 × 应用/部门 × 类别，消息数+计费条，导出 | viewer+ |
-| 18 | /ops | 运维中心 | Tab：告警记录 / 回调任务（重推）/ 原始报文（重放）/ uncertain 分片 / unmatched 报告 / **任务健康（v1.5）** / 队列恢复 | admin |
+| 17a | /callbacks | 回调任务 | 独立回调投递检索、失败原因查看与人工重推 | admin |
+| 18 | /ops | 运维中心 | Tab：告警记录 / 回调任务（重推）/ 原始报文（重放）/ uncertain 分片 / unmatched 报告 / **任务健康（v1.5）** / Outbox 投递 / 队列恢复 | admin |
 
 <a id="platform-error-codes"></a>
 
@@ -477,7 +478,6 @@ callback.ready不再贡献全局软降级数量，callback dead不再触发全�
 | UNAUTHORIZED | 401 | Key/JWT 无效或已吊销 |
 | AUTH_REAUTH_REQUIRED | 401 | AD 完整重新认证绝对截止已到，Access/Refresh 均须重新登录 |
 | STEP_UP_REQUIRED | 401 | 高风险操作缺少有效二次认证 |
-| STEP_UP_EXPIRED | 401 | 二次认证令牌已过期或已使用 |
 | FORBIDDEN | 403 | 角色/数据权限不足 |
 | AUTH_PROVIDER_DISABLED | 403 | 所选认证源未启用 |
 | CATEGORY_NOT_ALLOWED | 403 | 应用无该消息类别权限 |
@@ -506,8 +506,6 @@ callback.ready不再贡献全局软降级数量，callback dead不再触发全�
 | AUTH_SESSION_UNAVAILABLE | 503 | 数据库权威会话投影或 Redis 吊销/轮换状态不可用 |
 | AUTH_PROVIDER_UNAVAILABLE | 503 | 所选认证源暂时不可用 |
 | DEPENDENCY_UNAVAILABLE | 503 | 必要依赖不可用 |
-| CONTROL_AGENT_UNAVAILABLE | 503 | vendor-control-agent 或控制状态不可用 |
-| CONTROL_AGENT_PAUSE_UNAVAILABLE | 503 | agent-stale critical pause 键写入未确认 |
 | IMPORT_UNAVAILABLE | 503 | 导入登记超时或导入面不可用 |
 | SECURITY_DAILY_UNAVAILABLE | 503 | 安全日报控制面或数据源不可用 |
 | USAGE_PROJECTION_UNAVAILABLE | 503 | 配额/频控事实投影缺失、重建中或 Redis 不可确认 |

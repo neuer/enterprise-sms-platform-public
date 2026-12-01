@@ -35,6 +35,31 @@ async def test_runtime_compaction_uses_fixed_function_and_shared_page_budget() -
 
 
 @pytest.mark.asyncio
+async def test_lifecycle_ledger_compaction_uses_restricted_definer_function() -> None:
+    repo, connection = repository(
+        [
+            FakeResult(), FakeResult(), FakeResult([{"affected": 4}]),
+            FakeResult(), FakeResult(), FakeResult([{"affected": 2}]),
+        ]
+    )
+    alloc_page = await repo.cleanup_page(
+        "usage_chunk_allocations", LifecyclePolicy(90, 90, 30),
+        cutoff=datetime(2020, 1, 1, tzinfo=UTC), cursor=None, limit=10,
+    )
+    claim_page = await repo.cleanup_page(
+        "idempotency_claims", LifecyclePolicy(90, 90, 30),
+        cutoff=datetime(2020, 1, 1, tzinfo=UTC), cursor=None, limit=10,
+    )
+    assert alloc_page.affected == 4 and alloc_page.counts.usage == 0
+    assert claim_page.affected == claim_page.counts.idempotency == 2
+    assert "public.compact_lifecycle_ledgers" in connection.calls[2][0]
+    assert connection.calls[2][1]["stream"] == "usage_chunk_allocation"
+    assert connection.calls[5][1]["stream"] == "idempotency_claim"
+    assert "state='completed'" in PLANS["outbox"].predicate
+    assert "dead" not in PLANS["outbox"].predicate
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("limit", (0, 1001))
 async def test_runtime_compaction_rejects_invalid_page_without_database(limit: int) -> None:
     repo, connection = repository([])

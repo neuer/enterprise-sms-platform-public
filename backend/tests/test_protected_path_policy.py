@@ -419,15 +419,19 @@ def test_issue_427_sensitive_components_are_frontend_security(path: str) -> None
 
 
 def test_required_source_trees_stay_independent_of_domain_list() -> None:
+    assert "frontend/src/composables/" in FRONTEND_SECURITY_DOMAINS
     assert REQUIRED_TRACKED_SOURCE_TREES == (
         ("backend/app/", (".py",)),
-        ("frontend/src/views/", (".vue",)),
-        ("frontend/src/components/", (".vue",)),
+        ("frontend/src/views/", (".vue", ".ts")),
+        ("frontend/src/components/", (".vue", ".ts")),
+        ("frontend/src/composables/", (".ts",)),
     )
     assert REQUIRED_TRACKED_ROOT_GLOBS == (
         "frontend/src/*.ts",
         "frontend/src/*.vue",
     )
+    comp_res = classify_paths(["frontend/src/composables/useSessionGenerationGuard.ts"])
+    assert (comp_res.frontend, comp_res.security, comp_res.full_fallback) == (True, True, False)
 
 
 def test_frontend_root_entry_is_frontend_security_not_ordinary_fallback() -> None:

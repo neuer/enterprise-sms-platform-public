@@ -185,3 +185,81 @@ def test_cli_main_exit_codes_and_error_handling(
     )
     assert rc_bad == 1
     assert json.loads(capsys.readouterr().out)["status"] == "failed"
+
+
+def test_vmdk_mountinfo_isolation_and_single_disk_bypass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage_root = tmp_path / "sms-vmdk"
+    docker_root = tmp_path / "docker-vmdk"
+    etc_dir = tmp_path / "etc-sms"
+    etc_dir.mkdir()
+    build_valid_layout(storage_root)
+    monkeypatch.setattr(os, "statvfs", lambda _: make_vfs(total_gib=200, used_pct=20))
+
+    # Missing credential directory when SMS_STORAGE_HOST_MOUNTINFO_CREDENTIAL=1 fails closed.
+    monkeypatch.setenv("SMS_STORAGE_HOST_MOUNTINFO_CREDENTIAL", "1")
+    monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
+    res_no_cred = preflight.run_preflight(
+        storage_root, allow_current_owner=True, etc_dir=etc_dir, docker_root=docker_root
+    )
+    assert res_no_cred["errors"] == ["mountinfo_credential_missing"]
+
+    cred_dir = tmp_path / "creds"
+    cred_dir.mkdir()
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(cred_dir))
+    res_unreadable = preflight.run_preflight(
+        storage_root, allow_current_owner=True, etc_dir=etc_dir, docker_root=docker_root
+    )
+    assert res_unreadable["errors"] == ["mountinfo_unreadable"]
+
+    # Valid 5-VMDK mountinfo passes cleanly.
+    mountinfo_file = cred_dir / "sms-host-mountinfo"
+    mountinfo_file.write_text(
+        "\n".join(
+            [
+                "29 1 253:0 / / rw,relatime shared:1 - ext4 /dev/mapper/root rw",
+                f"41 29 8:16 / {docker_root} rw,relatime - xfs /dev/sdb1 rw",
+                f"42 29 8:32 / {storage_root / 'postgres'} rw,relatime - xfs /dev/sdc1 rw",
+                f"43 29 8:48 / {storage_root / 'redis'} rw,relatime - xfs /dev/sdd1 rw",
+                f"44 29 8:64 / {storage_root / 'runtime'} rw,relatime - xfs /dev/sde1 rw",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    res_ok = preflight.run_preflight(
+        storage_root, allow_current_owner=True, etc_dir=etc_dir, docker_root=docker_root
+    )
+    assert res_ok["status"] == "passed"
+
+    # Shared backing device or non-xfs data mount fails closed under enterprise-5vmdk.
+    mountinfo_file.write_text(
+        "\n".join(
+            [
+                "29 1 253:0 / / rw,relatime shared:1 - ext4 /dev/mapper/root rw",
+                f"41 29 8:16 / {docker_root} rw,relatime - ext4 /dev/sdb1 rw",
+                f"42 29 8:32 / {storage_root / 'postgres'} rw,relatime - xfs /dev/sdc1 rw",
+                f"43 29 8:32 / {storage_root / 'redis'} rw,relatime - xfs /dev/sdc1 rw",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    res_bad = preflight.run_preflight(
+        storage_root, allow_current_owner=True, etc_dir=etc_dir, docker_root=docker_root
+    )
+    assert res_bad["status"] == "failed"
+    err_joined = " ".join(str(x) for x in res_bad["errors"])  # type: ignore[union-attr]
+    assert "mount_fstype_invalid" in err_joined
+    assert "mount_shared_device" in err_joined
+    assert "mount_missing" in err_joined
+
+    # single-disk-standard state bypasses 5-VMDK mount separation check cleanly.
+    state_file = etc_dir / "production-storage-state.json"
+    state_file.write_text('{"topology_profile": "single-disk-standard"}', encoding="utf-8")
+    state_file.chmod(0o600)
+    res_sd = preflight.run_preflight(
+        storage_root, allow_current_owner=True, etc_dir=etc_dir, docker_root=docker_root
+    )
+    assert res_sd["status"] == "passed"

@@ -199,9 +199,7 @@ class LifecycleManager:
             "-salt", "-pass", f"file:{self.passphrase_file}",
         ]
         try:
-            dump_cmd = self._compose_cmd(
-                "exec", "-T", "postgres", "pg_dump", "-Fc", "-U", "sms_owner", self.config.database
-            )
+            dump_cmd = self._compose_cmd("db-lifecycle", "pg-dump", self.config.database)
             self.runner.pipeline_to_file(
                 dump_cmd, enc, db_path, timeout_seconds=self.config.max_backup_seconds
             )

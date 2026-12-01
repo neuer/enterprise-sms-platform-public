@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Protocol
 from uuid import UUID, uuid4
 
+from redis.exceptions import RedisError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -81,6 +84,8 @@ if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
 redis.call('EXPIRE', KEYS[1], ARGV[2])
 return 1
 """
+
+_ACTIVE_REBUILD_TASKS: set[asyncio.Task[int]] = set()
 
 
 PUBLISH_PROJECTION_READY_LUA = """
@@ -176,13 +181,15 @@ class UsageReconcileLedger(Protocol):
 
 
 async def reconcile_usage_facts(service: UsageReconcileLedger) -> int:
-    """恢复超时预留；确认漂移后按事实做版本化绝对覆盖，再复核聚合差异。"""
+    """恢复超时预留；确认漂移或 ready 标记缺失后按事实做版本化绝对覆盖。"""
 
     recovered = await service.recover_orphans()
     drift = await service.measure_drift()
     if drift.mismatches:
         await service.rebuild(actor=RECONCILE_REBUILD_ACTOR)
         drift = await service.measure_drift()
+    elif hasattr(service, "recover_ready_barrier"):
+        await service.recover_ready_barrier()
     return recovered + drift.mismatches
 
 
@@ -485,12 +492,34 @@ class UsageProjectionMixin(SqlRepositoryBase):
         if marker is not None:
             return
         if await self._has_projection_facts(usage_date):
-            await self.rebuild(actor=RECONCILE_REBUILD_ACTOR)
+            task = asyncio.create_task(self.rebuild(actor=RECONCILE_REBUILD_ACTOR))
+            _ACTIVE_REBUILD_TASKS.add(task)
+
+            def _consume_bg_result(done: asyncio.Task[int]) -> None:
+                _ACTIVE_REBUILD_TASKS.discard(done)
+                if not done.cancelled():
+                    _ = done.exception()
+
+            task.add_done_callback(_consume_bg_result)
+            await asyncio.shield(task)
             return
         try:
             await self._publish_ready({usage_date: next_day})
         except Exception as exc:
             raise UsageProjectionUnavailable("usage projection redis unavailable") from exc
+
+    async def recover_ready_barrier(self) -> None:
+        """零漂移巡检兜底：若存在失败遗留的重建屏障或缺失 ready 标记，在空闲锁下完成恢复。"""
+
+        date_key, _, _ = shanghai_day(self.clock())
+        with suppress(RedisError, OSError, UsageProjectionUnavailable):
+            rebuilding, marker = await self.redis.mget(
+                [PROJECTION_REBUILD_KEY, _ready_key(date_key)]
+            )
+            if rebuilding is not None:
+                await self.rebuild(actor=RECONCILE_REBUILD_ACTOR)
+            elif marker is None:
+                await self.ensure_ready()
 
     async def _apply_rows(self, rows: Sequence[ProjectionRow]) -> int:
         """分块应用版本化绝对值；普通写入不得把未完成的重建标为 ready。"""

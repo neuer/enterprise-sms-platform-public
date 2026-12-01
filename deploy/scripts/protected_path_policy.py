@@ -30,6 +30,7 @@ FRONTEND_SECURITY_DOMAINS: tuple[str, ...] = (
     "frontend/src/stores/",
     "frontend/src/router/",
     "frontend/src/api/",
+    "frontend/src/composables/",
     "frontend/src/views/",
     "frontend/src/components/",
     "frontend/src/*.ts",
@@ -65,8 +66,9 @@ REVIEWED_ORDINARY_EXACT: frozenset[str] = frozenset(REVIEWED_ORDINARY_REASONS)
 # 反向枚举根：与分类域独立。缩小 BACKEND_CRITICAL_DOMAINS 不能让这些树从扫描中消失。
 REQUIRED_TRACKED_SOURCE_TREES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("backend/app/", (".py",)),
-    ("frontend/src/views/", (".vue",)),
-    ("frontend/src/components/", (".vue",)),
+    ("frontend/src/views/", (".vue", ".ts")),
+    ("frontend/src/components/", (".vue", ".ts")),
+    ("frontend/src/composables/", (".ts",)),
 )
 
 # 仅 Frontend 根目录文件（不含子树）。新启动入口默认 FAIL CLOSED。

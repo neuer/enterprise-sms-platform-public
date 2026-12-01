@@ -127,10 +127,30 @@ def _default_probe(url: str, timeout_s: float = 3.0) -> bool:
         return False
 
 
+_WRAPPER_PRIVATE_ENV_VARS: tuple[str, ...] = (
+    "SMS_INTERNAL_PLATFORM_ENV_FILE",
+    "SMS_AUTH_POLICY_DIR",
+    "SMS_SECURITY_REPORT_CONTROL_DIR",
+    "SMS_SECURITY_REPORT_CONFIG_DIR",
+    "SMS_SECURITY_REPORT_NGINX_DIR",
+)
+
+
+def _sanitized_child_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in _WRAPPER_PRIVATE_ENV_VARS}
+
+
 def _default_compose_runner(cmd: Sequence[str]) -> None:
     lock_fd = os.environ.get("SMS_LIFECYCLE_LOCK_FD", "")
     pass_fds = (int(lock_fd),) if lock_fd.isdigit() else ()
-    proc = subprocess.run(list(cmd), check=False, capture_output=True, text=True, pass_fds=pass_fds)
+    proc = subprocess.run(
+        list(cmd),
+        check=False,
+        capture_output=True,
+        text=True,
+        env=_sanitized_child_env(),
+        pass_fds=pass_fds,
+    )
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()
         raise ReleaseError(f"compose failed ({proc.returncode}): {detail}")
@@ -143,7 +163,8 @@ class ReleaseManager:
         self, *, platform_root: Path, environment_file: Path,
         release_root: Path = DEFAULT_RELEASE_ROOT, mode: str = "production",
         readyz_url: str = DEFAULT_READYZ_URL,
-        readyz_attempts: int = 15, readyz_interval_s: float = 1.0,
+        readyz_attempts: int = 45, readyz_interval_s: float = 1.0,
+        probe_workers: bool | None = None,
         compose_runner: Callable[[Sequence[str]], None] | None = None,
         probe_fn: Callable[[str], bool] | None = None,
         sleeper: Callable[[float], None] = time.sleep,
@@ -152,6 +173,7 @@ class ReleaseManager:
         self.release_root, self.mode, self.readyz_url = release_root, mode, readyz_url
         self.readyz_attempts = max(1, readyz_attempts)
         self.readyz_interval_s = max(0.0, readyz_interval_s)
+        self.probe_workers = (mode == "production") if probe_workers is None else probe_workers
         self.compose_runner = compose_runner or _default_compose_runner
         self.probe_fn = probe_fn or _default_probe
         self.sleeper = sleeper
@@ -216,6 +238,11 @@ class ReleaseManager:
                 self.sleeper(self.readyz_interval_s)
         raise ReleaseError(f"readyz probe failed after {self.readyz_attempts} attempts")
 
+    def _verify_runtime_health(self) -> None:
+        self._wait_readyz()
+        if self.probe_workers:
+            self._compose("probe-workers")
+
     def prepare(self, manifest_path: Path) -> dict[str, object]:
         manifest = validate_manifest(manifest_path)
         rel_id = str(manifest["release_id"])
@@ -241,7 +268,7 @@ class ReleaseManager:
         try:
             self._compose("run", "--rm", "migrate")
             self._compose("up", "-d", "--remove-orphans")
-            self._wait_readyz()
+            self._verify_runtime_health()
         except Exception as err:
             current_images = None if current is None else current.get("images")
             if current is not None and isinstance(current_images, dict):
@@ -253,7 +280,7 @@ class ReleaseManager:
                         prev_imgs = {str(k): str(v) for k, v in current_images.items()}
                         self._update_env_images(prev_imgs)
                     self._compose("up", "-d", "--remove-orphans")
-                    self._wait_readyz()
+                    self._verify_runtime_health()
                     _atomic_write_json(self.current_path, current)
                     self._write_state(release_id, manifest, ReleaseState.ROLLED_BACK, str(err))
                 except Exception as rb_err:
@@ -293,9 +320,14 @@ class ReleaseManager:
         if t_manifest is None or not isinstance(target_images, dict):
             raise ReleaseError(f"rollback target {target_id} manifest is unavailable")
 
-        self._update_env_images({str(k): str(v) for k, v in target_images.items()})
-        self._compose("up", "-d", "--remove-orphans")
-        self._wait_readyz()
+        prior_env = self._update_env_images({str(k): str(v) for k, v in target_images.items()})
+        try:
+            self._compose("up", "-d", "--remove-orphans")
+            self._verify_runtime_health()
+        except Exception:
+            if prior_env is not None:
+                _atomic_write(self.environment_file, prior_env)
+            raise
         restored: dict[str, object] = {
             "git_sha": t_manifest["git_sha"], "images": t_manifest["images"], "mode": self.mode,
             "note": f"rolled_back_from:{current['release_id']}", "release_id": target_id,

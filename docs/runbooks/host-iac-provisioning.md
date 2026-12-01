@@ -16,7 +16,7 @@
 | `single-disk-standard` | `deploy/scripts/initialize_production_storage.py` | `/etc/sms-platform/production-storage-state.json` | 预生产或经风险签收的单机标准目录布局 |
 
 > [!IMPORTANT]
-> **生产防降级硬围栏**：只要 `/etc/sms-platform/production-storage-state.json` 存在，`topology_profile="single-disk-standard"` 的宿主编排立即失败关闭，绝不允许将已认证五盘生产主机降级为单盘配置。
+> **生产防降级硬围栏**：`/etc/sms-platform/production-storage-state.json` 会记录初始化时的 `topology_profile`（旧回执缺省视为 `enterprise-5vmdk`）。若回执为 `enterprise-5vmdk`，在 manifest 中传入 `topology_profile="single-disk-standard"` 的宿主编排会立即失败关闭，绝不允许将已认证五盘生产主机降级为单盘配置。
 
 ---
 
@@ -61,6 +61,7 @@ sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/bootstrap_authority_secre
 在挂载核对完成后，使用 `initialize_production_storage.py` 校验最小可用空间，并按与 `deploy/docker-compose.production-storage.yml` 完全一致的路径、属主（`70:70`、`999:1000`、`10001:10001`、`0:0`）和 `0700` 权限幂等创建全部子目录与 `/etc/sms-platform/production-storage-state.json` 回执：
 
 ```bash
+# 默认五盘生产拓扑（单盘标准目录预生产/签收环境附加 --topology-profile single-disk-standard）
 sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/initialize_production_storage.py plan
 
 sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/initialize_production_storage.py apply
@@ -72,7 +73,7 @@ sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/initialize_production_sto
 
 ## 4. 宿主防火墙与外部 TLS 终结编排
 
-1. 复制 `deploy/host-baseline/host-baseline-manifest.example.json` 至 `/etc/sms-platform/host-baseline-manifest.json`（`root:root 0600`），按实际审批修改 `topology_profile`、`https_origin`（如 `https://sms.example.internal:18443`）、证书路径与私网 `allowed_vpn_cidrs`（如 `10.20.0.0/16`，严禁 `0.0.0.0/0` 或 `::/0`）。
+1. 确认 `/etc/sms-platform/platform.env` 已显式启用外部 TLS 终结契约：`SMS_EXTERNAL_TLS_MODE=1` 且 `SMS_TRUSTED_PROXY_CIDRS=127.0.0.1/32,172.31.250.1/32`（`provision-host.sh` 会在应用前失败关闭核验）。复制 `deploy/host-baseline/host-baseline-manifest.example.json` 至 `/etc/sms-platform/host-baseline-manifest.json`（`root:root 0600`），按实际审批修改 `topology_profile`、`https_origin`（如 `https://sms.example.internal:18443`）、证书路径与私网 `allowed_vpn_cidrs`（如 `10.20.0.0/16`，严禁 `0.0.0.0/0` 或 `::/0`）。
 2. 执行只读计划、语法预检原子应用与状态核验：
 
 ```bash

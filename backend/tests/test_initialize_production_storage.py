@@ -82,6 +82,59 @@ def test_plan_apply_verify_idempotency_and_drift(
     capsys.readouterr()
     assert stat.S_IMODE((storage_root / "redis/broker").lstat().st_mode) == 0o700
 
+    # Single-disk topology profile persists and verifies cleanly, and detects profile mismatch.
+    sd_etc = tmp_path / "etc-single-disk"
+    assert (
+        storage_init.main(
+            [
+                "apply",
+                "--storage-root",
+                str(storage_root),
+                "--etc-dir",
+                str(sd_etc),
+                "--min-free-gib",
+                "10",
+                "--topology-profile",
+                "single-disk-standard",
+                "--allow-current-owner",
+            ]
+        )
+        == 0
+    )
+    sd_res = json.loads(capsys.readouterr().out)
+    assert sd_res["topology_profile"] == "single-disk-standard"
+    assert (
+        storage_init.main(
+            [
+                "verify",
+                "--storage-root",
+                str(storage_root),
+                "--etc-dir",
+                str(sd_etc),
+                "--topology-profile",
+                "enterprise-5vmdk",
+                "--allow-current-owner",
+            ]
+        )
+        == 1
+    )
+    mismatch = json.loads(capsys.readouterr().out)
+    assert mismatch["status"] == "drifted"
+    assert any("topology_profile_mismatch" in str(e) for e in mismatch["errors"])
+
+    # Corrupt state JSON & invalid topology_profile report drifted cleanly.
+    sd_state = sd_etc / storage_init.STATE_FILENAME
+    sd_state.write_text("{corrupt", encoding="utf-8")
+    sd_state.chmod(0o600)
+    assert storage_init.verify_storage(
+        storage_root, etc_dir=sd_etc, allow_current_owner=True
+    )["errors"] == ["state_json_invalid"]
+    sd_state.write_text('{"topology_profile": "invalid"}', encoding="utf-8")
+    sd_state.chmod(0o600)
+    assert storage_init.verify_storage(
+        storage_root, etc_dir=sd_etc, allow_current_owner=True
+    )["errors"] == ["state_topology_invalid"]
+
 
 def test_custom_config_and_validation_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

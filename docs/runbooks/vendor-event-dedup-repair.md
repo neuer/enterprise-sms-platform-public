@@ -79,6 +79,10 @@ BEGIN
   END IF;
 END $$;
 
+-- 注意：audit_log 受 trg_audit_require_live_principal 保护。
+-- 执行下方写入前，须在当前 sms_owner 维护事务内先按 schema.sql 审计主体签名约定设置对应的
+-- set_config('sms.audit_*', ..., true) 上下文（或通过受控 Python 维护入口 bind_connection_audit_subject 绑定），
+-- 否则裸 INSERT INTO audit_log 会被触发器拒绝回滚。
 WITH removed AS (
   DELETE FROM sms_reply r
   USING repair_reply_projection d

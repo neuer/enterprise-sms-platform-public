@@ -139,6 +139,7 @@ const {
   errorMessage: "号码查询失败",
   clearOnError: true,
   onLoaded: (result) => {
+    if (result.decryptId !== decryptId.value) badgeRevealed.value = false
     badge.value = result.badge
     timeline.value = result.timeline
     decryptId.value = result.decryptId
@@ -147,6 +148,7 @@ const {
   onError: () => {
     timeline.value = null
     badge.value = null
+    badgeRevealed.value = false
     decryptId.value = undefined
   },
 })
@@ -194,12 +196,14 @@ function reset(): void {
 
 function applyFilters(): void {
   if (!searched.value) return
+  badgeRevealed.value = false
   page.value = 1
   void run()
 }
 
 function switchMode(next: "list" | "timeline"): void {
   mode.value = next
+  badgeRevealed.value = false
   page.value = 1
   if (searched.value) void run()
   else if (PHONE_RE.test(phone.value)) search()
@@ -294,6 +298,7 @@ async function revealSearched(): Promise<string> {
         :reveal="revealSearched"
         testid="message-phone-decrypt"
         @revealed="badgeRevealed = true"
+        @hidden="badgeRevealed = false"
       />
       <PhoneMask v-else :value="displayMask" />
     </div>

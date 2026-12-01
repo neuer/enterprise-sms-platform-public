@@ -306,7 +306,7 @@ def test_release_gate_is_pinned_fail_closed_and_scans_all_release_images() -> No
     )
     assert "--severity HIGH,CRITICAL" in release
     assert "--exit-code 1" in release
-    assert "--scanners vuln" in release
+    assert "--scanners vuln,secret,misconfig" in release
     assert "--no-progress" in release
     for image in (
         "sms-platform-release-api",
@@ -744,6 +744,10 @@ if [ "$1" = "run" ]; then
           break
         fi
       done
+      if [ "${CORRUPT_SCAN:-0}" = "1" ]; then
+        printf '{"SchemaVersion":2,"Metadata":{"ImageID":"wrong"},"Results":[]}\n'
+        exit 0
+      fi
       printf '{"SchemaVersion":2,"ArtifactName":"%s",'\
 '"ArtifactType":"container_image","Metadata":{"ImageID":"%s"},'\
 '"Results":[{"Target":"%s","Class":"os-pkgs",'\
@@ -1111,6 +1115,7 @@ def test_gate_reports_are_created_only_on_success_and_stale_reports_are_removed(
     }
     cases = (
         (ROOT / "scripts/verify_release.sh", "FAIL_SCAN"),
+        (ROOT / "scripts/verify_release.sh", "CORRUPT_SCAN"),
         (ROOT / "scripts/verify_data_images.sh", "FAIL_PERSIST"),
     )
 

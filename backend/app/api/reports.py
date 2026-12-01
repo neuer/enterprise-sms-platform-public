@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request, status
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SecretStr, field_validator
+from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.concurrency import run_in_threadpool
@@ -638,6 +639,8 @@ async def export_step_up(
         )
     except ExportStepUpExpired:
         raise ApiError(401, "STEP_UP_REQUIRED", "二次认证失败", None) from None
+    except (RedisError, SQLAlchemyError):
+        raise ApiError(503, "AUTH_SESSION_UNAVAILABLE", "二次认证授权暂不可用", None) from None
     return ExportStepUpResponseModel(token=token)
 
 
@@ -758,6 +761,10 @@ async def download_export(
         return response
     except ExportStepUpExpired as error:
         raise ApiError(401, "STEP_UP_REQUIRED", str(error), None) from None
+    except RedisError:
+        raise ApiError(
+            503, "AUTH_SESSION_UNAVAILABLE", "下载二次认证状态暂不可用", None
+        ) from None
     except (ExportNotFound, OSError, ValueError, InvalidTag):
         raise ApiError(404, "NOT_FOUND", "导出文件不存在、不可用或已过期", None) from None
     except SQLAlchemyError:

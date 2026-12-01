@@ -119,7 +119,9 @@ async def confirm_resend_supplement(
             daily_quota=0,
         )
 
-    async def accept(request):  # type: ignore[no-untyped-def]
+    from app.services.pipeline import BatchResponse, SendRequest
+
+    async def accept(request: SendRequest) -> BatchResponse:
         app = pipeline_app
         if request.channel == "web":
             app = ApiAppContext(

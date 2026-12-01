@@ -162,6 +162,8 @@ async def maintain(
     *,
     dry_run: bool = False,
     future_months: int = 13,
+    drop_expired: bool = True,
+    audit_noop: bool = True,
 ) -> MaintenanceResult:
     """在 owner 事务中持锁维护未来窗口和保留边界。"""
 
@@ -217,7 +219,11 @@ async def maintain(
         existing[name] = parent
 
     missing = tuple(spec for spec in plan.create if spec.name not in existing)
-    expired = sorted(name for name in existing if partition_start(name) < plan.drop_before)
+    expired = (
+        sorted(name for name in existing if partition_start(name) < plan.drop_before)
+        if drop_expired
+        else []
+    )
     if not dry_run:
         for spec in missing:
             await connection.execute(
@@ -230,13 +236,29 @@ async def maintain(
         for name in expired:
             if existing[name] == "sms_message":
                 await _invalidate_message_partition_counts(connection, name)
-                # 保留追加式报告事实，仅删除已过保留期消息的派生关联。
+                # 保留追加式报告事实，仅删除已过保留期消息的派生投影、补发认领与下发前剔除关联。
                 await connection.execute(
                     text(f"""
                     DELETE FROM report_event_projection projection
                     USING {_qualified(name)} message
                     WHERE projection.message_id=message.id
                       AND projection.message_created_at=message.created_at
+                """)
+                )
+                await connection.execute(
+                    text(f"""
+                    DELETE FROM sms_resend_supplement_member member
+                    USING {_qualified(name)} message
+                    WHERE member.source_message_id=message.id
+                      AND member.source_message_created_at=message.created_at
+                """)
+                )
+                await connection.execute(
+                    text(f"""
+                    DELETE FROM sms_dispatch_exclusion exclusion
+                    USING {_qualified(name)} message
+                    WHERE exclusion.message_id=message.id
+                      AND exclusion.message_created_at=message.created_at
                 """)
                 )
                 # 正常 DETACH 校验外键并移除分区依赖；禁止 CASCADE 删除全局约束。
@@ -251,31 +273,32 @@ async def maintain(
                     f"DROP TABLE {_qualified(name)}"
                 )
             )
-        await connection.execute(
-            text(
-                """
-                INSERT INTO audit_log(
-                  actor,actor_subject_kind,action,object_type,object_id,after_val
-                )
-                VALUES (
-                  'partition-maintenance','system','partition.maintenance',
-                  'partition_window','scheduled',CAST(:payload AS jsonb)
-                )
-                """
-            ),
-            {
-                "payload": json.dumps(
-                    {
-                        "dropped": len(expired),
-                        "ensured": len(missing),
-                        "future_months": future_months,
-                        "retention_months": retention,
-                    },
-                    separators=(",", ":"),
-                    sort_keys=True,
-                )
-            },
-        )
+        if audit_noop or missing or expired:
+            await connection.execute(
+                text(
+                    """
+                    INSERT INTO audit_log(
+                      actor,actor_subject_kind,action,object_type,object_id,after_val
+                    )
+                    VALUES (
+                      'partition-maintenance','system','partition.maintenance',
+                      'partition_window','scheduled',CAST(:payload AS jsonb)
+                    )
+                    """
+                ),
+                {
+                    "payload": json.dumps(
+                        {
+                            "dropped": len(expired),
+                            "ensured": len(missing),
+                            "future_months": future_months,
+                            "retention_months": retention,
+                        },
+                        separators=(",", ":"),
+                        sort_keys=True,
+                    )
+                },
+            )
     return MaintenanceResult(len(missing), len(expired), False, dry_run)
 
 
@@ -291,20 +314,49 @@ async def _run_once(
         hide_parameters=True,
     )
     try:
+        if dry_run:
+            async with engine.begin() as connection:
+                return await maintain(connection, dry_run=True, future_months=future_months)
+
+        # 第一阶段独立事务先创建并提交缺失未来分区，
+        # 防止历史分区淘汰锁冲突或外键异常连带回滚未来分区。
         async with engine.begin() as connection:
-            # migrate 是 sms_owner；显式绑定受认证的 system 上下文后再写审计。
-            # owner 由数据库单独授权，api 仅用于选择隔离的签名域格式。
             await bind_connection_system_audit(
                 connection,
                 actor_name="partition-maintenance",
                 action="partition.maintenance",
                 producer_domain="api",
             )
-            return await maintain(
+            create_res = await maintain(
                 connection,
-                dry_run=dry_run,
+                dry_run=False,
                 future_months=future_months,
+                drop_expired=False,
+                audit_noop=False,
             )
+        if create_res.skipped:
+            return create_res
+
+        async with engine.begin() as connection:
+            await bind_connection_system_audit(
+                connection,
+                actor_name="partition-maintenance",
+                action="partition.maintenance",
+                producer_domain="api",
+            )
+            drop_res = await maintain(
+                connection,
+                dry_run=False,
+                future_months=future_months,
+                drop_expired=True,
+                audit_noop=(create_res.ensured == 0),
+            )
+        return MaintenanceResult(
+            create_res.ensured + drop_res.ensured,
+            drop_res.dropped,
+            drop_res.skipped and create_res.ensured == 0,
+            False,
+        )
     finally:
         await engine.dispose()
 

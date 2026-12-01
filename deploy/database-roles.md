@@ -28,8 +28,8 @@ default privileges 明确不向运行角色授权，因此新增表或序列必�
 下载入口仍必须把授权 task id 与密文文件名/AAD 绑定，数据库角色收窄不是文件身份校验的替代。
 
 `sms_send` 对异步导入只允许读取并更新/删除 `import_task`、读取并插入/删除
-`import_phone`，另有 `user_account SELECT` 用于固化导入完成审计；对生命周期清理只补充
-`idempotency_record`、终态 `callback_task` 和无主引用 `callback_report_event` 的删除权限。
+`import_phone`，另有 `user_account SELECT` 用于固化导入完成审计；对生命周期清理补充
+`idempotency_record`、终态 `callback_task`、无主引用 `callback_report_event` 与已完成 `outbox_event` 的删除权限，并通过受限 `SECURITY DEFINER` 函数 `compact_lifecycle_ledgers(text,timestamptz,integer)` 按保留期批量清理已终态的 `usage_chunk_allocation`（保留无 `closed` 处置的 `unknown_terminal` 分片）与过期终态 `idempotency_claim`（运行角色仍无这两张表的直接 `DELETE` 权限）。
 导入任务 INSERT、导入号码 UPDATE 及审计 UPDATE/DELETE 均明确禁止。
 
 签名和模板的创建、正文修改及删除仍只属于 `sms_accept`。`sms_send` 仅取得列级 UPDATE：
@@ -147,7 +147,7 @@ PUBLIC 没有 EXECUTE，`sms_metrics` 仅获得 `worker_lease_event(task_kind,ev
 锁序；它不授予 chunk.status，也不能代替处置审计。
 
 0124 为 `sms_accept`、`sms_export` 授予受限函数
-`lock_business_authorization(bigint,bigint,bigint,text,text,text,text,text)` 的 EXECUTE。
+`lock_business_authorization(bigint,bigint,bigint,text,text,text,text,text)` 的 EXECUTE（内部使用 `pg_advisory_xact_lock_shared`，与 `lock_admin_invariant` 的独占写锁互斥，但不阻塞并发业务读取与导出）。
 该 SECURITY DEFINER 函数固定 `search_path=pg_catalog`，所有业务表显式使用 public，
 撤销 PUBLIC 执行权限；仅验证当前主体并在调用者业务事务中加锁、返回布尔结果。
 不授予身份表直接 SELECT/INSERT/UPDATE/DELETE，不返回凭据或身份记录。

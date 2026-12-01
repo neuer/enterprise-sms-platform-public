@@ -164,7 +164,7 @@ export function useTemplateWorkspace(options: TemplateWorkspaceOptions) {
     } catch (error) {
       if (isCurrent()) ElMessage.error(errorText(error, "审核状态同步失败"))
     } finally {
-      if (isCurrent()) syncingId.value = null
+      syncingId.value = null
     }
   }
 
@@ -192,7 +192,7 @@ export function useTemplateWorkspace(options: TemplateWorkspaceOptions) {
     } catch (error) {
       if (isCurrent()) ElMessage.error(errorText(error, "模板删除失败"))
     } finally {
-      if (isCurrent()) removingId.value = null
+      removingId.value = null
     }
   }
 

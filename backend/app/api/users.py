@@ -91,6 +91,12 @@ class LocalUserCreateModel(StrictModel):
 
     @model_validator(mode="after")
     def validate_department(self) -> LocalUserCreateModel:
+        from app.core.sensitive_text import PHONE_IN_TEXT
+
+        for field_name in ("username", "display_name", "dept"):
+            val = getattr(self, field_name)
+            if isinstance(val, str) and PHONE_IN_TEXT.search(val):
+                raise ValueError(f"{field_name}不得包含手机号")
         self.dept = normalize_account_department(self.role, self.dept)
         return self
 

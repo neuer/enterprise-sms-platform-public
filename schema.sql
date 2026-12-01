@@ -1513,7 +1513,7 @@ BEGIN
   FOREACH candidate IN ARRAY NEW.custom_ids LOOP
     IF candidate !~ '^[A-Za-z0-9]{32}$'
        OR NOT EXISTS (
-         SELECT 1 FROM public.sms_chunk c WHERE trim(c.custom_id)=candidate
+         SELECT 1 FROM public.sms_chunk c WHERE c.custom_id=candidate
        ) THEN
       RAISE EXCEPTION 'raw vendor customId is not a known platform identifier'
         USING ERRCODE='23514';
@@ -2237,6 +2237,115 @@ CREATE FUNCTION compact_runtime_events(
         END
         $$;
 
+CREATE FUNCTION compact_lifecycle_ledgers(
+            p_stream text, p_cutoff timestamptz, p_limit integer
+        ) RETURNS bigint
+        LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+        DECLARE
+            retention_text text;
+            retention_days integer;
+            affected bigint;
+        BEGIN
+            IF p_stream IS NULL
+               OR p_stream NOT IN ('usage_chunk_allocation', 'idempotency_claim')
+               OR p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 1000
+               OR p_cutoff IS NULL OR NOT isfinite(p_cutoff)
+               OR p_cutoff>clock_timestamp() THEN
+                RAISE EXCEPTION 'invalid lifecycle ledger compaction request' USING ERRCODE='22023';
+            END IF;
+            IF p_stream = 'usage_chunk_allocation' THEN
+                SELECT value INTO retention_text FROM public.sys_config
+                WHERE key='usage_ledger_retention_days';
+                IF retention_text IS NULL OR retention_text !~ '^[0-9]{1,4}$' THEN
+                    RAISE EXCEPTION 'invalid usage ledger retention policy' USING ERRCODE='22023';
+                END IF;
+                retention_days := retention_text::integer;
+                IF retention_days NOT BETWEEN 1 AND 3650 THEN
+                    RAISE EXCEPTION 'invalid usage ledger retention policy' USING ERRCODE='22023';
+                END IF;
+                WITH due AS MATERIALIZED (
+                    SELECT a.chunk_id
+                    FROM public.usage_chunk_allocation a
+                    JOIN public.usage_reservation r ON r.id=a.reservation_id
+                    JOIN public.sms_batch b ON b.id=a.batch_id
+                    WHERE r.usage_date < ((p_cutoff AT TIME ZONE 'Asia/Shanghai')::date - retention_days)
+                      AND r.state IN ('released','committed')
+                      AND b.status IN ('completed','rejected','expired','cancelled')
+                      AND NOT EXISTS (
+                        SELECT 1 FROM public.usage_quota_entry q
+                        WHERE q.reservation_id=r.id AND q.expires_at>p_cutoff
+                      )
+                      AND NOT EXISTS (
+                        SELECT 1 FROM public.usage_frequency_entry f
+                        WHERE f.reservation_id=r.id AND f.expires_at>p_cutoff
+                      )
+                      AND NOT EXISTS (
+                        SELECT 1 FROM public.sms_chunk c
+                        WHERE c.batch_id=a.batch_id
+                          AND c.status NOT IN ('submitted','failed','unknown_terminal')
+                      )
+                      AND NOT EXISTS (
+                        SELECT 1 FROM public.sms_chunk c
+                        WHERE c.batch_id=a.batch_id AND c.status='unknown_terminal'
+                          AND NOT EXISTS (
+                            SELECT 1 FROM public.sms_uncertain_resolution ur
+                            WHERE ur.chunk_id=c.id AND ur.state='closed'
+                          )
+                      )
+                    ORDER BY a.chunk_id LIMIT p_limit FOR UPDATE OF a SKIP LOCKED
+                ), removed AS (
+                    DELETE FROM public.usage_chunk_allocation a USING due
+                    WHERE a.chunk_id=due.chunk_id RETURNING a.chunk_id
+                )
+                SELECT count(*) INTO affected FROM removed;
+                RETURN affected;
+            END IF;
+
+            SELECT value INTO retention_text FROM public.sys_config
+            WHERE key='job_history_days';
+            IF retention_text IS NULL OR retention_text !~ '^[0-9]{1,4}$' THEN
+                RAISE EXCEPTION 'invalid idempotency claim retention policy' USING ERRCODE='22023';
+            END IF;
+            retention_days := retention_text::integer;
+            IF retention_days NOT BETWEEN 1 AND 3650 THEN
+                RAISE EXCEPTION 'invalid idempotency claim retention policy' USING ERRCODE='22023';
+            END IF;
+            WITH due AS MATERIALIZED (
+                SELECT q.id
+                FROM public.idempotency_claim q
+                LEFT JOIN public.sms_batch b ON b.id=q.batch_id
+                WHERE q.state IN ('completed','released','expired')
+                  AND q.expires_at <= p_cutoff - make_interval(days=>retention_days)
+                  AND (q.result_expires_at IS NULL OR q.result_expires_at <= p_cutoff)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM public.idempotency_record i
+                    WHERE i.scope_kind=q.scope_kind AND i.scope_id=q.scope_id AND i.biz_id=q.biz_id
+                  )
+                  AND (
+                    q.batch_id IS NULL
+                    OR (
+                      b.id IS NOT NULL
+                      AND b.status IN ('completed','rejected','expired','cancelled')
+                      AND NOT EXISTS (
+                        SELECT 1 FROM public.sms_chunk c
+                        WHERE c.batch_id=b.id AND c.status NOT IN ('submitted','failed')
+                      )
+                      AND NOT EXISTS (
+                        SELECT 1 FROM public.callback_task t
+                        WHERE t.batch_id=b.id AND t.status NOT IN ('done','dead')
+                      )
+                    )
+                  )
+                ORDER BY q.id LIMIT p_limit FOR UPDATE OF q SKIP LOCKED
+            ), removed AS (
+                DELETE FROM public.idempotency_claim q USING due
+                WHERE q.id=due.id RETURNING q.id
+            )
+            SELECT count(*) INTO affected FROM removed;
+            RETURN affected;
+        END
+        $$;
+
 -- ─────────────── 余额 / 告警 ───────────────
 CREATE TABLE balance_snapshot (
     id         BIGSERIAL PRIMARY KEY,
@@ -2273,6 +2382,7 @@ CREATE TABLE outbox_event (
                      'app.tasks.bind_template',
                      'app.tasks.adopt_sign',
                      'app.tasks.sync_template',
+                     'app.tasks.process_import',
                      'app.tasks.send.process_batch',
                      'app.tasks.send.process_chunk',
                      'app.tasks.deliver_callback',
@@ -2391,7 +2501,11 @@ CREATE TABLE outbox_event (
           )
         )
         OR (
-          task_name='app.tasks.outbox.release_usage'
+          task_name IN (
+            'app.tasks.process_import',
+            'app.tasks.outbox.release_usage',
+            'app.tasks.outbox.publish_usage_projection'
+          )
           AND jsonb_array_length(args)=1
           AND jsonb_typeof(args->0)='string'
           AND args->>0 ~ (
@@ -2400,12 +2514,19 @@ CREATE TABLE outbox_event (
           )
         )
         OR (
-          task_name='app.tasks.outbox.publish_usage_projection'
-          AND jsonb_array_length(args)=1
-          AND jsonb_typeof(args->0)='string'
-          AND args->>0 ~ (
-            '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-'
-            || '[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+          task_name='app.tasks.outbox.trigger_job'
+          AND (
+            (
+              jsonb_array_length(args)=1
+              AND jsonb_typeof(args->0)='string'
+              AND args->>0 ~ '^app[.]tasks[.][a-z][a-z0-9_]{0,63}$'
+            )
+            OR (
+              jsonb_array_length(args)=2
+              AND args->>0='app.tasks.sync_signs'
+              AND jsonb_typeof(args->1)='number'
+              AND args->>1 ~ '^[1-9][0-9]*$'
+            )
           )
         )
       )
@@ -2447,18 +2568,19 @@ CREATE TABLE outbox_event (
           AND aggregate_id ~ '^[0-9]+$'
         )
         OR (
-          task_name='app.tasks.outbox.release_usage'
+          task_name IN (
+            'app.tasks.process_import',
+            'app.tasks.outbox.release_usage',
+            'app.tasks.outbox.publish_usage_projection'
+          )
           AND aggregate_id ~ (
             '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-'
             || '[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
           )
         )
         OR (
-          task_name='app.tasks.outbox.publish_usage_projection'
-          AND aggregate_id ~ (
-            '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-'
-            || '[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
-          )
+          task_name='app.tasks.outbox.trigger_job'
+          AND aggregate_id ~ '^([a-z][a-z0-9_]{0,63}|[1-9][0-9]*)$'
         )
       )
       AND (
@@ -2476,6 +2598,13 @@ CREATE TABLE outbox_event (
           || '(template[.]bind|sign[.]bind|sign[.]adopt)[:][1-9][0-9]*[:]'
           || '[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-'
           || '[89ab][0-9a-f]{3}-[0-9a-f]{12}|'
+          || 'import[.]parse[:][0-9a-f]{8}-[0-9a-f]{4}-'
+          || '[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-'
+          || '[0-9a-f]{12}|'
+          || 'job[.]trigger[:][a-z][a-z0-9_]{0,63}[:][0-9a-f]{8}-[0-9a-f]{4}-'
+          || '[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-'
+          || '[0-9a-f]{12}|'
+          || 'job[.]trigger[:]sync_signs[:][1-9][0-9]*[:][1-9][0-9]*|'
           || 'usage[.]release[:][0-9a-f]{8}-[0-9a-f]{4}-'
           || '[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-'
           || '[0-9a-f]{12}|'
@@ -2571,6 +2700,9 @@ CREATE TABLE usage_chunk_allocation (
     app_id BIGINT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE INDEX idx_usage_chunk_allocation_reservation
+    ON usage_chunk_allocation(reservation_id)
+    WHERE reservation_id IS NOT NULL;
 CREATE TABLE usage_chunk_release (
     effect_generation INTEGER CHECK (effect_generation > 0),
     resolution_id BIGINT PRIMARY KEY
@@ -3413,6 +3545,12 @@ GRANT USAGE, SELECT ON SEQUENCE
     auth_transition_dead_letter_id_seq
 TO sms_auth;
 
+CREATE TABLE IF NOT EXISTS alembic_version (
+    version_num VARCHAR(64) NOT NULL
+        CONSTRAINT alembic_version_pkc PRIMARY KEY
+);
+ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(64);
+
 -- API 消息受理、管理页面与运行控制；账号表写入仍只属于 sms_auth。
 GRANT SELECT ON
     app, dept_quota, sms_batch, sms_resend_action, idempotency_record, idempotency_claim,
@@ -3816,7 +3954,7 @@ BEGIN
        OR (p_mode='admin' AND p_role IS DISTINCT FROM 'admin') THEN
         RETURN FALSE;
     END IF;
-    PERFORM pg_advisory_xact_lock(783692261159983410::bigint);
+    PERFORM pg_advisory_xact_lock_shared(783692261159983410::bigint);
     SELECT ua.id INTO matched
       FROM public.user_account ua
       JOIN public.auth_identity ai ON ai.account_id=ua.id
@@ -3846,6 +3984,8 @@ $$;
 REVOKE ALL ON FUNCTION lock_business_authorization(bigint,bigint,bigint,text,text,text,text,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION lock_business_authorization(bigint,bigint,bigint,text,text,text,text,text) TO sms_accept,sms_export;
 
--- 观测保留期清理函数以 owner 短事务执行；运行角色不获得明细直接删除权限。
+-- 观测与生命周期保留期清理函数以 owner 短事务执行；运行角色不获得明细直接删除权限。
 REVOKE ALL ON FUNCTION compact_runtime_events(text,timestamptz,integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION compact_runtime_events(text,timestamptz,integer) TO sms_send;
+REVOKE ALL ON FUNCTION compact_lifecycle_ledgers(text,timestamptz,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION compact_lifecycle_ledgers(text,timestamptz,integer) TO sms_send;
