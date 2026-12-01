@@ -20,18 +20,13 @@ import {
 } from "../../api/ops"
 
 import { useConfirmActions } from "../../lib/confirm"
-const { confirmAuditedAction } = useConfirmActions()
-
 import { errorText } from "../../lib/error"
-
 import { DEFAULT_PAGE_SIZE } from "../../lib/labels"
-
 import { formatDateTime } from "../../lib/time"
-
 import EmptyState from "../../components/EmptyState.vue"
-
 import LoadErrorAlert from "../../components/LoadErrorAlert.vue"
 
+const { confirmAuditedAction } = useConfirmActions()
 const props = defineProps<{ active: boolean }>()
 
 const rawSource = ref<"" | RawLogItem["source"]>("")

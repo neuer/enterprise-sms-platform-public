@@ -5,8 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from sqlalchemy import text
@@ -14,96 +13,14 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.auth.backends import InvalidCredentials
-from app.core.auth.users import AuthContextChanged, SqlUserRepository
+from app.core.auth.users import AuthContextChanged
 from app.core.runtime_resources import close_runtime_resources
+from tests.integration.auth_flow_fixtures import _create_local, _users
 
 pytestmark = pytest.mark.skipif(
     "SECURITY_SESSION_POSTGRES_DSN" not in os.environ,
     reason="requires isolated migrated PostgreSQL",
 )
-
-
-async def _create_local(
-    engine: Any,
-    login_name: str,
-    *,
-    must_change: bool = False,
-) -> tuple[int, int, int, int]:
-    async with engine.begin() as connection:
-        provider_id = int(
-            (
-                await connection.execute(text("SELECT id FROM auth_provider WHERE code='local'"))
-            ).scalar_one()
-        )
-        account_id = int(
-            (
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO user_account(display_name,dept,role,role_override,status)
-                        VALUES(:display_name,'测试部','operator',TRUE,1)
-                        RETURNING id
-                        """
-                    ),
-                    {"display_name": login_name},
-                )
-            ).scalar_one()
-        )
-        identity_id = int(
-            (
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO auth_identity(
-                          account_id,provider_id,login_name,
-                          normalized_login_name,external_subject,status
-                        ) VALUES(
-                          :account_id,:provider_id,:login_name,
-                          :login_name,:external_subject,1
-                        ) RETURNING id
-                        """
-                    ),
-                    {
-                        "account_id": account_id,
-                        "provider_id": provider_id,
-                        "login_name": login_name,
-                        "external_subject": f"local:{login_name}",
-                    },
-                )
-            ).scalar_one()
-        )
-        await connection.execute(
-            text(
-                """
-                INSERT INTO local_credential(
-                  identity_id,password_hash,must_change_password,temporary_password_expires_at
-                ) VALUES(:identity_id,'old-hash',:must_change,
-                  CASE WHEN :must_change THEN now()+interval '24 hours' ELSE NULL END)
-                """
-            ),
-            {"identity_id": identity_id, "must_change": must_change},
-        )
-        row = (
-            await connection.execute(
-                text(
-                    """
-                    SELECT ua.security_version,lc.credential_version
-                    FROM user_account ua
-                    JOIN local_credential lc ON lc.identity_id=:identity_id
-                    WHERE ua.id=:account_id
-                    """
-                ),
-                {"account_id": account_id, "identity_id": identity_id},
-            )
-        ).mappings().one()
-    return account_id, identity_id, int(row["security_version"]), int(row["credential_version"])
-
-
-def _users() -> SqlUserRepository:
-    database_url = make_url(os.environ["SECURITY_SESSION_POSTGRES_DSN"])
-    return SqlUserRepository(
-        cast(Any, SimpleNamespace(database_url_for=lambda _role: database_url))
-    )
 
 
 async def _admin_reset_password(

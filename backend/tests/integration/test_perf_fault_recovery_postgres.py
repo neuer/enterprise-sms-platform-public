@@ -21,12 +21,14 @@ from app.services.outbox import (
 )
 from app.services.outbox_repository import SqlOutboxRepository, enqueue_outbox
 from app.services.reconcile_repository import SqlRecoveryRepository
-from tests.integration.test_inflight_split_capacity_postgres import (
+from tests.integration.pipeline_postgres_fixtures import (
     _chunk_status,
-    _insert_app,
     _seed_parent,
 )
-from tests.integration.test_inflight_split_capacity_postgres import (
+from tests.integration.pipeline_postgres_fixtures import (
+    insert_split_app as _insert_app,
+)
+from tests.integration.pipeline_postgres_fixtures import (
     split_env as split_env,
 )
 

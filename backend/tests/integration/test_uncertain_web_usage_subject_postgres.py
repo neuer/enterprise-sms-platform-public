@@ -1,133 +1,48 @@
 from __future__ import annotations
 
 import json
-import os
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 from uuid import uuid4
 
 import pytest
-import pytest_asyncio
-from sqlalchemy import event, text
-from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy import text
 
 from app.core.apikey import ApiAppContext
-from app.core.auth.accounts import SecurityPrincipal, UncertainEffectPrincipal
+from app.core.auth.accounts import UncertainEffectPrincipal
 from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
-from app.core.runtime_resources import (
-    _set_audit_transaction_context,
-    bind_connection_system_audit,
-)
+from app.core.runtime_resources import bind_connection_system_audit
 from app.services.crypto import CryptoService, EncryptionContext
-from app.services.idempotency import IdempotencyCoordinator
 from app.services.pipeline import (
     AllFiltered,
     BatchResponse,
     InFlightLimitExceeded,
-    PipelineConfig,
     SendPipeline,
     SensitiveWord,
 )
-from app.services.pipeline_repository import SqlPipelineStore
 from app.services.quota import QuotaExceeded
 from app.services.send_admission import SendAdmissionRejected
-from app.services.uncertain_resolution import (
-    UncertainResolutionConflict,
-    UncertainResolutionService,
-)
-from app.services.usage_ledger import UsageLedgerService, UsageProjectionUnavailable
-from app.services.usage_subject import SYSTEM_UNCERTAIN_RESEND_APP_NAME
-from scripts_support.maintain_partitions import maintain
+from app.services.uncertain_resolution import UncertainResolutionConflict
+from app.services.usage_ledger import UsageProjectionUnavailable
 from tests.business_ids import new_business_id
-
-pytestmark = pytest.mark.skipif(
-    "OUTBOX_POSTGRES_DSN" not in os.environ or "AUTH_GUARD_REDIS_URL" not in os.environ,
-    reason="requires isolated migrated PostgreSQL and Redis 7",
+from tests.integration.pipeline_postgres_fixtures import _NoDisposeEngine
+from tests.integration.uncertain_web_fixtures import (
+    UNCERTAIN_WEB_POSTGRES_MARK,
+    EngineBoundLedger,
+    _apply_as_send,
+    _approve,
+    _insert_unknown,
+    _phone,
+    _pipeline,
+    _send_runtime,
 )
+from tests.integration.uncertain_web_fixtures import (
+    env as env,
+)
+from tests.support.crypto_fixtures import make_crypto, make_rotated_crypto
 
-_AES = os.environ.get("TEST_DATA_AES_KEY") or __import__("base64").b64encode(b"v" * 32).decode()
-_HMAC = os.environ.get("TEST_DATA_HMAC_KEY") or __import__("base64").b64encode(b"v" * 32).decode()
-
-
-def _crypto() -> CryptoService:
-    return CryptoService.from_secret_values(_AES, _HMAC)
-
-
-def _phone(nonce: str, seed: int) -> str:
-    return f"138{(int(nonce[:8], 16) + seed) % 10**8:08d}"
-
-
-class EngineBoundStore(SqlPipelineStore):
-    def __init__(self, engine: Any, settings: Any) -> None:
-        super().__init__(settings=settings, crypto=_crypto())
-        self._bound_engine = engine
-        sync_engine = engine.sync_engine
-        if not getattr(sync_engine, "_sms_uncertain_audit_begin", False):
-            event.listen(sync_engine, "begin", _set_audit_transaction_context)
-            sync_engine._sms_uncertain_audit_begin = True
-
-    def _engine(self) -> Any:
-        return self._bound_engine
-
-
-class EngineBoundLedger(UsageLedgerService):
-    def __init__(self, engine: Any, redis: Any, settings: Any) -> None:
-        super().__init__(redis, settings)
-        self._bound_engine = engine
-
-    def _engine(self) -> Any:
-        return self._bound_engine
-
-
-class _NoDisposeEngine:
-    """apply_effect / confirm 会 dispose；测试共享 engine 不能被关掉。"""
-
-    def __init__(self, engine: Any) -> None:
-        self._engine = engine
-
-    def begin(self) -> Any:
-        return self._engine.begin()
-
-    def connect(self) -> Any:
-        return self._engine.connect()
-
-    async def dispose(self) -> None:
-        return None
-
-
-class EngineBoundResolution(UncertainResolutionService):
-    def __init__(self, engine: Any, crypto: CryptoService) -> None:
-        super().__init__(crypto)
-        self._bound_engine = _NoDisposeEngine(engine)
-
-    def _engine(self) -> Any:
-        return self._bound_engine
-
-
-class PolicyStore(EngineBoundStore):
-    def __init__(self, engine: Any, settings: Any) -> None:
-        super().__init__(engine, settings)
-        self.blocked: set[str] = set()
-        self.sensitive = False
-
-    async def blacklisted(self, phone_hmacs: set[str]) -> set[str]:
-        return self.blocked & phone_hmacs
-
-    async def sensitive_hits(self, content: str) -> list[str]:
-        return ["违禁"] if self.sensitive else []
-
-
-
-
-
-class FakePublisher:
-    def __init__(self) -> None:
-        self.events: list[tuple[str, str]] = []
-
-    async def enqueue(self, batch_no: str, queue: str) -> None:
-        self.events.append((batch_no, queue))
+pytestmark = UNCERTAIN_WEB_POSTGRES_MARK
 
 
 class DenyAdmission:
@@ -148,84 +63,6 @@ class FailRedis:
 
     async def set(self, *_args: object, **_kwargs: object) -> bool:
         raise ConnectionError("synthetic redis outage")
-
-
-async def _prepare_db(engine: Any) -> None:
-    async with engine.begin() as connection:
-        await bind_connection_system_audit(
-            connection,
-            actor_name="partition-maintenance",
-            action="partition.maintenance",
-            producer_domain="api",
-        )
-        await maintain(connection, future_months=3)
-
-
-async def _insert_admin(engine: Any, nonce: str, suffix: str) -> SecurityPrincipal:
-    login = f"u633{suffix}{nonce[:8]}"
-    async with engine.begin() as connection:
-        account_id = int(
-            (
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO user_account(display_name,dept,role)
-                        VALUES(:login,'平台部','admin') RETURNING id
-                        """
-                    ),
-                    {"login": login},
-                )
-            ).scalar_one()
-        )
-        provider_id = int(
-            (
-                await connection.execute(
-                    text("SELECT id FROM auth_provider WHERE code='local'")
-                )
-            ).scalar_one()
-        )
-        identity_id = int(
-            (
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO auth_identity(
-                          account_id,provider_id,login_name,
-                          normalized_login_name,external_subject
-                        ) VALUES(
-                          :account_id,:provider_id,:login,:login,:subject
-                        ) RETURNING id
-                        """
-                    ),
-                    {
-                        "account_id": account_id,
-                        "provider_id": provider_id,
-                        "login": login,
-                        "subject": f"local:{login}",
-                    },
-                )
-            ).scalar_one()
-        )
-    return SecurityPrincipal(account_id, identity_id, login, "平台部", "admin")
-
-
-async def _system_app_id(engine: Any) -> int:
-    async with engine.connect() as connection:
-        value = await connection.scalar(
-            text(
-                """
-                SELECT id FROM app
-                WHERE name=:name AND usage_subject_kind='system_effect'
-                """
-            ),
-            {"name": SYSTEM_UNCERTAIN_RESEND_APP_NAME},
-        )
-    if value is None:
-        raise AssertionError("system-uncertain-resend app missing")
-    app_id = int(value)
-    if app_id < 1:
-        raise AssertionError("system-uncertain-resend app_id must be positive")
-    return app_id
 
 
 async def _insert_api_app(engine: Any, nonce: str, *, categories: str = "notice") -> int:
@@ -252,183 +89,6 @@ async def _insert_api_app(engine: Any, nonce: str, *, categories: str = "notice"
                 )
             ).scalar_one()
         )
-
-
-async def _insert_unknown(
-    engine: Any,
-    crypto: CryptoService,
-    *,
-    channel: str,
-    dept: str,
-    app_id: int | None,
-    phone: str,
-    category: str = "notice",
-    content: str = "人工重发通知",
-) -> tuple[int, int, int]:
-    batch_no = uuid4().hex
-    custom_id = uuid4().hex
-    display = crypto.encrypt_bound_packed_text(
-        content,
-        EncryptionContext(
-            domain="sms-display-content",
-            table="sms_batch",
-            column="display_content_enc",
-            object_id=batch_no,
-        ),
-    )
-    send = crypto.encrypt_bound_packed_text(
-        content,
-        EncryptionContext(
-            domain="sms-content",
-            table="sms_batch",
-            column="send_content_enc",
-            object_id=batch_no,
-        ),
-    )
-    protected = crypto.protect_phone(phone)
-    async with engine.begin() as connection:
-        batch_id = int(
-            (
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO sms_batch(
-                          batch_no,category,channel,app_id,creator,dept,content,
-                          display_content_enc,send_content_enc,segments,quota_cost,
-                          status,total,unknown_cnt
-                        ) VALUES(
-                          :batch_no,:category,:channel,:app_id,'integration',:dept,
-                          '[encrypted]',:display,:send,1,1,'completed_unknown',1,1
-                        ) RETURNING id
-                        """
-                    ),
-                    {
-                        "batch_no": batch_no,
-                        "category": category,
-                        "channel": channel,
-                        "app_id": app_id,
-                        "dept": dept,
-                        "display": display,
-                        "send": send,
-                    },
-                )
-            ).scalar_one()
-        )
-        chunk_id = int(
-            (
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO sms_chunk(
-                          batch_id,chunk_no,custom_id,phone_count,status,
-                          unknown_terminal_at
-                        ) VALUES(
-                          :batch_id,1,:custom_id,1,'unknown_terminal',now()
-                        ) RETURNING id
-                        """
-                    ),
-                    {"batch_id": batch_id, "custom_id": custom_id},
-                )
-            ).scalar_one()
-        )
-        await connection.execute(
-            text(
-                """
-                INSERT INTO sms_message(
-                  batch_id,chunk_id,phone_enc,phone_hmac,phone_mask,key_version,status
-                ) VALUES(
-                  :batch_id,:chunk_id,:enc,:hmac,:mask,:version,'unknown'
-                )
-                """
-            ),
-            {
-                "batch_id": batch_id,
-                "chunk_id": chunk_id,
-                "enc": protected.phone_enc,
-                "hmac": protected.phone_hmac,
-                "mask": protected.phone_mask,
-                "version": protected.key_version,
-            },
-        )
-    return batch_id, chunk_id
-
-
-def _pipeline(
-    store: SqlPipelineStore,
-    ledger: UsageLedgerService,
-    redis: Any,
-    *,
-    admission: Any = None,
-    frequency: Any | None = None,
-) -> SendPipeline:
-    return SendPipeline(
-        store=store,
-        idempotency=IdempotencyCoordinator(redis, store),
-        crypto=_crypto(),
-
-
-        publisher=FakePublisher(),
-        usage_ledger=ledger,
-        admission_guard=admission,
-        config=PipelineConfig(),
-    )
-
-
-async def _approve(
-    service: UncertainResolutionService,
-    chunk_id: int,
-    proposer: SecurityPrincipal,
-    confirmer: SecurityPrincipal,
-) -> int:
-    proposed = await service.propose(chunk_id, "resend_new_batch", proposer)
-    confirmed = await service.confirm(proposed.id, confirmer)
-    assert confirmed.source_dept not in {None, "", "web"} or confirmed.source_channel == "web"
-    return confirmed.id
-
-
-@pytest_asyncio.fixture
-async def env() -> Any:
-    database_url = make_url(os.environ["OUTBOX_POSTGRES_DSN"])
-    engine = create_async_engine(database_url, hide_parameters=True)
-    await _prepare_db(engine)
-    from redis.asyncio import Redis
-
-    redis = Redis.from_url(os.environ["AUTH_GUARD_REDIS_URL"], decode_responses=True)
-    settings = cast(
-        Any,
-        SimpleNamespace(
-            database_url=database_url,
-            redis_control_url=os.environ["AUTH_GUARD_REDIS_URL"],
-            vendor_mock=True,
-        ),
-    )
-    store = PolicyStore(engine, settings)
-    ledger = EngineBoundLedger(engine, redis, settings)
-    crypto = _crypto()
-    service = EngineBoundResolution(engine, crypto)
-    nonce = uuid4().hex
-    proposer = await _insert_admin(engine, nonce, "a")
-    confirmer = await _insert_admin(engine, nonce, "b")
-    system_app_id = await _system_app_id(engine)
-    try:
-        yield SimpleNamespace(
-            engine=engine,
-            redis=redis,
-            settings=settings,
-            store=store,
-            ledger=ledger,
-            service=service,
-            proposer=proposer,
-            confirmer=confirmer,
-            system_app_id=system_app_id,
-            nonce=nonce,
-        )
-    finally:
-        if getattr(engine.sync_engine, "_sms_uncertain_audit_begin", False):
-            event.remove(engine.sync_engine, "begin", _set_audit_transaction_context)
-            engine.sync_engine._sms_uncertain_audit_begin = False
-        await redis.aclose()
-        await engine.dispose()
 
 
 async def _apply(
@@ -494,7 +154,7 @@ async def test_web_unknown_dual_control_creates_child(
 ) -> None:
     batch_id, chunk_id = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="web",
         dept="运营一部",
         app_id=None,
@@ -552,7 +212,7 @@ async def test_api_unknown_uses_source_app(
     app_id = await _insert_api_app(env.engine, env.nonce)
     _batch_id, chunk_id = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="api",
         dept="研发部",
         app_id=app_id,
@@ -595,7 +255,7 @@ async def test_disabled_source_app_is_manual(
     app_id = await _insert_api_app(env.engine, env.nonce + "d")
     _batch_id, chunk_id = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="api",
         dept="研发部",
         app_id=app_id,
@@ -625,7 +285,7 @@ async def test_revoked_category_is_manual(
     app_id = await _insert_api_app(env.engine, env.nonce + "c", categories="notice")
     _batch_id, chunk_id = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="api",
         dept="研发部",
         app_id=app_id,
@@ -681,7 +341,7 @@ async def test_system_quota_exceeded_rejects(
     try:
         _batch_id, chunk_id = await _insert_unknown(
             env.engine,
-            _crypto(),
+            make_crypto(b"v"),
             channel="web",
             dept="运营一部",
             app_id=None,
@@ -691,7 +351,7 @@ async def test_system_quota_exceeded_rejects(
         await _apply(env, first, _pipeline(env.store, env.ledger, env.redis), monkeypatch)
         _batch_id2, chunk_id2 = await _insert_unknown(
             env.engine,
-            _crypto(),
+            make_crypto(b"v"),
             channel="web",
             dept="运营一部",
             app_id=None,
@@ -716,14 +376,14 @@ async def test_blacklist_sensitive_admission_inflight_reject(
     phone = _phone(env.nonce, 19)
     _batch_id, chunk_id = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="web",
         dept="运营一部",
         app_id=None,
         phone=phone,
     )
     resolution_id = await _approve(env.service, chunk_id, env.proposer, env.confirmer)
-    hmac = _crypto().protect_phone(phone).phone_hmac
+    hmac = make_crypto(b"v").protect_phone(phone).phone_hmac
     env.store.blocked = {hmac}
     with pytest.raises(AllFiltered):
         await _apply(env, resolution_id, _pipeline(env.store, env.ledger, env.redis), monkeypatch)
@@ -738,7 +398,7 @@ async def test_blacklist_sensitive_admission_inflight_reject(
     env.store.sensitive = True
     _batch_id2, chunk_id2 = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="web",
         dept="运营一部",
         app_id=None,
@@ -751,7 +411,7 @@ async def test_blacklist_sensitive_admission_inflight_reject(
     env.store.sensitive = False
     _batch_freq, chunk_freq = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="web",
         dept="运营一部",
         app_id=None,
@@ -773,7 +433,7 @@ async def test_blacklist_sensitive_admission_inflight_reject(
 
     _batch_id3, chunk_id3 = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="web",
         dept="运营一部",
         app_id=None,
@@ -790,7 +450,7 @@ async def test_blacklist_sensitive_admission_inflight_reject(
 
     _batch_id4, chunk_id4 = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="web",
         dept="运营一部",
         app_id=None,
@@ -833,7 +493,7 @@ async def test_worker_crash_recovers_same_child(
 ) -> None:
     _batch_id, chunk_id = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="web",
         dept="运营一部",
         app_id=None,
@@ -915,7 +575,7 @@ async def test_concurrent_effect_workers_one_child(
 
     _batch_id, chunk_id = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="web",
         dept="运营一部",
         app_id=None,
@@ -956,7 +616,7 @@ async def test_generation_mismatch_is_manual(
 ) -> None:
     _batch_id, chunk_id = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="web",
         dept="运营一部",
         app_id=None,
@@ -992,7 +652,7 @@ async def test_disabled_confirmer_is_manual(
 ) -> None:
     _batch_id, chunk_id = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="web",
         dept="运营一部",
         app_id=None,
@@ -1018,7 +678,7 @@ async def test_disabled_confirmer_is_manual(
 async def test_stock_web_resolution_without_dept_is_isolated(env: Any) -> None:
     _batch_id, chunk_id = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="web",
         dept="运营一部",
         app_id=None,
@@ -1085,7 +745,7 @@ async def test_usage_ledger_outage_is_retryable_then_recovers(
 ) -> None:
     _batch_id, chunk_id = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="web",
         dept="运营一部",
         app_id=None,
@@ -1118,7 +778,7 @@ async def test_late_evidence_and_callback_preserved(
     app_id = await _insert_api_app(env.engine, env.nonce + "cb")
     batch_id, chunk_id = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="api",
         dept="研发部",
         app_id=app_id,
@@ -1181,7 +841,7 @@ async def test_ordinary_legacy_named_candidate_is_not_claimed(
     source_app = await _insert_api_app(env.engine, env.nonce)
     _source, chunk_id = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="api",
         dept="运营一部",
         app_id=source_app,
@@ -1262,7 +922,7 @@ async def test_child_relation_failure_rolls_back_entire_acceptance(
 
     _source, chunk_id = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="web",
         dept="运营一部",
         app_id=None,
@@ -1331,7 +991,7 @@ async def test_proven_legacy_child_can_recover_using_system_audit_and_fingerprin
 ) -> None:
     _source, chunk_id = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="web",
         dept="运营一部",
         app_id=None,
@@ -1380,7 +1040,7 @@ async def test_effect_lost_accept_response_recovers_atomic_child(
 ) -> None:
     _source, chunk_id = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="web",
         dept="运营一部",
         app_id=None,
@@ -1420,7 +1080,7 @@ async def test_effect_uses_send_runtime_permissions(
 ) -> None:
     _source, chunk_id = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="web",
         dept="运营一部",
         app_id=None,
@@ -1471,63 +1131,6 @@ async def test_effect_uses_send_runtime_permissions(
         await runtime.engine.dispose()
 
 
-async def _send_runtime(env: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
-    """只在官方一次性库创建合成登录；不补业务 GRANT 或覆盖待测迁移函数。"""
-    from app.settings import get_settings
-
-    password = uuid4().hex
-    key = bytes.fromhex("35" * 32)
-    async with env.engine.begin() as connection:
-        await connection.execute(text(f"ALTER ROLE sms_send WITH LOGIN PASSWORD '{password}'"))
-        await connection.execute(
-            text(
-                "INSERT INTO audit_context_signing_key(key_kind,key_material,updated_at) "
-                "VALUES ('system:realtime',:key,now()) ON CONFLICT (key_kind) DO UPDATE "
-                "SET key_material=EXCLUDED.key_material,updated_at=now()"
-            ),
-            {"key": key},
-        )
-    settings = get_settings().model_copy(update={"audit_producer_domain": "realtime"})
-    monkeypatch.setattr("app.settings.get_settings", lambda: settings)
-    key_reads = []
-
-    def read_key(name: str) -> bytes:
-        key_reads.append(name)
-        assert name == "audit_system_realtime_context_key"
-        return key
-
-    monkeypatch.setattr("app.core.runtime_resources._audit_context_key", read_key)
-    url = env.settings.database_url.set(username="sms_send", password=password)
-    engine = create_async_engine(url, hide_parameters=True)
-    store_settings = SimpleNamespace(
-        database_url=url, redis_control_url=env.settings.redis_control_url, vendor_mock=True
-    )
-    store = PolicyStore(engine, store_settings)
-    ledger = EngineBoundLedger(engine, env.redis, store_settings)
-    return SimpleNamespace(
-        engine=engine,
-        service=EngineBoundResolution(engine, _crypto()),
-        pipeline=_pipeline(store, ledger, env.redis),
-        key_reads=key_reads,
-    )
-
-
-async def _apply_as_send(runtime: Any, resolution_id: int, monkeypatch: pytest.MonkeyPatch) -> Any:
-    async def pipeline(
-        *,
-        dept: str,
-        include_acceptance_limiter: bool = False,
-        settings: object = None,
-    ) -> SendPipeline:
-        del dept, include_acceptance_limiter, settings
-        return runtime.pipeline
-
-    monkeypatch.setattr("app.services.pipeline.factory.build_send_pipeline", pipeline)
-    # 实际 Outbox worker 没有人类请求上下文，系统审计在写入事务单独绑定。
-    with audit_principal_scope(), correlation_scope(uuid4()):
-        return await runtime.service.apply_effect(resolution_id)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "change", ["actor", "generation", "marker", "relation", "provenance", "closed", "signature"]
@@ -1539,7 +1142,7 @@ async def test_send_audit_rejects_unproven_internal_creation(
 
     _source, chunk_id = await _insert_unknown(
         env.engine,
-        _crypto(),
+        make_crypto(b"v"),
         channel="web",
         dept="运营一部",
         app_id=None,
@@ -1641,7 +1244,7 @@ async def test_r8_resend_uses_current_cost_policy_and_recovers_same_child(
 ) -> None:
     app_id = await _insert_api_app(env.engine, env.nonce)
     _, chunk_id = await _insert_unknown(
-        env.engine, _crypto(), channel="api", dept="研发部", app_id=app_id,
+        env.engine, make_crypto(b"v"), channel="api", dept="研发部", app_id=app_id,
         phone=_phone(env.nonce, 92), content="通" * 70,
     )
     resolution_id = await _approve(env.service, chunk_id, env.proposer, env.confirmer)
@@ -1701,7 +1304,7 @@ async def _r9_report(env: Any, chunk_id: int, *, status: int = 1) -> None:
         raw_id = await connection.scalar(text("""
             INSERT INTO raw_vendor_log(source,payload_enc,payload_sha256,key_version,
               custom_ids,item_count) VALUES('report',:enc,:digest,1,:ids,1) RETURNING id
-        """), {"enc": _crypto().encrypt_bound_packed_text('{}', EncryptionContext(
+        """), {"enc": make_crypto(b"v").encrypt_bound_packed_text('{}', EncryptionContext(
             domain="vendor-raw", table="raw_vendor_log",
             column="payload_enc", object_id="synthetic",
         )), "digest": uuid4().hex * 2,
@@ -1723,7 +1326,7 @@ async def test_r9_report_before_child_save_rejects_stale_snapshot(
     env: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     batch_id, chunk_id = await _insert_unknown(
-        env.engine, _crypto(), channel="web", dept="运营一部", app_id=None,
+        env.engine, make_crypto(b"v"), channel="web", dept="运营一部", app_id=None,
         phone=_phone(env.nonce, 90),
     )
     resolution_id = await _approve(env.service, chunk_id, env.proposer, env.confirmer)
@@ -1765,7 +1368,7 @@ async def test_r9_source_changes_roll_back_and_release_only_unbound(
     from datetime import timedelta
 
     batch_id, chunk_id = await _insert_unknown(
-        env.engine, _crypto(), channel="web", dept="运营一部", app_id=None,
+        env.engine, make_crypto(b"v"), channel="web", dept="运营一部", app_id=None,
         phone=_phone(env.nonce, 91),
     )
     resolution_id = await _approve(env.service, chunk_id, env.proposer, env.confirmer)
@@ -1795,7 +1398,7 @@ async def test_r9_source_changes_roll_back_and_release_only_unbound(
                 ))
                 proof = replace(proof, messages=(source,))
                 # 有效签名的旧身份也必须被真实数据库复核拒绝。
-                proof = replace(proof, signature=_crypto().idempotency_fingerprint(
+                proof = replace(proof, signature=make_crypto(b"v").idempotency_fingerprint(
                     proof.canonical(), key_version=proof.key_version,
                 ))
             request = replace(request, uncertain_source_proof=proof)
@@ -1861,7 +1464,7 @@ async def test_r9_report_and_child_actual_lock_order(
     from app.services.report_repository import SqlReportRepository
 
     batch_id, chunk_id = await _insert_unknown(
-        env.engine, _crypto(), channel="web", dept="运营一部", app_id=None,
+        env.engine, make_crypto(b"v"), channel="web", dept="运营一部", app_id=None,
         phone=_phone(env.nonce, 93),
     )
     resolution_id = await _approve(env.service, chunk_id, env.proposer, env.confirmer)
@@ -1927,16 +1530,14 @@ async def test_r9_report_and_child_actual_lock_order(
 async def test_r9_rotated_hmac_filtered_mapping_and_mixed_source(
     env: Any, monkeypatch: pytest.MonkeyPatch, changed: bool,
 ) -> None:
-    import base64
-
     first, second = _phone(env.nonce, 94), _phone(env.nonce, 95)
     app_id = await _insert_api_app(env.engine, env.nonce + "r9")
     batch_id, chunk_id = await _insert_unknown(
-        env.engine, _crypto(), channel="api", dept="运营一部", app_id=app_id, phone=first,
+        env.engine, make_crypto(b"v"), channel="api", dept="运营一部", app_id=app_id, phone=first,
     )
     async with env.engine.begin() as connection:
         for phone in (second, first):
-            protected = _crypto().protect_phone(phone)
+            protected = make_crypto(b"v").protect_phone(phone)
             await connection.execute(text("""
                 INSERT INTO sms_message(batch_id,chunk_id,phone_enc,phone_hmac,phone_mask,
                   key_version,status) VALUES(:batch,:chunk,:enc,:hmac,:mask,:version,'unknown')
@@ -1949,11 +1550,7 @@ async def test_r9_rotated_hmac_filtered_mapping_and_mixed_source(
         await connection.execute(text(
             "UPDATE sms_chunk SET phone_count=3 WHERE id=:id"
         ), {"id": chunk_id})
-    new_key = base64.b64encode(b"r" * 32).decode()
-    rotated = CryptoService.from_secret_values(
-        json.dumps({"active_version": 2, "keys": {"1": _AES, "2": new_key}}),
-        json.dumps({"active_version": 2, "keys": {"1": _HMAC, "2": new_key}}),
-    )
+    rotated = make_rotated_crypto(b"v", b"r")
     env.service.crypto = rotated
     env.store.crypto = rotated
     env.store.blocked = set(rotated.hmac_candidates(first).values())
@@ -1969,7 +1566,7 @@ async def test_r9_rotated_hmac_filtered_mapping_and_mixed_source(
                 await connection.execute(text(
                     "UPDATE sms_message SET report_status=1,status='delivered' "
                     "WHERE batch_id=:id AND phone_hmac=:hmac"
-                ), {"id": batch_id, "hmac": _crypto().phone_hmac(first)})
+                ), {"id": batch_id, "hmac": make_crypto(b"v").phone_hmac(first)})
         return await accept(app, request, **kwargs)
 
     monkeypatch.setattr(pipeline, "accept", late_change)
@@ -1995,7 +1592,7 @@ async def test_r9_lost_commit_reply_recovers_child_after_late_report_without_new
     env: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _, chunk_id = await _insert_unknown(
-        env.engine, _crypto(), channel="web", dept="运营一部", app_id=None,
+        env.engine, make_crypto(b"v"), channel="web", dept="运营一部", app_id=None,
         phone=_phone(env.nonce, 96),
     )
     resolution_id = await _approve(env.service, chunk_id, env.proposer, env.confirmer)
@@ -2495,7 +2092,7 @@ async def test_r10_completed_outbox_then_real_failure_finalization_releases_usag
         resolution_module, "UncertainResolutionService", lambda _crypto: env.service,
     )
     monkeypatch.setattr(
-        CryptoService, "from_settings", classmethod(lambda cls, settings: _crypto()),
+        CryptoService, "from_settings", classmethod(lambda cls, settings: make_crypto(b"v")),
     )
     async with env.engine.begin() as connection:
         event_id = await connection.scalar(text(
@@ -2518,7 +2115,7 @@ async def test_r10_completed_outbox_then_real_failure_finalization_releases_usag
         children = (await connection.execute(text(
             "SELECT id FROM sms_chunk WHERE parent_chunk_id=:id ORDER BY id"
         ), {"id": case.chunks[1]})).scalars().all()
-    store = SqlChunkStore(_crypto(), settings=env.settings, redis=env.redis)
+    store = SqlChunkStore(make_crypto(b"v"), settings=env.settings, redis=env.redis)
     monkeypatch.setattr(store, "_engine", lambda: _NoDisposeEngine(env.engine))
     assert len(children) == 2
     for child in children:

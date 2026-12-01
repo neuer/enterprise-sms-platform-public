@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import base64
 import os
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -12,67 +10,26 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.engine import URL, make_url
+from sqlalchemy.engine import URL
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.auth.accounts import ApplicationPrincipal, SecurityPrincipal
 from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
-from app.core.runtime_resources import close_runtime_resources
 from app.services.batch_query import BatchAccessScope
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.pipeline_repository import SqlPipelineStore
 from app.services.reply_query import SqlReplyQueryRepository
 from app.services.scheduling import SchedulingService, StateConflict
 from app.services.scheduling_repository import SqlSchedulingRepository
+from tests.integration.audit_fixtures import accept_runtime as accept_runtime
+from tests.support.crypto_fixtures import make_crypto
 
 pytestmark = pytest.mark.skipif(
     "SECURITY_SESSION_POSTGRES_DSN" not in os.environ,
     reason="requires isolated migrated PostgreSQL",
 )
-
-PRINCIPAL_KEY = bytes.fromhex("33" * 32)
-
-
-def _crypto() -> CryptoService:
-    secret = base64.b64encode(b"k" * 32).decode()
-    ring = '{"active_version":1,"keys":{"1":"' + secret + '"}}'
-    return CryptoService.from_secret_values(ring, ring)
-
-
-@pytest.fixture
-async def accept_runtime(
-    monkeypatch: pytest.MonkeyPatch,
-) -> AsyncIterator[tuple[AsyncEngine, URL]]:
-    owner_url = make_url(os.environ["SECURITY_SESSION_POSTGRES_DSN"])
-    password = uuid4().hex
-    owner = create_async_engine(owner_url)
-    database = owner_url.database
-    async with owner.begin() as connection:
-        await connection.execute(text(f"ALTER ROLE sms_accept WITH LOGIN PASSWORD '{password}'"))
-        if database:
-            await connection.execute(text(f'GRANT CONNECT ON DATABASE "{database}" TO sms_accept'))
-        await connection.execute(
-            text(
-                """
-                INSERT INTO audit_context_signing_key(key_kind,key_material,updated_at)
-                VALUES ('principal',:key,now())
-                ON CONFLICT (key_kind) DO UPDATE
-                  SET key_material=EXCLUDED.key_material, updated_at=now()
-                """
-            ),
-            {"key": PRINCIPAL_KEY},
-        )
-    monkeypatch.setattr(
-        "app.core.runtime_resources._audit_context_key",
-        lambda name: PRINCIPAL_KEY if name == "audit_context_key" else None,
-    )
-    try:
-        yield owner, owner_url.set(username="sms_accept", password=password)
-    finally:
-        await close_runtime_resources()
-        await owner.dispose()
 
 
 def _settings(url: URL) -> Any:
@@ -218,7 +175,7 @@ async def test_reschedule_writes_shanghai_audit_and_reopens_approval(
     accept_runtime: tuple[AsyncEngine, URL],
 ) -> None:
     owner, accept_url = accept_runtime
-    crypto = _crypto()
+    crypto = make_crypto(b"k")
     principal = await _admin(owner, f"sched-{uuid4().hex[:8]}")
     batch_no, batch_id, _original = await _scheduled_batch(
         owner, crypto, channel="web", with_approval=True
@@ -308,7 +265,7 @@ async def test_api_reschedule_keeps_scheduled_without_reapproval(
     accept_runtime: tuple[AsyncEngine, URL],
 ) -> None:
     owner, accept_url = accept_runtime
-    crypto = _crypto()
+    crypto = make_crypto(b"k")
     principal = await _admin(owner, f"api-sched-{uuid4().hex[:8]}")
     batch_no, batch_id, _original = await _scheduled_batch(
         owner, crypto, channel="api", with_approval=False
@@ -380,7 +337,7 @@ async def test_concurrent_expiry_conflicts_without_partial_reschedule(
     import asyncio
 
     owner, accept_url = accept_runtime
-    crypto = _crypto()
+    crypto = make_crypto(b"k")
     principal = await _admin(owner, f"expire-{uuid4().hex[:8]}")
     batch_no, batch_id, original = await _scheduled_batch(
         owner, crypto, channel="api", with_approval=False
@@ -458,7 +415,7 @@ async def test_reschedule_audit_failure_rolls_back_the_batch(
     accept_runtime: tuple[AsyncEngine, URL],
 ) -> None:
     owner, accept_url = accept_runtime
-    crypto = _crypto()
+    crypto = make_crypto(b"k")
     principal = await _admin(owner, f"sched-fail-{uuid4().hex[:8]}")
     batch_no, batch_id, original = await _scheduled_batch(
         owner, crypto, channel="web", with_approval=True
@@ -637,7 +594,7 @@ async def test_optout_admin_and_department_reencrypt_without_cross_department_wr
     accept_runtime: tuple[AsyncEngine, URL],
 ) -> None:
     owner, accept_url = accept_runtime
-    crypto = _crypto()
+    crypto = make_crypto(b"k")
     admin = await _admin(owner, f"opt-admin-{uuid4().hex[:8]}")
     operator = await _admin(
         owner, f"opt-user-{uuid4().hex[:8]}", role="operator", dept="研发部"
@@ -743,7 +700,7 @@ async def test_optout_audit_failure_does_not_keep_a_blacklist_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     owner, accept_url = accept_runtime
-    crypto = _crypto()
+    crypto = make_crypto(b"k")
     admin = await _admin(owner, f"opt-fail-{uuid4().hex[:8]}")
     reply_id, phone_hmac = await _reply(owner, crypto, phone="13700137000", dept="研发部")
     repository = SqlReplyQueryRepository(_settings(accept_url), crypto)

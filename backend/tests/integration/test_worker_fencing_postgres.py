@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import os
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -15,9 +14,9 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.services.callback_repository import SqlCallbackRepository
 from app.services.callback_worker import CallbackLeaseLost
-from app.services.crypto import CryptoService
 from app.services.export_file import ExportFileCodec
 from app.services.export_repository import ExportLeaseLost, SqlExportRepository
+from tests.support.crypto_fixtures import make_crypto
 
 pytestmark = pytest.mark.skipif(
     "OUTBOX_POSTGRES_DSN" not in os.environ,
@@ -27,11 +26,6 @@ pytestmark = pytest.mark.skipif(
 
 async def _rows(value: str) -> AsyncIterator[tuple[str]]:
     yield (value,)
-
-
-def _crypto() -> CryptoService:
-    key = base64.b64encode(b"f" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
 
 
 @pytest.mark.asyncio
@@ -188,7 +182,7 @@ async def test_callback_and_export_takeover_fence_old_worker_and_file(
         export_b = await exports.claim(export_id, lease_seconds=15)
         assert export_b is not None and export_b.lease_id != export_a.lease_id
 
-        codec = ExportFileCodec(_crypto(), tmp_path)
+        codec = ExportFileCodec(make_crypto(b"f"), tmp_path)
         old_path = await codec.write_csv(
             export_id,
             export_a.lease_id,

@@ -18,7 +18,6 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.services.freq import FrequencyLimits
 from app.services.quota import QuotaExceeded
 from app.services.usage_ledger import (
-    APPLY_PROJECTION_LUA,
     FrequencyDecisionItem,
     ProjectionRow,
     UsageLedgerService,
@@ -40,91 +39,14 @@ from app.services.usage_ledger.frequency_subjects import (
     _ensure_frequency_subject,
 )
 from app.services.usage_ledger.projection import (
-    APPLY_PROJECTIONS_LUA,
-    BEGIN_PROJECTION_REBUILD_LUA,
-    PUBLISH_PROJECTION_READY_LUA,
-    RENEW_PROJECTION_REBUILD_LUA,
     _lock_projection_keys,
 )
+from tests.integration.pipeline_postgres_fixtures import ProjectionRedis
 
 pytestmark = pytest.mark.skipif(
     "OUTBOX_POSTGRES_DSN" not in os.environ,
     reason="requires isolated migrated PostgreSQL",
 )
-
-
-class ProjectionRedis:
-    def __init__(self) -> None:
-        self.values: dict[str, str] = {}
-        self.fail = False
-        self.fail_eval = False
-
-    async def get(self, name: str) -> str | None:
-        if self.fail:
-            raise ConnectionError("synthetic redis outage")
-        return self.values.get(name)
-
-    async def set(self, name: str, value: Any, **kwargs: Any) -> bool:
-        if self.fail:
-            raise ConnectionError("synthetic redis outage")
-        if kwargs.get("nx") and name in self.values:
-            return False
-        self.values[name] = str(value)
-        return True
-
-    async def mget(self, keys: Sequence[str]) -> list[str | None]:
-        if self.fail:
-            raise ConnectionError("synthetic redis outage")
-        return [self.values.get(key) for key in keys]
-
-    async def eval(self, script: str, numkeys: int, *args: Any) -> int:
-        if self.fail or self.fail_eval:
-            raise ConnectionError("synthetic redis outage")
-        if script == BEGIN_PROJECTION_REBUILD_LUA:
-            barrier, ready, token, _ttl = args
-            self.values[str(barrier)] = str(token)
-            self.values.pop(str(ready), None)
-            return 1
-        if script == RENEW_PROJECTION_REBUILD_LUA:
-            barrier, token, _ttl = args
-            return int(self.values.get(str(barrier)) == str(token))
-        if script == PUBLISH_PROJECTION_READY_LUA:
-            keys, arguments = args[:numkeys], args[numkeys:]
-            owner = self.values.get(str(keys[0]))
-            token = str(arguments[0])
-            if (not token and owner is not None) or (token and owner != token):
-                return 0
-            for key in keys[1:]:
-                self.values[str(key)] = "1"
-            if token:
-                self.values.pop(str(keys[0]), None)
-            return 1
-        if script == APPLY_PROJECTION_LUA:
-            assert numkeys == 2
-            key, version_key, value, version, _expires_at = args
-            rows = [(key, version_key, value, version)]
-        else:
-            assert script == APPLY_PROJECTIONS_LUA and numkeys % 2 == 0
-            keys = args[:numkeys]
-            values = args[numkeys:]
-            rows = [
-                (
-                    keys[index * 2],
-                    keys[index * 2 + 1],
-                    values[index * 3],
-                    values[index * 3 + 1],
-                )
-                for index in range(numkeys // 2)
-            ]
-        applied = 0
-        for key, version_key, value, version in rows:
-            current_version = int(self.values.get(str(version_key), "-1"))
-            if current_version > int(version):
-                continue
-            self.values[str(key)] = str(value)
-            self.values[str(version_key)] = str(version)
-            applied += 1
-        return applied
 
 
 async def _ensure_frequency_subject_with_alias_locks(

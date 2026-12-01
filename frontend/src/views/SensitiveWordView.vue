@@ -1,10 +1,6 @@
 <script setup lang="ts">
-import AdminStepUpDialog from "../components/AdminStepUpDialog.vue"
-import { useAdminStepUp } from "../composables/useAdminStepUp"
 import { ElMessage } from "element-plus"
-import { computed, onMounted, onScopeDispose, ref, watch } from "vue"
-
-import { SESSION_CLEARING_EVENT } from "../api/sessionEvents"
+import { computed, onMounted, ref, watch } from "vue"
 
 import { listConfigs, updateConfigs } from "../api/admin"
 import {
@@ -13,20 +9,22 @@ import {
   listSensitiveWords,
   type SensitiveWordItem,
 } from "../api/sensitiveWords"
+import AdminStepUpDialog from "../components/AdminStepUpDialog.vue"
 import EmptyState from "../components/EmptyState.vue"
 import FilterSeg from "../components/FilterSeg.vue"
 import ListPagination from "../components/ListPagination.vue"
-
 import LoadErrorAlert from "../components/LoadErrorAlert.vue"
+import { useAdminStepUp } from "../composables/useAdminStepUp"
 import { useDebouncedEntries } from "../composables/useDebouncedEntries"
-import { usePagedList } from "../composables/usePagedList"
-import { useConfirmActions } from "../lib/confirm"
-const { confirmAuditedAction, captureCurrent } = useConfirmActions()
-import { exceedsCodePoints } from "../lib/codePoints"
-import { errorText } from "../lib/error"
 import { useLatestRead } from "../composables/useLatestRead"
+import { usePagedList } from "../composables/usePagedList"
+import { useSessionActionGuard } from "../composables/useSessionGenerationGuard"
+import { exceedsCodePoints } from "../lib/codePoints"
+import { useConfirmActions } from "../lib/confirm"
+import { errorText } from "../lib/error"
 import { formatDateTime } from "../lib/time"
 
+const { confirmAuditedAction, captureCurrent } = useConfirmActions()
 const MAX_WORD_LENGTH = 64
 
 const keyword = ref("")
@@ -36,19 +34,8 @@ const policyRevision = ref("")
 const policyLoading = ref(false)
 const policyError = ref("")
 const policyRead = useLatestRead()
-const editorGeneration = ref(0)
-const savingGeneration = ref<number | null>(null)
-const saving = computed(() => savingGeneration.value !== null && savingGeneration.value === editorGeneration.value)
-
-function invalidateEditor(): void {
-  editorGeneration.value += 1
-}
-
-window.addEventListener(SESSION_CLEARING_EVENT, invalidateEditor)
-onScopeDispose(() => {
-  invalidateEditor()
-  window.removeEventListener(SESSION_CLEARING_EVENT, invalidateEditor)
-})
+const editorGuard = useSessionActionGuard()
+const saving = editorGuard.pending
 const policySaving = ref(false)
 const drawerOpen = ref(false)
 const wordsText = ref("")
@@ -168,13 +155,13 @@ async function setPolicy(next: string): Promise<void> {
 }
 
 function openDrawer(): void {
-  invalidateEditor()
+  editorGuard.invalidate()
   wordsText.value = ""
   drawerOpen.value = true
 }
 
 watch(drawerOpen, (open) => {
-  if (!open) invalidateEditor()
+  if (!open) editorGuard.invalidate()
 })
 
 async function add(): Promise<void> {
@@ -189,15 +176,14 @@ async function add(): Promise<void> {
     ElMessage.warning(oversizedHint.value)
     return
   }
-  const generation = editorGeneration.value
+  const token = editorGuard.begin()
   const isCurrent = captureCurrent()
   const submitted = [...uniqueWords.value]
-  savingGeneration.value = generation
   try {
     const result = await addSensitiveWords(submitted)
     if (!isCurrent()) return
     const skippedTip = result.skipped ? ` · 已存在跳过 ${result.skipped} 个` : ""
-    if (generation !== editorGeneration.value) {
+    if (!editorGuard.isCurrent(token)) {
       ElMessage.success(`已添加 ${result.added} 个敏感词${skippedTip}，当前编辑未改动`)
       await load()
       return
@@ -209,13 +195,13 @@ async function add(): Promise<void> {
   } catch (error) {
     if (!isCurrent()) return
     const message = errorText(error, "添加失败")
-    if (generation !== editorGeneration.value) {
+    if (!editorGuard.isCurrent(token)) {
       ElMessage.error(`敏感词添加失败：${message}`)
       return
     }
     ElMessage.error(message)
   } finally {
-    if (savingGeneration.value === generation) savingGeneration.value = null
+    editorGuard.finish(token)
   }
 }
 

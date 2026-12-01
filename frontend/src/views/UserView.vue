@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import AdminStepUpDialog from "../components/AdminStepUpDialog.vue"
 import { useAdminStepUp } from "../composables/useAdminStepUp"
-const adminStepUp = useAdminStepUp()
 import { ElMessage } from "element-plus"
 import { computed, onMounted, reactive, ref } from "vue"
 
@@ -19,11 +18,13 @@ import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import { usePagedList } from "../composables/usePagedList"
 import { useLatestRead } from "../composables/useLatestRead"
 import { useConfirmActions } from "../lib/confirm"
-const { confirmAuditedAction } = useConfirmActions()
 import { errorText } from "../lib/error"
 import { DEFAULT_PAGE_SIZE, ROLE_LABELS, toOptions } from "../lib/labels"
 import { providerLabel } from "../lib/localAccount"
 import { formatDateTime } from "../lib/time"
+
+const adminStepUp = useAdminStepUp()
+const { confirmAuditedAction } = useConfirmActions()
 
 // 行级账号动作在途守卫：进入即置位（confirm 之前），拦截确认框期间的重复点击。
 const userActionBusyId = ref<number | null>(null)

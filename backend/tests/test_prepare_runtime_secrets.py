@@ -7,8 +7,10 @@ import importlib.util
 import json
 import os
 import stat
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
+from typing import cast
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -888,7 +890,7 @@ def test_revoke_vendor_never_reads_canonical_vendor_values(
         observed.append(logical_name)
         if logical_name.startswith("vendor_"):
             raise AssertionError("vendor source content must not be read during revocation")
-        return real_read(path, logical_name)
+        return cast(bytes, real_read(path, logical_name))
 
     monkeypatch.setattr(module, "_read_source_file", recording_read)
 
@@ -1056,3 +1058,135 @@ def test_broker_material_is_domain_separated_and_has_no_plaintext_in_acl(
     assert not any(token.startswith("~auth:") for token in default)
     with pytest.raises(module.RuntimeSecretsError):
         module.broker_runtime_material(b"too-short")
+
+
+def test_pairwise_password_keypair_owner_and_cli_policy_guards(
+    module: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    source, values = make_source(tmp_path)
+    uid, gid = os.getuid(), os.getgid()
+
+    for name, bad_value, pattern in (
+        ("redis_auth_password", values["redis_broker_password"], "pairwise independent"),
+        ("alert_credential_public_key", base64.b64encode(b"q" * 32), "keypair"),
+        ("alert_credential_public_key", b"***not-base64***", "invalid"),
+    ):
+        (source / name).write_bytes(bad_value)
+        (source / name).chmod(0o600)
+        with pytest.raises(module.RuntimeSecretsError, match=pattern):
+            prepare_portably(module, source, tmp_path / "runtime-bad")
+        (source / name).write_bytes(values[name])
+        (source / name).chmod(0o600)
+
+    for kwargs in (
+        {"mode": "invalid", "backend_owner": (uid, gid)},
+        {"mode": "production", "backend_owner": (-1, gid)},
+        {"mode": "production", "backend_owner": (uid, gid), "redis_tls_public_owner": (-1, 0)},
+        {"mode": "production", "backend_owner": (uid, gid), "production_source_owner": (-1, 0)},
+        {"mode": "development", "backend_owner": (uid, gid), "runtime_root": Path("/")},
+    ):
+        with pytest.raises(module.RuntimeSecretsError):
+            module.prepare(
+                source_dir=source, postgres_owner=(uid, gid), migrate_owner=(uid, gid),
+                require_root=False, **{"runtime_root": tmp_path / "rt", **kwargs},
+            )
+    monkeypatch.setattr(module.os, "geteuid", lambda: 501)
+    for rev_mode, rev_owner, req_root in (
+        ("production", (uid, gid), False),
+        ("development", (-1, gid), False),
+        ("development", (uid, gid), True),
+    ):
+        with pytest.raises(module.RuntimeSecretsError):
+            module.revoke_vendor(
+                source_dir=source, runtime_root=tmp_path / "rt-rev", mode=rev_mode,
+                backend_owner=rev_owner, postgres_owner=(uid, gid), migrate_owner=(uid, gid),
+                require_root=req_root,
+            )
+
+    # Rollback after switch failure on both initial and subsequent prepare.
+    runtime = tmp_path / "runtime-rollback"
+    real_fsync_dir = module.fsync_directory
+
+    def fail_runtime_fsync(path: Path) -> None:
+        if path == runtime and (runtime / "current").is_symlink():
+            raise OSError("injected post-switch fsync failure")
+        real_fsync_dir(path)
+
+    monkeypatch.setattr(module, "fsync_directory", fail_runtime_fsync)
+    with pytest.raises(module.RuntimeSecretsError):
+        prepare_portably(module, source, runtime)
+    assert not (runtime / "current").exists()
+
+    monkeypatch.setattr(module, "fsync_directory", real_fsync_dir)
+    prepare_portably(module, source, runtime)
+    baseline = os.readlink(runtime / "current")
+    switched_calls = 0
+
+    def fail_second_switch_fsync(path: Path) -> None:
+        nonlocal switched_calls
+        if path == runtime and os.readlink(runtime / "current") != baseline:
+            switched_calls += 1
+            if switched_calls == 1:
+                raise OSError("injected post-switch fsync failure")
+        real_fsync_dir(path)
+
+    monkeypatch.setattr(module, "fsync_directory", fail_second_switch_fsync)
+    with pytest.raises(module.RuntimeSecretsError):
+        prepare_portably(module, source, runtime)
+    assert os.readlink(runtime / "current") == baseline
+    monkeypatch.setattr(module, "fsync_directory", real_fsync_dir)
+
+    # CLI verify-only-current, cleanup --stale, and missing/corrupt pointer & metadata branches.
+    assert module.main(["cleanup", "--runtime-root", str(runtime), "--stale"]) == 0
+    assert "cleaned" in capsys.readouterr().out
+    assert module.main(["verify-only-current", "--runtime-root", str(runtime)]) == 0
+    assert "stale generations are absent" in capsys.readouterr().out
+
+    module.cleanup(runtime_root=tmp_path / "absent-runtime", remove_all=True)
+    empty_rt = tmp_path / "empty-runtime"
+    empty_rt.mkdir(mode=0o700)
+    module.cleanup(runtime_root=empty_rt, remove_all=False)
+    checks: tuple[Callable[[], object], ...] = (
+        lambda: module.current_target(runtime_root=empty_rt),
+        lambda: module.verify_only_current_generation(runtime_root=empty_rt),
+        lambda: module.verify_vendor_revoked(runtime_root=empty_rt),
+        lambda: module.activate(runtime_root=empty_rt, target=baseline),
+    )
+    for fn in checks:
+        with pytest.raises(module.RuntimeSecretsError):
+            fn()
+
+    # Single-byte wrong tombstone and non-canonical Redis TLS metadata branches.
+    rev_rt = tmp_path / "rev-single-byte"
+    revoke_portably(module, source, rev_rt)
+    tomb = (rev_rt / "current").resolve(strict=True) / "backend" / "vendor_secret_name"
+    tomb.chmod(0o600)
+    tomb.write_bytes(b"?")
+    tomb.chmod(0o400)
+    with pytest.raises(module.RuntimeSecretsError, match="revoked"):
+        module.verify_vendor_revoked(runtime_root=rev_rt)
+
+    for raw_meta in (
+        b"{broken",
+        b'{"schema_version":2}\n',
+        b'{ "ca_sha256": "' + b"a" * 64 + b'", "schema_version": 1, '
+        + b'"server_certificate_sha256": "' + b"b" * 64 + b'" }\n',
+    ):
+        with pytest.raises(module.RuntimeSecretsError, match="metadata is invalid"):
+            module._validate_redis_tls_public_metadata(raw_meta)
+    for r_root, r_owner, req_root in (
+        (runtime, (uid, gid), True),
+        (runtime, (-1, 0), False),
+        (empty_rt, (uid, gid), False),
+    ):
+        with pytest.raises(module.RuntimeSecretsError):
+            module.verify_ordinary_redis_tls_rotation(
+                source_dir=source,
+                runtime_root=r_root,
+                baseline_target=baseline,
+                expected_redis_owner=r_owner,
+                require_root=req_root,
+            )

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import fcntl
 import hashlib
 import ipaddress
 import json
@@ -28,6 +27,21 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, Literal, Protocol, TextIO
 from urllib.parse import urlsplit
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from secret_primitives import (  # noqa: E402
+    LockFileNotRegularError,
+    acquire_exclusive_lock,
+    fsync_directory,
+    inspect_safe_absolute_path,
+    lstat_optional,
+    release_exclusive_lock,
+    stat_mode,
+    write_all_bytes,
+)
 
 ROOT: Final = Path(__file__).resolve().parents[2]
 DEFAULT_TEMPLATE_DIR: Final = ROOT / "deploy" / "host-baseline"
@@ -47,7 +61,7 @@ MAX_MANIFEST_BYTES: Final = 64 * 1024
 MAX_STATE_BYTES: Final = 64 * 1024
 MAX_COMMAND_OUTPUT_BYTES: Final = 1024 * 1024
 
-FORBIDDEN_INJECTION_CHARS: Final = frozenset({'\'', '"', "`", ";", "{", "}", "$", "\\", "#"})
+FORBIDDEN_INJECTION_CHARS: Final = frozenset({"'", '"', "`", ";", "{", "}", "$", "\\", "#"})
 SAFE_HOSTNAME_RE: Final = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
 SAFE_POSIX_PATH_RE: Final = re.compile(r"^/[A-Za-z0-9._/-]{1,511}$")
 FORBIDDEN_SERVICE_PORTS: Final = frozenset({8000, 8080, 9028})
@@ -309,32 +323,23 @@ def parse_manifest(raw_bytes: bytes) -> HostBaselineManifest:
 
 def _lstat_optional(path: Path) -> os.stat_result | None:
     try:
-        return path.lstat()
-    except FileNotFoundError:
-        return None
+        return lstat_optional(path)
     except OSError as exc:
         raise HostBaselineError("path_inspect_failed") from exc
 
 
 def _validate_no_symlink_ancestors(path: Path, label: str) -> None:
-    if not path.is_absolute() or ".." in path.parts:
-        raise HostBaselineError("invalid_path", label)
-    current = Path(path.anchor)
-    for part in path.parts[1:]:
-        current = current / part
-        if len(current.parts) >= 3:
-            meta = _lstat_optional(current)
-            if meta is not None and stat.S_ISLNK(meta.st_mode):
-                raise HostBaselineError("symlink_forbidden", label)
-
-
-def _fsync_directory(directory: Path) -> None:
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(directory, flags)
     try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+        safety = inspect_safe_absolute_path(path)
+    except OSError as exc:
+        raise HostBaselineError("path_inspect_failed") from exc
+    if safety == "not_normalized":
+        raise HostBaselineError("invalid_path", label)
+    if safety == "symlink_ancestor":
+        raise HostBaselineError("symlink_forbidden", label)
+
+
+_fsync_directory = fsync_directory
 
 
 def _atomic_write_file(
@@ -352,9 +357,7 @@ def _atomic_write_file(
     fd = os.open(temp_path, flags, mode)
     try:
         try:
-            offset = 0
-            while offset < len(payload):
-                offset += os.write(fd, payload[offset:])
+            write_all_bytes(fd, payload)
             if not allow_current_owner:
                 os.fchown(fd, owner[0], owner[1])
             os.fchmod(fd, mode)
@@ -362,7 +365,7 @@ def _atomic_write_file(
         finally:
             os.close(fd)
         os.replace(temp_path, target)
-        _fsync_directory(target.parent)
+        fsync_directory(target.parent)
     finally:
         with contextlib.suppress(FileNotFoundError):
             temp_path.unlink()
@@ -464,21 +467,16 @@ class HostBaselineProvisioner:
     def _lock(self) -> Iterator[None]:
         _validate_no_symlink_ancestors(self.etc_dir, "etc_dir")
         self.etc_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
-        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(self.etc_dir / LOCK_FILE_NAME, flags, 0o600)
         try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise HostBaselineError("lock_not_regular")
-            os.fchmod(fd, 0o600)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                raise HostBaselineError("lock_already_held") from exc
+            fd = acquire_exclusive_lock(self.etc_dir / LOCK_FILE_NAME)
+        except BlockingIOError as exc:
+            raise HostBaselineError("lock_already_held") from exc
+        except LockFileNotRegularError as exc:
+            raise HostBaselineError("lock_not_regular") from exc
+        try:
             yield
         finally:
-            with contextlib.suppress(OSError):
-                fcntl.flock(fd, fcntl.LOCK_UN)
-            os.close(fd)
+            release_exclusive_lock(fd)
 
     def plan(self) -> dict[str, object]:
         """只读校验 manifest 并输出目标配置 SHA-256 计划。"""
@@ -617,7 +615,7 @@ class HostBaselineProvisioner:
             state_meta is None
             or not stat.S_ISREG(state_meta.st_mode)
             or stat.S_ISLNK(state_meta.st_mode)
-            or stat.S_IMODE(state_meta.st_mode) != 0o600
+            or stat_mode(state_meta) != 0o600
             or state_meta.st_size <= 0
             or state_meta.st_size > MAX_STATE_BYTES
             or (state_meta.st_uid, state_meta.st_gid) != owner
@@ -655,7 +653,7 @@ class HostBaselineProvisioner:
                 meta is None
                 or not stat.S_ISREG(meta.st_mode)
                 or stat.S_ISLNK(meta.st_mode)
-                or stat.S_IMODE(meta.st_mode) != expected_mode
+                or stat_mode(meta) != expected_mode
                 or (meta.st_uid, meta.st_gid) != owner
             ):
                 raise HostBaselineError("target_metadata_drift", key)

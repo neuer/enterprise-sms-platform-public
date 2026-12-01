@@ -14,8 +14,12 @@ from app.core.auth.accounts import SecurityPrincipal
 from app.core.runtime_resources import bind_connection_audit_subject
 from app.services.callback_batch_event import FinishedRecoveryRejected, FinishedRecoveryService
 from app.services.callback_retry_eligibility import diagnosis_sql
-from tests.integration.audit_fixtures import live_audit_principal as live_audit_principal
-from tests.integration.test_ops_audit_postgres import accept_runtime as accept_runtime
+from tests.integration.audit_fixtures import (
+    accept_runtime as accept_runtime,
+)
+from tests.integration.audit_fixtures import (
+    live_audit_principal as live_audit_principal,
+)
 
 pytestmark = pytest.mark.skipif(
     "OUTBOX_POSTGRES_DSN" not in os.environ,

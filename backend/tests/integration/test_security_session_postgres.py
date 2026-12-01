@@ -10,8 +10,9 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.auth.backends import AuthenticatedIdentity, InvalidCredentials
-from app.core.auth.jwt import JwtClaims, JwtService
+from app.core.auth.jwt import JwtService
 from app.core.auth.users import SqlUserRepository
+from tests.integration.auth_flow_fixtures import MemoryStore, claims
 
 pytestmark = pytest.mark.skipif(
     "SECURITY_SESSION_POSTGRES_DSN" not in os.environ,
@@ -25,52 +26,6 @@ LOGINS = (
     "security-session-secondary",
     "security-session-other",
 )
-
-
-class MemoryStore:
-    def __init__(self) -> None:
-        self.values: dict[str, object] = {}
-
-    async def get(self, key: str) -> object | None:
-        return self.values.get(key)
-
-    async def set(self, key: str, value: object, *, ex: int) -> None:
-        del ex
-        self.values[key] = value
-
-    async def delete(self, key: str) -> None:
-        self.values.pop(key, None)
-
-    async def increment(self, key: str, *, window_s: int) -> int:
-        del window_s
-        value = int(self.values.get(key, 0)) + 1
-        self.values[key] = value
-        return value
-
-    async def eval(self, script: str, numkeys: int, *args: Any) -> object:
-        from app.core.auth.jwt import eval_memory_jwt_script
-        from app.core.auth.session_policy import eval_memory_session_policy
-
-        jwt_result = eval_memory_jwt_script(self.values, script, args)
-        if jwt_result is not None:
-            return jwt_result
-        policy_result = eval_memory_session_policy(self.values, script, args)
-        if policy_result is not None or "auth-session-policy-" in script:
-            return policy_result
-        raise AssertionError(f"unexpected Lua script keys={numkeys}")
-
-
-def claims(projection: Any) -> JwtClaims:
-    return JwtClaims(
-        account_id=projection.account_id,
-        identity_id=projection.identity_id,
-        provider_code=projection.provider_code,
-        login_name=projection.login_name,
-        display_name=projection.display_name,
-        dept=projection.dept,
-        role=projection.role,
-        security_version=projection.security_version,
-    )
 
 
 @pytest.mark.asyncio

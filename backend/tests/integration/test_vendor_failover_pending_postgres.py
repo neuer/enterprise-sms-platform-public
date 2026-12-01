@@ -14,25 +14,24 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.services.reconcile_repository import SqlRecoveryRepository
 from app.tasks.send import (
-    ChunkPayload,
     FinalizeKind,
     SendWorker,
     SubmitOutcome,
     followup_allowed,
 )
-from app.tasks.send_repository import SqlChunkStore
 from app.vendor.failover import InvokeClaimKind, NextAction
 from app.vendor.routing import PRIMARY_VENDOR_ID, VendorRouter
 from app.vendor.zhihui import VendorApiError
-from tests.integration.test_vendor_attempt_finalize_postgres import (
+from tests.integration.vendor_finalize_fixtures import (
     _cleanup,
-    _crypto,
     _insert_app,
+    _payload,
     _prepare_db,
     _seed_chunk,
     _settings,
     _snapshot,
     _store,
+    _worker_store,
 )
 from tests.vendor_failover_r5_support import (
     CountingBucket,
@@ -44,49 +43,6 @@ pytestmark = pytest.mark.skipif(
     "OUTBOX_POSTGRES_DSN" not in os.environ,
     reason="requires isolated migrated PostgreSQL",
 )
-
-
-class MemoryRedis:
-    def __init__(self) -> None:
-        self.data: dict[str, object] = {}
-
-    async def mget(self, keys: list[str]) -> list[object]:
-        return [self.data.get(key) for key in keys]
-
-    async def get(self, key: str) -> object:
-        return self.data.get(key)
-
-    async def set(self, key: str, value: object, ex: int | None = None) -> None:
-        self.data[key] = value
-
-    async def eval(self, script: str, n: int, *args: object) -> int:
-        keys = args[:n]
-        value = args[n] if len(args) > n else "1"
-        for key in keys:
-            self.data[str(key)] = value
-        return 1
-
-
-def _worker_store(database_url: Any, registry: Any = None) -> SqlChunkStore:
-    return SqlChunkStore(
-        _crypto(),
-        settings=_settings(database_url),
-        redis=MemoryRedis(),
-        registry=registry,
-    )
-
-
-def _payload(chunk_id: int, batch_id: int, nonce: str, index: int, **kwargs: Any) -> ChunkPayload:
-    return ChunkPayload(
-        chunk_id=chunk_id,
-        batch_id=batch_id,
-        custom_id=f"{nonce[:24]}{index:08d}",
-        phones=("13800138000",),
-        content="通知内容",
-        template_id="",
-        sign_name="【青鸾】",
-        **kwargs,
-    )
 
 
 async def _outbox_count(engine: Any, chunk_id: int) -> int:

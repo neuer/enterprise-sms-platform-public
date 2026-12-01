@@ -3,17 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import os
-from types import SimpleNamespace
-from typing import Any, cast
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.core.auth.accounts import SecurityPrincipal
 from app.core.auth.admin_authorization import AdminAuthorization
 from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
@@ -24,89 +18,14 @@ from app.services.auth_provider import role_mapping_revision
 from app.services.auth_provider_repository import SqlAuthProviderRepository
 from app.services.user_management import LastAdminProtected
 from app.services.user_repository import SqlUserManagementRepository
-
-pytestmark = pytest.mark.skipif(
-    "SECURITY_SESSION_POSTGRES_DSN" not in os.environ,
-    reason="requires isolated migrated PostgreSQL",
+from tests.integration.auth_flow_fixtures import (
+    SECURITY_SESSION_POSTGRES_MARK,
+)
+from tests.integration.auth_flow_fixtures import (
+    context as context,
 )
 
-
-@pytest.fixture
-async def context():
-    engine = create_async_engine(make_url(os.environ["SECURITY_SESSION_POSTGRES_DSN"]))
-    # 随机主体仍保持唯一，但不能偶然构成被审计隐私约束拒绝的数字串。
-    suffix = uuid4().hex.translate(str.maketrans("0123456789", "ghijklmnop"))
-    accounts = []
-    identities = []
-    async with engine.begin() as c:
-        provider = await c.scalar(text("SELECT id FROM auth_provider WHERE code='local'"))
-        for index in range(2):
-            account = await c.scalar(
-                text(
-                    "INSERT INTO user_account(role,role_override) VALUES('admin',true) RETURNING id"
-                )
-            )
-            identity = await c.scalar(
-                text(
-                    "INSERT INTO "
-                    "auth_identity(account_id,provider_id,login_name,normalized_login_name,"
-                    "external_subject) VALUES(:a,:p,:n,:n,:n) RETURNING id"
-                ),
-                {"a": account, "p": provider, "n": suffix + str(index)},
-            )
-            await c.execute(
-                text(
-                    "INSERT INTO "
-                    "local_credential(identity_id,password_hash,must_change_password) "
-                    "VALUES(:i,'synthetic-hash',false)"
-                ),
-                {"i": identity},
-            )
-            accounts.append(int(account))
-            identities.append(int(identity))
-        await c.execute(
-            text(
-                "INSERT INTO "
-                "auth_provider(code,name,kind,enabled,draft_config,draft_version,tested_version) "
-                "VALUES(:code,'synthetic','ldap',false,'{}',1,1)"
-            ),
-            {"code": suffix},
-        )
-    principal = SecurityPrincipal(accounts[0], identities[0], suffix + "0", "", "admin")
-    settings = cast(Any, SimpleNamespace(database_url_for=lambda _: engine.url))
-    try:
-        yield engine, principal, accounts[1], suffix, settings
-    finally:
-        async with engine.begin() as c:
-            # This fixture owns only synthetic rows in the isolated test database.
-            await c.execute(
-                text("DELETE FROM audit_log WHERE actor_account_id=:a"), {"a": principal.account_id}
-            )
-            await c.execute(
-                text(
-                    "DELETE FROM external_role_mapping WHERE provider_id=(SELECT id FROM "
-                    "auth_provider WHERE code=:code)"
-                ),
-                {"code": suffix},
-            )
-            await c.execute(text("DELETE FROM auth_provider WHERE code=:code"), {"code": suffix})
-            await c.execute(
-                text(
-                    "DELETE FROM local_credential WHERE identity_id IN (SELECT id FROM "
-                    "auth_identity WHERE normalized_login_name LIKE :prefix)"
-                ),
-                {"prefix": suffix + "%"},
-            )
-            await c.execute(
-                text("DELETE FROM auth_identity WHERE normalized_login_name LIKE :prefix"),
-                {"prefix": suffix + "%"},
-            )
-            await c.execute(
-                text("DELETE FROM user_account WHERE id=ANY(:ids) OR display_name=:name"),
-                {"ids": accounts, "name": suffix},
-            )
-        await engine.dispose()
-
+pytestmark = SECURITY_SESSION_POSTGRES_MARK
 
 OPERATIONS = ["create", "role", "status", "reset", "draft", "activate", "disable", "mappings"]
 

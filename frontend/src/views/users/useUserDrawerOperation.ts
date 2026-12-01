@@ -1,5 +1,6 @@
-import { computed, onScopeDispose, ref, watch, type Ref } from "vue"
-import { SESSION_CLEARING_EVENT } from "../../api/sessionEvents"
+import { computed, ref, watch, type Ref } from "vue"
+
+import { onSessionClearing } from "../../composables/useSessionGenerationGuard"
 import { useConfirmActions } from "../../lib/confirm"
 
 /** 把账号写入绑定到发起它的抽屉草稿；关闭后仍允许请求完成，但不能改动新草稿。 */
@@ -20,11 +21,7 @@ export function useUserDrawerOperation(open: Ref<boolean>, clearDraft: () => voi
     },
     { flush: "sync" },
   )
-  window.addEventListener(SESSION_CLEARING_EVENT, retire)
-  onScopeDispose(() => {
-    retire()
-    window.removeEventListener(SESSION_CLEARING_EVENT, retire)
-  })
+  onSessionClearing(retire, { runOnDispose: true })
 
   function begin() {
     if (!open.value || saving.value) return null

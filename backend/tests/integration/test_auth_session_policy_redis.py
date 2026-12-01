@@ -21,7 +21,7 @@ from app.core.auth.session_policy import (
     load_auth_session_policy,
     publish_auth_session_policy,
 )
-from tests.integration.test_auth_guard_redis import PrefixedRedisKeyValue
+from tests.integration.auth_flow_fixtures import PrefixedRedisKeyValue
 from tests.test_auth import TAB_ID
 from tests.test_auth_ad_deadline import SECRET
 

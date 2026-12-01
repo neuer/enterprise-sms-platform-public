@@ -23,8 +23,12 @@ from app.core.apikey import (
 from app.core.health import ApiKeyPepperReferenceCheck
 from app.services.app_repository import SqlAppRepository
 from tests.integration.app_authorization_fixtures import authorized_app_write
-from tests.integration.audit_fixtures import live_audit_principal  # noqa: F401
-from tests.integration.test_ops_audit_postgres import accept_runtime  # noqa: F401
+from tests.integration.audit_fixtures import (
+    accept_runtime as accept_runtime,
+)
+from tests.integration.audit_fixtures import (
+    live_audit_principal as live_audit_principal,
+)
 from tests.test_apikey_pepper import b64, keyring, settings_with_secrets
 
 pytestmark = pytest.mark.skipif(

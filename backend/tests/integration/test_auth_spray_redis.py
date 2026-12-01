@@ -15,7 +15,7 @@ from app.core.auth.admission_policy import AdmissionLimits
 from app.core.auth.backends import SessionStateUnavailable
 from app.core.auth.service import RedisKeyValue
 from app.core.auth.spray import PasswordSprayGuard
-from tests.integration.test_auth_guard_redis import PrefixedRedisKeyValue
+from tests.integration.auth_flow_fixtures import PrefixedRedisKeyValue
 
 pytestmark = pytest.mark.skipif(
     "AUTH_GUARD_REDIS_URL" not in os.environ, reason="requires isolated Redis"

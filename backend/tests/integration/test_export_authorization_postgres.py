@@ -16,6 +16,11 @@ from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
 from app.services.export import ExportFilterSet
 from app.services.export_repository import SqlExportRepository
+from tests.integration.auth_flow_fixtures import (
+    MemoryStore,
+    authorized_download,
+    claims,
+)
 
 pytestmark = pytest.mark.skipif(
     "EXPORT_AUTH_POSTGRES_DSN" not in os.environ,
@@ -25,31 +30,6 @@ pytestmark = pytest.mark.skipif(
 
 def filters(scope_dept: str | None = "平台部") -> ExportFilterSet:
     return ExportFilterSet(None, None, None, None, None, None, (), scope_dept)
-
-
-async def authorized_download(repository, public_id, *, principal, ip, retention_days):
-    """旧 ACL 矩阵也通过生产最终授权；JWT/Redis 联合边界另有流式测试。"""
-    from app.core.auth.export_authorization import ExportDownloadAuthorization
-    from app.core.auth.users import SqlUserRepository
-
-    expected = await repository.precheck_downloadable(
-        public_id, principal=principal, retention_days=retention_days,
-    )
-    if expected is None:
-        return None
-    snapshot = await SqlUserRepository(repository.settings).load_security_session(
-        principal.account_id, principal.identity_id,
-    )
-
-    async def recheck(_connection):
-        pass
-
-    return await repository.get_downloadable_and_audit(
-        public_id, authorization=ExportDownloadAuthorization(
-            principal, snapshot.security_version, snapshot.provider_code,
-        ), expected=expected, check_file=lambda: None, recheck_session=recheck,
-        ip=ip, retention_days=retention_days,
-    )
 
 
 @pytest.mark.asyncio
@@ -304,7 +284,6 @@ async def test_real_postgres_export_scope_matrix_and_download_audit_are_fail_clo
         # 降权/调岗后重新签发并验证 JWT，历史文件仍按新主体部门授权。
         from app.core.auth.jwt import JwtService
         from app.core.auth.users import SqlUserRepository
-        from tests.integration.test_security_session_postgres import MemoryStore, claims
 
         users = SqlUserRepository(settings)
         tokens = JwtService(

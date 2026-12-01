@@ -16,8 +16,16 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.services.export import ExportFilterSet
 from app.services.export_repository import ExportClaim, SqlExportRepository
-from tests.integration import test_dispatch_blacklist_postgres as dispatch_fixture
-from tests.integration.test_dispatch_blacklist_postgres import _insert_app, _prepare, _seed
+from tests.integration import pipeline_postgres_fixtures as dispatch_fixture
+from tests.integration.pipeline_postgres_fixtures import (
+    insert_dispatch_app as _insert_app,
+)
+from tests.integration.pipeline_postgres_fixtures import (
+    prepare_partitioned_db as _prepare,
+)
+from tests.integration.pipeline_postgres_fixtures import (
+    seed_dispatch_batch as _seed,
+)
 
 pytestmark = pytest.mark.skipif(
     "OUTBOX_POSTGRES_DSN" not in os.environ,

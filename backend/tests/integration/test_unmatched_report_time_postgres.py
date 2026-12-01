@@ -17,7 +17,7 @@ from app.services.export import ExportFilterSet
 from app.services.export_repository import ExportClaim, SqlExportRepository
 from app.services.ops import UnmatchedQuery
 from app.services.ops_repository import SqlOpsRepository
-from tests.integration.test_raw_replay_accept_matrix_postgres import accept_world as accept_world
+from tests.integration.audit_fixtures import accept_world as accept_world
 
 pytestmark = pytest.mark.skipif(
     not {"SECURITY_SESSION_POSTGRES_DSN", "OUTBOX_POSTGRES_DSN"}.issubset(os.environ),

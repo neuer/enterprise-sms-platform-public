@@ -16,29 +16,33 @@ from app.core.correlation import correlation_scope
 from app.services.crypto import CryptoService
 from app.services.outbox_repository import SqlOutboxRepository
 from app.services.uncertain_resolution import UncertainResolutionConflict
-from tests.integration.test_uncertain_web_usage_subject_postgres import (
+from tests.integration.pipeline_postgres_fixtures import _NoDisposeEngine
+from tests.integration.uncertain_web_fixtures import (
+    UNCERTAIN_WEB_POSTGRES_MARK,
     _apply_as_send,
     _approve,
-    _crypto,
     _insert_unknown,
-    _NoDisposeEngine,
     _phone,
     _send_runtime,
 )
-from tests.integration.test_uncertain_web_usage_subject_postgres import env as env
-from tests.integration.test_uncertain_web_usage_subject_postgres import pytestmark as pytestmark
+from tests.integration.uncertain_web_fixtures import (
+    env as env,
+)
+from tests.support.crypto_fixtures import make_crypto
+
+pytestmark = UNCERTAIN_WEB_POSTGRES_MARK
 
 
 async def _source(env: Any, count: int) -> tuple[int, int]:
     """源明细逐个加密；数量跨越实际默认审批阈值，不调低阈值来替代边界。"""
 
     batch, chunk = await _insert_unknown(
-        env.engine, _crypto(), channel="web", dept="运营一部", app_id=None,
+        env.engine, make_crypto(b"v"), channel="web", dept="运营一部", app_id=None,
         phone=_phone(env.nonce, 1),
     )
     async with env.engine.begin() as connection:
         for index in range(2, count + 1):
-            phone = _crypto().protect_phone(_phone(env.nonce, index))
+            phone = make_crypto(b"v").protect_phone(_phone(env.nonce, index))
             await connection.execute(text("""
                 INSERT INTO sms_message(batch_id,chunk_id,phone_enc,phone_hmac,
                   phone_mask,key_version,status)
@@ -165,7 +169,7 @@ async def test_outbox_acknowledges_only_persisted_manual_terminal(
     monkeypatch.setattr(tasks, "SqlOutboxRepository", lambda _settings: Repository(env.settings))
     monkeypatch.setattr(module, "UncertainResolutionService", lambda _crypto: runtime.service)
     monkeypatch.setattr(
-        CryptoService, "from_settings", classmethod(lambda cls, settings: _crypto()),
+        CryptoService, "from_settings", classmethod(lambda cls, settings: make_crypto(b"v")),
     )
     if transient:
         async def unavailable(_current: Any) -> int:

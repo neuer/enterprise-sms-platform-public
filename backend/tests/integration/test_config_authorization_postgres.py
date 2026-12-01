@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-import os
-import secrets
 from datetime import timedelta
-from types import SimpleNamespace
-from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
@@ -14,115 +10,20 @@ from sqlalchemy.exc import DBAPIError
 
 from app.core.auth.admin_authorization import AdminAuthorization, hold_admin_authorization
 from app.core.errors import ApiError
-from app.core.runtime_resources import close_runtime_resources
 from app.services.admin import ConfigUpdate, config_write_parameters
 from app.services.admin_repository import SqlAdminRepository
 from app.services.admin_step_up import admin_intent
-from tests.integration.test_export_download_flow import flow_owner, set_role_login  # noqa: F401
-from tests.integration.test_ops_audit_postgres import _create_admin
-
-pytestmark = pytest.mark.skipif(
-    "EXPORT_AUTH_POSTGRES_DSN" not in os.environ,
-    reason="requires isolated migrated PostgreSQL",
+from tests.integration.auth_flow_fixtures import (
+    EXPORT_AUTH_POSTGRES_MARK,
+)
+from tests.integration.auth_flow_fixtures import (
+    config_context as config_context,
+)
+from tests.integration.auth_flow_fixtures import (
+    flow_owner as flow_owner,
 )
 
-
-@pytest.fixture
-async def config_context(flow_owner, monkeypatch):  # noqa: F811
-    """临时登录权限、签名密钥、配置和合成主体均恢复原状。"""
-    owner = flow_owner
-    password, signing_key = secrets.token_hex(24), secrets.token_bytes(32)
-    async with owner.connect() as c:
-        roles = (
-            await c.execute(
-                text(
-                    "SELECT rolname,rolcanlogin,rolpassword FROM pg_authid "
-                    "WHERE rolname IN ('sms_auth','sms_accept')"
-                )
-            )
-        ).all()
-        assert len(roles) == 2
-        prior_key = await c.scalar(
-            text("SELECT key_material FROM audit_context_signing_key WHERE key_kind='principal'")
-        )
-        before = (
-            (
-                await c.execute(
-                    text(
-                        "SELECT value,updated_at,updated_by FROM sys_config WHERE key='vendor_qps'"
-                    )
-                )
-            )
-            .mappings()
-            .one()
-        )
-    principal = await _create_admin(owner, login="config-" + uuid4().hex[:12])
-    try:
-        async with owner.begin() as c:
-            for role, _, _ in roles:
-                await set_role_login(c, role, password, True)
-            await c.execute(
-                text(
-                    "INSERT INTO audit_context_signing_key(key_kind,key_material) "
-                    "VALUES('principal',:key) ON CONFLICT(key_kind) "
-                    "DO UPDATE SET key_material=EXCLUDED.key_material"
-                ),
-                {"key": signing_key},
-            )
-        monkeypatch.setattr("app.core.runtime_resources._audit_context_key", lambda _: signing_key)
-        urls = {
-            role: owner.url.set(username="sms_" + role, password=password)
-            for role in ("auth", "accept")
-        }
-        settings = SimpleNamespace(
-            database_url=urls["accept"],
-            database_url_for=lambda role: urls[role],
-            alert_smtp_allowed_host_set=frozenset({"smtp"}),
-        )
-        updates = (ConfigUpdate("vendor_qps", "8", before["updated_at"]),)
-        grant = AdminAuthorization(
-            principal.account_id,
-            principal.identity_id,
-            1,
-            "local",
-            admin_intent("config_update", "default", config_write_parameters(updates)),
-        )
-        yield owner, principal, settings, updates, grant
-    finally:
-        await close_runtime_resources()
-        async with owner.begin() as c:
-            await c.execute(
-                text(
-                    "UPDATE sys_config SET value=:value,updated_at=:updated_at,"
-                    "updated_by=:updated_by "
-                    "WHERE key='vendor_qps'"
-                ),
-                dict(before),
-            )
-            await c.execute(
-                text("DELETE FROM audit_log WHERE actor_account_id=:id"),
-                {"id": principal.account_id},
-            )
-            await c.execute(
-                text("DELETE FROM auth_identity WHERE id=:id"), {"id": principal.identity_id}
-            )
-            await c.execute(
-                text("DELETE FROM user_account WHERE id=:id"), {"id": principal.account_id}
-            )
-            for role, can_login, prior_password in roles:
-                await set_role_login(c, role, prior_password, can_login)
-            if prior_key is None:
-                await c.execute(
-                    text("DELETE FROM audit_context_signing_key WHERE key_kind='principal'")
-                )
-            else:
-                await c.execute(
-                    text(
-                        "UPDATE audit_context_signing_key SET key_material=:key "
-                        "WHERE key_kind='principal'"
-                    ),
-                    {"key": prior_key},
-                )
+pytestmark = EXPORT_AUTH_POSTGRES_MARK
 
 
 async def snapshot(owner, principal):

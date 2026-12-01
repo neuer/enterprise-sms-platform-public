@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import { ElMessage } from "element-plus"
-import { computed, onMounted, onScopeDispose, ref, watch } from "vue"
-
-import { SESSION_CLEARING_EVENT } from "../api/sessionEvents"
+import { computed, onMounted, ref, watch } from "vue"
 
 import {
   addBlacklist,
@@ -12,35 +10,24 @@ import {
   type BlacklistSource,
 } from "../api/blacklist"
 import EmptyState from "../components/EmptyState.vue"
-
-import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import FilterSeg from "../components/FilterSeg.vue"
 import ListPagination from "../components/ListPagination.vue"
+import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import PhoneMask from "../components/PhoneMask.vue"
 import { useDebouncedEntries } from "../composables/useDebouncedEntries"
 import { usePagedList } from "../composables/usePagedList"
+import { useSessionActionGuard } from "../composables/useSessionGenerationGuard"
 import { useConfirmActions } from "../lib/confirm"
-const { confirmAuditedAction, captureCurrent } = useConfirmActions()
 import { errorText } from "../lib/error"
 import { BLACKLIST_SOURCE_LABELS } from "../lib/labels"
 import { PHONE_RE } from "../lib/phone"
 import { formatDateTime } from "../lib/time"
 
+const { confirmAuditedAction, captureCurrent } = useConfirmActions()
 const sourceFilter = ref<BlacklistSource | "all">("all")
 const keyword = ref("")
-const editorGeneration = ref(0)
-const savingGeneration = ref<number | null>(null)
-const saving = computed(() => savingGeneration.value !== null && savingGeneration.value === editorGeneration.value)
-
-function invalidateEditor(): void {
-  editorGeneration.value += 1
-}
-
-window.addEventListener(SESSION_CLEARING_EVENT, invalidateEditor)
-onScopeDispose(() => {
-  invalidateEditor()
-  window.removeEventListener(SESSION_CLEARING_EVENT, invalidateEditor)
-})
+const editorGuard = useSessionActionGuard()
+const saving = editorGuard.pending
 const drawerOpen = ref(false)
 const phonesText = ref("")
 const remark = ref("")
@@ -127,14 +114,14 @@ function setSource(next: BlacklistSource | "all"): void {
 }
 
 function openDrawer(): void {
-  invalidateEditor()
+  editorGuard.invalidate()
   phonesText.value = ""
   remark.value = ""
   drawerOpen.value = true
 }
 
 watch(drawerOpen, (open) => {
-  if (!open) invalidateEditor()
+  if (!open) editorGuard.invalidate()
 })
 
 async function add(): Promise<void> {
@@ -149,16 +136,15 @@ async function add(): Promise<void> {
     ElMessage.warning(invalidHint.value)
     return
   }
-  const generation = editorGeneration.value
+  const token = editorGuard.begin()
   const isCurrent = captureCurrent()
   const submittedPhones = [...uniquePhones.value]
   const submittedRemark = remark.value.trim() || null
-  savingGeneration.value = generation
   try {
     const result = await addBlacklist(submittedPhones, submittedRemark)
     if (!isCurrent()) return
     const updatedTip = result.updated ? ` · 已存在并更新 ${result.updated} 个` : ""
-    if (generation !== editorGeneration.value) {
+    if (!editorGuard.isCurrent(token)) {
       ElMessage.success(`新增 ${result.added} 个黑名单号码${updatedTip}，当前编辑未改动`)
       await load()
       return
@@ -170,13 +156,13 @@ async function add(): Promise<void> {
   } catch (error) {
     if (!isCurrent()) return
     const message = errorText(error, "添加失败")
-    if (generation !== editorGeneration.value) {
+    if (!editorGuard.isCurrent(token)) {
       ElMessage.error(`黑名单添加失败：${message}`)
       return
     }
     ElMessage.error(message)
   } finally {
-    if (savingGeneration.value === generation) savingGeneration.value = null
+    editorGuard.finish(token)
   }
 }
 

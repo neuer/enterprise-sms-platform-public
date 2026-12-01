@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import json
 import os
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from typing import Any, cast
 from uuid import uuid4
 
@@ -16,7 +14,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from sqlalchemy import text
-from sqlalchemy.engine import URL, make_url
+from sqlalchemy.engine import URL
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
@@ -27,10 +25,6 @@ from app.core.auth.jwt import JwtClaims
 from app.core.auth.runtime import get_auth_facade
 from app.core.correlation import REQUEST_ID_HEADER, CorrelationIdMiddleware, correlation_scope
 from app.core.errors import ApiError, api_error_handler
-from app.core.runtime_resources import (
-    bind_connection_system_audit,
-    close_runtime_resources,
-)
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.ops_repository import SqlOpsRepository
 from app.services.raw_lease import RawLeaseLost
@@ -40,7 +34,7 @@ from app.services.reply_repository import SqlReplyRepository
 from app.services.report_ingest import ReportIngestService
 from app.services.report_repository import SqlReportRepository
 from app.services.uncertain_resolution import UncertainResolutionService
-from scripts_support.maintain_partitions import maintain
+from tests.integration.audit_fixtures import accept_world as accept_world
 
 pytestmark = pytest.mark.skipif(
     "SECURITY_SESSION_POSTGRES_DSN" not in os.environ
@@ -49,8 +43,6 @@ pytestmark = pytest.mark.skipif(
 )
 
 PHONE = "13800138000"
-AES = base64.b64encode(b"e" * 32).decode()
-PRINCIPAL_KEY = bytes.fromhex("33" * 32)
 CREATED_AT = datetime(2026, 7, 15, 0, 0, tzinfo=UTC)
 REPORT_TIME = "2026-07-15T16:00:00+08:00"
 CALLBACK_URL = "https://callback.invalid"
@@ -62,10 +54,6 @@ def _sqlstate(error: DBAPIError) -> str | None:
     if state:
         return str(state)
     return "42501" if "42501" in str(error) else None
-
-
-def _crypto() -> CryptoService:
-    return CryptoService.from_secret_values(AES, AES)
 
 
 def _seal(
@@ -106,107 +94,6 @@ class TokenFacade:
 
     async def verify(self, token: str) -> JwtClaims:
         return self.tokens[token]
-
-
-async def _create_admin(owner: AsyncEngine, login: str) -> SecurityPrincipal:
-    async with owner.begin() as connection:
-        account_id = int(
-            (
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO user_account(display_name,dept,role)
-                        VALUES(:login,'平台部','admin') RETURNING id
-                        """
-                    ),
-                    {"login": login},
-                )
-            ).scalar_one()
-        )
-        provider_id = int(
-            (
-                await connection.execute(
-                    text("SELECT id FROM auth_provider WHERE code='local'")
-                )
-            ).scalar_one()
-        )
-        identity_id = int(
-            (
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO auth_identity(
-                          account_id,provider_id,login_name,
-                          normalized_login_name,external_subject
-                        ) VALUES (
-                          :account_id,:provider_id,:login,:login,:external
-                        ) RETURNING id
-                        """
-                    ),
-                    {
-                        "account_id": account_id,
-                        "provider_id": provider_id,
-                        "login": login,
-                        "external": f"local:{login}",
-                    },
-                )
-            ).scalar_one()
-        )
-    return SecurityPrincipal(account_id, identity_id, login, "平台部", "admin")
-
-
-@pytest.fixture
-async def accept_world(monkeypatch: pytest.MonkeyPatch) -> Any:
-    owner_url = make_url(os.environ["OUTBOX_POSTGRES_DSN"])
-    password = uuid4().hex
-    owner = create_async_engine(owner_url)
-    database = owner_url.database
-    async with owner.begin() as connection:
-        await connection.execute(text(f"ALTER ROLE sms_accept WITH LOGIN PASSWORD '{password}'"))
-        if database:
-            await connection.execute(text(f'GRANT CONNECT ON DATABASE "{database}" TO sms_accept'))
-        await connection.execute(
-            text(
-                """
-                INSERT INTO audit_context_signing_key(key_kind,key_material,updated_at)
-                VALUES ('principal',:key,now())
-                ON CONFLICT (key_kind) DO UPDATE
-                  SET key_material=EXCLUDED.key_material, updated_at=now()
-                """
-            ),
-            {"key": PRINCIPAL_KEY},
-        )
-        await bind_connection_system_audit(
-            connection,
-            actor_name="partition-maintenance",
-            action="partition.maintenance",
-            producer_domain="api",
-        )
-        await maintain(connection, future_months=3)
-    monkeypatch.setattr(
-        "app.core.runtime_resources._audit_context_key",
-        lambda name: PRINCIPAL_KEY if name == "audit_context_key" else None,
-    )
-    accept_url = owner_url.set(username="sms_accept", password=password)
-    nonce = uuid4().hex
-    proposer = await _create_admin(owner, f"raw-p-{nonce[:8]}")
-    confirmer = await _create_admin(owner, f"raw-c-{nonce[:8]}")
-    revoked = await _create_admin(owner, f"raw-r-{nonce[:8]}")
-    world = SimpleNamespace(
-        owner=owner,
-        accept_url=accept_url,
-        crypto=_crypto(),
-        nonce=nonce,
-        proposer=proposer,
-        confirmer=confirmer,
-        revoked=revoked,
-        settings=cast(Any, SimpleNamespace(database_url=accept_url)),
-    )
-    try:
-        yield world
-    finally:
-        await close_runtime_resources()
-        await owner.dispose()
 
 
 def _services(world: Any) -> tuple[RawReplayService, UncertainResolutionService, SqlOpsRepository]:

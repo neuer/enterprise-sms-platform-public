@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import os
-from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -14,25 +12,27 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.core.runtime_resources import bind_connection_system_audit
-from app.services.crypto import CryptoService
 from app.services.dispatch_blacklist import (
     DispatchAction,
     decide_dispatch,
     lock_blacklist_subjects,
 )
 from app.tasks.send import ChunkPayload
-from scripts_support.maintain_partitions import maintain
+from tests.integration.pipeline_postgres_fixtures import (
+    insert_dispatch_app as _insert_app,
+)
+from tests.integration.pipeline_postgres_fixtures import (
+    prepare_partitioned_db as _prepare,
+)
+from tests.integration.pipeline_postgres_fixtures import (
+    seed_dispatch_batch as _seed,
+)
+from tests.support.crypto_fixtures import make_crypto
 
 pytestmark = pytest.mark.skipif(
     "OUTBOX_POSTGRES_DSN" not in os.environ,
     reason="requires isolated migrated PostgreSQL",
 )
-
-
-def _crypto() -> CryptoService:
-    secret = base64.b64encode(b"k" * 32).decode()
-    return CryptoService.from_secret_values(secret, secret)
 
 
 def _chunk(chunk_id: int, *, category: str, status: str = "pending") -> ChunkPayload:
@@ -49,179 +49,8 @@ def _chunk(chunk_id: int, *, category: str, status: str = "pending") -> ChunkPay
     )
 
 
-async def _prepare(engine: Any) -> None:
-    async with engine.begin() as connection:
-        await bind_connection_system_audit(
-            connection,
-            actor_name="partition-maintenance",
-            action="partition.maintenance",
-            producer_domain="api",
-        )
-        await maintain(connection, future_months=3)
-
-
-async def _insert_app(connection: Any, nonce: str, *, blacklist_check: bool) -> int:
-    return int(
-        (
-            await connection.execute(
-                text(
-                    """
-                    INSERT INTO app(
-                      name,dept,api_key_hash,api_key_prefix,created_by,blacklist_check
-                    ) VALUES(
-                      :name,'平台部',:api_key_hash,:prefix,'test',:blacklist_check
-                    ) RETURNING id
-                    """
-                ),
-                {
-                    "name": f"dispatch-{nonce}",
-                    "api_key_hash": (nonce + nonce)[:64],
-                    "prefix": nonce[:8],
-                    "blacklist_check": blacklist_check,
-                },
-            )
-        ).scalar_one()
-    )
-
-
-async def _seed(
-    connection: Any,
-    *,
-    app_id: int,
-    category: str,
-    status: str,
-    phones: list[str],
-    reservation: bool,
-) -> tuple[int, int, str | None]:
-    crypto = _crypto()
-    batch_no = uuid4().hex
-    protected = [crypto.protect_phone(phone) for phone in phones]
-    reservation_id = uuid4() if reservation else None
-    if reservation_id is not None:
-        await connection.execute(
-            text(
-                """
-                INSERT INTO usage_reservation(
-                  id,request_key,app_id,dept,category,usage_date,state,quota_cost
-                ) VALUES(
-                  :id,:key,:app_id,'平台部',:category,DATE '2026-10-27','committed',:cost
-                )
-                """
-            ),
-            {
-                "id": reservation_id,
-                "key": f"acceptance:{reservation_id}",
-                "app_id": app_id,
-                "category": category,
-                "cost": len(phones),
-            },
-        )
-        await connection.execute(
-            text(
-                """
-                INSERT INTO usage_quota_entry(
-                  reservation_id,dimension_kind,dimension_value,usage_date,
-                  amount,projection_key,expires_at
-                ) VALUES(
-                  :id,'app',:app_id,DATE '2026-10-27',:amount,:projection_key,:expires
-                )
-                """
-            ),
-            {
-                "id": reservation_id,
-                "app_id": str(app_id),
-                "amount": len(phones),
-                "projection_key": f"quota:app:{reservation_id.hex}",
-                "expires": datetime.now(UTC) + timedelta(days=1),
-            },
-        )
-        await connection.execute(
-            text(
-                """
-                INSERT INTO usage_projection(
-                  dimension_key,kind,usage_date,window_key,value,expires_at
-                ) VALUES(
-                  :key,'quota',DATE '2026-10-27','20261027',:amount,:expires
-                )
-                """
-            ),
-            {
-                "key": f"quota:app:{reservation_id.hex}",
-                "amount": len(phones),
-                "expires": datetime.now(UTC) + timedelta(days=1),
-            },
-        )
-    batch_id = int(
-        (
-            await connection.execute(
-                text(
-                    """
-                    INSERT INTO sms_batch(
-                      batch_no,channel,app_id,dept,content,category,
-                      display_content_enc,send_content_enc,status,total,
-                      usage_reservation_id
-                    ) VALUES(
-                      :batch_no,'api',:app_id,'平台部','[encrypted]',:category,
-                      :content,:content,'sending',:total,:reservation_id
-                    ) RETURNING id
-                    """
-                ),
-                {
-                    "batch_no": batch_no,
-                    "app_id": app_id,
-                    "category": category,
-                    "content": b"cipher-content",
-                    "total": len(phones),
-                    "reservation_id": reservation_id,
-                },
-            )
-        ).scalar_one()
-    )
-    chunk_id = int(
-        (
-            await connection.execute(
-                text(
-                    """
-                    INSERT INTO sms_chunk(
-                      batch_id,chunk_no,custom_id,phone_count,status
-                    ) VALUES(:batch_id,1,:custom_id,:total,:status)
-                    RETURNING id
-                    """
-                ),
-                {
-                    "batch_id": batch_id,
-                    "custom_id": uuid4().hex,
-                    "total": len(phones),
-                    "status": status,
-                },
-            )
-        ).scalar_one()
-    )
-    for item in protected:
-        await connection.execute(
-            text(
-                """
-                INSERT INTO sms_message(
-                  batch_id,chunk_id,phone_enc,phone_hmac,phone_mask,key_version,status
-                ) VALUES(
-                  :batch_id,:chunk_id,:phone_enc,:phone_hmac,:phone_mask,:key_version,'pending'
-                )
-                """
-            ),
-            {
-                "batch_id": batch_id,
-                "chunk_id": chunk_id,
-                "phone_enc": item.phone_enc,
-                "phone_hmac": item.phone_hmac,
-                "phone_mask": item.phone_mask,
-                "key_version": item.key_version,
-            },
-        )
-    return batch_id, chunk_id, batch_no
-
-
 async def _blacklist(connection: Any, phone: str) -> str:
-    protected = _crypto().protect_phone(phone)
+    protected = make_crypto(b"k").protect_phone(phone)
     await connection.execute(
         text(
             """
@@ -365,7 +194,7 @@ async def test_market_recheck_releases_only_the_unsent_number_once() -> None:
             batch_ids.append(batch_id)
         async with engine.begin() as connection:
             first = await decide_dispatch(
-                connection, _crypto(), _chunk(chunk_id, category="market")
+                connection, make_crypto(b"k"), _chunk(chunk_id, category="market")
             )
         assert first.action is DispatchAction.SEND
         assert first.excluded_count == 1
@@ -422,7 +251,7 @@ async def test_market_recheck_releases_only_the_unsent_number_once() -> None:
         assert audit_count == 1
         async with engine.begin() as connection:
             second = await decide_dispatch(
-                connection, _crypto(), _chunk(chunk_id, category="market")
+                connection, make_crypto(b"k"), _chunk(chunk_id, category="market")
             )
             amount_again = int(
                 (
@@ -477,11 +306,11 @@ async def test_submitted_and_verify_do_not_release() -> None:
             batch_ids.extend([verify_batch, submitted_batch])
         async with engine.begin() as connection:
             verify = await decide_dispatch(
-                connection, _crypto(), _chunk(verify_chunk, category="verify")
+                connection, make_crypto(b"k"), _chunk(verify_chunk, category="verify")
             )
             frozen = await decide_dispatch(
                 connection,
-                _crypto(),
+                make_crypto(b"k"),
                 _chunk(submitted_chunk, category="notice", status="submitted"),
             )
         assert verify.action is DispatchAction.SEND

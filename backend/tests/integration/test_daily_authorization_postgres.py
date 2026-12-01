@@ -4,85 +4,25 @@ import pytest
 from sqlalchemy import text
 
 from app.core.auth.admin_authorization import AdminAuthorization
-from app.core.auth.principal_context import audit_principal_scope
-from app.core.correlation import correlation_scope
 from app.core.errors import ApiError
 from app.services.admin_step_up import admin_intent
 from app.services.security_daily import SecurityDailyConfigurationUpdate, SecurityDailyStateConflict
 from app.services.security_daily.contract import security_daily_write_parameters
-from app.services.security_daily_repository import SqlSecurityDailyRepository
-from tests.integration.test_config_authorization_postgres import (  # noqa: F401
-    config_context,
-    flow_owner,
-    pytestmark,
+from tests.integration.auth_flow_fixtures import (
+    EXPORT_AUTH_POSTGRES_MARK,
+    daily_snapshot,
+)
+from tests.integration.auth_flow_fixtures import (
+    config_context as config_context,
+)
+from tests.integration.auth_flow_fixtures import (
+    daily_context as daily_context,
+)
+from tests.integration.auth_flow_fixtures import (
+    flow_owner as flow_owner,
 )
 
-
-async def daily_snapshot(owner, principal):
-    async with owner.connect() as c:
-        configs = (
-            (
-                await c.execute(
-                    text(
-                        "SELECT key,value,updated_by,updated_at FROM sys_config "
-                        "WHERE starts_with(key,'security_daily_') ORDER BY key"
-                    )
-                )
-            )
-            .mappings()
-            .all()
-        )
-        recipients = (
-            (
-                await c.execute(
-                    text("SELECT position,address FROM security_daily_recipient ORDER BY position")
-                )
-            )
-            .mappings()
-            .all()
-        )
-        audit_count = await c.scalar(
-            text("SELECT count(*) FROM audit_log WHERE actor_account_id=:id"),
-            {"id": principal.account_id},
-        )
-        return [dict(row) for row in configs], [dict(row) for row in recipients], audit_count
-
-
-@pytest.fixture
-async def daily_context(config_context):  # noqa: F811
-    owner, principal, settings, _, _ = config_context
-    before = await daily_snapshot(owner, principal)
-    repo = SqlSecurityDailyRepository(settings)
-    try:
-        with audit_principal_scope(principal), correlation_scope():
-            yield owner, principal, repo
-    finally:
-        async with owner.begin() as c:
-            await c.execute(
-                text(
-                    "DELETE FROM sys_config WHERE starts_with(key,'security_daily_') "
-                    "AND NOT (key=ANY(:keys))"
-                ),
-                {"keys": [row["key"] for row in before[0]]},
-            )
-            for row in before[0]:
-                await c.execute(
-                    text(
-                        "UPDATE sys_config SET value=:value,updated_by=:updated_by,"
-                        "updated_at=:updated_at "
-                        "WHERE key=:key"
-                    ),
-                    row,
-                )
-            await c.execute(text("DELETE FROM security_daily_recipient"))
-            for row in before[1]:
-                await c.execute(
-                    text(
-                        "INSERT INTO security_daily_recipient(position,address) "
-                        "VALUES(:position,:address)"
-                    ),
-                    row,
-                )
+pytestmark = EXPORT_AUTH_POSTGRES_MARK
 
 
 @pytest.mark.asyncio

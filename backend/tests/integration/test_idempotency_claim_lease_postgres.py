@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import os
 import signal
 import sys
@@ -22,32 +21,28 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.core.auth.accounts import ApplicationPrincipal
 from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
-from app.core.runtime_resources import (
-    _set_audit_transaction_context,
-    bind_connection_system_audit,
-)
+from app.core.runtime_resources import _set_audit_transaction_context
 from app.services.app_ratelimit import ControlPlaneUnavailable
-from app.services.crypto import CryptoService
 from app.services.idempotency import IdempotencyCoordinator, IdempotencyScope, parse_claim_payload
 from app.services.pipeline import BatchCommand, StoredBatch
 from app.services.pipeline_repository import SqlPipelineStore
-from scripts_support.maintain_partitions import maintain
 from tests.business_ids import new_business_id
-from tests.integration.test_uncertain_web_resend_postgres import BoundLedger
-from tests.integration.test_usage_ledger_postgres import ProjectionRedis
+from tests.integration.pipeline_postgres_fixtures import (
+    BoundLedger,
+    ProjectionRedis,
+    insert_app,
+)
+from tests.integration.pipeline_postgres_fixtures import (
+    prepare_partitioned_db as _prepare_db,
+)
+from tests.support.crypto_fixtures import make_crypto
 
 pytestmark = pytest.mark.skipif(
     "OUTBOX_POSTGRES_DSN" not in os.environ or "AUTH_GUARD_REDIS_URL" not in os.environ,
     reason="requires isolated migrated PostgreSQL and Redis 7",
 )
 
-_AES = base64.b64encode(b"v" * 32).decode()
-_HMAC = base64.b64encode(b"v" * 32).decode()
 _BACKEND_ROOT = Path(__file__).resolve().parents[2]
-
-
-def _crypto() -> CryptoService:
-    return CryptoService.from_secret_values(_AES, _HMAC)
 
 
 class EngineBoundStore(SqlPipelineStore):
@@ -105,41 +100,6 @@ def child_hold_claim() -> None:
     time.sleep(60)
 
 
-async def _prepare_db(engine: Any) -> None:
-    async with engine.begin() as connection:
-        await bind_connection_system_audit(
-            connection,
-            actor_name="partition-maintenance",
-            action="partition.maintenance",
-            producer_domain="api",
-        )
-        await maintain(connection, future_months=3)
-
-
-async def _insert_app(engine: Any, nonce: str) -> int:
-    async with engine.begin() as connection:
-        return int(
-            (
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO app(
-                          name,dept,api_key_hash,api_key_prefix,created_by
-                        ) VALUES(
-                          :name,'平台部',:api_key_hash,:api_key_prefix,'test'
-                        ) RETURNING id
-                        """
-                    ),
-                    {
-                        "name": f"claim-{nonce}",
-                        "api_key_hash": "b" * 64,
-                        "api_key_prefix": nonce[:8],
-                    },
-                )
-            ).scalar_one()
-        )
-
-
 def _command(
     *,
     app_id: int,
@@ -148,7 +108,7 @@ def _command(
     generation: int,
     fingerprint: str,
 ) -> BatchCommand:
-    protected = _crypto().protect_phone("13800138000")
+    protected = make_crypto(b"v").protect_phone("13800138000")
     return BatchCommand(
         batch_no=uuid4().hex,
         app_id=app_id,
@@ -238,7 +198,7 @@ async def claim_env() -> Any:
     engine = create_async_engine(database_url, hide_parameters=True)
     await _prepare_db(engine)
     nonce = uuid4().hex[:16]
-    app_id = await _insert_app(engine, nonce)
+    app_id = await insert_app(engine, nonce, name_prefix="claim")
     store = _store(engine, database_url)
     redis = Redis.from_url(os.environ["AUTH_GUARD_REDIS_URL"], decode_responses=True)
     try:
@@ -749,7 +709,7 @@ async def test_pipeline_rejection_immediately_releases_authoritative_claim(
         usage_ledger=BoundLedger(ProjectionRedis(), store.settings, store._engine()),
         store=store,
         idempotency=coordinator,
-        crypto=_crypto(),
+        crypto=make_crypto(b"v"),
 
 
         publisher=FakePublisher(),
@@ -1177,7 +1137,7 @@ def _r8_pipeline(store: Any, redis: Any) -> Any:
 
     return SendPipeline(
         usage_ledger=BoundLedger(ProjectionRedis(), store.settings, store._engine()),
-        store=store, idempotency=IdempotencyCoordinator(redis, store), crypto=_crypto(),
+        store=store, idempotency=IdempotencyCoordinator(redis, store), crypto=make_crypto(b"v"),
           publisher=FakePublisher(),
         config=PipelineConfig(),
     )
@@ -1291,7 +1251,7 @@ async def test_r8_callback_runtime_role_can_lock_and_retry_without_batch_write(
     claim_env: Any,
 ) -> None:
     from app.services.callback_repository import SqlCallbackRepository
-    from tests.integration.test_ops_audit_postgres import _create_admin
+    from tests.integration.audit_fixtures import _create_admin
 
     engine, _, _, app_id = claim_env
     _, _, _, batch_id, _, _ = await _r8_expired_result(claim_env, callback_status="dead")

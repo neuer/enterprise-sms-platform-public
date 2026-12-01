@@ -18,13 +18,9 @@ from app.services.crypto import EncryptionContext
 from app.services.pipeline.contracts import SendRequest
 from app.services.resend_eligibility import ResendBlocked, read_coverage
 from app.services.resend_supplement import ResendSupplementService
-from tests.integration import test_uncertain_web_resend_postgres as shared_fixture
-from tests.integration.test_uncertain_web_resend_postgres import (
-    _create_admin,
-    _NoDisposeEngine,
-)
-
-resend_env = shared_fixture.resend_env
+from tests.integration.audit_fixtures import _create_admin
+from tests.integration.pipeline_postgres_fixtures import _NoDisposeEngine
+from tests.integration.uncertain_web_fixtures import resend_env as resend_env
 
 pytestmark = pytest.mark.skipif(
     "OUTBOX_POSTGRES_DSN" not in os.environ or "AUTH_GUARD_REDIS_URL" not in os.environ,

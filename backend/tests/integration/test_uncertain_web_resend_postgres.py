@@ -1,164 +1,29 @@
 from __future__ import annotations
 
 import inspect
-import os
-from datetime import UTC, datetime
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 from uuid import uuid4
 
 import pytest
-import pytest_asyncio
-from redis.asyncio import Redis
-from sqlalchemy import event, text
-from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy import text
 
 from app.core.apikey import SqlApiKeyRepository
-from app.core.auth.accounts import SecurityPrincipal, UncertainEffectPrincipal
+from app.core.auth.accounts import UncertainEffectPrincipal
 from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
-from app.core.runtime_resources import (
-    _set_audit_transaction_context,
-    bind_connection_system_audit,
-)
 from app.services.crypto import CryptoService, EncryptionContext
-from app.services.idempotency import IdempotencyCoordinator
-from app.services.pipeline import PipelineConfig, SendPipeline
-from app.services.pipeline_repository import SqlPipelineStore
-from app.services.uncertain_resolution import UncertainResolutionService
-from app.services.usage_ledger import UsageLedgerService
+from app.services.pipeline import SendPipeline
 from app.services.usage_subject import SYSTEM_UNCERTAIN_RESEND_APP_NAME
-from scripts_support.maintain_partitions import maintain
-from tests.integration.test_usage_ledger_postgres import ProjectionRedis
-
-pytestmark = pytest.mark.skipif(
-    "OUTBOX_POSTGRES_DSN" not in os.environ or "AUTH_GUARD_REDIS_URL" not in os.environ,
-    reason="requires isolated migrated PostgreSQL and Redis 7",
+from tests.integration.audit_fixtures import _create_admin
+from tests.integration.uncertain_web_fixtures import (
+    UNCERTAIN_WEB_POSTGRES_MARK,
+    BoundResolution,
+)
+from tests.integration.uncertain_web_fixtures import (
+    resend_env as resend_env,
 )
 
-_AES = __import__("base64").b64encode(b"v" * 32).decode()
-_HMAC = __import__("base64").b64encode(b"v" * 32).decode()
-
-
-def _crypto() -> CryptoService:
-    return CryptoService.from_secret_values(_AES, _HMAC)
-
-
-class EngineBoundStore(SqlPipelineStore):
-    def __init__(self, engine: Any, settings: Any) -> None:
-        super().__init__(settings=settings, crypto=_crypto())
-        self._bound_engine = engine
-        sync_engine = engine.sync_engine
-        if not getattr(sync_engine, "_sms_uncertain_audit_begin", False):
-            event.listen(sync_engine, "begin", _set_audit_transaction_context)
-            sync_engine._sms_uncertain_audit_begin = True
-
-    def _engine(self) -> Any:
-        return self._bound_engine
-
-    async def blacklisted(self, phone_hmacs: set[str]) -> set[str]:
-        return set()
-
-    async def sensitive_hits(self, content: str) -> list[str]:
-        return []
-
-
-class BoundLedger(UsageLedgerService):
-    def __init__(self, redis: Any, settings: Any, engine: Any) -> None:
-        super().__init__(redis, settings, clock=lambda: datetime.now(UTC))
-        self._bound_engine = engine
-
-    def _engine(self) -> Any:
-        return self._bound_engine
-
-
-class _NoDisposeEngine:
-    """apply_effect 会 dispose；测试共享 engine 不能被关掉。"""
-
-    def __init__(self, engine: Any) -> None:
-        self._engine = engine
-
-    def begin(self) -> Any:
-        return self._engine.begin()
-
-    def connect(self) -> Any:
-        return self._engine.connect()
-
-    async def dispose(self) -> None:
-        return None
-
-
-class BoundResolution(UncertainResolutionService):
-    def __init__(self, crypto: CryptoService, engine: Any) -> None:
-        super().__init__(crypto, settings=cast(Any, SimpleNamespace(database_url="unused")))
-        self._bound_engine = _NoDisposeEngine(engine)
-
-    def _engine(self) -> Any:
-        return self._bound_engine
-
-
-
-
-
-class FakePublisher:
-    async def enqueue(self, batch_no: str, queue: str) -> None:
-        return None
-
-
-async def _prepare_db(engine: Any) -> None:
-    async with engine.begin() as connection:
-        await bind_connection_system_audit(
-            connection,
-            actor_name="partition-maintenance",
-            action="partition.maintenance",
-            producer_domain="api",
-        )
-        await maintain(connection, future_months=3)
-
-
-async def _create_admin(engine: Any, login: str) -> SecurityPrincipal:
-    async with engine.begin() as connection:
-        account_id = int(
-            (
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO user_account(display_name,dept,role)
-                        VALUES(:login,'平台部','admin') RETURNING id
-                        """
-                    ),
-                    {"login": login},
-                )
-            ).scalar_one()
-        )
-        provider_id = int(
-            (await connection.execute(text("SELECT id FROM auth_provider WHERE code='local'")))
-            .scalar_one()
-        )
-        identity_id = int(
-            (
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO auth_identity(
-                          account_id,provider_id,login_name,
-                          normalized_login_name,external_subject
-                        ) VALUES(
-                          :account_id,:provider_id,:login,:login,:external
-                        ) RETURNING id
-                        """
-                    ),
-                    {
-                        "account_id": account_id,
-                        "provider_id": provider_id,
-                        "login": login.lower(),
-                        "external": f"local:{login.lower()}",
-                    },
-                )
-            ).scalar_one()
-        )
-    return SecurityPrincipal(account_id, identity_id, login, "平台部", "admin")
+pytestmark = UNCERTAIN_WEB_POSTGRES_MARK
 
 
 async def _insert_api_app(engine: Any, nonce: str, *, status: int = 1) -> int:
@@ -279,58 +144,6 @@ async def _seed_unknown_batch(
             },
         )
     return batch_id, chunk_id
-
-
-def _pipeline(
-    store: EngineBoundStore,
-    ledger: BoundLedger,
-    crypto: CryptoService,
-    redis: Redis,
-) -> SendPipeline:
-    return SendPipeline(
-        store=store,
-        idempotency=IdempotencyCoordinator(redis, store),
-        crypto=crypto,
-
-
-        publisher=FakePublisher(),
-        usage_ledger=ledger,
-        config=PipelineConfig(dept_daily_quota=0),
-    )
-
-
-@pytest_asyncio.fixture
-async def resend_env() -> Any:
-    database_url = make_url(os.environ["OUTBOX_POSTGRES_DSN"])
-    engine = create_async_engine(database_url, hide_parameters=True)
-    await _prepare_db(engine)
-    settings = cast(
-        Any,
-        SimpleNamespace(
-            database_url=database_url,
-            redis_control_url=os.environ["AUTH_GUARD_REDIS_URL"],
-            vendor_mock=True,
-        ),
-    )
-    store = EngineBoundStore(engine, settings)
-    ledger = BoundLedger(ProjectionRedis(), settings, engine)
-    crypto = _crypto()
-    redis = Redis.from_url(os.environ["AUTH_GUARD_REDIS_URL"], decode_responses=True)
-    try:
-        yield SimpleNamespace(
-            engine=engine,
-            store=store,
-            ledger=ledger,
-            crypto=crypto,
-            pipeline=_pipeline(store, ledger, crypto, redis),
-            settings=settings,
-        )
-    finally:
-        if getattr(engine.sync_engine, "_sms_uncertain_audit_begin", False):
-            event.remove(engine.sync_engine, "begin", _set_audit_transaction_context)
-            engine.sync_engine._sms_uncertain_audit_begin = False
-        await redis.aclose()
-        await engine.dispose()
 
 
 def _effect_actor(resolution: Any) -> UncertainEffectPrincipal:

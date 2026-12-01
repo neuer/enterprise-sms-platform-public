@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import os
 from types import SimpleNamespace
 from typing import Any, cast
@@ -18,11 +17,7 @@ from app.core.apikey import ApiAppContext
 from app.core.auth.accounts import ApplicationPrincipal
 from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
-from app.core.runtime_resources import (
-    _set_audit_transaction_context,
-    bind_connection_system_audit,
-)
-from app.services.crypto import CryptoService
+from app.core.runtime_resources import _set_audit_transaction_context
 from app.services.idempotency import IdempotencyCoordinator
 from app.services.pipeline import (
     BatchCommand,
@@ -38,22 +33,24 @@ from app.services.send_inflight import (
     repair_misreleased_bound_reservations,
     resolve_ambiguous_acceptance_commit,
 )
-from scripts_support.maintain_partitions import maintain
 from tests.business_ids import new_business_id
-from tests.integration.test_uncertain_web_resend_postgres import BoundLedger
-from tests.integration.test_usage_ledger_postgres import ProjectionRedis
+from tests.integration.pipeline_postgres_fixtures import (
+    BoundLedger,
+    ProjectionRedis,
+    insert_app,
+)
+from tests.integration.pipeline_postgres_fixtures import (
+    inflight_balance as _balance,
+)
+from tests.integration.pipeline_postgres_fixtures import (
+    prepare_partitioned_db as _prepare_db,
+)
+from tests.support.crypto_fixtures import make_crypto
 
 pytestmark = pytest.mark.skipif(
     "OUTBOX_POSTGRES_DSN" not in os.environ or "AUTH_GUARD_REDIS_URL" not in os.environ,
     reason="requires isolated migrated PostgreSQL and Redis 7",
 )
-
-_AES = base64.b64encode(b"v" * 32).decode()
-_HMAC = base64.b64encode(b"v" * 32).decode()
-
-
-def _crypto() -> CryptoService:
-    return CryptoService.from_secret_values(_AES, _HMAC)
 
 
 class EngineBoundStore(SqlPipelineStore):
@@ -94,41 +91,6 @@ class FakePublisher:
         self.events.append((batch_no, queue))
 
 
-async def _prepare_db(engine: Any) -> None:
-    async with engine.begin() as connection:
-        await bind_connection_system_audit(
-            connection,
-            actor_name="partition-maintenance",
-            action="partition.maintenance",
-            producer_domain="api",
-        )
-        await maintain(connection, future_months=3)
-
-
-async def _insert_app(engine: Any, nonce: str) -> int:
-    async with engine.begin() as connection:
-        return int(
-            (
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO app(
-                          name,dept,api_key_hash,api_key_prefix,created_by
-                        ) VALUES(
-                          :name,'平台部',:api_key_hash,:api_key_prefix,'test'
-                        ) RETURNING id
-                        """
-                    ),
-                    {
-                        "name": f"inflight-{nonce}",
-                        "api_key_hash": "b" * 64,
-                        "api_key_prefix": nonce[:8],
-                    },
-                )
-            ).scalar_one()
-        )
-
-
 def _command(
     *,
     app_id: int,
@@ -137,7 +99,7 @@ def _command(
     inflight_id: int,
     inflight_generation: int,
 ) -> BatchCommand:
-    protected = _crypto().protect_phone("13800138000")
+    protected = make_crypto(b"v").protect_phone("13800138000")
     return BatchCommand(
         batch_no=uuid4().hex,
         app_id=app_id,
@@ -206,30 +168,13 @@ async def _reservation(engine: Any, reservation_id: int) -> dict[str, Any]:
     return dict(row)
 
 
-async def _balance(engine: Any, app_id: int) -> int:
-    async with engine.connect() as connection:
-        value = (
-            await connection.execute(
-                text(
-                    """
-                    SELECT reserved_chunks
-                    FROM send_inflight_balance
-                    WHERE app_id=:app_id
-                    """
-                ),
-                {"app_id": app_id},
-            )
-        ).scalar_one()
-    return int(value)
-
-
 @pytest_asyncio.fixture
 async def inflight_env() -> Any:
     database_url = make_url(os.environ["OUTBOX_POSTGRES_DSN"])
     engine = create_async_engine(database_url, hide_parameters=True)
     await _prepare_db(engine)
     nonce = uuid4().hex[:16]
-    app_id = await _insert_app(engine, nonce)
+    app_id = await insert_app(engine, nonce, name_prefix="inflight")
     store = EngineBoundStore(
         engine,
         settings=cast(Any, SimpleNamespace(database_url=database_url)),
@@ -639,7 +584,7 @@ async def test_pipeline_commit_ack_loss_keeps_capacity(
         usage_ledger=BoundLedger(ProjectionRedis(), store.settings, store._engine()),
         store=loss_store,
         idempotency=coordinator,
-        crypto=_crypto(),
+        crypto=make_crypto(b"v"),
 
 
         publisher=FakePublisher(),

@@ -13,8 +13,12 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.audit import AuditEvent, insert_audit, validate_audit_payload
 from app.core.runtime_resources import bind_connection_audit_subject
-from tests.integration.audit_fixtures import live_audit_principal as live_audit_principal
-from tests.integration.test_ops_audit_postgres import accept_runtime as accept_runtime
+from tests.integration.audit_fixtures import (
+    accept_runtime as accept_runtime,
+)
+from tests.integration.audit_fixtures import (
+    live_audit_principal as live_audit_principal,
+)
 
 pytestmark = pytest.mark.skipif(
     "SECURITY_SESSION_POSTGRES_DSN" not in os.environ,

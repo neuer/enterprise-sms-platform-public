@@ -57,6 +57,7 @@ from collect_security_daily_evidence_report import (  # noqa: E402
     _assemble_report_payload,
 )
 from render_security_daily_report import parse_report  # noqa: E402
+from secret_primitives import stat_mode, write_all_bytes  # noqa: E402
 
 MAX_LOG_BYTES = 256 * 1024 * 1024
 MAX_DECOMPRESSED_LOG_BYTES = 256 * 1024 * 1024
@@ -117,8 +118,6 @@ __all__ = [
     "write_snapshot",
 ]
 
-_coverage = _report._coverage
-_detail = _report._detail
 _docker_log_content = _report._docker_log_content
 _docker_log_line_date = _report._docker_log_line_date
 _docker_log_line_date_obj = _report._docker_log_line_date_obj
@@ -464,15 +463,6 @@ def collect_report(
     )
 
 
-def _write_all(descriptor: int, payload: bytes) -> None:
-    offset = 0
-    while offset < len(payload):
-        written = os.write(descriptor, payload[offset:])
-        if written <= 0:
-            raise CollectorError("security evidence snapshot could not be written")
-        offset += written
-
-
 def _safe_production_snapshot_metadata(
     metadata: os.stat_result,
     *,
@@ -487,7 +477,7 @@ def _safe_production_snapshot_metadata(
         stat.S_ISREG(metadata.st_mode)
         and metadata.st_uid in allowed_uids
         and metadata.st_gid == PRODUCTION_SNAPSHOT_GID
-        and stat.S_IMODE(metadata.st_mode) == 0o640
+        and stat_mode(metadata) == 0o640
         and metadata.st_nlink == 1
     )
 
@@ -579,7 +569,7 @@ def _write_fixed_production_snapshot(
                 ensure_ascii=False,
                 separators=(",", ":"),
             ).encode("utf-8")
-            _write_all(descriptor, encoded)
+            write_all_bytes(descriptor, encoded)
             os.fsync(descriptor)
         finally:
             os.close(descriptor)

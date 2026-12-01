@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import json
 import os
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -16,57 +14,18 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.runtime_resources import bind_connection_system_audit
-from app.services.crypto import CryptoService
 from app.services.reply_ingest import ReplyIngestService
 from app.services.reply_repository import SqlReplyRepository
-from app.services.report_ingest import ProtectedReport, ReportApplyResult
+from app.services.report_ingest import ReportApplyResult
 from app.services.report_repository import SqlReportRepository
 from scripts_support.maintain_partitions import maintain
+from tests.integration.vendor_finalize_fixtures import _report
+from tests.support.crypto_fixtures import make_crypto, make_rotated_crypto
 
 pytestmark = pytest.mark.skipif(
     "OUTBOX_POSTGRES_DSN" not in os.environ,
     reason="requires isolated migrated PostgreSQL",
 )
-
-
-def _crypto(*, rotated: bool = False) -> CryptoService:
-    first = base64.b64encode(b"e" * 32).decode()
-    if not rotated:
-        return CryptoService.from_secret_values(first, first)
-    second = base64.b64encode(b"n" * 32).decode()
-    ring = json.dumps({"active_version": 2, "keys": {"1": first, "2": second}})
-    return CryptoService.from_secret_values(ring, ring)
-
-
-def _report(
-    crypto: CryptoService,
-    *,
-    event_key: str,
-    custom_id: str,
-    status: int,
-    event_time: datetime,
-) -> ProtectedReport:
-    protected = crypto.protect_phone("13800138000")
-    states = {0: "unknown", 1: "delivered", 2: "failed", 99: "failed"}
-    return ProtectedReport(
-        event_key=event_key,
-        vendor_task_id=crypto.stable_hmac_fingerprint(
-            f"vendor-{custom_id}".encode(), domain="vendor-task-id"
-        )[1],
-        custom_id=crypto.stable_hmac_fingerprint(
-            custom_id.encode(), domain="vendor-custom-id"
-        )[1],
-        match_custom_id=custom_id,
-        phone_enc=protected.phone_enc,
-        phone_hmac=protected.phone_hmac,
-        phone_mask=protected.phone_mask,
-        key_version=protected.key_version,
-        report_status=status,
-        message_status=states.get(status, "other"),
-        report_desc=f"status-{status}",
-        report_time=event_time,
-        phone_hmacs=tuple(crypto.hmac_candidates("13800138000").values()),
-    )
 
 
 @pytest.mark.asyncio
@@ -85,7 +44,7 @@ async def test_report_projection_is_monotonic_and_reply_dedup_survives_rotation(
     message_refs: list[tuple[int, datetime]] = []
     app_id: int | None = None
     base_time = datetime(2026, 7, 15, 8, 0, tzinfo=UTC)
-    protected = _crypto().protect_phone("13800138000")
+    protected = make_crypto(b"e").protect_phone("13800138000")
 
     # The isolated CI database is created from the static migration snapshot;
     # keep this integration test deterministic across month rollovers by using
@@ -101,7 +60,7 @@ async def test_report_projection_is_monotonic_and_reply_dedup_survives_rotation(
 
     async def create_message(index: int) -> tuple[int, str, datetime]:
         custom_id = f"{nonce[:24]}{index:08d}"
-        vendor_task_id = _crypto().stable_hmac_fingerprint(
+        vendor_task_id = make_crypto(b"e").stable_hmac_fingerprint(
             f"vendor-{custom_id}".encode(), domain="vendor-task-id"
         )[1]
         created_at = base_time + timedelta(minutes=index)
@@ -241,14 +200,14 @@ async def test_report_projection_is_monotonic_and_reply_dedup_survives_rotation(
         stale_failed_key = "2" * 64
         event_keys.update((delivered_key, stale_failed_key))
         delivered = _report(
-            _crypto(),
+            make_crypto(b"e"),
             event_key=delivered_key,
             custom_id=first_custom,
             status=1,
             event_time=first_created + timedelta(seconds=20),
         )
         stale_failed = _report(
-            _crypto(),
+            make_crypto(b"e"),
             event_key=stale_failed_key,
             custom_id=first_custom,
             status=2,
@@ -265,7 +224,7 @@ async def test_report_projection_is_monotonic_and_reply_dedup_survives_rotation(
 
         second_batch, second_custom, second_created = await create_message(2)
         same_failed = _report(
-            _crypto(),
+            make_crypto(b"e"),
             event_key="3" * 64,
             custom_id=second_custom,
             status=2,
@@ -293,7 +252,7 @@ async def test_report_projection_is_monotonic_and_reply_dedup_survives_rotation(
 
         third_batch, third_custom, third_created = await create_message(3)
         duplicate = _report(
-            _crypto(),
+            make_crypto(b"e"),
             event_key="5" * 64,
             custom_id=third_custom,
             status=1,
@@ -321,13 +280,13 @@ async def test_report_projection_is_monotonic_and_reply_dedup_survives_rotation(
             "contents": "TD",
             "replyTime": "2026-07-15T08:30:00+08:00",
         }
-        before = ReplyIngestService(None, cast(Any, object()), _crypto())._parse(
+        before = ReplyIngestService(None, cast(Any, object()), make_crypto(b"e"))._parse(
             reply_item
         )
         after = ReplyIngestService(
             None,
             cast(Any, object()),
-            _crypto(rotated=True),
+            make_rotated_crypto(b"e", b"n"),
         )._parse(reply_item | {"replyTime": "2026-07-15T00:30:00Z"})
         assert before.dedup_hash == after.dedup_hash
         reply_keys.add(before.dedup_hash)

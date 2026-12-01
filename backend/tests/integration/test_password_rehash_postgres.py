@@ -18,8 +18,7 @@ from app.core.auth.local import LocalPasswordProvider
 from app.core.auth.passwords import LocalPasswordHasher
 from app.core.correlation import correlation_scope
 from app.core.runtime_resources import close_runtime_resources
-from tests.integration.test_daily_password_cas_postgres import _create_local, _users
-from tests.integration.test_security_session_postgres import MemoryStore, claims
+from tests.integration.auth_flow_fixtures import MemoryStore, _create_local, _users, claims
 
 pytestmark = pytest.mark.skipif(
     "SECURITY_SESSION_POSTGRES_DSN" not in os.environ,

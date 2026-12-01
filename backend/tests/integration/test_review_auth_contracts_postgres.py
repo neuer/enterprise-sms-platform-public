@@ -17,8 +17,8 @@ from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
 from app.services.admin_step_up import admin_intent
 from app.services.user_repository import SqlUserManagementRepository
-from tests.integration.test_ops_audit_postgres import _create_admin
-from tests.integration.test_ops_audit_postgres import accept_runtime as accept_runtime
+from tests.integration.audit_fixtures import _create_admin
+from tests.integration.audit_fixtures import accept_runtime as accept_runtime
 
 pytestmark = pytest.mark.skipif(
     "SECURITY_SESSION_POSTGRES_DSN" not in os.environ,

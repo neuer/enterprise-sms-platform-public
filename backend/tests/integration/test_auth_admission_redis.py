@@ -27,7 +27,7 @@ from app.core.auth.backends import AuthenticatedIdentity, SessionStateUnavailabl
 from app.core.auth.service import AuthService, LoginGuard, RedisKeyValue
 from app.core.bounded_executor import BoundedExecutor, BoundedWorkScope
 from app.settings import Settings
-from tests.integration.test_auth_guard_redis import PrefixedRedisKeyValue
+from tests.integration.auth_flow_fixtures import PrefixedRedisKeyValue
 from tests.test_auth_admission_policy import approvals
 
 pytestmark = pytest.mark.skipif("AUTH_GUARD_REDIS_URL" not in os.environ, reason="isolated Redis 7")

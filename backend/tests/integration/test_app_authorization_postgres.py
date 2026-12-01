@@ -14,11 +14,17 @@ from app.core.errors import ApiError
 from app.services.admin_step_up import admin_intent
 from app.services.app_contract import AppCreateRequest, AppUpdateRequest
 from app.services.app_repository import SqlAppRepository
-from tests.integration.test_config_authorization_postgres import (  # noqa: F401
-    config_context,
-    flow_owner,
-    pytestmark,
+from tests.integration.auth_flow_fixtures import (
+    EXPORT_AUTH_POSTGRES_MARK,
 )
+from tests.integration.auth_flow_fixtures import (
+    config_context as config_context,
+)
+from tests.integration.auth_flow_fixtures import (
+    flow_owner as flow_owner,
+)
+
+pytestmark = EXPORT_AUTH_POSTGRES_MARK
 
 
 def app_grant(principal, operation, target, parameters):

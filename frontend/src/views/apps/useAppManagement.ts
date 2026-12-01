@@ -1,5 +1,5 @@
 import { ElMessage } from "element-plus"
-import { onScopeDispose, ref, watch, type Ref, type VNode } from "vue"
+import { ref, watch, type Ref, type VNode } from "vue"
 
 import type { AdminOperation } from "../../api/adminStepUp"
 import {
@@ -15,9 +15,9 @@ import {
   type AppWriteAuthorization,
   type ManagedApp,
 } from "../../api/apps"
-import { SESSION_CLEARING_EVENT } from "../../api/sessionEvents"
 import { useAdminStepUp } from "../../composables/useAdminStepUp"
 import { useLatestRead } from "../../composables/useLatestRead"
+import { onSessionClearing } from "../../composables/useSessionGenerationGuard"
 import { copyText } from "../../lib/clipboard"
 import { useConfirmActions } from "../../lib/confirm"
 import { errorText } from "../../lib/error"
@@ -379,11 +379,7 @@ export function useAppManagement(options: AppManagementOptions) {
     }
   }
 
-  window.addEventListener(SESSION_CLEARING_EVENT, closeSecret)
-  onScopeDispose(() => {
-    window.removeEventListener(SESSION_CLEARING_EVENT, closeSecret)
-    closeSecret()
-  })
+  onSessionClearing(closeSecret, { runOnDispose: true })
 
   return {
     adminStepUp,

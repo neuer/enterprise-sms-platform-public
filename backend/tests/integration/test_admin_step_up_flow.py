@@ -36,13 +36,21 @@ from app.services.app_contract import AppCreateRequest, AppUpdateRequest
 from app.services.app_management import AppManagementService, CallbackUrlValidator
 from app.services.app_repository import SqlAppRepository
 from app.services.security_daily import FileSecurityDailyControl, SecurityDailyService
-from tests.integration.test_auth_guard_redis import PrefixedRedisKeyValue
-from tests.integration.test_config_authorization_postgres import (  # noqa: F401
-    config_context,
-    flow_owner,
+from tests.integration.auth_flow_fixtures import (
+    PrefixedRedisKeyValue,
 )
-from tests.integration.test_daily_authorization_postgres import daily_context  # noqa: F401
-from tests.integration.test_security_session_postgres import claims as jwt_claims
+from tests.integration.auth_flow_fixtures import (
+    claims as jwt_claims,
+)
+from tests.integration.auth_flow_fixtures import (
+    config_context as config_context,
+)
+from tests.integration.auth_flow_fixtures import (
+    daily_context as daily_context,
+)
+from tests.integration.auth_flow_fixtures import (
+    flow_owner as flow_owner,
+)
 from tests.support.crypto_fixtures import make_crypto
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
