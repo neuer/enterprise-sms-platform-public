@@ -537,11 +537,17 @@ class _UatClientMixin:
         """热启动必须代表 hold 已结束，不能把初始化标记当 OPEN。"""
 
         self._probe().psql_execute(
-            "UPDATE send_admission_state "
+            "INSERT INTO send_admission_state ("
+            "scope, state, reason_code, state_epoch, hold_until, "
+            "valid_until, observed_at, updated_at"
+            ") VALUES ("
+            "'send', 'degraded', 'recovery_hold', 1, "
+            "now() - interval '1 second', now() - interval '1 second', now(), now()"
+            ") ON CONFLICT (scope) DO UPDATE "
             "SET state='degraded', reason_code='recovery_hold', "
             "hold_until=now() - interval '1 second', "
             "valid_until=now() - interval '1 second' "
-            "WHERE scope='send'"
+            "WHERE send_admission_state.scope='send'"
         )
 
     def _wait_admission_ready_for_volume(self, case_id: str) -> None:
@@ -570,12 +576,13 @@ class _UatClientMixin:
             if open_fresh():
                 if open_since is None:
                     open_since = self.clock()
-                elif self.clock() - open_since >= self.admission_snapshot_ttl_s:
-                    self._refresh_admission_snapshot(case_id, nonce)
-                    nonce += 1
-                    return True if open_fresh() else None
-            else:
-                open_since = None
+                    return None
+                if self.clock() - open_since < self.admission_snapshot_ttl_s:
+                    return None
+                self._refresh_admission_snapshot(case_id, nonce)
+                nonce += 1
+                return True if open_fresh() else None
+            open_since = None
             self._refresh_admission_snapshot(case_id, nonce)
             nonce += 1
             return None

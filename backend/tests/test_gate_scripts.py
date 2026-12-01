@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import runpy
 import stat
 import subprocess
 import sys
@@ -1303,3 +1304,66 @@ def test_metrics_gate_consumes_large_response_and_rejects_invalid_family(tmp_pat
         assert "Broken pipe" not in result.stderr
         if expected:
             assert f"Prometheus 指标缺失: {names[0]}" in result.stderr
+
+
+def test_spec_consistency_and_nginx_pinned_image_checks_in_process(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """在测试进程内验证规格一致性脚本与 Nginx/Python 固定摘要提取。"""
+    namespace = runpy.run_path(str(ROOT / "scripts/check_spec_consistency.py"))
+    captured = capsys.readouterr()
+    assert namespace["errors"] == []
+    assert "规格一致性检查通过" in captured.out
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import verify_nginx_admission
+
+    assert "@sha256:" in verify_nginx_admission.image_ref("frontend/Dockerfile", "nginx")
+    assert "@sha256:" in verify_nginx_admission.image_ref("backend/Dockerfile", "python")
+    with pytest.raises(RuntimeError, match="candidate pinned image missing"):
+        verify_nginx_admission.image_ref("frontend/Dockerfile", "nonexistent-image")
+
+
+def test_export_public_snapshot_exports_clean_tree_and_rejects_existing_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """在测试进程内验证公开快照导出的成功闭环与已存在目录拒绝分支。"""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import export_public_snapshot
+
+    repo = tmp_path / "mini-repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "test@localhost"], cwd=repo, check=True)
+    (repo / "README.md").write_text("# Snapshot Test\n", encoding="utf-8")
+    (repo / "internal_note.txt").write_text("exclude me\n", encoding="utf-8")
+    policy_data = json.loads((ROOT / "public-repository.json").read_text(encoding="utf-8"))
+    policy_data["required_public_files"] = ["README.md"]
+    policy_data["excluded_paths"] = [*policy_data.get("excluded_paths", []), "internal_note.txt"]
+    policy_file = tmp_path / "policy.json"
+    policy_file.write_text(json.dumps(policy_data), encoding="utf-8")
+    subprocess.run(["git", "add", "README.md", "internal_note.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+
+    out_dir = tmp_path / "exported"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "export_public_snapshot.py",
+            "--repository",
+            str(repo),
+            "--ref",
+            "HEAD",
+            "--output",
+            str(out_dir),
+            "--policy",
+            str(policy_file),
+        ],
+    )
+    assert export_public_snapshot.main() == 0
+    assert (out_dir / "PUBLIC-SNAPSHOT.json").is_file()
+    assert not (out_dir / "internal_note.txt").exists()
+    assert export_public_snapshot.main() == 1
+
