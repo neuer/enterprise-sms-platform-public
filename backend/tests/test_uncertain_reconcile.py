@@ -164,3 +164,18 @@ async def test_evidence_still_wins_after_lifetime() -> None:
     assert await UncertainReconciler(repository, service, clock=lambda: now).run_once() == 1
     assert repository.terminated == []
     assert repository.resolved[0][0] == 10
+
+
+@pytest.mark.asyncio
+async def test_corrupted_gcm_tag_or_unknown_key_version_does_not_crash_reconcile() -> None:
+    service = make_crypto(b"u")
+    other_service = make_crypto(b"x")
+    now = datetime(2026, 7, 11, 8, 0, tzinfo=UTC)
+    chunk = UncertainChunk(11, "custom-1", now - timedelta(minutes=5))
+    wrong_tag = raw(other_service, "custom-1", task_id="badtag")
+    unknown_ver = RawCandidate(2, "report", b"bad", "0" * 64, 99)
+    valid = raw(service, "custom-1", task_id="good11")
+    repository = FakeRepository([chunk], [wrong_tag, unknown_ver, valid])
+
+    assert await UncertainReconciler(repository, service, clock=lambda: now).run_once() == 1
+    assert repository.resolved[0][0] == 11

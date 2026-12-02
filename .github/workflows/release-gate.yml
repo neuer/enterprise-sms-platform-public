@@ -41,6 +41,7 @@ jobs:
             test "$GITHUB_REF" = "refs/heads/main"
           fi
           git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+          python3 scripts/verify_ci_commit.py --repository "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA"
       - name: Build, scan and bind all release images once
         run: |
           install -d -m 0700 \

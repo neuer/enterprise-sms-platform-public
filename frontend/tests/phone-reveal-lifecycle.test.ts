@@ -68,6 +68,17 @@ it("卸载后迟到成功不能产生全局成功提示", async () => {
   expect(success).not.toHaveBeenCalled()
 })
 
+it("重新隐藏或会话退役清空明文时发出 hidden 事件", async () => {
+  notifications()
+  const { wrapper } = createReveal(async () => "13800138000")
+  await wrapper.get("[data-testid='reveal']").trigger("click")
+  await flushPromises()
+  expect(wrapper.emitted("revealed")).toEqual([["13800138000"]])
+
+  await wrapper.get("[data-testid='phone-hide']").trigger("click")
+  expect(wrapper.emitted("hidden")).toHaveLength(1)
+})
+
 it.each(["unmount", "session-clear", "session-generation"])("%s 后迟到失败不再通知", async (boundary) => {
   const { success, error } = notifications()
   const pending = deferred()

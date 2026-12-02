@@ -314,12 +314,13 @@ class AdminStepUpService:
             ValueError,
             TypeError,
         ):
-            try:
+            from contextlib import suppress
+
+            with suppress(RedisError, OSError, TimeoutError, RuntimeError):
                 await self.store.delete(key)
-            finally:
-                raise ApiError(
-                    503, "AUTH_SESSION_UNAVAILABLE", "二次认证授权暂不可用", None
-                ) from None
+            raise ApiError(
+                503, "AUTH_SESSION_UNAVAILABLE", "二次认证授权暂不可用", None
+            ) from None
         return token
 
     async def consume(

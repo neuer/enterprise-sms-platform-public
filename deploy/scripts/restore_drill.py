@@ -243,6 +243,27 @@ def validate_snapshot_bundle(
     return manifest, manifest_sha, db_sha
 
 
+_WRAPPER_PRIVATE_ENV_VARS: tuple[str, ...] = (
+    "SMS_INTERNAL_PLATFORM_ENV_FILE",
+    "SMS_AUTH_POLICY_DIR",
+    "SMS_SECURITY_REPORT_CONTROL_DIR",
+    "SMS_SECURITY_REPORT_CONFIG_DIR",
+    "SMS_SECURITY_REPORT_NGINX_DIR",
+)
+
+
+def _sanitized_child_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
+    cleaned = {k: v for k, v in os.environ.items() if k not in _WRAPPER_PRIVATE_ENV_VARS}
+    if extra is not None:
+        cleaned.update(extra)
+    return cleaned
+
+
+def _lifecycle_pass_fds() -> tuple[int, ...]:
+    lock_fd = os.environ.get("SMS_LIFECYCLE_LOCK_FD", "")
+    return (int(lock_fd),) if lock_fd.isdigit() else ()
+
+
 def _run_pipe(
     p1_args: Sequence[str],
     p2_args: Sequence[str],
@@ -252,12 +273,24 @@ def _run_pipe(
     timeout_seconds: float,
     label: str,
 ) -> None:
+    child_env = _sanitized_child_env()
+    pass_fds = _lifecycle_pass_fds()
     with (
         subprocess.Popen(
-            list(p1_args), stdin=stdin_file, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            list(p1_args),
+            stdin=stdin_file,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=child_env,
+            pass_fds=pass_fds,
         ) as p1,
         subprocess.Popen(
-            list(p2_args), stdin=p1.stdout, stdout=stdout_file, stderr=subprocess.PIPE
+            list(p2_args),
+            stdin=p1.stdout,
+            stdout=stdout_file,
+            stderr=subprocess.PIPE,
+            env=child_env,
+            pass_fds=pass_fds,
         ) as p2,
     ):
         assert p1.stdout is not None
@@ -282,11 +315,12 @@ class CommandRunner:
         self, args: Sequence[str], *,
         env: Mapping[str, str] | None = None, timeout_seconds: float = 300.0,
     ) -> str:
-        merged = {**os.environ, **(env or {})} if env is not None else None
+        merged = _sanitized_child_env(env)
+        pass_fds = _lifecycle_pass_fds()
         try:
             proc = subprocess.run(
                 list(args), check=False, capture_output=True, text=True,
-                env=merged, timeout=timeout_seconds,
+                env=merged, pass_fds=pass_fds, timeout=timeout_seconds,
             )
         except subprocess.TimeoutExpired as exc:
             raise CommandTimeout(f"command timed out: {args[0]}") from exc
@@ -423,19 +457,7 @@ class RestoreService:
             "'sms_auth','sms_accept','sms_send','sms_callback','sms_export','sms_scheduler',"
             "'sms_metrics']) r CROSS JOIN unnest(ARRAY['UPDATE','DELETE','TRUNCATE']) p;"
         )
-        psql_pg = (
-            "exec",
-            "-T",
-            "postgres",
-            "psql",
-            "-U",
-            "sms_owner",
-            "-d",
-            "postgres",
-            "-v",
-            "ON_ERROR_STOP=1",
-            "-c",
-        )
+        psql_pg = ("db-lifecycle", "psql-admin", "postgres")
         try:
             self.runner.run(
                 self._compose_cmd(*psql_pg, f"CREATE DATABASE {drill_db} TEMPLATE template0;"),
@@ -448,31 +470,22 @@ class RestoreService:
                 *["enc", "-d", "-aes-256-cbc", "-pbkdf2", "-iter", "600000", "-pass"],
                 f"file:{cfg.passphrase_file}",
             ]
-            pg_restore_args = self._compose_cmd(
-                *f"exec -T postgres pg_restore -U sms_owner -d {drill_db}".split(),
-                "--no-owner",
-                "--exit-on-error",
-            )
+            pg_restore_args = self._compose_cmd("db-lifecycle", "pg-restore-drill", drill_db)
             self.runner.pipeline_from_file(
                 cfg.snapshot_path, dec_args, pg_restore_args, timeout_seconds=remaining()
             )
-            mig_base = ("run", "--rm", "-e", f"DRILL_DB={drill_db}", "migrate")
-            pre_raw = self.runner.run(
-                self._compose_cmd(*mig_base, "verify-crypto", "--phase", "pre"),
-                timeout_seconds=remaining(),
-            )
+            probe_cmd = self._compose_cmd("db-lifecycle", "drill-crypto-probe", drill_db)
+            pre_raw = self.runner.run(probe_cmd, timeout_seconds=remaining())
             pre_receipt = self._parse_probe_receipt(pre_raw)
-            self.runner.run(self._compose_cmd(*mig_base), timeout_seconds=remaining())
-            post_raw = self.runner.run(
-                self._compose_cmd(*mig_base, "verify-crypto", "--phase", "post"),
+            self.runner.run(
+                self._compose_cmd("db-lifecycle", "drill-migrate", drill_db),
                 timeout_seconds=remaining(),
             )
+            post_raw = self.runner.run(probe_cmd, timeout_seconds=remaining())
             post_receipt = self._parse_probe_receipt(post_raw)
-            psql_drill = (
-                f"exec -T postgres psql -U sms_owner -d {drill_db} -t -A -v ON_ERROR_STOP=1 -c"
-            )
             sql_out = self.runner.run(
-                self._compose_cmd(*psql_drill.split(), audit_sql), timeout_seconds=remaining()
+                self._compose_cmd("db-lifecycle", "psql-admin", drill_db, audit_sql),
+                timeout_seconds=remaining(),
             )
             lines = [ln.strip() for ln in sql_out.splitlines() if ln.strip()]
             if len(lines) != 5 or lines[4] != "f":

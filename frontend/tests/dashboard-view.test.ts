@@ -167,7 +167,7 @@ describe("仪表盘", () => {
     expect(wrapper.get("[data-testid='metric-messages']").attributes("href")).toBe("/reports")
     expect(wrapper.get("[data-testid='metric-success']").attributes("href")).toBe("/reports")
     expect(wrapper.get("[data-testid='metric-approvals']").attributes("href")).toBe("/approvals")
-    expect(wrapper.get("[data-testid='metric-balance']").attributes("href")).toBe("/reports")
+    expect(wrapper.get("[data-testid='metric-balance']").attributes("href")).toBe("/ops?tab=queue")
     expect(wrapper.get("[data-testid='channel-monitor-link']").attributes("href")).toBe("/ops?tab=queue")
     expect(wrapper.get("[data-testid='disposition-uncertain']").attributes("href")).toBe("/ops?tab=uncertain")
     expect(wrapper.get("[data-testid='disposition-unmatched']").attributes("href")).toBe("/ops?tab=unmatched")
@@ -350,6 +350,23 @@ describe("仪表盘", () => {
     expect(errorToast).not.toHaveBeenCalled()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+  })
+
+  it("指标内容未变时仍推进顶栏最后刷新时间", async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(response(snapshot))
+      .mockResolvedValueOnce(response({ ...snapshot, refreshed_at: "2026-07-12T09:29:45+08:00" }))
+    vi.stubGlobal("fetch", fetch)
+    const wrapper = mountDashboard()
+    await flushPromises()
+    expect(wrapper.get(".dashboard-refresh time").text()).toContain("08:00:00")
+
+    await wrapper.get(".dashboard-refresh .el-button").trigger("click")
+    await flushPromises()
+    expect(wrapper.get(".dashboard-refresh time").text()).toContain("09:29:45")
+    wrapper.unmount()
+    vi.unstubAllGlobals()
   })
 })
 

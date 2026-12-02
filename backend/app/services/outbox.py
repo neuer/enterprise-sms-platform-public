@@ -61,6 +61,7 @@ TASK_NAMES = {
     "app.tasks.bind_sign",
     "app.tasks.bind_template",
     "app.tasks.sync_template",
+    "app.tasks.process_import",
     "app.tasks.send.process_batch",
     "app.tasks.send.process_chunk",
     "app.tasks.deliver_callback",
@@ -260,6 +261,15 @@ def validate_spec(spec: OutboxEventSpec) -> None:
         and spec.args == (spec.aggregate_id,)
         and spec.dedup_key == f"usage.release:{spec.aggregate_id}"
     )
+    import_parse_reference = (
+        spec.task_name == "app.tasks.process_import"
+        and spec.event_type == "import.ready"
+        and spec.aggregate_type == "import_task"
+        and spec.queue == "bulk"
+        and UUID_REFERENCE.fullmatch(spec.aggregate_id) is not None
+        and spec.args == (spec.aggregate_id,)
+        and spec.dedup_key == f"import.parse:{spec.aggregate_id}"
+    )
     uncertain_effect_reference = (
         spec.task_name == "app.tasks.outbox.apply_uncertain_effect"
         and spec.event_type == "uncertain.effect"
@@ -359,6 +369,8 @@ def validate_spec(spec: OutboxEventSpec) -> None:
     usage_projection_reference = _usage_projection_reference(spec)
     if spec.task_name == "app.tasks.outbox.release_usage" and not usage_release_reference:
         raise ValueError("invalid usage release outbox contract")
+    if spec.task_name == "app.tasks.process_import" and not import_parse_reference:
+        raise ValueError("invalid import parse outbox contract")
     if spec.task_name == "app.tasks.outbox.publish_usage_projection" and not (
         usage_projection_reference
     ):
@@ -384,6 +396,7 @@ def validate_spec(spec: OutboxEventSpec) -> None:
         raise ValueError("invalid sign adoption outbox contract")
     if (
         not usage_release_reference
+        and not import_parse_reference
         and not usage_projection_reference
         and not chunk_ready_reference
         and not uncertain_effect_reference

@@ -81,6 +81,10 @@ class UncertainReconciler:
         )
 
     def _task_id(self, candidate: RawCandidate, custom_id: str) -> str | None:
+        from cryptography.exceptions import InvalidTag
+
+        from app.services.crypto import UnknownKeyVersionError
+
         try:
             payload = self.crypto.decrypt_bound_bytes(
                 candidate.payload_enc,
@@ -93,7 +97,7 @@ class UncertainReconciler:
                 ),
             )
             document = json.loads(payload)
-        except (ValueError, UnicodeError):
+        except (InvalidTag, UnknownKeyVersionError, ValueError, UnicodeError, TypeError):
             return None
         if not isinstance(document, dict) or not isinstance(document.get("data"), list):
             return None

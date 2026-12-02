@@ -34,6 +34,6 @@ CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_CHOWN CAP_FOWNER CAP_SETUID CAP_SE
 ReadOnlyPaths=-/var/log/auth.log -/var/log/secure -/var/log/fail2ban.log -/var/log/nginx/access.log
 ReadOnlyPaths=/opt/sms-platform
 ReadOnlyPaths=/var/lib/sms-platform/security-report/nginx
-ReadWritePaths=/var/lib/sms-platform/security-report/control/incoming
+ReadWritePaths=/var/lib/sms-platform/security-report/control/incoming /run/sms-platform
 StandardOutput=journal
 StandardError=journal

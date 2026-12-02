@@ -34,9 +34,21 @@ def compile_raw_schema(element: RawSchemaDDL, _compiler: Any, **_kwargs: Any) ->
 
 
 def _read_schema() -> str:
-    """从容器或仓库根读取唯一的规范 schema 文件。"""
+    """优先读取冻结基线快照 0001_schema_v16.sql；仅在单迁移阶段读取 schema.sql。"""
 
     revision_file = Path(__file__).resolve()
+    frozen_snapshot = revision_file.with_name("0001_schema_v16.sql")
+    if frozen_snapshot.is_file():
+        return frozen_snapshot.read_text(encoding="utf-8")
+    sibling_revisions = [
+        item.name
+        for item in revision_file.parent.glob("*.py")
+        if not item.name.startswith("_") and item.name != revision_file.name
+    ]
+    if sibling_revisions:
+        raise RuntimeError(
+            "frozen 0001_schema_v16.sql snapshot is required once post-baseline migrations exist"
+        )
     candidates = (
         revision_file.parents[2] / "schema.sql",
         revision_file.parents[3] / "schema.sql",

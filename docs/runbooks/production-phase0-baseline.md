@@ -28,7 +28,7 @@ Ubuntu Server 24.04.4 LTS amd64 是 Phase 0 后新增的建议冻结项，只有
 | 私有云 | VMware，两机房位于同一园区并由裸光纤互联；生产入口经 VPN | 同园区双机房不是异地灾备，VPN 可达不等于 TLS/授权边界合格 |
 | 首发主机 | 主节点具备固定厂商出口；冷备和备出口暂非首发硬门禁 | 不能宣称主备切换、出口冗余或机房级连续性 |
 | Redis | 与 Core/PostgreSQL 同处单台生产 VM，运行 broker/auth/control 三个显式 `isolated-standalone` 容器 | 三实例及整个平台都是单 VM 共同故障域；精确最终 SHA 和运行证据通过前不能称生产门禁已满足 |
-| 数据 | 生产空库初始化；生产与测试数据、账号、API Key、25 件 canonical secrets（含 Redis ACL 密码）和备份口令完全隔离 | 不能复制测试库、测试 Key、测试手机号、Mock seed 或测试运行目录 |
+| 数据 | 生产空库初始化；生产与测试数据、账号、API Key、26 件 canonical secrets（含 Redis ACL 密码）和备份口令完全隔离 | 不能复制测试库、测试 Key、测试手机号、Mock seed 或测试运行目录 |
 | 保留期 | 业务消息/回复/号码明细 12 个月；审计 36 个月；raw/unmatched 90 天；导出 7 天；数据库加密备份 35 天 | 策略文档不证明清理、归档、备份或恢复任务已实际运行 |
 | 告警 | 企业微信 + 公司邮件，均须有主接收人和替补 | `log-sink`、Mock 或单元测试不构成真实告警闭环 |
 | 调用方积压 | 首批应用须持久保存至少 12 小时请求，24 小时内复用稳定 `biz_id`，新旧路由互斥且补发需审批 | 平台 RTO≤12h 本身不证明请求不丢、不重复或上游确有持久队列 |
@@ -88,7 +88,7 @@ VPN ─▶ 企业 TLS/入口 ─────────────────
    dump、用户表、手机号、消息、raw、审计或 Redis 数据。
    首次 bootstrap 前，七个固定 Compose bind 源目录、独立备份目录、`sms-platform`
    容器/volume 清单和 release 根必须全部为空；正式入口只读确认，不会自动删除或“修复”已有内容。
-2. 在生产边界独立生成 25 件 canonical secrets（含三个 Redis ACL 密码）和另行保管的备份口令。新增
+2. 在生产边界独立生成 26 件 canonical secrets（含三个 Redis ACL 密码）和另行保管的备份口令。新增
    `redis_tls_server_key` 只复制到 `current/redis`，不得进入 backend。只核对名称、版本、属主
    和权限，不把值写入命令参数、`.env`、Git、日志、工单或发布证据。
 3. 仅空系统通过正式入口初始化首个本地管理员，但必须在 production bootstrap、首份生产加密
@@ -117,7 +117,7 @@ VPN ─▶ 企业 TLS/入口 ─────────────────
 | 后续冷备 | 首发不配置 | 可按需创建；暂非首发硬门禁 | 资源申请时长与实际恢复耗时 |
 
 Core、PostgreSQL 与三 Redis 合并在单台 VM 是已接受的风险模式。生产必须显式设置
-`REDIS_HA_MODE=isolated-standalone`，由正式入口叠加 TLS/持久化合同，并以第 25 件 canonical
+`REDIS_HA_MODE=isolated-standalone`，由正式入口叠加 TLS/持久化合同，并以第 26 件 canonical
 secret `redis_tls_server_key` 提供仅 Redis 服务端可读的私钥。精确最终 SHA 的 settings、
 Compose、secrets、ACL/TLS、整 VM 故障恢复和 release evidence 未全部通过前，生产激活为
 No-Go；禁止把 standalone 伪报为 managed。完整边界见
@@ -185,43 +185,27 @@ VMware/宿主外监控补充。生命周期和存储脚本只产出 journal 事�
 ### 切回旧系统
 
 1. 以最早业务不可用证据或受控关闭新入口时刻记录 `outage_start`；冻结首批应用的新请求和自动
-   重试，关闭新入口并停用对应 API Key，确保调用方不会同时投向新旧路由。将以下**精确字段**
-   写入 root:root `0600` 的 JSON（拒绝额外字段、链接和非 UTC 秒级时间）：
-
-   ```json
-   {"schema_version":1,"kind":"production_continuity_engage","evidence_id":"32位小写十六进制随机值","approved_at":"2026-08-24T01:30:00Z","outage_start":"2026-08-24T01:00:00Z","business_rto_seconds":43200,"old_system_fallback_allowed":true}
-   ```
-
-   `approved_at` 只能在未来 5 分钟容差内且不早于执行时刻 2 小时；不得把 `outage_start` 改写为
-   围栏命令执行时刻。以文件原始字节的 SHA-256 执行
-   `sudo /usr/local/sbin/sms-compose continuity engage --evidence /绝对路径/engage.json --evidence-sha256 <sha256>`。
-2. 该命令在 lifecycle lock 内先把 intent 原子写入
-   `/var/lib/sms-platform/continuity/state.json`，再停止并逐项读回
-   `web/api/worker-realtime/worker-report/worker-bulk/worker-callback/outbox-dispatcher/beat`；PostgreSQL 和三个
-   Redis 数据服务保留。中途失败、宿主重启、状态或证据损坏都会继续阻断 `up`、systemd 启动、
-   rotate、migrate、partition、init-admin 和所有 release mutation；用
-   `sudo /usr/local/sbin/sms-compose continuity status` 只读取得机读状态，禁止删除或手改状态文件。
+   重试，关闭新入口并停用对应 API Key，确保调用方不会同时投向新旧路由。在生产变更单归档审批时间、
+   `outage_start`（不得改写为停服命令执行时刻）与回退决策人。
+2. 先停止 `sms-platform.service` 及 lifecycle timers（`sudo systemctl stop sms-platform.service sms-partition-maintenance.timer sms-backup.timer sms-lifecycle-status.timer`），
+   如需对数据库只读盘点在途状态，再通过受控包装器执行 `sudo /usr/local/sbin/sms-compose up -d postgres redis`，
+   并通过 `sudo /usr/local/sbin/sms-compose ps -a` 逐项读回确认
+   `web/api/worker-realtime/worker-report/worker-bulk/worker-callback/outbox-dispatcher/beat` 均处于停止态，仅保留 PostgreSQL 和三个
+   Redis 数据服务。
 3. 对 queued/submitting/submitted/uncertain 逐类盘点。只有厂商与平台证据确认未受理的请求才可
    双人批准补发；submitted/uncertain 禁止自动重发。
-4. 完成围栏读回后，才把互斥路由切到旧系统和旧服务商并完成最小 notice 发送验收。两个系统
+4. 完成停止态读回后，才把互斥路由切到旧系统和旧服务商并完成最小 notice 发送验收。两个系统
    继续各自消费各自服务商的报告/回复。
 5. 旧系统最小验收完成时记录 business-RTO 终点；新平台恢复继续单独记录
    `platform_recovery_elapsed`，且不能抵扣 RPO。
-6. 只有旧路由已关闭、新路由唯一、在途已核对且 uncertain 明确禁止自动重发后，才可解除围栏。
-   release evidence 必须是 root:root `0600` 精确 JSON，绑定 status 返回的 `fence_id`、原 engage
-   SHA-256 和同一 `outage_start`，含新鲜 `approved_at`、变更记录 SHA-256、两个**不同**受控变更
-   身份的不可逆 subject SHA-256，以及
-   `approver_one_controlled/approver_two_controlled/old_route_disabled/new_route_exclusive/inflight_reconciled/uncertain_no_auto_resend`
-   六个值全为 `true`。证据不得记录姓名、账号、手机号、请求内容或密钥。执行
-   `sudo /usr/local/sbin/sms-compose continuity release --evidence /绝对路径/release.json --evidence-sha256 <sha256>`；
-   管理器再次确认全部消费者停止后只把状态转为 `released`，**不会自动启动全栈**，后续仍须走
-   受控发布/启动与最小 notice 验收。
+6. 只有旧路由已关闭、新路由唯一、在途已核对且 uncertain 明确禁止自动重发后，经两名不同受控变更审批人书面签收，
+   才可恢复 `sms-platform.service` 与配套 timers 并完成最小 notice 验收；审批证据不得记录手机号、请求内容或密钥。
 
 ## 首发 No-Go
 
 满足任一项即停止激活或扩大范围：
 
-- `isolated-standalone` 的精确最终 SHA、TLS/持久化 Compose、25 件 secret、三域 ACL 与整 VM
+- `isolated-standalone` 的精确最终 SHA、TLS/持久化 Compose、26 件 secret、三域 ACL 与整 VM
   故障恢复证据不完整，且没有三个 managed HA 替代端点；
 - 生产与测试数据库、数据、secret、API Key、Redis ACL 或运行目录存在复用/来源不明；
 - 没有可读回的固定主出口、VPN/TLS 边界或生产厂商书面白名单；

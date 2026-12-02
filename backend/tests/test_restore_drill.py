@@ -103,6 +103,10 @@ class FakeRestoreRunner(rd.CommandRunner):
         if self.fail_step and self.fail_step in joined:
             raise rd.CommandFailure(f"injected failure at {self.fail_step}")
         if "verify-crypto" in cmd:
+            raise AssertionError("retired verify-crypto command must not be invoked")
+        if any(arg.startswith("DRILL_DB=") for arg in cmd):
+            raise AssertionError("DRILL_DB env var must not be used; use db-lifecycle")
+        if "drill-crypto-probe" in cmd:
             return json.dumps(
                 {
                     "counts": {"encrypted_columns": 15, "encrypted_rows": 0},

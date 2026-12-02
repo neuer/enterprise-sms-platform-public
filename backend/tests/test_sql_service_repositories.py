@@ -527,6 +527,10 @@ async def test_import_repository_persists_reserves_and_scopes_removed_file(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    from uuid import UUID
+
+    import app.services.import_repository as import_repo_mod
+
     repository = SqlImportRepository()
     repository.settings.import_storage_dir = tmp_path
     expires_at = datetime(2026, 7, 12, 8, 0, tzinfo=UTC)
@@ -534,42 +538,59 @@ async def test_import_repository_persists_reserves_and_scopes_removed_file(
         [ImportPhone(b"cipher", "a" * 64, "138****8000", 1, 2)],
         [RemovedPhone("139****9000", 3, "blacklist")],
     )
+    import_uuid = UUID("11111111-1111-1111-1111-111111111111")
+    outbox_specs: list[object] = []
+
+    async def fake_bind_subject(*_a: object, **_k: object) -> None:
+        return None
+
+    async def fake_insert_audit(*_a: object, **_k: object) -> None:
+        return None
+
+    async def fake_enqueue_outbox(_conn: object, spec: object) -> UUID:
+        outbox_specs.append(spec)
+        return UUID("22222222-2222-4222-8222-222222222222")
+
+    monkeypatch.setattr(import_repo_mod, "bind_connection_audit_subject", fake_bind_subject)
+    monkeypatch.setattr(import_repo_mod, "insert_audit", fake_insert_audit)
+    monkeypatch.setattr(import_repo_mod, "enqueue_outbox", fake_enqueue_outbox)
+
     connection = FakeConnection(
         [
             FakeResult(
                 rows=[
                     {
-                        "id": 9,
-                        "import_id": "11111111-1111-1111-1111-111111111111",
+                        "import_id": import_uuid,
                         "expires_at": expires_at,
                     }
                 ]
             ),
-            FakeResult(),
-            FakeResult(),
-            FakeResult(),
+            FakeResult(scalar=9),
         ]
     )
     engine = bind_engine(monkeypatch, repository, connection)
-    stored = await repository.persist(
-        result,
+    stored = await repository.register(
         principal=OPERATOR,
         filename="../phones.csv",
+        source_size=32,
         expire_hours=6,
+        ip="127.0.0.1",
     )
-    assert stored.valid == 1 and stored.blacklisted == 1
-    assert stored.invalid_file == f"{stored.import_id}.csv"
-    assert stored.invalid_file is not None
-    assert (
-        (tmp_path / stored.invalid_file)
-        .read_text(encoding="utf-8")
-        .startswith("phone_mask,source_row,reason")
-    )
+    assert stored.source_file is not None
+    await repository.attach_source(UUID(stored.import_id), stored.source_file)
+    assert len(outbox_specs) == 1
+    assert outbox_specs[0].task_name == "app.tasks.process_import"  # type: ignore[attr-defined]
+    assert outbox_specs[0].dedup_key == f"import.parse:{stored.import_id}"  # type: ignore[attr-defined]
     assert connection.calls[0][1]["filename"] == "upload.csv"  # type: ignore[index]
     assert connection.calls[0][1]["expire_hours"] == 6  # type: ignore[index]
     assert "make_interval" in connection.calls[0][0]
     assert "13800138000" not in str(connection.calls)
     assert not engine.disposed
+    removed_file = f"{stored.import_id}.csv"
+    (tmp_path / removed_file).write_text(result.removed_csv, encoding="utf-8")
+    stored = type(stored)(
+        stored.import_id, 1, 0, 0, 1, removed_file, expires_at,
+    )
 
     phone_row = {
         "phone_enc": b"cipher",

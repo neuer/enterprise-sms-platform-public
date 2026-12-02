@@ -27,6 +27,8 @@ const props = withDefaults(
 const emit = defineEmits<{
   /** 解密成功后上抛明文，供父级联动徽标等易失展示；父级同样不得持久化。 */
   revealed: [phone: string]
+  /** 重新隐藏、记录切换或会话退役清空内存明文时通知父级复位徽标状态。 */
+  hidden: []
 }>()
 
 const actionGuard = useSessionActionGuard()
@@ -36,8 +38,10 @@ let disposed = false
 
 /** 先废弃在途结果再清空展示；关闭后重新打开也不能接纳上一代响应。 */
 function invalidate(): void {
+  const hadRevealed = Boolean(revealedPhone.value)
   actionGuard.invalidate()
   revealedPhone.value = ""
+  if (hadRevealed) emit("hidden")
 }
 
 async function onReveal(): Promise<void> {

@@ -84,7 +84,7 @@ def test_json_http_client_keepalive_and_safe_error_parsing() -> None:
 
 
 class FakeRunner:
-    def __init__(self, *, active: bytes = b"0\n", queues: bytes = b"0\n0\n0\n") -> None:
+    def __init__(self, *, active: bytes = b"0\n", queues: bytes = b"0\n0\n0\n0\n") -> None:
         self.active = active
         self.queues = queues
         self.calls: list[list[str]] = []
@@ -127,10 +127,15 @@ def test_drain_probe_and_command_runner(tmp_path: Path) -> None:
     runner = FakeRunner()
     probe = DrainProbe(runner, compose_file=tmp_path / "compose.yml", repository_root=tmp_path)
     snap = probe.snapshot()
-    assert snap.empty and snap.queues == {"realtime": 0, "bulk": 0, "callback": 0}
+    assert snap.empty and snap.queues == {
+        "realtime": 0,
+        "realtime-report": 0,
+        "bulk": 0,
+        "callback": 0,
+    }
     assert probe.worker_config() == (5, 2)
 
-    for active, queues in ((b"bad", b"0\n0\n0\n"), (b"0\n", b"0\n1\n")):
+    for active, queues in ((b"bad", b"0\n0\n0\n0\n"), (b"0\n", b"0\n1\n"), (b"0\n", b"0\n0\n1\n")):
         with pytest.raises(PerformanceFailure, match="PERF-03"):
             DrainProbe(
                 FakeRunner(active=active, queues=queues),
@@ -222,7 +227,10 @@ class FakeProbe:
     def snapshot(self) -> DrainSnapshot:
         self.calls += 1
         active = 1 if self.busy_once and self.calls == 1 else 0
-        return DrainSnapshot(active, {"realtime": active, "bulk": 0, "callback": 0})
+        return DrainSnapshot(
+            active,
+            {"realtime": active, "realtime-report": 0, "bulk": 0, "callback": 0},
+        )
 
 
 def immediate_scheduler(
@@ -351,7 +359,10 @@ def test_open_loop_and_suite_guard_branches(
 
     # _wait_for_empty timeout when probe stays busy.
     busy_probe = FakeProbe()
-    busy_snap = DrainSnapshot(1, {"realtime": 1, "bulk": 0, "callback": 0})
+    busy_snap = DrainSnapshot(
+        1,
+        {"realtime": 1, "realtime-report": 0, "bulk": 0, "callback": 0},
+    )
     busy_probe.snapshot = lambda: busy_snap  # type: ignore[method-assign]
     suite.probe = busy_probe
     ticks2 = iter([0.0, 0.5, 5.0])

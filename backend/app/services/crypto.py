@@ -182,6 +182,7 @@ class CryptoService:
             raise ValueError("AES/HMAC keyring version mismatch")
         self._aes_keys = dict(aes_keys)
         self._hmac_keys = dict(hmac_keys)
+        self._ciphers = {ver: AESGCM(key) for ver, key in self._aes_keys.items()}
         self.active_version = active_version
 
     @property
@@ -232,12 +233,18 @@ class CryptoService:
         except KeyError:
             raise UnknownKeyVersionError(version) from None
 
+    def _cipher(self, version: int) -> AESGCM:
+        try:
+            return self._ciphers[version]
+        except KeyError:
+            raise UnknownKeyVersionError(version) from None
+
     def encrypt_bytes_legacy(self, plaintext: bytes) -> EncryptedValue:
         """旧版通用 AAD 加密；禁止新持久化调用，仅历史兼容。"""
 
         version = self.active_version
         nonce = os.urandom(NONCE_SIZE)
-        ciphertext = AESGCM(self._aes_key(version)).encrypt(
+        ciphertext = self._cipher(version).encrypt(
             nonce,
             plaintext,
             self._aad(version),
@@ -247,11 +254,11 @@ class CryptoService:
     def decrypt_bytes_legacy(self, payload: bytes, key_version: int) -> bytes:
         """解密旧版通用 AAD 密文；用于迁移期双读。"""
 
-        key = self._aes_key(key_version)
+        cipher = self._cipher(key_version)
         if len(payload) < NONCE_SIZE + TAG_SIZE:
             raise ValueError("ciphertext payload is too short")
         nonce, ciphertext = payload[:NONCE_SIZE], payload[NONCE_SIZE:]
-        return AESGCM(key).decrypt(nonce, ciphertext, self._aad(key_version))
+        return cipher.decrypt(nonce, ciphertext, self._aad(key_version))
 
     def encrypt_bound_bytes(
         self,
@@ -262,7 +269,7 @@ class CryptoService:
 
         version = self.active_version
         nonce = os.urandom(NONCE_SIZE)
-        ciphertext = AESGCM(self._aes_key(version)).encrypt(
+        ciphertext = self._cipher(version).encrypt(
             nonce,
             plaintext,
             context.canonical_aad(version),
@@ -284,7 +291,7 @@ class CryptoService:
             if len(encrypted) < NONCE_SIZE + TAG_SIZE:
                 raise ValueError("bound ciphertext payload is too short")
             nonce, ciphertext = encrypted[:NONCE_SIZE], encrypted[NONCE_SIZE:]
-            return AESGCM(self._aes_key(key_version)).decrypt(
+            return self._cipher(key_version).decrypt(
                 nonce,
                 ciphertext,
                 context.canonical_aad(key_version),

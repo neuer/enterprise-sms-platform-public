@@ -358,6 +358,56 @@ async def test_projection_rebuild_second_owner_is_rejected() -> None:
     assert connection.unlocked is False
 
 
+@pytest.mark.asyncio
+async def test_recover_ready_barrier_and_shielded_ensure_ready() -> None:
+    import asyncio
+
+    redis = ProjectionRedis()
+    now = datetime(2026, 7, 26, 8, tzinfo=UTC)
+    service = UsageLedgerService(redis, object(), clock=lambda: now)  # type: ignore[arg-type]
+
+    rebuilt: list[str] = []
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def has_facts(_usage_date: date) -> bool:
+        return True
+
+    async def slow_rebuild(*, actor: str) -> int:
+        started.set()
+        await finish.wait()
+        rebuilt.append(actor)
+        redis.values.pop(PROJECTION_REBUILD_KEY, None)
+        redis.values["usage:projection:ready:20260726"] = "1"
+        return 3
+
+    service._has_projection_facts = has_facts  # type: ignore[method-assign]
+    service.rebuild = slow_rebuild  # type: ignore[method-assign]
+
+    caller = asyncio.create_task(service.ensure_ready(now))
+    await started.wait()
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    finish.set()
+    await asyncio.sleep(0)
+    assert rebuilt == ["system:usage-projection-auto"]
+
+    # Stale rebuilding barrier with zero drift is recovered by recover_ready_barrier.
+    redis.values[PROJECTION_REBUILD_KEY] = "stale-token"
+    await service.recover_ready_barrier()
+    assert len(rebuilt) == 2
+
+    # Missing ready marker without rebuilding barrier delegates to ensure_ready.
+    redis.values.pop("usage:projection:ready:20260726", None)
+    await service.recover_ready_barrier()
+    assert len(rebuilt) == 3
+
+    # Already ready is a no-op.
+    await service.recover_ready_barrier()
+    assert len(rebuilt) == 3
+
+
 def test_frequency_projection_keys_are_deterministic() -> None:
     digest = "a" * 64
     assert _frequency_projection_keys("verify", 1, digest) == (

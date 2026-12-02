@@ -107,11 +107,10 @@ Snapshot 隔离到 `orphans/`（保留 24 小时）或回退 `current`，不得�
 ## 密文与可恢复性校验
 
 仅计算出哈希不代表可恢复。首份生产备份、重大迁移和恢复窗口都必须把密文快照送到独立
-一次性空白隔离恢复机并恢复到隔离库。安装完整 canonical 25-secret、
-backup passphrase、两个固定 ID 与 marker 后，先使用 [failover.md](failover.md) 记录的
-`release start-recovery` 公开参数；包装器会在 lifecycle lock 内校验 canonical 清单、生成
-不可变 runtime generation、绑定其 target，并在消费面关闭时只启动 PostgreSQL 和
-三个 Redis 数据服务。禁止普通 `up`、手工调用密钥 prepare 或修改 `/run`。
+一次性空白隔离恢复机并恢复到隔离库。安装完整 canonical 26-secret、
+backup passphrase、两个固定 ID 与 marker 后，按 [failover.md](failover.md) 先执行受控
+`release bootstrap --confirm-empty-host` 建立基线，再通过 `sms-compose down` 与 `sms-compose up -d postgres redis`
+在消费面关闭时只保留 PostgreSQL 和三个 Redis 数据服务。禁止保持全栈消费面在线、手工调用密钥 prepare 或修改 `/run`。
 
 这里的 runtime target 绑定只防止容器混用 runtime generation，不证明 canonical 材料的
 escrow 来源。snapshot 中的两个 generation ID 只是非敏感标签，不是密钥/口令材料的摘要、

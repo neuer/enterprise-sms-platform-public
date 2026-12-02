@@ -178,6 +178,7 @@ export function useApprovalWorkspace(fetchApprovalDetail: typeof getApproval = g
   function closeDrawer(): void {
     detailRead.cancel()
     drawerOpen.value = false
+    detailLoading.value = false
     selected.value = null
     detail.value = null
     review.value = null

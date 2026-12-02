@@ -34,7 +34,7 @@ Phase 0 之前只冻结了 `linux/amd64`、宿主 `/usr/bin/python3` 精确为 3
 1. 本文第 11 节每一项都有唯一负责人、完成期限、内部证据编号和状态；
 2. `PLAT` 与 `REV` 是两名不同的自然人，且使用两个独立受控身份；
 3. 生产、预生产、一次性隔离恢复配额、受控离线制品生成/签名/传输资源和内网只读 Git 镜像均已分配；
-4. OS、CPU、内存、五块 VMDK、网络、TLS、固定出口、Redis PKI、25 件 secret、备份材料和
+4. OS、CPU、内存、五块 VMDK、网络、TLS、固定出口、Redis PKI、26 件 secret、备份材料和
    双渠道告警的真实读回均通过；
 5. 所有 `No-Go` 均为 `closed`，或者明确属于 Phase 0 已接受但不阻断首发的残余风险。
 
@@ -460,17 +460,17 @@ evidence 绑定非镜像 env 摘要；仅 Compose 能展开不代表网络、TLS
 ### 8.1 Redis PKI
 
 内部 PKI 必须签发 `serverAuth` 证书，SAN 精确包含 `redis`、`redis-auth`、`redis-control`。
-宿主 CA 与服务端证书为 `root:root 0644`；无口令 PKCS#8 私钥是第 25 件 canonical secret，
+宿主 CA 与服务端证书为 `root:root 0644`；无口令 PKCS#8 私钥是第 26 件 canonical secret，
 `root:root 0600`，只进入三个 Redis 容器。上线时证书至少剩余 7 天，但资源冻结应设置 30/14/7 天
 告警并预留停全栈轮换窗口。
 
 ### 8.2 运行 secret 与恢复材料
 
-生产 `deploy/secrets` 必须是 `root:root 0700` 非链接目录，恰好包含 25 个 `root:root 0600`
+生产 `deploy/secrets` 必须是 `root:root 0700` 非链接目录，恰好包含 26 个 `root:root 0600`
 非空普通文件：
 
 ```text
-vendor_secret_name vendor_secret_key data_aes_key data_hmac_key
+vendor_secret_name vendor_secret_key data_aes_key data_hmac_key api_key_pepper_key
 audit_context_key audit_system_api_context_key
 audit_system_realtime_context_key audit_system_bulk_context_key
 alert_credential_public_key alert_credential_private_key jwt_secret ldap_bind_password
@@ -632,7 +632,7 @@ runtime 失败时停止 Docker并调查存储/daemon 配置；不得继续上传
 
 1. 完成 VPN/TLS/防火墙、固定出口、内网 Git、Redis PKI、双渠道告警，以及受控离线包
    受控联网签名/传输链路；内部 Registry 记录为离线通道的退出项目。
-2. 在生产边界独立安装 25 件 secret、备份口令、两个 generation ID。ENG-05 闭合后执行其只读
+2. 在生产边界独立安装 26 件 secret、备份口令、两个 generation ID。ENG-05 闭合后执行其只读
    inventory；再执行
    `sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/redis_tls_preflight.py`。两者均不得打印
    secret 值、长度、摘要或派生信息；ENG-05 未闭合不得用 `find` 无输出代替通过。

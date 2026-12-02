@@ -3,4 +3,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-exec python3 "${SCRIPT_DIR}/scripts/provision_host_baseline.py" "$@"
+if [[ "$(id -u)" == 0 && -x /usr/bin/python3 ]]; then
+  exec /usr/bin/env -u PYTHONHOME -u PYTHONPATH -u PYTHONSTARTUP -u PYTHONUSERBASE PYTHONNOUSERSITE=1 \
+    /usr/bin/python3 -I "${SCRIPT_DIR}/scripts/provision_host_baseline.py" "$@"
+fi
+exec python3 -I "${SCRIPT_DIR}/scripts/provision_host_baseline.py" "$@"

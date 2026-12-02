@@ -23,6 +23,7 @@ const snapshot = ref<DashboardSnapshot | null>(null)
 const loading = ref(false)
 const errorMessage = ref("")
 const lastChannelSuccessAt = ref<string | null>(null)
+const lastRefreshedAt = ref<string | null>(null)
 
 const totalMessages = computed(() => snapshot.value?.categories.reduce((sum, item) => sum + item.total, 0) ?? 0)
 const populatedCategories = computed(() => snapshot.value?.categories.filter((item) => item.total > 0) ?? [])
@@ -90,6 +91,7 @@ async function load(): Promise<void> {
   try {
     const result = await getDashboard(signal)
     if (signal.aborted) return
+    lastRefreshedAt.value = result.refreshed_at
     const channelMonitor = result.operations?.channel_monitor
     if (channelMonitor && !channelMonitor.stale) {
       lastChannelSuccessAt.value = result.refreshed_at
@@ -145,7 +147,7 @@ onMounted(refreshPolling.start)
       <p>业务统计遵循当前数据权限，运行信号为平台级摘要。</p>
     </div>
     <div class="dashboard-refresh">
-      <time v-if="snapshot">最后刷新 {{ formatDateTime(snapshot.refreshed_at, "尚未运行") }}</time>
+      <time v-if="snapshot">最后刷新 {{ formatDateTime(lastRefreshedAt ?? snapshot.refreshed_at, "尚未运行") }}</time>
       <el-button :loading="loading" @click="load">刷新</el-button>
     </div>
   </section>
@@ -204,7 +206,7 @@ onMounted(refreshPolling.start)
           <p>{{ session.canApprove ? "及时处理避免发送窗口顺延" : "审批操作由审批人或管理员处理" }}</p>
         </el-card>
       </component>
-      <router-link v-if="operations" to="/reports" class="metric-link" data-testid="metric-balance">
+      <router-link v-if="operations" to="/ops?tab=queue" class="metric-link" data-testid="metric-balance">
         <el-card
           shadow="never"
           class="metric-card"
@@ -244,7 +246,7 @@ onMounted(refreshPolling.start)
         <template #header
           ><div class="panel-title"
             ><div><strong>厂商余额</strong><small>近 14 日 · 每日末值</small></div
-            ><router-link to="/reports" class="panel-jump">详情 →</router-link></div
+            ><router-link to="/ops?tab=queue" class="panel-jump">详情 →</router-link></div
           ></template
         >
         <template v-if="operations.balances.length">
@@ -286,7 +288,7 @@ onMounted(refreshPolling.start)
           :reserved-realtime-qps="operations.channel_monitor.reserved_realtime_qps"
           :stale="operations.channel_monitor.stale"
           :degraded-reason="operations.channel_monitor.degraded_reason"
-          :refreshed-at="snapshot.refreshed_at"
+          :refreshed-at="lastRefreshedAt ?? snapshot.refreshed_at"
           :last-successful-at="lastChannelSuccessAt"
         />
       </router-link>

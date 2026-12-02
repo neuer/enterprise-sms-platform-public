@@ -13,6 +13,7 @@ THRESHOLDS: Mapping[str, tuple[int, int]] = MappingProxyType({
     "scripts": (63, 53), "deploy": (80, 72),
     "lifecycle": (88, 80), "release": (88, 80), "restore": (88, 80),
     "secrets": (83, 72), "secrets_bootstrap": (83, 72),
+    "secret_primitives": (85, 75), "redis_tls_contract": (85, 75), "host_baseline": (85, 75),
     "storage_initialize": (88, 80), "storage_preflight": (88, 80),
 })
 CRITICAL_FILES = {
@@ -21,6 +22,9 @@ CRITICAL_FILES = {
     "restore": "deploy/scripts/restore_drill.py",
     "secrets": "deploy/scripts/prepare_runtime_secrets.py",
     "secrets_bootstrap": "deploy/scripts/bootstrap_authority_secrets.py",
+    "secret_primitives": "deploy/scripts/secret_primitives.py",
+    "redis_tls_contract": "deploy/scripts/redis_tls_runtime_contract.py",
+    "host_baseline": "deploy/scripts/provision_host_baseline.py",
     "storage_initialize": "deploy/scripts/initialize_production_storage.py",
     "storage_preflight": "deploy/scripts/storage_preflight.py",
 }

@@ -501,7 +501,12 @@ def test_additional_policy_guard_branches(tmp_path: Path) -> None:
         with pytest.raises(bootstrap.AuthoritySecretsBootstrapError, match="owner"):
             bootstrap.plan(paths, allow_current_owner=False)
 
-    # Receipt non-object JSON and 0-byte receipt fail closed.
+    # Receipt non-object JSON, 0644 mode, and 0-byte receipt fail closed.
+    paths.receipt_path.write_text('{"ldap_mode":"disabled"}', encoding="utf-8")
+    paths.receipt_path.chmod(0o644)
+    with pytest.raises(bootstrap.AuthoritySecretsBootstrapError, match="file policy"):
+        bootstrap.plan(paths, allow_current_owner=True)
+
     paths.receipt_path.write_text("[]", encoding="utf-8")
     paths.receipt_path.chmod(0o600)
     with pytest.raises(bootstrap.AuthoritySecretsBootstrapError, match="JSON object"):

@@ -223,12 +223,34 @@ async def dispatch_imports_once(
     return len(import_ids)
 
 
+async def _process_import_outbox(import_id: str, event_id: str) -> int:
+    from uuid import UUID
+
+    from app.services.outbox import OutboxClaim, OutboxExecutor
+    from app.services.outbox_repository import SqlOutboxRepository
+
+    settings = get_settings()
+
+    async def effect(claim: OutboxClaim) -> int:
+        if claim.args != (import_id,):
+            raise ValueError("import parse outbox args mismatch")
+        return await process_import_once(import_id)
+
+    return await OutboxExecutor(SqlOutboxRepository(settings)).run(
+        UUID(event_id),
+        expected_type="import.ready",
+        effect=effect,
+    )
+
+
 @celery_app.task(  # type: ignore[untyped-decorator]
     name="app.tasks.process_import",
     **background_task_options(soft_time_limit=120, time_limit=150),
 )
 @bulk_task_admission
-def process_import(import_id: str) -> int:
+def process_import(import_id: str, outbox_event_id: str | None = None) -> int:
+    if outbox_event_id is not None:
+        return run_worker_async(_process_import_outbox(import_id, outbox_event_id))
     return run_worker_async(process_import_once(import_id))
 
 

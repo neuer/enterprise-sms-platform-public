@@ -151,8 +151,16 @@ def check_vendor_live_invariants() -> None:
         "_gateway_for(vendor_id)",
         "gateway.send(",
     )
-    if worker and not (
-        worker.index("_token(lane, vendor_id)") < worker.index("gateway.send(")
+    from call_order import dotted_name, first_reach_precedes
+
+    send_sources = [
+        p.read_text(encoding="utf-8") for p in _resolve_module_files(APP / "tasks/send.py")
+    ]
+    if worker and not first_reach_precedes(
+        send_sources,
+        entry="submit",
+        first=lambda c: dotted_name(c) == "self._token",
+        then=lambda c: dotted_name(c) == "gateway.send",
     ):
         fail(APP / "tasks/send.py", "worker 必须先取令牌并完成预检再调用厂商")
 
@@ -407,15 +415,21 @@ def check_protected_path_policy_invariants() -> None:
             ROOT / "deploy" / "scripts" / "protected_path_policy.py",
             "反向枚举必须独立覆盖 Frontend 根目录 *.ts 与 *.vue",
         )
+    if "frontend/src/composables/" not in FRONTEND_SECURITY_DOMAINS:
+        fail(
+            ROOT / "deploy" / "scripts" / "protected_path_policy.py",
+            "frontend/src/composables/ 必须是 frontend-security 默认域",
+        )
     required_prefixes = {prefix for prefix, _suffixes in REQUIRED_TRACKED_SOURCE_TREES}
     if required_prefixes != {
         "backend/app/",
         "frontend/src/views/",
         "frontend/src/components/",
+        "frontend/src/composables/",
     }:
         fail(
             ROOT / "deploy" / "scripts" / "protected_path_policy.py",
-            "反向枚举树必须独立覆盖 backend/app/、frontend/src/views/ 与 frontend/src/components/",
+            "反向枚举树必须独立覆盖 backend/app/、views/、components/ 与 composables/",
         )
     policy_source = (ROOT / "deploy" / "scripts" / "protected_path_policy.py").read_text(
         encoding="utf-8"

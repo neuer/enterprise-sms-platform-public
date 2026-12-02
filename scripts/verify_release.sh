@@ -275,7 +275,7 @@ if [ "$promoted_count" -eq 0 ]; then
       -v "$archive_work_dir:/scan:ro" \
       -v trivycache:/root/.cache/trivy \
       "$trivy_image" image --input "/scan/$archive_name" \
-      --scanners vuln \
+      --scanners vuln,secret,misconfig \
       --severity HIGH,CRITICAL \
       --exit-code 1 \
       --no-progress \
@@ -378,12 +378,42 @@ if promoted == 0:
     scan_dir = Path(os.environ["SCAN_DIR_WORK"])
     sbom_hashes = {name: sha256_path(sbom_dir / f"{name}.cdx.json") for name, _ in items}
     for name, key in items:
+        scan_file = scan_dir / f"{name}.json"
+        expected_id = os.environ[f"{key}_ID"]
+        try:
+            scan_doc = json.loads(scan_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            sys.stderr.write(f"invalid Trivy scan report for {name}: {exc}\n")
+            raise SystemExit(1)
+        results = scan_doc.get("Results", []) if isinstance(scan_doc, dict) else None
+        if (
+            not isinstance(scan_doc, dict)
+            or scan_doc.get("SchemaVersion") is None
+            or not isinstance(scan_doc.get("Metadata"), dict)
+            or scan_doc["Metadata"].get("ImageID") != expected_id
+            or not isinstance(results, list)
+        ):
+            sys.stderr.write(f"Trivy scan metadata or ImageID mismatch for {name}\n")
+            raise SystemExit(1)
+        for entry in results:
+            if not isinstance(entry, dict):
+                sys.stderr.write(f"invalid Trivy result entry for {name}\n")
+                raise SystemExit(1)
+            for finding_key in ("Vulnerabilities", "Secrets", "Misconfigurations"):
+                findings = entry.get(finding_key) or []
+                if not isinstance(findings, list) or any(
+                    not isinstance(item, dict)
+                    or item.get("Severity") in {"HIGH", "CRITICAL"}
+                    for item in findings
+                ):
+                    sys.stderr.write(f"blocking Trivy {finding_key} finding in {name}\n")
+                    raise SystemExit(1)
         digests = [d for d in os.environ[f"{key}_DIGESTS"].split(",") if d]
         images[name] = {
             "ref": os.environ[f"{key}_REF"],
-            "image_id": os.environ[f"{key}_ID"],
+            "image_id": expected_id,
             "repo_digests": digests,
-            "scan_report_sha256": sha256_path(scan_dir / f"{name}.json"),
+            "scan_report_sha256": sha256_path(scan_file),
             "scan_passed": True,
         }
     source = {

@@ -46,7 +46,7 @@ class FakeLifecycleRunner(rd.CommandRunner):
         if "bundle create" in joined:
             Path(cmd[cmd.index("create") + 1]).write_bytes(b"fake-git-bundle")
             return ""
-        if "verify-crypto" in cmd:
+        if "drill-crypto-probe" in cmd:
             return json.dumps({"counts": {"encrypted_columns": 15}, "status": "performed"})
         if "alembic_version" in joined:
             return "0032_head\n1\n5\n2\nf\n"
@@ -60,7 +60,9 @@ class FakeLifecycleRunner(rd.CommandRunner):
         *,
         timeout_seconds: float = 3600.0,
     ) -> None:
-        _ = (producer, consumer, timeout_seconds)
+        _ = (consumer, timeout_seconds)
+        if "pg_dump" in producer or producer[-3:] == ("db-lifecycle", "pg-dump", "sms"):
+            assert producer[-3:] == ("db-lifecycle", "pg-dump", "sms")
         if self.fail_backup:
             raise rd.CommandFailure("simulated pg_dump failure")
         output_path.write_bytes(b"encrypted-payload-" + output_path.name.encode("ascii"))

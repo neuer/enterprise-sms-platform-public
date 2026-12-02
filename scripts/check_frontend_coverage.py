@@ -17,12 +17,14 @@ SESSION_FILES = frozenset({
     "src/api/auth.ts", "src/api/client.ts", "src/api/httpDeadline.ts",
     "src/api/refreshLock.ts", "src/api/adminStepUp.ts", "src/stores/session.ts",
     "src/router/index.ts", "src/composables/useAdminStepUp.ts",
+    "src/composables/useSessionGenerationGuard.ts",
 })
 CRITICAL_TEST_FILES = frozenset({
     "tests/api-request.test.ts", "tests/auth-api.test.ts", "tests/session.test.ts",
     "tests/refresh-lock.test.ts", "tests/router-auth.test.ts", "tests/admin-step-up.test.ts",
     "tests/session-generation.test.ts", "tests/session-retire-generation.test.ts",
     "tests/client-refresh-cancel.test.ts", "tests/client-terminal-session.test.ts",
+    "tests/use-session-generation-guard.test.ts",
 })
 
 

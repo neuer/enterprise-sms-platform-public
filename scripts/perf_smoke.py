@@ -169,7 +169,7 @@ class DrainProbe:
         if not raw.isdecimal():
             raise PerformanceFailure("PERF-03 probe returned an invalid count")
         lua = (
-            "return {redis.call('LLEN','realtime'),"
+            "return {redis.call('LLEN','realtime'),redis.call('LLEN','realtime-report'),"
             "redis.call('LLEN','bulk'),redis.call('LLEN','callback')}"
         )
         sh_cmd = (
@@ -177,10 +177,10 @@ class DrainProbe:
             "< /run/secrets/redis_broker_password"
         )
         lines = self._run("exec", "-T", "redis", "sh", "-ec", sh_cmd, "sh", lua).splitlines()
-        if len(lines) != 3 or any(not v.isdecimal() for v in lines):
+        if len(lines) != 4 or any(not v.isdecimal() for v in lines):
             raise PerformanceFailure("PERF-03 probe returned invalid queue counts")
-        queues = dict(zip(("realtime", "bulk", "callback"), map(int, lines), strict=True))
-        return DrainSnapshot(int(raw), queues)
+        q_names = ("realtime", "realtime-report", "bulk", "callback")
+        return DrainSnapshot(int(raw), dict(zip(q_names, map(int, lines), strict=True)))
 
     def worker_config(self) -> tuple[int, int]:
         parts = self._psql(

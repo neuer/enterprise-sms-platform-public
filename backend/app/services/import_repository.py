@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -13,13 +12,14 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.audit import AuditEvent, insert_audit
 from app.core.auth.accounts import SecurityPrincipal
-from app.core.bounded_executor import run_bounded
 from app.core.runtime_resources import (
     bind_connection_audit_subject,
     bind_connection_system_audit,
 )
 from app.core.sql_repository import SqlRepositoryBase
-from app.services.imports import ImportPhone, ImportResult
+from app.services.imports import ImportPhone
+from app.services.outbox import OutboxEventSpec
+from app.services.outbox_repository import enqueue_outbox
 
 _IMPORT_SUFFIXES = frozenset({".csv", ".xlsx"})
 
@@ -104,135 +104,6 @@ async def consume_import_reservation(
 
 class SqlImportRepository(SqlRepositoryBase):
     RESERVATION_LEASE_SECONDS = 300
-
-    async def persist(
-        self,
-        result: ImportResult,
-        *,
-        principal: SecurityPrincipal,
-        filename: str,
-        expire_hours: int,
-    ) -> StoredImport:
-        engine = self._engine()
-        stored_path: Path | None = None
-        try:
-            async with engine.begin() as connection:
-                inserted = await connection.execute(
-                    text(
-                        """
-                        INSERT INTO import_task(
-                          creator,creator_account_id,creator_identity_id,
-                          filename,valid_cnt,invalid_cnt,dup_cnt,black_cnt,
-                          parse_status,expires_at
-                        ) VALUES(
-                          :creator,:creator_account_id,:creator_identity_id,
-                          :filename,:valid,:invalid,:duplicate,:blacklisted,
-                          'ready',
-                          now()+make_interval(hours=>:expire_hours))
-                        RETURNING id,import_id,expires_at
-                        """
-                    ),
-                    {
-                        "creator": principal.login_name,
-                        "creator_account_id": principal.account_id,
-                        "creator_identity_id": principal.identity_id,
-                        "filename": canonical_import_filename(filename),
-                        "valid": len(result.valid),
-                        "invalid": result.invalid,
-                        "duplicate": result.duplicate,
-                        "blacklisted": result.blacklisted,
-                        "expire_hours": expire_hours,
-                    },
-                )
-                task = inserted.mappings().one()
-                if result.valid:
-                    await connection.execute(
-                        text(
-                            """
-                            INSERT INTO import_phone(
-                              import_task_id,phone_enc,phone_hmac,phone_mask,key_version,source_row
-                            ) VALUES(:task_id,:phone_enc,:phone_hmac,:phone_mask,
-                              :key_version,:source_row)
-                            """
-                        ),
-                        [
-                            {
-                                "task_id": task["id"],
-                                "phone_enc": item.phone_enc,
-                                "phone_hmac": item.phone_hmac,
-                                "phone_mask": item.phone_mask,
-                                "key_version": item.key_version,
-                                "source_row": item.source_row,
-                            }
-                            for item in result.valid
-                        ],
-                    )
-                relative: str | None = None
-                if result.removed:
-                    await run_bounded(
-                        self.settings.import_storage_dir.mkdir,
-                        parents=True,
-                        exist_ok=True,
-                        timeout_s=5,
-                    )
-                    relative = f"{task['import_id']}.csv"
-                    stored_path = self.settings.import_storage_dir / relative
-                    await run_bounded(
-                        stored_path.write_text,
-                        result.removed_csv,
-                        encoding="utf-8",
-                        timeout_s=10,
-                    )
-                    await connection.execute(
-                        text("UPDATE import_task SET invalid_file=:path WHERE id=:id"),
-                        {"path": relative, "id": task["id"]},
-                    )
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO audit_log(
-                          actor,actor_subject_kind,actor_account_id,actor_identity_id,
-                          role,action,object_type,object_id,after_val
-                        ) VALUES(
-                          :actor,'human',:actor_account_id,:actor_identity_id,
-                          :role,'message_import','import_task',:object_id,
-                          CAST(:after AS jsonb)
-                        )
-                        """
-                    ),
-                    {
-                        "actor": principal.login_name,
-                        "actor_account_id": principal.account_id,
-                        "actor_identity_id": principal.identity_id,
-                        "role": principal.role,
-                        "object_id": str(task["import_id"]),
-                        "after": json.dumps(
-                            {
-                                "valid": len(result.valid),
-                                "invalid": result.invalid,
-                                "duplicate": result.duplicate,
-                                "blacklisted": result.blacklisted,
-                            }
-                        ),
-                    },
-                )
-                return StoredImport(
-                    str(task["import_id"]),
-                    len(result.valid),
-                    result.invalid,
-                    result.duplicate,
-                    result.blacklisted,
-                    relative,
-                    task["expires_at"],
-                )
-        except Exception:
-            if stored_path is not None:
-                await run_bounded(
-                    stored_path.unlink,
-                    missing_ok=True,
-                    timeout_s=5,
-                )
-            raise
 
     async def register(
         self,
@@ -328,6 +199,20 @@ class SqlImportRepository(SqlRepositoryBase):
             )
             if attached.scalar_one_or_none() is None:
                 raise ImportStateConflict("导入任务登记状态已失效")
+            import_ref = str(import_id)
+            await enqueue_outbox(
+                connection,
+                OutboxEventSpec(
+                    event_type="import.ready",
+                    aggregate_type="import_task",
+                    aggregate_id=import_ref,
+                    task_name="app.tasks.process_import",
+                    queue="bulk",
+                    args=(import_ref,),
+                    dedup_key=f"import.parse:{import_ref}",
+                    max_attempts=3,
+                ),
+            )
 
     async def get_status(
         self,

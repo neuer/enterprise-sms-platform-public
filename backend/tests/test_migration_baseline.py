@@ -47,6 +47,30 @@ def test_first_migration_executes_lossless_schema_slices(monkeypatch: pytest.Mon
     assert module.down_revision is None
 
 
+def test_baseline_prefers_frozen_snapshot_and_blocks_unfrozen_post_baseline_revision(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    module = load_baseline()
+    fake_versions = tmp_path / "backend" / "migrations" / "versions"
+    fake_versions.mkdir(parents=True)
+    fake_rev = fake_versions / "0001_schema_v16.py"
+    fake_rev.write_text("# stub\n", encoding="utf-8")
+    (tmp_path / "schema.sql").write_text("SELECT 1;\n", encoding="utf-8")
+    monkeypatch.setattr(module, "__file__", str(fake_rev))
+
+    assert module._read_schema() == "SELECT 1;\n"
+
+    # Adding 0002 without freezing 0001_schema_v16.sql fails closed immediately.
+    (fake_versions / "0002_next.py").write_text("# next\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="frozen 0001_schema_v16.sql snapshot is required"):
+        module._read_schema()
+
+    # Once 0001_schema_v16.sql is frozen, 0001 reads the frozen baseline instead of live schema.sql.
+    (fake_versions / "0001_schema_v16.sql").write_text("SELECT 'frozen';\n", encoding="utf-8")
+    assert module._read_schema() == "SELECT 'frozen';\n"
+
+
 def test_schema_splitter_ignores_semicolons_in_literals_and_comments() -> None:
     module = load_baseline()
     sql = (

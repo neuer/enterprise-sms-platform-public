@@ -165,13 +165,57 @@ async def test_recovery_inserts_a_new_event_without_updating_the_old_snapshot(
     assert "updated_at" not in sql
     assert len(outbox) == 1
     assert outbox[0].dedup_key == "callback:21:attempt:0"  # type: ignore[attr-defined]
+    from app.core.audit import audit_uuid_ref
+
     after = audits[0].after  # type: ignore[attr-defined]
     assert after == {
         "source_task_id": 9,
-        "event_id": str(EVENT_ID),
+        "event_id": audit_uuid_ref(EVENT_ID),
         "created": True,
     }
     assert "phone" not in str(after)
+
+
+@pytest.mark.asyncio
+async def test_recovery_audit_survives_phone_shaped_uuid_tail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.audit import validate_audit_payload
+
+    colliding_event_id = UUID("40000000-0000-4000-8000-013800138000")
+    task = {"id": 9, "batch_id": 8, "event": "batch.finished", "last_error": None}
+    connection = FakeConnection(
+        [
+            FakeResult([task]),
+            FakeResult([{"id": 8}]),
+            FakeResult([task]),
+            FakeResult([{"legacy_unavailable": True}]),
+            FakeResult(),
+            FakeResult(
+                [
+                    {
+                        "id": 22,
+                        "event_id": colliding_event_id,
+                        "correlation_id": CORRELATION_ID,
+                    }
+                ]
+            ),
+        ]
+    )
+    audits: list[object] = []
+
+    async def noop_outbox(_conn: object, _spec: object) -> None:
+        return None
+
+    async def capture_audit(_conn: object, event: object) -> None:
+        validate_audit_payload(event.after)  # type: ignore[attr-defined]
+        audits.append(event)
+
+    monkeypatch.setattr(recovery_module, "enqueue_outbox", noop_outbox)
+    monkeypatch.setattr(recovery_module, "insert_audit", capture_audit)
+    res = await _service(connection, monkeypatch).recover(9, principal=ADMIN)
+    assert res.event_id == colliding_event_id
+    assert len(audits) == 1
 
 
 @pytest.mark.asyncio

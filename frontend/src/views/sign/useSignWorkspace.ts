@@ -12,7 +12,7 @@ import {
   type SmsSign,
 } from "../../api/signs"
 import { useLatestRead } from "../../composables/useLatestRead"
-import { useSessionActionGuard } from "../../composables/useSessionGenerationGuard"
+import { onSessionClearing, useSessionActionGuard } from "../../composables/useSessionGenerationGuard"
 import { useVendorResourceList } from "../../composables/useVendorResourceList"
 import type { ConfirmAuditedActionOptions } from "../../lib/confirm"
 import { errorText } from "../../lib/error"
@@ -183,7 +183,7 @@ export function useSignWorkspace(options: SignWorkspaceOptions) {
     } catch (error) {
       if (isCurrent()) ElMessage.error(errorText(error, "审核状态同步失败"))
     } finally {
-      if (isCurrent()) syncingId.value = null
+      syncingId.value = null
     }
   }
 
@@ -195,7 +195,18 @@ export function useSignWorkspace(options: SignWorkspaceOptions) {
     adoptOpen.value = true
   }
 
+  onSessionClearing(
+    () => {
+      adoptOpen.value = false
+      adoptingSign.value = null
+      vendorSignId.value = ""
+      adopting.value = false
+    },
+    { runOnDispose: true },
+  )
+
   async function adopt(): Promise<void> {
+    if (adopting.value) return
     const item = adoptingSign.value
     const value = vendorSignId.value.trim()
     if (!item || !/^\d+$/.test(value)) {
@@ -222,7 +233,7 @@ export function useSignWorkspace(options: SignWorkspaceOptions) {
     } catch (error) {
       if (isCurrent()) ElMessage.error(errorText(error, "关联已有厂商签名失败"))
     } finally {
-      if (isCurrent() && adoptingSign.value === item) adopting.value = false
+      if (adoptingSign.value === item) adopting.value = false
     }
   }
 
@@ -251,7 +262,7 @@ export function useSignWorkspace(options: SignWorkspaceOptions) {
     } catch (error) {
       if (isCurrent()) ElMessage.error(errorText(error, "签名删除失败"))
     } finally {
-      if (isCurrent()) removingId.value = null
+      removingId.value = null
     }
   }
 

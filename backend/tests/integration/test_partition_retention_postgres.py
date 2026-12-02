@@ -88,6 +88,22 @@ async def test_retention_drops_old_message_partition_with_report_projection() ->
                 """),
                     {"key": event_key, "batch": batch_id, "message": message_id, "moment": moment},
                 )
+                await connection.execute(
+                    text("""
+                    INSERT INTO sms_resend_supplement_member(
+                      source_batch_id,source_message_id,source_message_created_at,claim_state)
+                    VALUES(:batch,:message,:moment,'released')
+                """),
+                    {"batch": batch_id, "message": message_id, "moment": moment},
+                )
+                await connection.execute(
+                    text("""
+                    INSERT INTO sms_dispatch_exclusion(
+                      message_id,message_created_at,batch_id,reason,decision_generation)
+                    VALUES(:message,:moment,:batch,'blacklist',1)
+                """),
+                    {"batch": batch_id, "message": message_id, "moment": moment},
+                )
                 result = await maintain(connection, future_months=3)
                 assert result.dropped >= 1
                 assert (

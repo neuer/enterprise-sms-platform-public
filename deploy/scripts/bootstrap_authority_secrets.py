@@ -337,29 +337,35 @@ def _new_distinct_secret(raw_bytes: int, *, urlsafe: bool, existing: Sequence[by
     return candidate
 
 
-def _load_receipt_ldap_mode(receipt_path: Path) -> LdapBindMode | None:
-    metadata = _lstat_optional(receipt_path, "bootstrap receipt")
-    if metadata is None:
+def _load_receipt_ldap_mode(
+    receipt_path: Path, owner: tuple[int, int],
+) -> LdapBindMode | None:
+    if _lstat_optional(receipt_path, "bootstrap receipt") is None:
         return None
-    if (
-        not stat.S_ISREG(metadata.st_mode)
-        or stat.S_ISLNK(metadata.st_mode)
-        or metadata.st_size <= 0
-        or metadata.st_size > MAX_RECEIPT_BYTES
-    ):
-        raise AuthoritySecretsBootstrapError("bootstrap receipt violates file policy")
     try:
-        decoded = json.loads(receipt_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise AuthoritySecretsBootstrapError("bootstrap receipt is invalid JSON") from exc
+        raw = read_pinned_regular_file(
+            receipt_path,
+            label="bootstrap receipt",
+            expected_mode=0o600,
+            maximum_bytes=MAX_RECEIPT_BYTES,
+            expected_owner=owner,
+        )
+    except (RuntimeSecretsError, OSError) as exc:
+        raise AuthoritySecretsBootstrapError("bootstrap receipt violates file policy") from exc
+    try:
+        decoded = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise AuthoritySecretsBootstrapError("bootstrap receipt contains invalid JSON") from exc
     if not isinstance(decoded, dict):
         raise AuthoritySecretsBootstrapError("bootstrap receipt must be a JSON object")
     mode = decoded.get("ldap_bind_mode")
     return mode if mode in ("absent", "external", "placeholder_disabled") else None
 
 
-def _current_ldap_mode(paths: BootstrapPaths, *, ldap_present: bool) -> LdapBindMode:
-    prior = _load_receipt_ldap_mode(paths.receipt_path)
+def _current_ldap_mode(
+    paths: BootstrapPaths, *, ldap_present: bool, owner: tuple[int, int],
+) -> LdapBindMode:
+    prior = _load_receipt_ldap_mode(paths.receipt_path, owner)
     if not ldap_present:
         return "absent"
     return "placeholder_disabled" if prior == "placeholder_disabled" else "external"
@@ -431,7 +437,7 @@ def plan(
         "backup_archive_ready": archive_ok,
         "backup_generation_id_present": backup_gen_ok,
         "ldap_bind_mode": _current_ldap_mode(
-            paths, ldap_present=DIRECTORY_BIND_SLOT in existing,
+            paths, ldap_present=DIRECTORY_BIND_SLOT in existing, owner=owner,
         ),
         "missing_external": missing_ex,
         "missing_internal": missing_in,
@@ -533,7 +539,7 @@ def init_internal(
         if _read_existing_secret(ldap_target, DIRECTORY_BIND_SLOT, owner) is not None:
             if local_auth_only:
                 record(DIRECTORY_BIND_SLOT, "skipped_existing")
-            ldap_mode = _current_ldap_mode(paths, ldap_present=True)
+            ldap_mode = _current_ldap_mode(paths, ldap_present=True, owner=owner)
         elif local_auth_only:
             placeholder = _new_distinct_secret(36, urlsafe=True, existing=())
             record(
@@ -640,7 +646,7 @@ def import_external(
         ldap_mode: LdapBindMode = (
             "external"
             if DIRECTORY_BIND_SLOT in staged_slots
-            else _current_ldap_mode(paths, ldap_present=ldap_present)
+            else _current_ldap_mode(paths, ldap_present=ldap_present, owner=owner)
         )
         _write_receipt(paths.receipt_path, mode=ldap_mode, owner=owner)
         return {
@@ -682,7 +688,7 @@ def verify(paths: BootstrapPaths, *, allow_current_owner: bool = False) -> dict[
         "backup_archive_verified": True,
         "canonical_inventory_verified": True,
         "generation_ids_verified": True,
-        "ldap_bind_mode": _current_ldap_mode(paths, ldap_present=True),
+        "ldap_bind_mode": _current_ldap_mode(paths, ldap_present=True, owner=owner),
         "status": "verified",
     }
 

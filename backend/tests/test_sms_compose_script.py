@@ -241,14 +241,19 @@ def test_production_safety_boundaries_and_release_lifecycle(tmp_path: Path) -> N
     assert _run(proj, env, "up", "-d", "mock-vendor").returncode == 2
     assert _run(proj, env, "up", "-d", "--scale", "api=2").returncode == 2
     assert _run(proj, env, "logs", "-f").returncode == 2
+    assert _run(proj, env, "logs", "--tail=0", "api").returncode == 2
+    assert _run(proj, env, "ps", "-a").returncode == 0
+    assert _run(proj, env, "logs", "--no-color", "--tail=50", "--since=15m", "api").returncode == 0
     assert _run(proj, env, "config", "--quiet").returncode == 0
+    assert _run(proj, env, "db-lifecycle", "pg-dump", "sms").returncode == 2
 
     # Before release bootstrap, ordinary production `up` is blocked by release start-gate!
     pre_boot = _run(proj, env, "up", "-d")
     assert pre_boot.returncode == 1
     assert "release start gate failed" in pre_boot.stderr
 
-    # Bootstrap a valid 4-image manifest via `sms-compose release bootstrap` (with mocked readyz).
+    # Bootstrap a valid 4-image manifest via real `sms-compose release bootstrap` without
+    # pre-seeding current.json! Also verify activate + rollback + probe-workers end-to-end.
     manifest_dir = tmp_path / "staged"
     manifest_dir.mkdir()
     manifest_path = manifest_dir / "manifest.json"
@@ -265,19 +270,63 @@ def test_production_safety_boundaries_and_release_lifecycle(tmp_path: Path) -> N
         ),
         encoding="utf-8",
     )
-    # Replace release_manager's HTTP probe via a non-network local file URL? No, set readyz to a
-    # tiny wrapper or test `prepare` + `status` + preseeded `current.json`!
-    prep = _run(proj, env, "release", "prepare", "--manifest", str(manifest_path))
-    assert prep.returncode == 0, prep.stderr
-    st_prep = _run(proj, env, "release", "status", "--release-id", "prod-rel-01")
-    assert st_prep.returncode == 0
-
-    # Mark prod-rel-01 succeeded so start-gate passes, then verify production up, rotate,
-    # partition-maintenance, host-lifecycle, and security-report!
-    rel_root = Path(env["SMS_RELEASE_ROOT"])
-    (rel_root / "current.json").write_text(
-        json.dumps({"release_id": "prod-rel-01", "state": "succeeded"}), encoding="utf-8"
+    manifest_v2_dir = tmp_path / "staged-v2"
+    manifest_v2_dir.mkdir()
+    manifest_v2 = manifest_v2_dir / "manifest.json"
+    manifest_v2.write_text(
+        json.dumps(
+            {
+                "release_id": "prod-rel-02",
+                "git_sha": "e" * 40,
+                "images": {
+                    role: f"registry.example.com/sms/{role}@sha256:{'2' * 64}"
+                    for role in ("api", "web", "postgres", "redis")
+                },
+            }
+        ),
+        encoding="utf-8",
     )
+
+    import http.server
+    import threading
+
+    class _ReadyHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(200 if self.path == "/readyz" else 404)
+            self.end_headers()
+
+        def log_message(self, _fmt: str, *_args: object) -> None:
+            return
+
+    ready_srv = http.server.HTTPServer(("127.0.0.1", 0), _ReadyHandler)
+    ready_port = ready_srv.server_address[1]
+    ready_thread = threading.Thread(target=ready_srv.serve_forever, daemon=True)
+    ready_thread.start()
+    try:
+        (proj / ".env").write_text(
+            (proj / ".env").read_text("utf-8") + f"WEB_PORT={ready_port}\n",
+            encoding="utf-8",
+        )
+        boot = _run(
+            proj,
+            env,
+            "release",
+            "bootstrap",
+            "--manifest",
+            str(manifest_path),
+            "--confirm-empty-host",
+        )
+        assert boot.returncode == 0, boot.stderr + boot.stdout
+        assert _run(proj, env, "release", "prepare", "--manifest", str(manifest_v2)).returncode == 0
+        act = _run(proj, env, "release", "activate", "--release-id", "prod-rel-02")
+        assert act.returncode == 0, act.stderr + act.stdout
+        rb = _run(proj, env, "release", "rollback", "--release-id", "prod-rel-01")
+        assert rb.returncode == 0, rb.stderr + rb.stdout
+    finally:
+        ready_srv.shutdown()
+        ready_srv.server_close()
+
+    assert "app.core.worker_probe" in call_log.read_text("utf-8")
     up_ok = _run(proj, env, "up", "-d", "--remove-orphans")
     assert up_ok.returncode == 0, up_ok.stderr
     assert "--no-build" in call_log.read_text("utf-8")

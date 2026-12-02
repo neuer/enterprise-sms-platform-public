@@ -25,16 +25,20 @@ WHERE rolname IN (
 
 ## 审计只增验证
 
-分别 `SET ROLE` 到六个写角色执行 INSERT，再尝试 UPDATE/DELETE：
+六个写角色写入 `audit_log` 必须在同一事务内经应用层签名辅助绑定 `sms.audit_*` HMAC 上下文（`trg_audit_require_live_principal` 会拒绝裸 `INSERT`）；验证权限矩阵时直接检查 `has_table_privilege` 与拒绝修改/删除：
 
 ```sql
-INSERT INTO audit_log(actor, action) VALUES ('dba-check', 'immutability_probe');
-UPDATE audit_log SET action='forbidden' WHERE actor='dba-check';
-DELETE FROM audit_log WHERE actor='dba-check';
+SELECT r.rolname,
+       has_table_privilege(r.rolname, 'public.audit_log', 'INSERT') AS can_insert,
+       has_table_privilege(r.rolname, 'public.audit_log', 'UPDATE') AS can_update,
+       has_table_privilege(r.rolname, 'public.audit_log', 'DELETE') AS can_delete,
+       has_table_privilege(r.rolname, 'public.audit_log', 'TRUNCATE') AS can_truncate
+FROM pg_roles r
+WHERE r.rolname IN ('sms_auth','sms_accept','sms_send','sms_callback','sms_export','sms_scheduler','sms_metrics')
+ORDER BY r.rolname;
 ```
 
-INSERT 应成功，UPDATE/DELETE/TRUNCATE 必须报权限错误。`sms_metrics` 连 INSERT 也必须
-失败。验证记录保留，不得为“清理测试”扩大任何运行角色权限。
+六个写角色仅 `can_insert=true`，其余均为 `false`；`sms_metrics` 四项全为 `false`。任何角色执行 `UPDATE/DELETE/TRUNCATE audit_log` 均须立即报权限错误，且不得为“清理测试”扩大任何运行角色权限。
 
 ## 默认权限
 

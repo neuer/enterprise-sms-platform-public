@@ -45,7 +45,7 @@ secret。每个系统只能消费自己服务商的 GetReport/GetReply。
 
 | 场景 | 攻击/失败路径与影响 | Phase 0 控制 | 残余风险与状态 |
 |---|---|---|---|
-| 测试污染生产 | 复制测试 dump/volume/Key/secret，使测试身份、手机号或弱凭据进入生产 | 生产空库；数据库、目录、制品空间、25 件 canonical secrets（含 Redis ACL 密码）、API Key 和备份口令独立生成并双人复核；`redis_tls_server_key` 只进入 `current/redis`，不进 backend | 未取得真实资产与 generation 读回前 No-Go |
+| 测试污染生产 | 复制测试 dump/volume/Key/secret，使测试身份、手机号或弱凭据进入生产 | 生产空库；数据库、目录、制品空间、26 件 canonical secrets（含 Redis ACL 密码）、API Key 和备份口令独立生成并双人复核；`redis_tls_server_key` 只进入 `current/redis`，不进 backend | 未取得真实资产与 generation 读回前 No-Go |
 | 制品供应链替换 | GitHub 不稳定时手工构建/裸上传，离线包被替换，或 Registry tag 漂移到未经验证镜像 | 四镜像 image ID+manifest+Trivy+SBOM+GitHub attestation；Ed25519 私钥不入仓库/生产，生产固定公钥与 key ID；导入前校验签名/摘要/大小，Docker 导入后逐镜像读回 ID/平台/labels；预生产/生产同包；生产不构建源码且禁止人工 `docker load` | 受控生成/签名环境、公钥安装、同包预生产和真实读回未闭合时 No-Go；内部 Registry 建成并演练后退出离线通道 |
 | VPN 内部横向移动 | 已入 VPN 的非授权主体直达 Web、API、DB、Redis 或管理端口 | VPN 后仍由 TLS 入口、精确网段、Web/API 认证、RBAC、DB/Redis 网络隔离和审计约束 | VPN 自身、ACL 与防火墙规则需 `[HANDOVER]` 读回 |
 | 单生产 VM 故障 | VM/宿主/维护使 Core、PostgreSQL、broker、auth、control 同时不可用；Redis VMDK 故障使三域同时丢失 | 显式 `isolated-standalone`；三实例保持进程、host:port、目录、ACL、密码和 AOF 隔离并强制 TLS；数据库每日加密备份；broker 由 Outbox 恢复，auth fail closed，control 写路径 503 | Core、数据库、三 Redis、宿主及 TLS 服务端私钥的共同故障域仍在；精确最终 SHA 和整 VM 恢复证据未闭合前发布 No-Go |
@@ -95,7 +95,7 @@ secret。每个系统只能消费自己服务商的 GetReport/GetReply。
 ## No-Go 与证据边界
 
 以下任一项存在即不能激活或扩大生产范围：`isolated-standalone` 的精确最终 SHA、TLS/持久化
-Compose、25 件 secret、三域 ACL 或整 VM 故障恢复证据未闭合；
+Compose、26 件 secret、三域 ACL 或整 VM 故障恢复证据未闭合；
 生产/测试隔离来源不明；备份年龄或隔离恢复证据不满足平台数据 RPO，或业务回退从
 `outage_start` 到旧/新平台最小验收超过 12 小时；受控 Registry RepoDigest 路径或临时生产离线
 包的 manifest/签名/四 archive/同包预生产证据不完整；VPN/TLS/主出口未真实读回；企业微信或公司邮件未真实送达；首批范围、旧系统切回或

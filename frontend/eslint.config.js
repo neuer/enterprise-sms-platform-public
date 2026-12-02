@@ -95,8 +95,8 @@ export default tseslint.config(
     },
   },
   {
-    // 时间格式化与剪贴板单点：视图层拦截（lib/ 对应单点文件不受影响）
-    files: ["src/views/**/*.vue"],
+    // 时间格式化与剪贴板单点：视图、组件与组合式逻辑全域拦截（lib/ 对应单点文件不受影响）
+    files: ["src/views/**/*.{vue,ts}", "src/components/**/*.{vue,ts}", "src/composables/**/*.ts"],
     rules: {
       "no-restricted-syntax": [
         "error",

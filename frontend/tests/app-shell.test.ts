@@ -84,6 +84,7 @@ describe("应用骨架", () => {
     await flushPromises()
     await vi.advanceTimersByTimeAsync(120_000)
     expect(getBalance).not.toHaveBeenCalled()
+    expect(wrapper.find(".balance").exists()).toBe(false)
     expect(wrapper.text()).not.toContain("5,000")
     wrapper.unmount()
     vi.unstubAllGlobals()

@@ -12,6 +12,7 @@ import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
@@ -27,6 +28,8 @@ from storage_preflight import (  # noqa: E402
 
 DEFAULT_ETC_DIR = Path("/etc/sms-platform")
 STATE_FILENAME = "production-storage-state.json"
+TopologyProfile = Literal["enterprise-5vmdk", "single-disk-standard"]
+ALLOWED_TOPOLOGIES: tuple[str, ...] = ("enterprise-5vmdk", "single-disk-standard")
 
 
 class StorageInitError(RuntimeError):
@@ -50,10 +53,13 @@ def _ensure_no_symlink_chain(path: Path) -> None:
 
 
 def _load_layout_config(
-    config_path: Path | None, storage_root: Path, min_free_gib: float
-) -> tuple[Path, float, tuple[DirSpec, ...]]:
+    config_path: Path | None,
+    storage_root: Path,
+    min_free_gib: float,
+    topology_profile: TopologyProfile = "enterprise-5vmdk",
+) -> tuple[Path, float, tuple[DirSpec, ...], TopologyProfile]:
     if config_path is None:
-        return storage_root, min_free_gib, ALL_SPECS
+        return storage_root, min_free_gib, ALL_SPECS, topology_profile
     st = os.lstat(config_path)
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
         raise StorageInitError("config file must be a regular non-symlink file")
@@ -62,11 +68,20 @@ def _load_layout_config(
         raise StorageInitError("config file must contain a JSON object")
     root_val = raw.get("storage_root", str(storage_root))
     min_val = raw.get("min_free_gib", min_free_gib)
-    if not isinstance(root_val, str) or not isinstance(min_val, int | float) or min_val <= 0:
-        raise StorageInitError("config storage_root or min_free_gib is invalid")
+    prof_val = raw.get("topology_profile", topology_profile)
+    if (
+        not isinstance(root_val, str)
+        or not isinstance(min_val, int | float)
+        or min_val <= 0
+        or prof_val not in ALLOWED_TOPOLOGIES
+    ):
+        raise StorageInitError("config storage_root, min_free_gib, or topology_profile is invalid")
+    resolved_profile: TopologyProfile = (
+        "enterprise-5vmdk" if prof_val == "enterprise-5vmdk" else "single-disk-standard"
+    )
     custom = raw.get("directories")
     if custom is None:
-        return Path(root_val), float(min_val), ALL_SPECS
+        return Path(root_val), float(min_val), ALL_SPECS, resolved_profile
     if not isinstance(custom, list) or not custom:
         raise StorageInitError("config directories must be a non-empty list")
     specs: list[DirSpec] = []
@@ -87,7 +102,7 @@ def _load_layout_config(
         ):
             raise StorageInitError("directory spec fields are invalid")
         specs.append(DirSpec(rel, uid, gid, int(m_raw, 8) if isinstance(m_raw, str) else m_raw))
-    return Path(root_val), float(min_val), tuple(specs)
+    return Path(root_val), float(min_val), tuple(specs), resolved_profile
 
 
 def _atomic_write_state(
@@ -118,6 +133,7 @@ def plan_storage(
     min_free_gib: float = 5.0,
     specs: tuple[DirSpec, ...] = ALL_SPECS,
     allow_current_owner: bool = False,
+    topology_profile: TopologyProfile = "enterprise-5vmdk",
 ) -> dict[str, object]:
     _ensure_no_symlink_chain(storage_root)
     probe = storage_root
@@ -153,6 +169,7 @@ def plan_storage(
         "free_gib": free_gib,
         "status": "planned",
         "storage_root": str(storage_root),
+        "topology_profile": topology_profile,
     }
 
 
@@ -163,6 +180,7 @@ def apply_storage(
     min_free_gib: float = 5.0,
     specs: tuple[DirSpec, ...] = ALL_SPECS,
     allow_current_owner: bool = False,
+    topology_profile: TopologyProfile = "enterprise-5vmdk",
 ) -> dict[str, object]:
     if os.geteuid() != 0 and not allow_current_owner:
         raise StorageInitError("root privileges required unless --allow-current-owner is set")
@@ -171,6 +189,7 @@ def apply_storage(
         min_free_gib=min_free_gib,
         specs=specs,
         allow_current_owner=allow_current_owner,
+        topology_profile=topology_profile,
     )
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     for spec in specs:
@@ -202,6 +221,7 @@ def apply_storage(
         "schema_version": 1,
         "status": "initialized",
         "storage_root": str(storage_root),
+        "topology_profile": topology_profile,
     }
     _atomic_write_state(etc_dir / STATE_FILENAME, state_payload, owner)
     verified = verify_storage(
@@ -209,6 +229,7 @@ def apply_storage(
         etc_dir=etc_dir,
         min_free_gib=min_free_gib,
         allow_current_owner=allow_current_owner,
+        expected_topology_profile=topology_profile,
     )
     if verified["status"] != "initialized":
         raise StorageInitError(f"post-apply verification failed: {verified['errors']}")
@@ -221,6 +242,7 @@ def verify_storage(
     etc_dir: Path = DEFAULT_ETC_DIR,
     min_free_gib: float = 5.0,
     allow_current_owner: bool = False,
+    expected_topology_profile: TopologyProfile | None = None,
 ) -> dict[str, object]:
     state_path = etc_dir / STATE_FILENAME
     try:
@@ -237,14 +259,36 @@ def verify_storage(
             "status": "drifted",
             "storage_root": str(storage_root),
         }
+    try:
+        state_doc = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {
+            "errors": ["state_json_invalid"],
+            "status": "drifted",
+            "storage_root": str(storage_root),
+        }
+    stored_profile = (
+        state_doc.get("topology_profile", "enterprise-5vmdk")
+        if isinstance(state_doc, dict)
+        else None
+    )
+    if stored_profile not in ALLOWED_TOPOLOGIES:
+        return {
+            "errors": ["state_topology_invalid"],
+            "status": "drifted",
+            "storage_root": str(storage_root),
+        }
     preflight = run_preflight(
         storage_root,
         mode="startup",
         min_free_gib=min_free_gib,
         allow_current_owner=allow_current_owner,
+        etc_dir=etc_dir,
     )
     raw_errors = preflight["errors"]
     errors = list(raw_errors) if isinstance(raw_errors, list) else []
+    if expected_topology_profile is not None and stored_profile != expected_topology_profile:
+        errors.append(f"topology_profile_mismatch:{stored_profile}!={expected_topology_profile}")
     return {
         "checked_directories": preflight["checked_directories"],
         "errors": errors,
@@ -252,6 +296,7 @@ def verify_storage(
         "state_path": str(state_path),
         "status": "initialized" if not errors else "drifted",
         "storage_root": str(storage_root),
+        "topology_profile": stored_profile,
     }
 
 
@@ -262,16 +307,37 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--etc-dir", type=Path, default=DEFAULT_ETC_DIR)
     p.add_argument("--config", type=Path, default=None)
     p.add_argument("--min-free-gib", type=float, default=5.0)
+    p.add_argument(
+        "--topology-profile",
+        choices=ALLOWED_TOPOLOGIES,
+        default=None,
+    )
     p.add_argument("--allow-current-owner", action="store_true")
     args = p.parse_args(argv)
     try:
-        root, min_free, specs = _load_layout_config(
-            args.config, args.storage_root, args.min_free_gib
+        explicit_profile: TopologyProfile | None = (
+            None
+            if args.topology_profile is None
+            else (
+                "enterprise-5vmdk"
+                if args.topology_profile == "enterprise-5vmdk"
+                else "single-disk-standard"
+            )
+        )
+        root, min_free, specs, resolved_profile = _load_layout_config(
+            args.config,
+            args.storage_root,
+            args.min_free_gib,
+            explicit_profile or "enterprise-5vmdk",
         )
         allow_owner = bool(args.allow_current_owner)
         if args.action == "plan":
             code, res = 0, plan_storage(
-                root, specs=specs, min_free_gib=min_free, allow_current_owner=allow_owner
+                root,
+                specs=specs,
+                min_free_gib=min_free,
+                allow_current_owner=allow_owner,
+                topology_profile=resolved_profile,
             )
         elif args.action == "apply":
             code, res = 0, apply_storage(
@@ -280,6 +346,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 specs=specs,
                 min_free_gib=min_free,
                 allow_current_owner=allow_owner,
+                topology_profile=resolved_profile,
             )
         else:
             res = verify_storage(
@@ -287,6 +354,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 etc_dir=args.etc_dir,
                 min_free_gib=min_free,
                 allow_current_owner=allow_owner,
+                expected_topology_profile=explicit_profile,
             )
             code = 0 if res["status"] == "initialized" else 1
     except Exception as exc:

@@ -5,7 +5,7 @@ import os
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
@@ -23,7 +23,7 @@ from app.services.import_repository import (
     SqlImportRepository,
     consume_import_reservation,
 )
-from app.services.imports import ImportPhone, ImportResult
+from app.services.imports import ImportPhone
 
 pytestmark = pytest.mark.skipif(
     "OUTBOX_POSTGRES_DSN" not in os.environ,
@@ -139,14 +139,23 @@ async def test_import_reservation_is_concurrent_recoverable_and_batch_bound(
             "operator",
         )
         with audit_principal_scope(principal), correlation_scope(uuid4()):
-            stored = await repository.persist(
-                ImportResult(
-                    [ImportPhone(b"ciphertext-only", "a" * 64, "138****8000", 1, 2)],
-                    [],
-                ),
+            stored = await repository.register(
                 principal=principal,
                 filename="phones.csv",
+                source_size=16,
                 expire_hours=6,
+                ip="127.0.0.1",
+            )
+            assert stored.source_file is not None
+            await repository.attach_source(UUID(stored.import_id), stored.source_file)
+            claim = await repository.claim_parse(stored.import_id)
+            assert claim is not None
+            assert await repository.append_parse_batch(
+                claim,
+                (ImportPhone(b"ciphertext-only", "a" * 64, "138****8000", 1, 2),),
+            )
+            assert await repository.finish_parse(
+                claim, valid=1, invalid=0, duplicate=0, blacklisted=0, invalid_file=None
             )
         import_id = stored.import_id
 

@@ -10,11 +10,9 @@ from pathlib import Path
 from typing import Annotated, Literal, cast
 from uuid import UUID
 
-from celery.exceptions import CeleryError
 from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials
-from kombu.exceptions import KombuError  # type: ignore[import-untyped]
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
@@ -27,7 +25,6 @@ from app.core.audit import audited
 from app.core.auth.jwt import JwtClaims
 from app.core.bounded_executor import ExecutorBackpressure, run_bounded
 from app.core.client_ip import trusted_client_ip
-from app.core.correlation import correlation_headers
 from app.core.errors import ApiError
 from app.core.query_bounds import PAGE_MAX, SIGNED_BIGINT_MAX
 from app.core.runtime_resources import AsyncRedisClient, redis_client
@@ -66,7 +63,6 @@ from app.services.sign import SignResolver
 from app.services.sign_repository import SqlSignRepository
 from app.services.template import TemplateParamMismatch
 from app.settings import get_settings
-from app.tasks import celery_app
 
 LOGGER = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/web", tags=["messages"])
@@ -606,14 +602,22 @@ def _upload_size(file: UploadFile) -> int:
     return size
 
 
-def _enqueue_import(import_id: str) -> None:
-    celery_app.send_task(
-        "app.tasks.process_import",
-        args=[import_id],
-        queue="bulk",
-        headers=correlation_headers(),
-        ignore_result=True,
-    )
+def _decrypt_import_phones(
+    crypto: CryptoService,
+    phones: Sequence[object],
+) -> list[str]:
+    from app.services.imports import ImportPhone
+
+    return [
+        crypto.decrypt_phone(
+            item.phone_enc,
+            item.key_version,
+            item.phone_hmac,
+            table="import_phone",
+        )
+        for item in phones
+        if isinstance(item, ImportPhone)
+    ]
 
 
 @router.post(
@@ -676,13 +680,6 @@ async def import_messages(
         if staged_file != stored.source_file:
             raise RuntimeError("导入密文文件名与登记事实不一致")
         await repository.attach_source(UUID(stored.import_id), staged_file)
-        try:
-            await run_bounded(_enqueue_import, stored.import_id, timeout_s=3)
-        except (KombuError, CeleryError, RedisError, OSError, TimeoutError, RuntimeError) as error:
-            LOGGER.warning(
-                "import direct dispatch unavailable; recovery dispatcher will retry",
-                extra={"error_type": type(error).__name__},
-            )
         return _import_response(
             StoredImport(
                 stored.import_id,
@@ -873,15 +870,12 @@ async def send_web_message(
                 )
                 if reservation.consumed_batch_no is not None:
                     return await pipeline.response_for(reservation.consumed_batch_no)
-                mobiles = [
-                    crypto.decrypt_phone(
-                        item.phone_enc,
-                        item.key_version,
-                        item.phone_hmac,
-                        table="import_phone",
-                    )
-                    for item in reservation.phones
-                ]
+                mobiles = await run_bounded(
+                    _decrypt_import_phones,
+                    crypto,
+                    reservation.phones,
+                    timeout_s=15,
+                )
             else:
                 mobiles = payload.mobiles or ()
             response = await pipeline.accept(

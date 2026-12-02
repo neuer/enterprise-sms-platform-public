@@ -5,6 +5,7 @@ frontend/src/App.vue @neuer
 frontend/src/stores/ @neuer
 frontend/src/router/ @neuer
 frontend/src/api/ @neuer
+frontend/src/composables/ @neuer
 frontend/src/views/ @neuer
 frontend/src/components/ @neuer
 frontend/src/*.ts @neuer

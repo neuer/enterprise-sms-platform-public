@@ -119,7 +119,7 @@ Callback 同样实行双层边界：根 `.env` 的 `CALLBACK_EGRESS_ALLOWED_CIDR
 
 认证、API Key、加密、幂等、短信发送任务、会话面、迁移、部署和 CI workflow 属于安全敏感边界。目录默认由 `deploy/scripts/protected_path_policy.py` 定义，并与 `.github/CODEOWNERS` 一致。评审要求以实际生效的 GitHub 分支保护和 ruleset 为准，项目不额外要求独立评审或逐提交的口头确认；仓库不提供 owner 自动合并 workflow，已配置的 required reviews 与 ruleset 不得被旁路。
 
-生产主机必须以 root 安装 host-only 配置、包装器链接与 unit。`/etc/sms-platform/compose.env` 只能包含示例中的六个路径/模式变量：项目根、secrets mode、运行时 secret 根、厂商凭据根、真实联调状态根和控制 socket 根；不得复制项目根 `.env`，也不得出现 26 件 secret 名或值。
+生产主机必须以 root 安装 host-only 配置、包装器链接与 unit。`/etc/sms-platform/compose.env` 只能包含示例中的三个路径/模式变量：项目根、secrets mode 与运行时 secret 根；不得复制项目根 `.env`，也不得出现 26 件 secret 名或值。
 
 下列安装必须在专用生产主机的 Docker 首次启动前完成，并以 [storage.md](storage.md) 的五块
 VMDK、UUID fstab、七个 Compose bind 源目录加独立备份目录（共八个固定子目录）及
@@ -179,7 +179,7 @@ sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/host_python_preflight.py 
 
 宿主固定 `/usr/bin/python3` 必须精确为 Python 3.12；上述 preflight 还会验证 lifecycle 所需标准库
 模块，失败时不得把 unit 改指项目虚拟环境或其他解释器。安装前人工复核
-`/etc/sms-platform/compose.env` 恰好六行有效配置，mode 为 `0600`；只检查变量名、路径与 mode，
+`/etc/sms-platform/compose.env` 恰好三行有效配置，mode 为 `0600`；只检查变量名、路径与 mode，
 不读取任何权威文件。备份口令必须持久落在仓库外固定边界：
 
 ```bash
@@ -220,7 +220,7 @@ escrow provenance、未抽样历史行或未来仍可取得材料。
 代替 bootstrap。bootstrap 成功后的 systemd 接管命令见首次引导章节。包装器要求动作是第一个
 参数，只允许受控 `up`、`down`、`rotate backend`、
 精确 `run --rm migrate`、`partition-maintenance [--dry-run]`、一次性 `init-admin`，以及
-不会创建、启动或改变容器生命周期的 `config`、`ps`、`logs` 只读诊断入口；生产通用 `exec`
+不会创建、启动或改变容器生命周期的 `config`、`ps [-a|--all]`、`logs [--no-color|--timestamps|--tail=<1..9999>|--since=<1..9999>[smh]] [service...]` 只读诊断入口（拒绝 `logs -f`）；生产通用 `exec`
 不属于只读诊断能力，不得用于数据库恢复、SQL、Redis 或容器内变更。其他生命周期和未知动作
 全部退出 2。包装器拒绝 `--profile`、第二个 `--env-file` 等 Compose 全局参数作为首参，内部固定 `--env-file <项目根>/.env`。production 的 `up`、`rotate`、`run --rm migrate`、`partition-maintenance`、`init-admin` 会只读校验根 `.env` 的 `ENVIRONMENT=production`、`DEBUG=0`、`AUTH_MOCK=0`、`VENDOR_MOCK=0`，并拒绝 shell 或 `.env` 中任何非空 `COMPOSE_PROFILES`。缺失、重复、不安全设置或 Compose 展开失败都会在启动前阻断。
 
@@ -269,7 +269,7 @@ AD 默认禁用，初始化本地管理员并完成首次改密后，由管理�
 3. **启用配置**：只有当前草稿版本测试成功后才能激活。启用后登录页才显示 AD；登录请求只调用用户明确选择的认证源，失败时不回退本地账号。
 4. **禁用 AD**：立即从登录页移除 AD 入口，但配置与角色映射均保留；再次启用前应按变更后的当前草稿重新测试。
 
-目录组到平台角色的映射也在该区域维护。AD 账号首次成功登录后进入用户台账；登录名若已被本地身份先占用，将拒绝该次 AD 登录并记录来源冲突审计。生产部署仍必须提供 25 件 secrets，其中 LDAP bind 密码固定为 `ldap_bind_password`，CA 为只读受控文件而非 secret；未来 IAM Provider 仅预留扩展能力，本期不配置、不启用。
+目录组到平台角色的映射也在该区域维护。AD 账号首次成功登录后进入用户台账；登录名若已被本地身份先占用，将拒绝该次 AD 登录并记录来源冲突审计。生产部署仍必须提供 26 件 secrets，其中 LDAP bind 密码固定为 `ldap_bind_password`，CA 为只读受控文件而非 secret；未来 IAM Provider 仅预留扩展能力，本期不配置、不启用。
 
 ## 四镜像统一发布
 
@@ -350,7 +350,7 @@ SMS_DOCKER_ACCESS=authenticated \
 
 - `development archive`：用于隔离 Mock 环境本地调试，不得作为生产镜像来源。
 - `production preloaded digest`：四个 ref 必须是受控仓库 `image@sha256:RepoDigest`，镜像在目标主机预先拉取并由 `release_manager.py` 严格校验 `sha256:` digest。
-- 临时离线无迁移整包快速更新：版本间离线迁移一律拒绝，`cold_cutover` 入口已退役；若无 `data_images` 或 `backup_restore_change` 变更，在记录 `--allow-offline-no-conditional-evidence` 同等变更审批说明的前提下，不尝试 destructive downgrade、不关闭每日备份、不删除或重建数据卷；单人运维阶段由同一具名操作者执行并自复核。任一阶段失败保留版本记录与旧镜像供审计，不自动 prune。
+- 临时离线无迁移整包快速更新：版本间离线迁移一律拒绝，`cold_cutover` 入口已退役；若无 `data_images` 或 `backup_restore_change` 变更，在变更单记录同等风险审批说明的前提下，不尝试 destructive downgrade、不关闭每日备份、不删除或重建数据卷；单人运维阶段由同一具名操作者执行并自复核。任一阶段失败保留版本记录与旧镜像供审计，不自动 prune。
 
 ### 本机状态机命令
 
@@ -395,7 +395,7 @@ Compose 存储/拓扑、`schema.sql` 或 Alembic。无迁移全量更新维持�
 仍全部执行。该例外不关闭每日备份，不删除或重建数据卷，也不放宽签名、attestation、四 archive、
 镜像 ID/platform/OCI labels、迁移兼容性、健康检查和失败补偿。Registry expand 失败补偿保留已向前的
 schema，不尝试 destructive downgrade。
-生成不附条件证据的签名包时必须显式传入 `--allow-offline-no-conditional-evidence`；默认仍失败关闭。
+未满足上述零结构差异条件时必须附完整数据镜像与备份恢复证据；默认仍失败关闭。
 Phase 0 只有一名管理员时允许同一具名操作者执行并自复核，但必须如实记录为单人变更，禁止伪造
 第二身份。
 
@@ -446,21 +446,20 @@ bash scripts/verify_data_images.sh
    只能使用离机 escrow 按 manifest 所记 generation ID 原子发放且双人见证的不可变 recovery
    bundle，其余使用当前获批运行凭据；同时安装
    backup passphrase、两个固定 generation ID 和内容精确为
-   `preproduction-restore-host-v1\n` 的 marker。先通过包装器公开参数执行
-   `release start-recovery` 来生成/绑定 runtime generation 并只启动四个数据服务，
-   再以显式 snapshot/manifest 调用官方 `restore_drill.py` 并配对报告；不得使用普通
-   `up`、通用 `exec`、手工 prepare 或修改 `/run`，也不得
+   `preproduction-restore-host-v1\n` 的 marker。先通过包装器执行受控
+   `release bootstrap --confirm-empty-host` 建立基线，随即执行 `sms-compose down` 与 `sms-compose up -d postgres redis` 仅保留数据服务，
+   再以显式 snapshot/manifest 调用官方 `restore_drill.py` 并配对报告；不得保持消费服务在线、通用 `exec`、手工 prepare 或修改 `/run`，也不得
    复制/手改生产 lifecycle state，也不得让预生产账本猜选候选。Phase 0 只允许使用从预生产
    资源池按需创建的一次性空白隔离恢复机；共享应用预生产不得安装生产密码学材料或承担该演练。
    证据归档后按批准的 VMware 流程整体退役恢复机。该证据通过前不得初始化管理员、创建
    API Key 或开放 T0 流量。
    此时生产 `sms_message` 应为 0；schema v2 恢复报告的
-   `crypto_probe_receipts.pre_migration`/`post_migration` 必须各自显示 16 个固定密文字段、
+   `crypto_probe_receipts.pre_migration`/`post_migration` 必须各自显示 15 个固定密文字段、
    `counts.encrypted_rows=0`、全部 `coverage.rows=0` 与 `status=not_applicable_empty`，绑定
    pre 的汇总检查也只能为 `not_applicable_empty`。这只作为**初始化前**空库结果，不能证明
    data AES/HMAC 能读取未来生产历史密文。首批最小 notice 形成事实后，必须在 3 天观察期内
    再生成一份生产快照，并在新的一次性空白隔离恢复机复验；报告须有
-   `table_counts.sms_message>0`，两份 receipt 按 17 字段精确闭集逐字段逐实际版本抽样认证，
+   `table_counts.sms_message>0`，两份 receipt 按 15 字段精确闭集逐字段逐实际版本抽样认证，
    且 pre/post 与绑定检查均为 `performed`。抽样结果不得外推为所有历史行、alert 历史密文/
    keypair 或 `audit_log` MAC 已验证；未取得该证据不得扩大到更多应用、verify 或 market。
    通过后才使用正式入口初始化本地管理员、完成首次改密，并保持 local Provider 为 Phase 0

@@ -44,6 +44,16 @@ async def test_async_import_lease_takeover_fences_old_worker_and_exhausts_attemp
                 await connection.execute(
                     text(
                         """
+                        DELETE FROM outbox_event
+                        WHERE aggregate_type='import_task'
+                          AND aggregate_id=ANY(CAST(:import_refs AS text[]))
+                        """
+                    ),
+                    {"import_refs": [str(item) for item in import_ids]},
+                )
+                await connection.execute(
+                    text(
+                        """
                         DELETE FROM import_phone WHERE import_task_id IN (
                           SELECT id FROM import_task
                           WHERE import_id=ANY(CAST(:import_ids AS uuid[]))

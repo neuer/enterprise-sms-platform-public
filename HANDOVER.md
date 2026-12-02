@@ -12,17 +12,17 @@
 - [x] 代码基线 `<redacted-commit>` 已执行 `bash scripts/verify_release.sh`：API 0、Web 0、PostgreSQL 0、Redis 0；当前仓库候选 `<redacted-commit>` 的 CI run `<redacted-run>` 与 hosted Release Gate run `<redacted-run>` 全部成功。v1.6.14 四镜像/数据持久化候选 `<redacted-commit>` 的证据继续有效。内部 Registry 建成前，生产须生成并签署**生产离线 Docker image archive 发布包（镜像 OCI-compatible，不是 OCI Image Layout）**，归档扫描报告、GitHub attestation、离线索引、四 archive 的 image ID/SHA-256/size、manifest/签名和固定生产公钥 key ID；Registry 建成后的路径仍须归档最终镜像 digest。P0 最终 SHA 与 run ID 按本节开头的证据边界处理。
 - [ ] 配置外部 TLS 终结器的证书、HTTPS 重定向与 HSTS（`max-age>=31536000; includeSubDomains`），按部署手册归档 curl 结果；内部 HTTP Nginx 不设置 HSTS。真实浏览器确认 CSP/Permissions-Policy 生效且控制台无 CSP violation。
 - [ ] 完成一次性 production `release bootstrap --confirm-empty-host`，立即生成首份生产加密备份并在从预生产资源池按需创建的一次性空白隔离恢复机验真；共享应用预生产不得安装生产恢复材料或承担该演练。通过后才执行 `sms-compose init-admin --show-temporary-password` 初始化本地管理员并完成首次改密。首发只启用 local Provider；AD 待地址、CA、bind secret 和组映射齐备后另行验收。生产设置 `DEBUG=0`、`AUTH_MOCK=0`、`VENDOR_MOCK=0`，禁止运行 `seed-dev`。
-- [ ] 一次性恢复机先停止平台和 lifecycle timers，然后安装完整 25 件 canonical secrets：
+- [ ] 一次性恢复机先停止平台和 lifecycle timers，然后安装完整 26 件 canonical secrets：
   离机 escrow 按 manifest 所记 generation ID 原子发放、不可变且双人见证的 data AES/HMAC+
-  四个审计 key（按需再含 alert pair），以及当前获批的
-  其余运行凭据；另安装 backup passphrase、两个固定 ID 和精确 marker。只通过
-  `release start-recovery` 生成/绑定 runtime generation 后调用官方 `restore_drill.py`；禁止普通
+  独立 `api_key_pepper_key` + 四个审计 key（按需再含 alert pair），以及当前获批的
+  其余运行凭据；另安装 backup passphrase、两个固定 ID 和精确 marker。只通过受控
+  `release bootstrap --confirm-empty-host` 建立基线后执行 `sms-compose down` 与 `sms-compose up -d postgres redis` 仅保留数据服务，再调用官方 `restore_drill.py`；禁止普通全栈
   `up`、通用 `exec`、手工 prepare 或修改 `/run`。详细命令以 [deploy/failover.md](deploy/failover.md) 为准。
 - [ ] generation ID 只是标签，不是密钥/口令内容的摘要、MAC 或密码学绑定证明；两名真实人员
   已见证 escrow 整包来源与一次性恢复机 provision，且 probe 实际成功。报告只能证明已安装
   材料可读取其覆盖样本，不能证明 escrow provenance、所有历史行或未来可用性；缺任一外部
   见证/保留证据即上线或恢复 No-Go。
-- [ ] 由受控密钥系统向生产主节点独立落盘 25 件生产运行 secret：厂商两项、AES/HMAC、
+- [ ] 由受控密钥系统向生产主节点独立落盘 26 件生产运行 secret：厂商两项、AES/HMAC、独立 `api_key_pepper_key`、
   主体 1 个与 API/realtime/bulk 3 个自治审计 HMAC（共 4 个）、企微 X25519 公私钥对、JWT、
   LDAP、metrics、`db_owner_password`、七个 `db_<role>_password`、三个 Redis ACL 密码和
   `redis_tls_server_key`；目录 0700、文件 0600，DB owner secret 只挂载 postgres/db-role-provision/migrate，TLS 私钥只进入 Redis runtime。
@@ -36,7 +36,7 @@
   的旧系统；禁止通用 `exec`、手工 `pg_restore`、普通 `up`、raw Compose 或手改
   `/run`/release state 拼接生产恢复。
 - [ ] 首份 pre-T0 空库恢复只接受 `table_counts.sms_message=0`，且 schema v2
-  `crypto_probe_receipts.pre_migration`/`post_migration` 各自严格覆盖 17 个固定密文字段、
+  `crypto_probe_receipts.pre_migration`/`post_migration` 各自严格覆盖 15 个固定密文字段、
   `counts.encrypted_rows=0`、全部 `coverage.rows=0`、`status=not_applicable_empty`；绑定 pre
   的汇总检查也必须为 `not_applicable_empty`，并明确标为初始化前门禁。首批最小 notice
   后、3 天观察期内再以一份生产快照在新的一次性空白隔离恢复机复验，必须得到
@@ -57,7 +57,7 @@
 具体部署顺序见 [deploy/README.md](deploy/README.md)。执行摘要：
 
 1. 冻结 tag/commit、manifest SHA-256 与闭集逐文件 SHA-256/size、四镜像 image ID、执行人和回退决策人；确认新旧系统只轮询各自服务商与各自凭据，任何一方都不得接管另一方的 GetReport/GetReply。
-2. 完成 25 件 secrets、主出口、候选在预生产的隔离恢复、企微+公司邮件和基础监控先决条件；AD、备出口和冷备状态按 Phase 0 残余风险记录。此时生产仍为空库，不得声称已有生产备份。
+2. 完成 26 件 secrets、主出口、候选在预生产的隔离恢复、企微+公司邮件和基础监控先决条件；AD、备出口和冷备状态按 Phase 0 残余风险记录。此时生产仍为空库，不得声称已有生产备份。
 3. 不手工拆分启动服务；签名封闭包必须先由 remote driver `--stage-only` 校验上传，禁止裸上传或人工 `docker load`。独立确认内网 Git/宿主资产/固定公钥与 key ID/空主机后，才用正式 baseline manifest 执行一次 `release bootstrap --confirm-empty-host`；stage-only 不得调用 prepare 或 bootstrap。核验 Alembic、分区、owner/app 权限和终态，随后启用 systemd。立即生成首份生产加密备份，并在一次性空白隔离恢复机完成恢复验真；只有该证据通过后，才初始化本地管理员、创建 API Key 或进入 T0。生产不得启用 dev profile。
 4. T0 只接入 1–2 个低风险 notice 应用；每个应用完成 API Key、报告/回复、回调/查询验证并连续观察至少 3 天。verify、market 与更多应用须另行审批，不属于本次首发范围。
 5. 旧系统保持长期并行；只有后续明确完成全部应用收口时，才由厂商重置旧系统密钥。归档 UAT、备份 SHA-256、监控截图与厂商回执。

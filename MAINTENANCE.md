@@ -91,7 +91,7 @@ Alembic 的在线执行和离线 SQL 都在迁移事务开始时设置 `lock_tim
 
 当前尚未投产阶段已将历史增量迁移归零为单一基线 `0001_schema_v16`，直接由唯一权威
 `schema.sql` 建库并显式禁用基线自动回滚（`baseline downgrade is intentionally disabled`）。
-发布清单继续保留读取器兼容边界检查，拒绝不可比较的变更端点或跨越不兼容边界的自动发布。
+发布清单继续保留 `schema_revision` 与当前 Alembic 头的一致性检查，拒绝契约不匹配或跨越未声明迁移边界的自动发布。
 
 ## 按需测试部署
 
@@ -141,21 +141,16 @@ PR 合并只表示仓库集成完成，不代表测试服务器已更新。
 1. 最终候选必须是受保护 `main` 的精确 SHA。质量、安全与 G2 在日常合并流程完成；临时
    Release Gate 只负责制品生成，不再重复这些门禁。
 2. 内部 Registry 建成前，临时 Release Gate 只构建四镜像一次，对每个镜像执行独立 Trivy
-   HIGH/CRITICAL 扫描并生成候选 SBOM、archive 和单构建检查点；不执行第二次可重复构建，索引
-   明确记录 `reproducibility_proven=false`。关闭阶段失败只重跑失败 job，并复用同一检查点。
-3. 临时使用**生产离线 Docker image archive 发布包（镜像 OCI-compatible，不是 OCI Image Layout）**：GitHub 生成候选、核验 attestation 后，由受控
-   签名环境生成并签署封闭包；通常同一包先通过预生产，再由远端发布 driver 校验并上传。禁止人工
+   HIGH/CRITICAL（含 vuln/secret/misconfig）扫描并生成候选 SBOM 与离线 archive；不执行第二次可重复构建，
+   报告明确记录 `reproducibility_proven=false`。
+3. 临时使用**生产离线 Docker image archive 发布包（镜像 OCI-compatible，不是 OCI Image Layout）**：GitHub 在核验目标 SHA 的 `ci-gate` 通过后生成候选并签发 GitHub Actions attestation，由受控流程经预生产验证后上传至生产 staging 目录。禁止人工
    `docker load`、裸上传、现场构建或绕过 manifest。内部 Registry 建成并通过预生产演练后，退出
    离线通道，恢复 RepoDigest 提升路径。
 4. `release-gate` 绑定 VERSION、commit、Alembic head、OpenAPI SHA256、SBOM、workflow run、
-   四个 image ID、archive 摘要/大小、离线索引及 attestation；Ed25519 私钥不得进入仓库或生产，
-   生产只安装固定路径的公钥与 key ID。
-5. 首次空主机由独立 `release bootstrap --confirm-empty-host` 完成；普通更新才执行
-   `release prepare`、`release activate`、`release status`。临时离线更新默认仅允许无迁移四镜像
-   整包，版本间离线迁移一律拒绝。无迁移候选若未变更数据镜像
-   定义/固定基础镜像、初始化脚本、Compose 存储/拓扑、schema 或 Alembic，可在显式传入
-   `--allow-offline-no-conditional-evidence` 时省略本候选专属的数据镜像、备份恢复证据和同包
-   预生产。每日备份、数据卷、迁移头、签名、四镜像完整性、健康、账本检查与失败补偿不得省略。
+   四个 image ID、扫描报告摘要及 attestation；`release prepare` 在导入前严格核对 manifest 与 archive SHA-256。
+5. 首次空主机由独立 `release bootstrap --confirm-empty-host` 完成；普通更新执行
+   `release prepare`、`release activate`、`release status`（异常时走受控 `release rollback`）。
+   每日备份、数据卷、迁移头、四镜像完整性、健康与 Worker 探针、账本检查及失败回退保护不得省略。
 
 离线包上传失败、验签失败、导入失败或发布失败时必须保留 staging、release 状态和已导入镜像
 供审计，禁止无范围 `prune`。执行前记录 manifest SHA-256；Phase 0 只有一名管理员时允许同一

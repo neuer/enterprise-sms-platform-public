@@ -29,9 +29,12 @@ def test_catalog_query_covers_required_structure_sets() -> None:
         "information_schema.columns",
         "pg_indexes",
         "pg_constraint",
+        "relrowsecurity",
+        "pg_policies",
     ):
         assert token in query
     assert "alembic_version" in query
+    assert module.expected_head_revision() == "0001_schema_v16"
 
 
 def test_compare_catalogs_reports_directional_difference() -> None:

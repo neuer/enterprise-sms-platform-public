@@ -375,6 +375,31 @@ async def test_runtime_roles_cannot_bypass_functions_and_metrics_can_read(
                             await connection.execute(text(statement))
             async with owner.connect() as connection:
                 await connection.execute(text(f"SET ROLE {role}"))
+                with pytest.raises(Exception, match="permission denied"):
+                    await connection.execute(
+                        text("SELECT key_kind FROM audit_context_signing_key")
+                    )
+            async with owner.connect() as connection:
+                await connection.execute(text(f"SET ROLE {role}"))
+                if role == "sms_send":
+                    assert (
+                        await connection.execute(
+                            text(
+                                "SELECT compact_lifecycle_ledgers("
+                                "'usage_chunk_allocation','1900-01-01+00',1)"
+                            )
+                        )
+                    ).scalar_one() == 0
+                else:
+                    with pytest.raises(Exception, match="permission denied"):
+                        await connection.execute(
+                            text(
+                                "SELECT compact_lifecycle_ledgers("
+                                "'usage_chunk_allocation','1900-01-01+00',1)"
+                            )
+                        )
+            async with owner.connect() as connection:
+                await connection.execute(text(f"SET ROLE {role}"))
                 if role == "sms_send":
                     assert (
                         await connection.execute(

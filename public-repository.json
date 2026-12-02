@@ -3,6 +3,7 @@
   "excluded_paths": [
     ".env",
     ".env.*",
+    ".test-update/**",
     "deploy/secrets/**",
     "docs/plans/**",
     "docs/reports/**",

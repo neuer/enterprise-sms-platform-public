@@ -109,6 +109,18 @@ SELECT row_value FROM (
   FROM pg_trigger trg JOIN pg_class rel ON rel.oid=trg.tgrelid
   JOIN pg_namespace ns ON ns.oid=rel.relnamespace
   WHERE ns.nspname='public' AND NOT trg.tgisinternal
+
+  UNION ALL
+  SELECT concat_ws('|','RL',rel.relname,rel.relrowsecurity::text,rel.relforcerowsecurity::text)
+  FROM pg_class rel JOIN pg_namespace ns ON ns.oid=rel.relnamespace
+  WHERE ns.nspname='public' AND rel.relkind IN ('r','p') AND rel.relname <> 'alembic_version'
+    AND (rel.relrowsecurity OR rel.relforcerowsecurity)
+
+  UNION ALL
+  SELECT concat_ws('|','POL',schemaname,tablename,policyname,permissive,
+                   array_to_string(roles,','),cmd,coalesce(qual,''),coalesce(with_check,''))
+  FROM pg_policies
+  WHERE schemaname='public'
 ) catalog
 ORDER BY row_value;
 """
@@ -296,9 +308,30 @@ def catalog(container: str, database: str) -> tuple[str, ...]:
     return tuple(line for line in output.splitlines() if line)
 
 
+def expected_head_revision() -> str:
+    """从 migrations/versions 解析单一线性 head，兼容未来增量迁移演进。"""
+
+    versions_dir = BACKEND / "migrations" / "versions"
+    if not versions_dir.is_dir():
+        return BASELINE_REVISION
+    try:
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+
+        cfg = Config(str(BACKEND / "alembic.ini"))
+        cfg.set_main_option("script_location", str(BACKEND / "migrations"))
+        heads = ScriptDirectory.from_config(cfg).get_heads()
+        if len(heads) != 1:
+            raise RuntimeError(f"expected single alembic head, got: {heads}")
+        return str(heads[0])
+    except ImportError:
+        return BASELINE_REVISION
+
+
 def run_check() -> None:
     """分别通过 schema.sql 与 Alembic 基线构建两库并比对完整目录结构。"""
 
+    expected_head = expected_head_revision()
     container = f"sms-migration-check-{uuid4().hex[:12]}"
     try:
         port = start_postgres(container)
@@ -306,11 +339,6 @@ def run_check() -> None:
         docker_psql(container, "postgres", "CREATE DATABASE alembic_build")
 
         provision_db_roles(container, "schema_build")
-        docker_psql(
-            container,
-            "schema_build",
-            "CREATE TABLE alembic_version(version_num varchar(64) NOT NULL)",
-        )
         schema_sql = (ROOT / "schema.sql").read_text(encoding="utf-8")
         docker_psql(container, "schema_build", "", stdin=schema_sql)
 
@@ -341,7 +369,7 @@ def run_check() -> None:
         head_revision = docker_psql(
             container, "alembic_build", "SELECT version_num FROM alembic_version"
         ).strip()
-        if head_revision != BASELINE_REVISION:
+        if head_revision != expected_head:
             raise RuntimeError(f"unexpected alembic head revision: {head_revision}")
 
         compare_catalogs(catalog(container, "schema_build"), catalog(container, "alembic_build"))
@@ -361,7 +389,7 @@ def run_check() -> None:
         retained_revision = docker_psql(
             container, "alembic_build", "SELECT version_num FROM alembic_version"
         ).strip()
-        if retained_revision != BASELINE_REVISION:
+        if retained_revision != expected_head:
             raise RuntimeError("failed baseline downgrade changed the schema revision")
     finally:
         run(["docker", "rm", "-f", container], check=False)
