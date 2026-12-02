@@ -478,3 +478,183 @@ async def test_import_outbox_defers_when_another_worker_holds_active_parse_lease
     assert await process_import_once(import_id, defer_on_contended=False) == 0
     settled = True
     assert await process_import_once(import_id, defer_on_contended=True) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["timeout", "cancel"])
+async def test_process_import_defers_temporary_close_until_interrupted_chunk_thread_finishes(
+    mode: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import asyncio
+    from tempfile import SpooledTemporaryFile
+    from threading import Event
+
+    from app.core import bounded_executor, bulk_admission
+    from app.core.bulk_admission import async_bulk_task_admission, drain_deferred_bulk_cleanups
+
+    import_id = uuid4()
+    lease_id = uuid4()
+    claim = SimpleNamespace(
+        import_id=import_id,
+        lease_id=lease_id,
+        source_file="source.enc",
+        source_size=12,
+        filename="phones.csv",
+    )
+    loop = asyncio.get_running_loop()
+    async_thread_started = asyncio.Event()
+    thread_started = Event()
+    allow_thread_finish = Event()
+    thread_read_succeeded: list[bytes] = []
+
+    class TrackedTemp(SpooledTemporaryFile[bytes]):
+        def __init__(self) -> None:
+            super().__init__(max_size=1024, mode="w+b")
+            self.write(b"13800138000\n")
+            self.seek(0)
+            self.close_calls = 0
+
+        def close(self) -> None:
+            self.close_calls += 1
+            super().close()
+
+    tracked_temp = TrackedTemp()
+
+    class Repository:
+        def __init__(self) -> None:
+            self.released = False
+            self.failed: str | None = None
+            self.cleared = False
+
+        async def claim_parse(self, _requested: str) -> Any:
+            return claim
+
+        async def fail_parse(self, actual_claim: Any, error: str) -> bool:
+            assert actual_claim is claim
+            self.failed = error
+            return True
+
+        async def clear_source(self, actual_claim: Any) -> None:
+            assert actual_claim is claim
+            self.cleared = True
+
+        async def release_parse(self, actual_claim: Any) -> None:
+            assert actual_claim is claim
+            self.released = True
+
+    class Redis:
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    class Codec:
+        def decrypt_to_memory(self, *_args: Any, **_kwargs: Any) -> TrackedTemp:
+            return tracked_temp
+
+        def remove(self, _name: str) -> None:
+            return None
+
+    class BlockingChunks:
+        def __iter__(self) -> BlockingChunks:
+            return self
+
+        def __next__(self) -> Any:
+            thread_started.set()
+            loop.call_soon_threadsafe(async_thread_started.set)
+            assert allow_thread_finish.wait(5)
+            tracked_temp.seek(0)
+            thread_read_succeeded.append(tracked_temp.read())
+            raise StopIteration
+
+    class Parser:
+        def __init__(self) -> None:
+            self.blacklist = self
+
+        def iter_chunks(self, *_args: Any, **_kwargs: Any) -> BlockingChunks:
+            return BlockingChunks()
+
+    executor = bounded_executor.BoundedExecutor(max_workers=1, max_pending=1)
+    repository = Repository()
+    redis = Redis()
+    settings = SimpleNamespace(
+        redis_control_url="redis://synthetic",
+        import_storage_dir=tmp_path,
+    )
+
+    async def fast_timeout_run_bounded(function: Any, *args: Any, **kwargs: Any) -> Any:
+        if mode == "timeout" and function is imports_module._next_chunk:
+            kwargs["timeout_s"] = 0.02
+        return await bounded_executor.run_bounded(function, *args, **kwargs)
+
+    async def load_policy() -> object:
+        return object()
+
+    lease_events: list[str] = []
+
+    class FakeBulkLease:
+        async def try_acquire(self) -> bool:
+            lease_events.append("acquired")
+            return True
+
+        async def release(self) -> None:
+            lease_events.append("released")
+
+    monkeypatch.setattr(bulk_admission, "SqlBulkTaskLease", FakeBulkLease)
+    monkeypatch.setattr(bounded_executor, "_current_executor", lambda _pool: executor)
+    monkeypatch.setattr(imports_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(imports_module, "SqlImportRepository", lambda _settings: repository)
+    monkeypatch.setattr(
+        imports_module.CryptoService,
+        "from_settings",
+        lambda _settings: object(),
+    )
+    monkeypatch.setattr(
+        imports_module,
+        "SqlRuntimePolicyLoader",
+        lambda *_args, **_kwargs: SimpleNamespace(load=load_policy),
+    )
+    monkeypatch.setattr(
+        imports_module.ImportLimits,
+        "from_policy",
+        lambda _policy: SimpleNamespace(max_bytes=1024),
+    )
+    monkeypatch.setattr(imports_module, "ImportFileCodec", lambda *_args: Codec())
+    monkeypatch.setattr(imports_module.Redis, "from_url", lambda *_args, **_kwargs: redis)
+    monkeypatch.setattr(imports_module, "ImportParser", lambda *_args, **_kwargs: Parser())
+    monkeypatch.setattr(imports_module, "run_bounded", fast_timeout_run_bounded)
+
+    try:
+        if mode == "timeout":
+            with pytest.raises(TimeoutError):
+                async with async_bulk_task_admission():
+                    await process_import_once(str(import_id))
+            assert repository.released is True
+            assert lease_events == ["acquired"]
+        else:
+            parse_task = asyncio.create_task(process_import_once(str(import_id)))
+            await async_thread_started.wait()
+            parse_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await parse_task
+            assert repository.released is True
+        assert thread_started.is_set()
+        assert redis.closed is True
+        # 后台线程尚未结束前，SpooledTemporaryFile 绝不能提前关闭。
+        assert tracked_temp.closed is False
+        assert tracked_temp.close_calls == 0
+
+        allow_thread_finish.set()
+        await drain_deferred_bulk_cleanups()
+        assert thread_read_succeeded == [b"13800138000\n"]
+        assert tracked_temp.closed is True
+        assert tracked_temp.close_calls == 1
+        if mode == "timeout":
+            assert lease_events == ["acquired", "released"]
+    finally:
+        allow_thread_finish.set()
+        await drain_deferred_bulk_cleanups()
+        executor.close()

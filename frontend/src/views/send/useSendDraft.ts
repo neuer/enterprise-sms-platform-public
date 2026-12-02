@@ -18,6 +18,7 @@ import {
 import { useApprovedResources } from "../../composables/useApprovedResources"
 import { useDebouncedEntries } from "../../composables/useDebouncedEntries"
 import { usePolling } from "../../composables/usePolling"
+import { isSessionAbortError, useSessionOriginGuard } from "../../composables/useSessionGenerationGuard"
 import { useSendPreview } from "./useSendPreview"
 import { admissionReasonOf, admissionReasonText } from "../../lib/admissionReason"
 import { saveBlob } from "../../lib/download"
@@ -45,6 +46,7 @@ function parseMobiles(text: string): string[] {
  * 工厂函数每次调用新建状态；号码明文只存在于本次调用返回的组件级 ref 中，不进入任何持久层。
  */
 export function useSendDraft() {
+  const captureOrigin = useSessionOriginGuard()
   const form = reactive({
     category: "notice" as Category,
     source: "paste" as "paste" | "import",
@@ -286,6 +288,7 @@ export function useSendDraft() {
   async function downloadInvalidFile(): Promise<void> {
     const current = imported.value
     if (!current?.invalid_download_url || !current.import_id) return
+    const isCurrent = captureOrigin()
     const snapshotId = current.import_id
     const snapshotUrl = current.invalid_download_url
     const generation = ++invalidDownloadGeneration
@@ -294,6 +297,7 @@ export function useSendDraft() {
     invalidDownloadAbort = controller
     const stillCurrent = () =>
       !disposed &&
+      isCurrent() &&
       generation === invalidDownloadGeneration &&
       !controller.signal.aborted &&
       imported.value?.import_id === snapshotId
@@ -302,8 +306,7 @@ export function useSendDraft() {
       if (!stillCurrent()) return
       saveBlob(blob, `sms-import-${snapshotId}-invalid.csv`)
     } catch (error) {
-      if (!stillCurrent()) return
-      if (error instanceof DOMException && error.name === "AbortError") return
+      if (!stillCurrent() || isSessionAbortError(error)) return
       errorMessage.value = errorText(error, "剔除清单下载失败")
     }
   }
@@ -346,6 +349,7 @@ export function useSendDraft() {
   /** 上传号码文件并由服务端解析；代际守卫丢弃被取代的迟到结果。 */
   async function handleUpload(options: UploadRequestOptions): Promise<void> {
     if (busy.value || disposed) return
+    const isCurrent = captureOrigin()
     const generation = ++requestGeneration
     cancelInvalidDownload()
     consumedImportId.value = null
@@ -360,13 +364,25 @@ export function useSendDraft() {
     busy.value = true
     try {
       const result = await uploadPhones(options.file, controller.signal)
-      if (disposed || generation !== requestGeneration) return
+      if (disposed || generation !== requestGeneration || controller.signal.aborted || !isCurrent()) return
       imported.value = result
       importState.value = "ready"
       form.source = "import"
       options.onSuccess(imported.value)
     } catch (error) {
-      if (disposed || generation !== requestGeneration) return
+      if (
+        disposed ||
+        generation !== requestGeneration ||
+        controller.signal.aborted ||
+        !isCurrent() ||
+        isSessionAbortError(error)
+      ) {
+        if (!disposed && generation === requestGeneration) {
+          importState.value = "idle"
+          importFilename.value = ""
+        }
+        return
+      }
       imported.value = null
       importState.value = "failed"
       importError.value = errorText(error, "号码文件解析失败")
@@ -408,6 +424,7 @@ export function useSendDraft() {
       return
     }
     if (sendDisabled.value || disposed) return
+    const isCurrent = captureOrigin()
     const generation = ++requestGeneration
     const revision = draftRevision
     resetFeedback()
@@ -429,7 +446,7 @@ export function useSendDraft() {
     submissionAttempt.value = { payload, generation }
     try {
       const result = await sendWebMessage(payload)
-      if (disposed || generation !== requestGeneration || revision !== draftRevision) return
+      if (disposed || generation !== requestGeneration || revision !== draftRevision || !isCurrent()) return
       sendResult.value = result
       submissionAttempt.value = null
       if (payload.import_id && imported.value?.import_id === payload.import_id) {
@@ -440,7 +457,14 @@ export function useSendDraft() {
         ? `历史批次 · ${scheduleText}`
         : `${payload.category === "market" ? "营销短信" : "通知短信"} · ${payload.import_id ? "文件导入" : "手工粘贴"} · ${scheduleText}`
     } catch (error) {
-      if (disposed || generation !== requestGeneration || revision !== draftRevision) return
+      if (
+        disposed ||
+        generation !== requestGeneration ||
+        revision !== draftRevision ||
+        !isCurrent() ||
+        isSessionAbortError(error)
+      )
+        return
       // 只有首次请求的明确业务拒绝能证明未受理；未知请求的后续错误不能撤销原事实。
       const rejected =
         !retry && error instanceof ApiRequestError && error.status >= 400 && error.status < 500 && error.status !== 408
@@ -488,6 +512,9 @@ export function useSendDraft() {
   /** 会话清空或卸载时作废在途请求并清空全部易失草稿。 */
   function clearSessionDraft(): void {
     requestGeneration += 1
+    clearPreviewTimer()
+    abortUpload()
+    abortPreview()
     cancelInvalidDownload()
     consumedImportId.value = null
     consumedImportNotice.value = ""
@@ -523,6 +550,7 @@ export function useSendDraft() {
 
   function abortUpload(): void {
     uploadAbort?.abort()
+    uploadAbort = null
   }
 
   return {

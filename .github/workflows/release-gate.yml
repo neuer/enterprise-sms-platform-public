@@ -7,6 +7,7 @@ on:
 
 permissions:
   actions: read
+  checks: read
   contents: read
   id-token: write
   attestations: write
@@ -34,6 +35,8 @@ jobs:
             test "$GITHUB_REF_NAME" = "v$(tr -d '\n' < VERSION)"
           fi
       - name: Verify release SHA is protected main
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
           test -n "$GITHUB_SHA"

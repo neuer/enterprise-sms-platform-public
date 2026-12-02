@@ -1,6 +1,7 @@
 import { ElMessage } from "element-plus"
 import { ref, type ComputedRef, type Ref } from "vue"
 import { confirmResendSupplement, previewResendSupplement, resendFailedBatch, type BatchItem } from "../../api/queries"
+import { isSessionAbortError } from "../../composables/useSessionGenerationGuard"
 import { useConfirmActions } from "../../lib/confirm"
 import { errorText } from "../../lib/error"
 import { STATUS_LABELS } from "../../lib/labels"
@@ -52,7 +53,7 @@ export function useBatchResendOps(deps: {
       )
       await deps.refreshSelected()
     } catch (error) {
-      if (!isCurrent()) return
+      if (!isCurrent() || isSessionAbortError(error)) return
       ElMessage.error(errorText(error, "重发失败"))
       // 响应丢失或状态冲突后只重读权威详情，避免沿用旧操作状态或自动重发。
       await deps.refreshSelected()
@@ -91,7 +92,7 @@ export function useBatchResendOps(deps: {
       ElMessage.success("未覆盖号码已进入新批次 · 本次操作已记入审计")
       await deps.refreshSelected()
     } catch (error) {
-      if (!isCurrent()) return
+      if (!isCurrent() || isSessionAbortError(error)) return
       ElMessage.error(errorText(error, "补发未覆盖号码失败"))
       await deps.refreshSelected()
     } finally {

@@ -5,6 +5,7 @@ import { computed, ref } from "vue"
 import type { PasswordPolicy } from "../api/auth"
 import { resetLocalPassword, type ManagedUser } from "../api/users"
 import type { AdminStepUpController } from "../composables/useAdminStepUp"
+import { isSessionAbortError } from "../composables/useSessionGenerationGuard"
 import { useConfirmActions } from "../lib/confirm"
 import { errorText } from "../lib/error"
 import { passwordPrechecks, passwordProblem, type Precheck } from "../lib/localAccount"
@@ -81,7 +82,7 @@ async function confirmPasswordReset(): Promise<void> {
     )
     emit("reset")
   } catch (error) {
-    if (operation.isCurrent())
+    if (operation.isCurrent() && !isSessionAbortError(error))
       ElMessage.error(`账号「${target.username}」密码重置失败：${errorText(error, "请稍后重试")}`)
   } finally {
     password = ""

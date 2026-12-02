@@ -6,6 +6,7 @@ import hashlib
 import json
 import secrets
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -17,6 +18,7 @@ from app.core.auth.admin_authorization import AdminAuthorization
 from app.core.auth.identity import validate_local_login_name
 from app.core.auth.jwt import JwtClaims
 from app.core.errors import ApiError
+from app.core.sensitive_text import PHONE_IN_TEXT
 from app.services.auth_provider import LdapProviderConfig
 from app.services.export_step_up import ReauthenticationFacade, StepUpStore
 
@@ -74,6 +76,48 @@ class AdminIntent:
     operation: AdminOperation
     target_id: str
     fingerprint: str
+
+
+_UNAVAILABLE_ERRORS = (RedisError, SQLAlchemyError, OSError, TimeoutError)
+
+
+def _unavailable_error() -> ApiError:
+    return ApiError(503, "AUTH_SESSION_UNAVAILABLE", "二次认证授权暂不可用", None)
+
+
+def _normalize_role_mappings(mappings: object, roles: set[str]) -> list[dict[str, str]]:
+    """对齐认证源角色映射校验：非空长度、禁止手机号及大小写无关去重。"""
+
+    if not isinstance(mappings, list) or len(mappings) > 100:
+        raise ApiError(422, "INVALID_PARAM", "映射授权参数无效", None)
+    normalized: list[dict[str, str]] = []
+    seen_groups: set[str] = set()
+    for item in mappings:
+        if not isinstance(item, dict) or set(item) != {"external_group", "role", "dept"}:
+            raise ApiError(422, "INVALID_PARAM", "映射授权参数无效", None)
+        if (
+            not isinstance(item["role"], str)
+            or item["role"] not in roles
+            or not isinstance(item["external_group"], str)
+            or not isinstance(item["dept"], str)
+        ):
+            raise ApiError(422, "INVALID_PARAM", "映射授权参数无效", None)
+        raw_group = item["external_group"]
+        group = raw_group.strip()
+        raw_dept = item["dept"]
+        dept = raw_dept.strip()
+        group_key = group.casefold()
+        if (
+            not 1 <= len(group) <= 255
+            or PHONE_IN_TEXT.search(raw_group) is not None
+            or group_key in seen_groups
+            or not 1 <= len(dept) <= 128
+            or PHONE_IN_TEXT.search(raw_dept) is not None
+        ):
+            raise ValueError("invalid role mapping parameters")
+        seen_groups.add(group_key)
+        normalized.append({"external_group": group, "role": item["role"], "dept": dept})
+    return sorted(normalized, key=lambda item: item["external_group"])
 
 
 def admin_intent(
@@ -196,30 +240,7 @@ def admin_intent(
             or any(c not in "0123456789abcdef" for c in revision)
         ):
             raise ApiError(422, "INVALID_PARAM", "映射授权版本无效", None)
-        mappings = values["mappings"]
-        if not isinstance(mappings, list) or len(mappings) > 100:
-            raise ApiError(422, "INVALID_PARAM", "映射授权参数无效", None)
-        normalized = []
-        for item in mappings:
-            if not isinstance(item, dict) or set(item) != {"external_group", "role", "dept"}:
-                raise ApiError(422, "INVALID_PARAM", "映射授权参数无效", None)
-            if (
-                not isinstance(item["role"], str)
-                or item["role"] not in roles
-                or not isinstance(item["external_group"], str)
-                or not 1 <= len(item["external_group"]) <= 256
-                or not isinstance(item["dept"], str)
-                or not 1 <= len(item["dept"]) <= 128
-            ):
-                raise ApiError(422, "INVALID_PARAM", "映射授权参数无效", None)
-            normalized.append(
-                {
-                    "external_group": str(item["external_group"]).strip(),
-                    "role": item["role"],
-                    "dept": str(item["dept"] or "").strip(),
-                }
-            )
-        values["mappings"] = sorted(normalized, key=lambda item: item["external_group"])
+        values["mappings"] = _normalize_role_mappings(values["mappings"], roles)
     encoded = json.dumps(
         values, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False
     )
@@ -290,12 +311,27 @@ class AdminStepUpService:
             )
         )
 
+    async def _audit_fail_closed(
+        self, claims: JwtClaims, ip: str, intent: AdminIntent, result: str
+    ) -> None:
+        try:
+            await self._audit(claims, ip, intent, result)
+        except _UNAVAILABLE_ERRORS:
+            raise _unavailable_error() from None
+
     async def issue(self, *, claims: JwtClaims, password: str, ip: str, intent: AdminIntent) -> str:
         self._require_admin(claims)
         try:
             await self.auth.reauthenticate_current(claims, password, ip)
-        except Exception:
-            await self._audit(claims, ip, intent, "reauthentication_failed")
+        except Exception as error:
+            try:
+                await self._audit(claims, ip, intent, "reauthentication_failed")
+            except _UNAVAILABLE_ERRORS:
+                if isinstance(error, ApiError) and error.status_code >= 500:
+                    raise error from None
+                raise _unavailable_error() from None
+            if isinstance(error, _UNAVAILABLE_ERRORS):
+                raise _unavailable_error() from None
             raise
         token = secrets.token_urlsafe(32)
         key = _key(token)
@@ -305,22 +341,10 @@ class AdminStepUpService:
             ):
                 raise RuntimeError("step-up store unavailable")
             await self._audit(claims, ip, intent, "issued")
-        except (
-            RedisError,
-            SQLAlchemyError,
-            OSError,
-            TimeoutError,
-            RuntimeError,
-            ValueError,
-            TypeError,
-        ):
-            from contextlib import suppress
-
+        except (*_UNAVAILABLE_ERRORS, RuntimeError, ValueError, TypeError):
             with suppress(RedisError, OSError, TimeoutError, RuntimeError):
                 await self.store.delete(key)
-            raise ApiError(
-                503, "AUTH_SESSION_UNAVAILABLE", "二次认证授权暂不可用", None
-            ) from None
+            raise _unavailable_error() from None
         return token
 
     async def consume(
@@ -334,28 +358,23 @@ class AdminStepUpService:
     ) -> AdminAuthorization:
         self._require_admin(claims)
         if not token:
-            await self._audit(claims, ip, intent, "required")
+            await self._audit_fail_closed(claims, ip, intent, "required")
             raise ApiError(401, "STEP_UP_REQUIRED", "该操作需要重新验证当前账号", None)
         try:
             result = await self.store.eval(
                 _CONSUME_LUA, 1, _key(token), _binding(claims, ip, intent)
             )
-        except (
-            RedisError,
-            SQLAlchemyError,
-            OSError,
-            TimeoutError,
-            RuntimeError,
-            ValueError,
-            TypeError,
-        ):
-            await self._audit(claims, ip, intent, "unavailable")
-            raise ApiError(503, "AUTH_SESSION_UNAVAILABLE", "二次认证授权暂不可用", None) from None
+        except (*_UNAVAILABLE_ERRORS, RuntimeError, ValueError, TypeError):
+            await self._audit_fail_closed(claims, ip, intent, "unavailable")
+            raise _unavailable_error() from None
         if int(result) != 1:
-            await self._audit(claims, ip, intent, "rejected")
+            await self._audit_fail_closed(claims, ip, intent, "rejected")
             raise ApiError(401, "STEP_UP_REQUIRED", "二次认证已失效，请重新验证当前账号", None)
-        await self._audit(claims, ip, intent, "consumed")
-        current = await self.auth.verify(access_token)
+        await self._audit_fail_closed(claims, ip, intent, "consumed")
+        try:
+            current = await self.auth.verify(access_token)
+        except _UNAVAILABLE_ERRORS:
+            raise _unavailable_error() from None
         self._require_admin(current)
         if _binding(current, ip, intent) != _binding(claims, ip, intent):
             raise ApiError(401, "STEP_UP_REQUIRED", "二次认证主体已变化", None)

@@ -532,8 +532,13 @@ resolve_production_readyz_url() {
 
 run_release_manager() {
   local readyz_args=()
-  if [[ "$SECRETS_MODE" == production && -z "${SMS_RELEASE_READYZ_URL:-}" ]]; then
-    readyz_args=(--readyz-url "$(resolve_production_readyz_url)")
+  if [[ "$SECRETS_MODE" == production ]]; then
+    if [[ ( "$PRODUCTION_SMOKE" == 1 || "${SMS_RELEASE_SMOKE-}" == 1 ) && -n "${SMS_RELEASE_READYZ_URL:-}" ]]; then
+      readyz_args=(--readyz-url "$SMS_RELEASE_READYZ_URL")
+    else
+      unset SMS_RELEASE_READYZ_URL
+      readyz_args=(--readyz-url "$(resolve_production_readyz_url)")
+    fi
   fi
   "${CONTROL_PYTHON[@]}" "$RELEASE_MANAGER" \
     --platform-root "$ROOT" --environment-file "$PLATFORM_ENV_FILE" \
@@ -601,7 +606,7 @@ run_db_lifecycle_op() {
 
 run_web_readyz_probe() {
   [[ "$SECRETS_MODE" == production ]] && { configure_compose_topology || return $?; }
-  "${COMPOSE[@]}" exec -T web wget -q -O /dev/null http://127.0.0.1:8080/readyz >/dev/null
+  "${COMPOSE[@]}" exec -T web wget -q -T 3 -O /dev/null http://127.0.0.1:8080/readyz >/dev/null
 }
 
 run_worker_probes() {

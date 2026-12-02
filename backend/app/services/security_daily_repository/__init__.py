@@ -128,20 +128,30 @@ class SqlSecurityDailyRepository(
                     "SELECT key,value FROM sys_config WHERE key IN "
                     "('security_daily_enabled','security_daily_resend_configured',"
                     "'security_daily_recipient_count','security_daily_config_version',"
-                    "'security_daily_config_publish_state','security_daily_recipient_set_digest')"
+                    "'security_daily_config_publish_state','security_daily_config_file_version',"
+                    "'security_daily_recipient_set_digest')"
                 )
             )
             config = {str(row["key"]): str(row["value"]) for row in result.mappings()}
         try:
             recipient_count = int(config.get("security_daily_recipient_count", "0"))
+            config_version = int(config.get("security_daily_config_version", "0"))
         except ValueError as error:
             raise SecurityDailyConfigurationError("安全日报收件人数量无效") from error
+        publish_state = config.get("security_daily_config_publish_state", "file_pending")
+        file_version = config.get("security_daily_config_file_version")
+        if (
+            publish_state == "file_committed"
+            and file_version is not None
+            and file_version != str(config_version)
+        ):
+            publish_state = "file_pending"
         return SecurityDailyAutoDeliveryConfiguration(
             enabled=_bool_config(config.get("security_daily_enabled")),
             resend_configured=_bool_config(config.get("security_daily_resend_configured")),
             recipient_count=recipient_count,
-            config_version=int(config.get("security_daily_config_version", "0")),
-            publish_state=config.get("security_daily_config_publish_state", "file_pending"),
+            config_version=config_version,
+            publish_state=publish_state,
             recipient_set_digest=config.get("security_daily_recipient_set_digest", ""),
         )
 
@@ -391,50 +401,79 @@ class SqlSecurityDailyRepository(
         actor: str = "security-daily-config",
     ) -> None:
         engine = self._engine()
-        try:
-            async with engine.begin() as connection:
-                await self._upsert_publish_state(
-                    connection,
-                    config_version=config_version,
-                    publish_state=publish_state,
-                    operation_id=operation_id,
-                    actor=actor,
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("SELECT pg_advisory_xact_lock(:lock_id)"),
+                {"lock_id": _DELIVERY_LOCK_ID},
+            )
+            current_result = await connection.execute(
+                text(
+                    "SELECT key, value FROM sys_config WHERE key IN ("
+                    "'security_daily_config_version',"
+                    "'security_daily_config_publish_state',"
+                    "'security_daily_config_file_version'"
+                    ") FOR UPDATE"
                 )
-                if publish_state == "file_committed":
-                    await bind_connection_system_audit(
-                        connection,
-                        actor_name=actor,
-                        action="security_daily_config_update",
-                    )
-                    await connection.execute(
-                        text(
-                            """
-                            INSERT INTO audit_log(
-                              actor,actor_subject_kind,role,action,object_type,object_id,after_val
-                            ) VALUES(
-                              :actor,'system','system','security_daily_config_update',
-                              'security_daily_config','default',CAST(:after AS jsonb)
-                            )
-                            """
+            )
+            current = {
+                str(row["key"]): str(row["value"]) for row in current_result.mappings()
+            }
+            if "security_daily_config_version" in current:
+                try:
+                    current_version = int(current["security_daily_config_version"])
+                except ValueError as error:
+                    raise SecurityDailyConfigurationError("安全日报配置版本无效") from error
+                if current_version != config_version:
+                    return
+            if (
+                operation_id is None
+                and current.get("security_daily_config_publish_state") == publish_state
+                and (
+                    publish_state != "file_committed"
+                    or current.get("security_daily_config_file_version") == str(config_version)
+                )
+            ):
+                return
+            await self._upsert_publish_state(
+                connection,
+                config_version=config_version,
+                publish_state=publish_state,
+                operation_id=operation_id,
+                actor=actor,
+            )
+            if publish_state == "file_committed":
+                await bind_connection_system_audit(
+                    connection,
+                    actor_name=actor,
+                    action="security_daily_config_update",
+                )
+                await connection.execute(
+                    text(
+                        """
+                        INSERT INTO audit_log(
+                          actor,actor_subject_kind,role,action,object_type,object_id,after_val
+                        ) VALUES(
+                          :actor,'system','system','security_daily_config_update',
+                          'security_daily_config','default',CAST(:after AS jsonb)
+                        )
+                        """
+                    ),
+                    {
+                        "actor": actor,
+                        "after": json.dumps(
+                            {
+                                "config_version": config_version,
+                                "publish_state": "file_committed",
+                                "operation_ref": (
+                                    audit_uuid_ref(UUID(operation_id))
+                                    if operation_id is not None
+                                    else None
+                                ),
+                            },
+                            ensure_ascii=False,
                         ),
-                        {
-                            "actor": actor,
-                            "after": json.dumps(
-                                {
-                                    "config_version": config_version,
-                                    "publish_state": "file_committed",
-                                    "operation_ref": (
-                                        audit_uuid_ref(UUID(operation_id))
-                                        if operation_id is not None
-                                        else None
-                                    ),
-                                },
-                                ensure_ascii=False,
-                            ),
-                        },
-                    )
-        except SQLAlchemyError:
-            return
+                    },
+                )
 
     async def ingest_payload(
         self,

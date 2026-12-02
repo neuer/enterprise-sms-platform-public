@@ -1569,11 +1569,13 @@ paths:
             schema: { $ref: '#/components/schemas/AuthProviderDraftUpdate' }
       responses:
         '200': { description: 草稿已保存, content: { application/json: { schema: { $ref: '#/components/schemas/AuthProviderAdmin' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: 内置本地认证源不可修改, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '422': { description: INVALID_PROVIDER_CONFIG, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '503': { description: 认证源或授权存储暂不可用, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
 
   /api/v1/web/admin/auth-providers/{provider_code}/test:
     post:
@@ -1601,10 +1603,12 @@ paths:
         - { name: X-Admin-Step-Up, in: header, required: false, schema: { anyOf: [{ type: string, minLength: 1, maxLength: 256 }, { type: 'null' }] }, description: 高风险操作必需；绑定当前账号和会话、IP、用途、目标及参数，五分钟内单次消费 }
       responses:
         '200': { description: 已激活, content: { application/json: { schema: { $ref: '#/components/schemas/AuthProviderAdmin' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: PROVIDER_CONFIG_UNTESTED 或内置认证源不可修改, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '503': { description: 认证源或授权存储暂不可用, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
 
   /api/v1/web/admin/auth-providers/{provider_code}/disable:
     post:
@@ -1616,10 +1620,12 @@ paths:
         - { name: X-Admin-Step-Up, in: header, required: false, schema: { anyOf: [{ type: string, minLength: 1, maxLength: 256 }, { type: 'null' }] }, description: 高风险操作必需；绑定当前账号和会话、IP、用途、目标及参数，五分钟内单次消费 }
       responses:
         '200': { description: 已禁用, content: { application/json: { schema: { $ref: '#/components/schemas/AuthProviderAdmin' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: 内置本地认证源不可禁用, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '503': { description: 认证源或授权存储暂不可用, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
 
   /api/v1/web/admin/auth-providers/{provider_code}/role-mappings:
     get:
@@ -1648,11 +1654,13 @@ paths:
             schema: { $ref: '#/components/schemas/AuthProviderRoleMappingsUpdate' }
       responses:
         '200': { description: 已替换并完成无敏感审计, content: { application/json: { schema: { $ref: '#/components/schemas/AuthProviderRoleMappings' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: 重复映射或内置认证源不可修改, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '422': { description: 映射参数不合法, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '503': { description: 认证源或授权存储暂不可用, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
 
   /api/v1/web/admin/step-up:
     post:
@@ -1666,6 +1674,7 @@ paths:
             schema: { $ref: '#/components/schemas/AdminStepUpRequest' }
       responses:
         '200': { description: 已签发；仅存于浏览器易失内存, content: { application/json: { schema: { $ref: '#/components/schemas/AdminStepUpResponse' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '422': { description: INVALID_PARAM, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
@@ -2561,6 +2570,8 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '423': { description: 错误凭据达到账号失败阈值（ACCOUNT_LOCKED）；正确凭据重验后可恢复, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '429': { description: RATE_LIMITED, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '503': { description: 认证源或授权存储暂不可用, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
 
   /api/v1/web/reports/export/{public_id}:
     get:

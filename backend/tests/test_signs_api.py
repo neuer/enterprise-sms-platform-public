@@ -239,3 +239,47 @@ def test_adoption_race_is_a_structured_409() -> None:
 
     assert response.status_code == 409
     assert response.json()["code"] == "STATE_CONFLICT"
+
+
+def test_sign_adoption_sender_maps_sql_os_and_timeout_errors_to_503(monkeypatch) -> None:
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from sqlalchemy.exc import SQLAlchemyError
+
+    import app.services.ops_dispatch as ops_dispatch
+
+    for error in (
+        SQLAlchemyError("db down"),
+        OSError("connection reset"),
+        TimeoutError("connect timeout"),
+    ):
+        class BrokenEngine:
+            def __init__(self, exc: Exception) -> None:
+                self.exc = exc
+
+            @asynccontextmanager
+            async def begin(self):
+                raise self.exc
+                yield
+
+        monkeypatch.setattr(
+            ops_dispatch,
+            "database_engine",
+            lambda _url, exc=error: BrokenEngine(exc),
+        )
+        sender = ops_dispatch.SignAdoptionSender(
+            settings=SimpleNamespace(database_url="postgresql+asyncpg://test")  # type: ignore[arg-type]
+        )
+        service = FakeService()
+        app_client = client(service)
+        app_client.app.dependency_overrides[api.get_sign_adoption_sender] = lambda s=sender: s
+
+        response = app_client.post(
+            "/api/v1/web/signs/1/adopt-existing",
+            headers={"Authorization": "Bearer jwt"},
+            json={"vendor_sign_id": 112074, "confirmed_name": "青鸾平台"},
+        )
+
+        assert response.status_code == 503
+        assert response.json()["code"] == "DEPENDENCY_UNAVAILABLE"

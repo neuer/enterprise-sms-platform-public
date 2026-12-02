@@ -112,6 +112,7 @@ class _Acceptance:
     allow_unbound_release: bool = True
     usage_reservation_id: UUID | None = None
     usage_reservation_reused: bool = False
+    usage_reservation_settled: bool = False
 
     async def check_ownership(self) -> None:
         if self.ownership_check is not None:
@@ -308,13 +309,14 @@ class AcceptanceStagesMixin(AcceptanceIdempotencyMixin):
 
     async def _release_usage(self, acceptance: _Acceptance, reason: str) -> None:
         usage_reservation_id = acceptance.usage_reservation_id
-        if usage_reservation_id is None:
+        if usage_reservation_id is None or acceptance.usage_reservation_settled:
             return
         try:
             await self.usage_ledger.request_unlinked_release(
                 usage_reservation_id,
                 event_id=f"usage:{usage_reservation_id}:{reason}",
             )
+            acceptance.usage_reservation_settled = True
         except Exception as exc:
             LOGGER.error(
                 "usage reservation release fact unavailable",
@@ -417,6 +419,7 @@ class AcceptanceStagesMixin(AcceptanceIdempotencyMixin):
             raise TypeError("usage ledger returned an invalid reservation")
         acceptance.usage_reservation_id = reservation.reservation_id
         acceptance.usage_reservation_reused = reservation.reused
+        acceptance.usage_reservation_settled = False
         return _UsageWindow(limits=limits, now=now, date_key=date_key, expires_at=expires_at)
 
     @staticmethod

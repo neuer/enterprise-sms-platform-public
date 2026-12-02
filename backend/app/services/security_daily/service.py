@@ -653,10 +653,15 @@ class SecurityDailyService:
         configuration = await self.repository.configuration()
         if published == configuration.config_version:
             if persist:
-                await self.repository.mark_configuration_publish_state(
-                    config_version=configuration.config_version,
-                    publish_state="file_committed",
-                )
+                projection = await self.repository.auto_delivery_configuration()
+                if (
+                    projection.config_version != configuration.config_version
+                    or projection.publish_state != "file_committed"
+                ):
+                    await self.repository.mark_configuration_publish_state(
+                        config_version=configuration.config_version,
+                        publish_state="file_committed",
+                    )
             return
         try:
             await self._publish_configuration(configuration, persist=persist)

@@ -32,6 +32,7 @@ import { useBatchResendOps } from "./batch/useBatchResendOps"
 import { useBatchScheduleOps } from "./batch/useBatchScheduleOps"
 import { errorText } from "../lib/error"
 import { useLatestRead } from "../composables/useLatestRead"
+import { isSessionAbortError, onSessionClearing } from "../composables/useSessionGenerationGuard"
 import { useSessionStore } from "../stores/session"
 
 const { confirmAuditedAction, captureCurrent } = useConfirmActions()
@@ -156,6 +157,7 @@ const {
 async function openBatch(item: BatchItem): Promise<void> {
   const token = ++openToken
   const signal = batchRead.start()
+  const isCurrent = captureCurrent()
   drawer.value = true
   resetDetailFlags()
   selected.value = item
@@ -165,10 +167,10 @@ async function openBatch(item: BatchItem): Promise<void> {
   detailStatus.value = ""
   try {
     const [batch] = await Promise.all([getBatch(item.batch_no, signal), loadDetails()])
-    if (signal.aborted || token !== openToken) return
+    if (signal.aborted || token !== openToken || !isCurrent()) return
     selected.value = batch
   } catch (error) {
-    if (signal.aborted || token !== openToken) return
+    if (signal.aborted || token !== openToken || !isCurrent() || isSessionAbortError(error)) return
     ElMessage.error(errorText(error, "批次详情加载失败"))
   }
 }
@@ -215,15 +217,30 @@ onMounted(() => {
   const target = typeof route?.query.batch_no === "string" ? route.query.batch_no.trim() : ""
   if (target) {
     const signal = deepLinkRead.start()
+    const isCurrent = captureCurrent()
     getBatch(target, signal)
       .then((batch) => {
-        if (!signal.aborted) openBatch(batch)
+        if (!signal.aborted && isCurrent()) void openBatch(batch)
       })
       .catch((error) => {
-        if (!signal.aborted) ElMessage.error(errorText(error, "未找到对应批次或无权限查看"))
+        if (!signal.aborted && isCurrent() && !isSessionAbortError(error)) {
+          ElMessage.error(errorText(error, "未找到对应批次或无权限查看"))
+        }
       })
   }
 })
+
+onSessionClearing(
+  () => {
+    ++openToken
+    drawer.value = false
+    rescheduleOpen.value = false
+    cancelDetails()
+    batchRead.cancel()
+    deepLinkRead.cancel()
+  },
+  { runOnDispose: true },
+)
 
 watch(drawer, (open) => {
   if (!open) {

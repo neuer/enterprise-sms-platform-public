@@ -5,6 +5,7 @@ import { ref } from "vue"
 import type { UserRole } from "../api/auth"
 import { updateUserRole, type ManagedUser } from "../api/users"
 import type { AdminStepUpController } from "../composables/useAdminStepUp"
+import { isSessionAbortError } from "../composables/useSessionGenerationGuard"
 import { errorText } from "../lib/error"
 import { ROLE_LABELS } from "../lib/labels"
 import { ROLE_DESCRIPTIONS, providerLabel } from "../lib/localAccount"
@@ -57,7 +58,7 @@ async function saveRole(): Promise<void> {
     )
     emit("saved")
   } catch (error) {
-    if (operation.isCurrent())
+    if (operation.isCurrent() && !isSessionAbortError(error))
       ElMessage.error(`账号「${selected.username}」角色更新失败：${errorText(error, "请稍后重试")}`)
   } finally {
     operation.finish()

@@ -4,6 +4,7 @@ import type { ManagedApp } from "../../api/apps"
 import { getReport, type ReportRow } from "../../api/reports"
 import { shanghaiDateKey } from "../../lib/time"
 import { useLatestRead } from "../../composables/useLatestRead"
+import { isSessionAbortError, onSessionClearing } from "../../composables/useSessionGenerationGuard"
 
 /** 应用管理今日用量联查：完整读完才发布，失败或取消不把部分结果显示为完整用量。 */
 export function useAppDailyUsage() {
@@ -70,12 +71,21 @@ export function useAppDailyUsage() {
       if (usage.size !== expectedTotal) throw new Error("用量统计分页不完整")
       dailyUsage.value = usage
       usageUnavailable.value = false
-    } catch {
-      if (signal.aborted) return
+    } catch (error) {
+      if (signal.aborted || isSessionAbortError(error)) return
       dailyUsage.value = new Map()
       usageUnavailable.value = true
     }
   }
+
+  onSessionClearing(
+    () => {
+      usageRead.cancel()
+      dailyUsage.value = new Map()
+      usageUnavailable.value = true
+    },
+    { runOnDispose: true },
+  )
 
   return { usageUnavailable, consumedOf, rateOf, loadDailyUsage }
 }

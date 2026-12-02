@@ -2,6 +2,7 @@ import { computed, ref, watch, type ComputedRef, type Ref } from "vue"
 
 import { previewBilling, type BillingPreview, type Category } from "../../api/webMessages"
 import type { FinalContentParts, RiskLine } from "../../components/SendPrecheckCards.vue"
+import { isSessionAbortError, useSessionOriginGuard } from "../../composables/useSessionGenerationGuard"
 import { errorText } from "../../lib/error"
 
 /** 预检依赖的发送表单字段；与页面 form 同一 reactive 对象，只读。 */
@@ -38,6 +39,7 @@ export interface SendPreviewOptions {
 export function useSendPreview(options: SendPreviewOptions) {
   const { form, preview, contentPayload, previewCount, recipientCount, contentReady } = options
   const { importState, invalidMobiles, renderedTemplate, scheduledAtValue, isDisposed } = options
+  const captureOrigin = useSessionOriginGuard()
   const previewLoading = ref(false)
   const previewError = ref("")
 
@@ -94,6 +96,7 @@ export function useSendPreview(options: SendPreviewOptions) {
   }
 
   async function runPreview(key: string): Promise<void> {
+    const isCurrent = captureOrigin()
     const generation = ++previewGeneration
     previewAbort?.abort()
     const controller = new AbortController()
@@ -112,7 +115,7 @@ export function useSendPreview(options: SendPreviewOptions) {
         },
         controller.signal,
       )
-      if (!isCurrentPreview(generation, controller, key)) return
+      if (!isCurrentPreview(generation, controller, key) || !isCurrent()) return
       previewError.value = ""
       if (isValidPreview(result)) {
         preview.value = result
@@ -122,8 +125,7 @@ export function useSendPreview(options: SendPreviewOptions) {
         lastPreviewKey.value = ""
       }
     } catch (error) {
-      if (!isCurrentPreview(generation, controller, key)) return
-      if (error instanceof DOMException && error.name === "AbortError") return
+      if (!isCurrentPreview(generation, controller, key) || !isCurrent() || isSessionAbortError(error)) return
       previewError.value = errorText(error, "预检失败")
     } finally {
       if (isCurrentPreview(generation, controller, key)) previewLoading.value = false
@@ -216,9 +218,11 @@ export function useSendPreview(options: SendPreviewOptions) {
     return lines
   })
 
-  /** 卸载时取消在途预检请求，并作废其代际。 */
+  /** 卸载或会话清理时取消在途预检请求，并作废其代际。 */
   function abortPreview(): void {
     retirePreview()
+    previewLoading.value = false
+    previewError.value = ""
   }
 
   /** 卸载时清除待触发的防抖定时器。 */

@@ -250,6 +250,14 @@ class FakeRepository:
             self.config.config_version + 1,
         )
         self.publish_states.append("file_pending")
+        self.auto_delivery_config = replace(
+            self.auto_delivery_config,
+            enabled=update.enabled,
+            resend_configured=bool(api_key),
+            recipient_count=len(update.recipients),
+            config_version=self.config.config_version,
+            publish_state="file_pending",
+        )
         return self.config
 
     async def overview(self, *, now: datetime) -> SecurityDailyOverview:
@@ -351,8 +359,13 @@ class FakeRepository:
         operation_id: str | None = None,
         actor: str = "security-daily-config",
     ) -> None:
-        del config_version, operation_id, actor
+        del operation_id, actor
         self.publish_states.append(publish_state)
+        self.auto_delivery_config = replace(
+            self.auto_delivery_config,
+            config_version=config_version,
+            publish_state=publish_state,
+        )
 
     async def mark_delivery_failed(self, report_id: int, message: str) -> bool:
         self.delivery_failed.append((report_id, message))

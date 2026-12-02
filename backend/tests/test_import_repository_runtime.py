@@ -109,10 +109,57 @@ async def test_permanent_parse_failure_deletes_partial_protected_rows() -> None:
         "import.smsx",
         12,
     )
-    instance, connection = repository([FakeResult(scalar=9), FakeResult()])
+    instance, connection = repository(
+        [FakeResult(scalar=9), FakeResult(), FakeResult()]
+    )
 
     assert await instance.fail_parse(claim, "IMPORT_PARSE_FAILED") is True
 
     assert "RETURNING id" in connection.calls[0][0]
     assert "DELETE FROM import_phone" in connection.calls[1][0]
     assert connection.calls[1][1] == {"task_id": 9}
+    outbox_sql, outbox_params = connection.calls[2]
+    assert "UPDATE outbox_event SET" in outbox_sql
+    assert "state IN ('pending','leased','published')" in outbox_sql
+    assert "state='processing' AND lease_expires_at<=now()" in outbox_sql
+    assert outbox_params == {"outbox_dedup_key": f"import.parse:{claim.import_id}"}
+
+
+@pytest.mark.asyncio
+async def test_finish_parse_settles_non_active_import_outbox_in_same_transaction() -> None:
+    claim = ImportParseClaim(
+        UUID("66666666-6666-4666-8666-666666666666"),
+        UUID("77777777-7777-4777-8777-777777777777"),
+        "phones.csv",
+        "import.smsx",
+        12,
+    )
+    instance, connection = repository(
+        [
+            FakeResult([{"id": 15}]),
+            FakeResult([{"database_user": "sms_send", "txid": 99}]),
+            FakeResult(),
+            FakeResult(),
+            FakeResult(),
+        ]
+    )
+
+    assert (
+        await instance.finish_parse(
+            claim,
+            valid=3,
+            invalid=1,
+            duplicate=0,
+            blacklisted=0,
+            invalid_file="removed.csv",
+        )
+        is True
+    )
+
+    assert "SET parse_status='ready'" in connection.calls[0][0]
+    assert "INSERT INTO audit_log" in connection.calls[3][0]
+    outbox_sql, outbox_params = connection.calls[4]
+    assert "UPDATE outbox_event SET" in outbox_sql
+    assert "completed_at=COALESCE(completed_at, now())" in outbox_sql
+    assert "state='processing' AND lease_expires_at<=now()" in outbox_sql
+    assert outbox_params == {"outbox_dedup_key": f"import.parse:{claim.import_id}"}

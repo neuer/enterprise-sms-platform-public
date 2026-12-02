@@ -10,7 +10,7 @@ import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import { useAdminStepUp } from "../composables/useAdminStepUp"
 import { useLatestRead } from "../composables/useLatestRead"
 import { useMobileLayout } from "../composables/useMobileLayout"
-import { onSessionClearing } from "../composables/useSessionGenerationGuard"
+import { isSessionAbortError, onSessionClearing } from "../composables/useSessionGenerationGuard"
 import { useConfirmActions } from "../lib/confirm"
 import { errorText } from "../lib/error"
 import { formatDateTime } from "../lib/time"
@@ -126,7 +126,7 @@ async function load(): Promise<void> {
     if (signal.aborted) return
     hydrate(items)
   } catch (error) {
-    if (signal.aborted) return
+    if (signal.aborted || isSessionAbortError(error)) return
     errorMessage.value = errorText(error, "系统参数加载失败")
   } finally {
     if (!signal.aborted) loading.value = false
@@ -226,7 +226,7 @@ async function save(): Promise<void> {
     hydrate(result)
     ElMessage.success("系统参数已更新 · 本次操作已记入审计")
   } catch (error) {
-    if (isCurrent()) ElMessage.error(errorText(error, "参数保存失败"))
+    if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "参数保存失败"))
   } finally {
     for (const item of items) if (sensitiveKeys.has(item.key)) item.value = null
     clearConfigSecrets()

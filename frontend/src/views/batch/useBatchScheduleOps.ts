@@ -2,6 +2,7 @@ import { ElMessage } from "element-plus"
 import { computed, ref, type ComputedRef, type Ref } from "vue"
 
 import type { BatchItem } from "../../api/queries"
+import { isSessionAbortError } from "../../composables/useSessionGenerationGuard"
 import { errorText } from "../../lib/error"
 import { toApiDateTime } from "../../lib/time"
 import { bindBatchConflict, type BatchConflictBind } from "./stateConflict"
@@ -89,7 +90,7 @@ export function useBatchScheduleOps(deps: {
       ElMessage.success("批次已取消 · 本次操作已记入审计")
       await deps.reloadList()
     } catch (error) {
-      if (!isCurrent()) return
+      if (!isCurrent() || isSessionAbortError(error)) return
       if (await conflict.recoverIfConflict(error, batch)) return
       ElMessage.error(errorText(error, "取消失败"))
     } finally {
@@ -128,7 +129,7 @@ export function useBatchScheduleOps(deps: {
       ElMessage.success("批次已改期并重新执行审批判定 · 本次操作已记入审计")
       await deps.reloadList()
     } catch (error) {
-      if (!isCurrent()) return
+      if (!isCurrent() || isSessionAbortError(error)) return
       if (await conflict.recoverIfConflict(error, batch)) return
       ElMessage.error(errorText(error, "改期失败"))
     } finally {

@@ -12,7 +12,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 from sqlalchemy.engine import URL, make_url
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from app.core.auth.accounts import SecurityPrincipal
 from app.core.auth.admin_authorization import AdminAuthorization
@@ -260,6 +260,26 @@ async def set_role_login(
     )
 
 
+async def _restore_signing_key(
+    connection: AsyncConnection,
+    key_kind: str,
+    prior_key: bytes | None,
+) -> None:
+    if prior_key is None:
+        await connection.execute(
+            text("DELETE FROM audit_context_signing_key WHERE key_kind=:kind"),
+            {"kind": key_kind},
+        )
+        return
+    await connection.execute(
+        text(
+            "UPDATE audit_context_signing_key SET key_material=:key "
+            "WHERE key_kind=:kind"
+        ),
+        {"kind": key_kind, "key": prior_key},
+    )
+
+
 @pytest.fixture
 async def config_context(
     flow_owner: AsyncEngine,
@@ -284,6 +304,12 @@ async def config_context(
                 "WHERE key_kind='principal'"
             )
         )
+        prior_system_api_key = await c.scalar(
+            text(
+                "SELECT key_material FROM audit_context_signing_key "
+                "WHERE key_kind='system:api'"
+            )
+        )
         before = (
             (
                 await c.execute(
@@ -296,7 +322,8 @@ async def config_context(
             .mappings()
             .one()
         )
-    principal = await _create_admin(owner, login="config-" + uuid4().hex[:12])
+    alpha = uuid4().hex[:12].translate(str.maketrans("0123456789", "ghijklmnop"))
+    principal = await _create_admin(owner, login="config-" + alpha)
     try:
         async with owner.begin() as c:
             for role, _, _ in roles:
@@ -304,7 +331,7 @@ async def config_context(
             await c.execute(
                 text(
                     "INSERT INTO audit_context_signing_key(key_kind,key_material) "
-                    "VALUES('principal',:key) ON CONFLICT(key_kind) "
+                    "VALUES('principal',:key),('system:api',:key) ON CONFLICT(key_kind) "
                     "DO UPDATE SET key_material=EXCLUDED.key_material"
                 ),
                 {"key": signing_key},
@@ -355,18 +382,8 @@ async def config_context(
             )
             for role, can_login, prior_password in roles:
                 await set_role_login(c, role, prior_password, can_login)
-            if prior_key is None:
-                await c.execute(
-                    text("DELETE FROM audit_context_signing_key WHERE key_kind='principal'")
-                )
-            else:
-                await c.execute(
-                    text(
-                        "UPDATE audit_context_signing_key SET key_material=:key "
-                        "WHERE key_kind='principal'"
-                    ),
-                    {"key": prior_key},
-                )
+            await _restore_signing_key(c, "principal", prior_key)
+            await _restore_signing_key(c, "system:api", prior_system_api_key)
 
 
 async def daily_snapshot(
@@ -417,12 +434,24 @@ async def daily_context(
     """包裹安全日报仓储并在测试结束后还原 sys_config 与收件人表。"""
     owner, principal, settings, _, _ = config_context
     before = await daily_snapshot(owner, principal)
+    async with owner.connect() as c:
+        max_audit_id = int(
+            (await c.scalar(text("SELECT COALESCE(max(id), 0) FROM audit_log"))) or 0
+        )
     repo = SqlSecurityDailyRepository(cast(Any, settings))
     try:
         with audit_principal_scope(principal), correlation_scope():
             yield owner, principal, repo
     finally:
         async with owner.begin() as c:
+            await c.execute(
+                text(
+                    "DELETE FROM audit_log WHERE id > :max_id "
+                    "AND actor='security-daily-config' "
+                    "AND action='security_daily_config_update'"
+                ),
+                {"max_id": max_audit_id},
+            )
             await c.execute(
                 text(
                     "DELETE FROM sys_config WHERE starts_with(key,'security_daily_') "

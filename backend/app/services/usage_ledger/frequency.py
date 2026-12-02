@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from datetime import date, datetime
 from uuid import UUID
 
@@ -118,10 +120,31 @@ class UsageFrequencyMixin(UsageProjectionMixin):
             try:
                 await self._apply_rows(rows)
             except UsageProjectionUnavailable as exc:
-                await self._mark_uncertain(reservation_id, type(exc).__name__)
+                await self._shield_mark_uncertain(reservation_id, type(exc).__name__)
+                raise
+            except asyncio.CancelledError:
+                await self._shield_mark_uncertain(reservation_id, "CancelledError")
                 raise
             results.extend(allowed)
         return results
+
+    async def _shield_mark_uncertain(self, reservation_id: UUID, reason: str) -> None:
+        """在有界超时内屏蔽取消以持久化投影未知状态。"""
+
+        async def mark() -> None:
+            async with asyncio.timeout(5.0):
+                await self._mark_uncertain(reservation_id, reason)
+
+        coro = mark()
+        try:
+            task = asyncio.get_running_loop().create_task(coro)
+        except BaseException:
+            coro.close()
+            raise
+        while not task.done():
+            with suppress(asyncio.CancelledError):
+                await asyncio.shield(task)
+        task.result()
 
     async def _allow_frequency_chunk(
         self,

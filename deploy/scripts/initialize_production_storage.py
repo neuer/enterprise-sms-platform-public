@@ -23,6 +23,7 @@ from storage_preflight import (  # noqa: E402
     DEFAULT_STORAGE_ROOT,
     GIB,
     DirSpec,
+    _inspect_mount_isolation,
     run_preflight,
 )
 
@@ -127,6 +128,26 @@ def _atomic_write_state(
     os.replace(tmp, state_path)
 
 
+def _verify_vmdk_mount_isolation(
+    storage_root: Path,
+    *,
+    allow_current_owner: bool,
+    topology_profile: TopologyProfile,
+) -> None:
+    """在 enterprise-5vmdk 模式下前置校验五盘独立挂载隔离，防止在根分区建目录或落盘状态。"""
+    if topology_profile != "enterprise-5vmdk":
+        return
+    mount_errors = _inspect_mount_isolation(
+        storage_root,
+        etc_dir=storage_root / ".force-enterprise-5vmdk-check",
+        allow_current_owner=allow_current_owner,
+    )
+    if mount_errors:
+        raise StorageInitError(
+            f"enterprise-5vmdk mount isolation check failed: {mount_errors}"
+        )
+
+
 def plan_storage(
     storage_root: Path = DEFAULT_STORAGE_ROOT,
     *,
@@ -136,6 +157,11 @@ def plan_storage(
     topology_profile: TopologyProfile = "enterprise-5vmdk",
 ) -> dict[str, object]:
     _ensure_no_symlink_chain(storage_root)
+    _verify_vmdk_mount_isolation(
+        storage_root,
+        allow_current_owner=allow_current_owner,
+        topology_profile=topology_profile,
+    )
     probe = storage_root
     while not probe.exists():
         probe = probe.parent
@@ -256,6 +282,17 @@ def verify_storage(
     ):
         return {
             "errors": ["state_invalid_mode_or_type"],
+            "status": "drifted",
+            "storage_root": str(storage_root),
+        }
+    owner_ok = (
+        st.st_uid == os.geteuid()
+        if allow_current_owner
+        else (st.st_uid, st.st_gid) == (0, 0)
+    )
+    if not owner_ok:
+        return {
+            "errors": ["state_invalid_owner"],
             "status": "drifted",
             "storage_root": str(storage_root),
         }

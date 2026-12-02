@@ -475,6 +475,8 @@ async def test_real_daily_route_publishes_only_after_authorized_commit(flow, cas
         assert response.status_code == 200, response.text
         assert response.json()["config_version"] == current.config_version + 1
         assert await flow.daily_control.published_config_version() == current.config_version + 1
+        auto_config = await flow.daily_repo.auto_delivery_configuration()
+        assert auto_config.publish_state == "file_committed"
         replay = await flow.client.put(path, json=body, headers={"X-Admin-Step-Up": grant})
         assert replay.status_code == 401
     else:
@@ -577,7 +579,10 @@ async def test_operational_admin_client_uses_real_http_grants_and_revisions(flow
                                       failure=RuntimeError, label="synthetic operational probe")
             configured = client.update_configs({"vendor_qps": "6"})
             assert configured.status == 200
-            created = client.create_app({"name": "client-" + uuid4().hex, "dept": "test"})
+            digits_to_alpha = str.maketrans("0123456789", "ghijklmnop")
+            created_suffix = uuid4().hex.translate(digits_to_alpha)
+            ssrf_suffix = uuid4().hex.translate(digits_to_alpha)
+            created = client.create_app({"name": "client-" + created_suffix, "dept": "test"})
             assert created.status == 200
             app_id = created.data["id"]
             updated = client.update_app(app_id, {
@@ -586,7 +591,7 @@ async def test_operational_admin_client_uses_real_http_grants_and_revisions(flow
             })
             assert updated.status == 200 and updated.data["daily_quota"] == 100
             assert client.disable_app(app_id).status == 204
-            denied = client.create_app({"name": "ssrf-" + uuid4().hex, "dept": "test",
+            denied = client.create_app({"name": "ssrf-" + ssrf_suffix, "dept": "test",
                                         "callback_url": "http://127.0.0.1:9028/_mock/callback"})
             assert denied.status == 400 and denied.data["code"] == "INVALID_PARAM"
             return app_id

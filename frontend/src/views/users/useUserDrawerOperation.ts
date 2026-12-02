@@ -21,7 +21,13 @@ export function useUserDrawerOperation(open: Ref<boolean>, clearDraft: () => voi
     },
     { flush: "sync" },
   )
-  onSessionClearing(retire, { runOnDispose: true })
+  onSessionClearing(
+    () => {
+      open.value = false
+      retire()
+    },
+    { runOnDispose: true },
+  )
 
   function begin() {
     if (!open.value || saving.value) return null

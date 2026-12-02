@@ -363,16 +363,28 @@ class SqlOutboxRepository(SqlRepositoryBase):
             return int(result.rowcount or 0) == 1
 
     async def complete(self, event_id: UUID, lease_id: UUID) -> None:
-        await self._lease_update(
-            """
-            UPDATE outbox_event SET
-              state='completed',completed_at=now(),
-              lease_id=NULL,lease_expires_at=NULL,last_error=NULL,updated_at=now()
-            WHERE id=:event_id AND state='processing' AND lease_id=:lease_id
-            """,
-            event_id=event_id,
-            lease_id=lease_id,
-        )
+        async with self._engine().begin() as connection:
+            result = await connection.execute(
+                text(
+                    """
+                    UPDATE outbox_event SET
+                      state='completed',completed_at=now(),
+                      lease_id=NULL,lease_expires_at=NULL,last_error=NULL,updated_at=now()
+                    WHERE id=:event_id AND state='processing' AND lease_id=:lease_id
+                    """
+                ),
+                {"event_id": event_id, "lease_id": lease_id},
+            )
+            if result.rowcount == 1:
+                return
+            state = (
+                await connection.execute(
+                    text("SELECT state FROM outbox_event WHERE id=:event_id"),
+                    {"event_id": event_id},
+                )
+            ).scalar_one_or_none()
+            if state != "completed":
+                raise OutboxLeaseLost("outbox fencing token lost")
 
     async def defer_execution(
         self,

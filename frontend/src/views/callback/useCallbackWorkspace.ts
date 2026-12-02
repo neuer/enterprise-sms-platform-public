@@ -13,6 +13,7 @@ import {
 import { ApiRequestError } from "../../api/client"
 import { useLatestRead } from "../../composables/useLatestRead"
 import { usePagedList } from "../../composables/usePagedList"
+import { isSessionAbortError, onSessionClearing } from "../../composables/useSessionGenerationGuard"
 import type { ConfirmAuditedActionOptions } from "../../lib/confirm"
 import { errorText } from "../../lib/error"
 
@@ -94,6 +95,7 @@ export function useCallbackWorkspace(options: CallbackWorkspaceOptions) {
     load,
     search,
     reset: resetFilters,
+    cancel: cancelList,
   } = usePagedList({
     fetcher: (page, signal) =>
       listCallbacks(
@@ -126,8 +128,8 @@ export function useCallbackWorkspace(options: CallbackWorkspaceOptions) {
       const result = await listApps(signal)
       if (signal.aborted) return
       apps.value = result
-    } catch {
-      if (signal.aborted) return
+    } catch (error) {
+      if (signal.aborted || isSessionAbortError(error)) return
       apps.value = []
       ElMessage.warning("应用列表加载失败，筛选可稍后重试")
     }
@@ -169,7 +171,7 @@ export function useCallbackWorkspace(options: CallbackWorkspaceOptions) {
       ElMessage.success(retrySuccessMessage)
       await load()
     } catch (error) {
-      if (!isCurrent()) return
+      if (!isCurrent() || isSessionAbortError(error)) return
       ElMessage.error(errorText(error, "手动重推失败"))
       if (error instanceof ApiRequestError && error.status === 409) await load()
     } finally {
@@ -198,12 +200,22 @@ export function useCallbackWorkspace(options: CallbackWorkspaceOptions) {
       )
       await load()
     } catch (error) {
-      if (!isCurrent()) return
+      if (!isCurrent() || isSessionAbortError(error)) return
       ElMessage.error(errorText(error, "补发新事件失败"))
     } finally {
       retryingId.value = null
     }
   }
+
+  onSessionClearing(
+    () => {
+      appsRead.cancel()
+      cancelList()
+      detailOpen.value = false
+      selected.value = null
+    },
+    { runOnDispose: true },
+  )
 
   return {
     deadTotal,

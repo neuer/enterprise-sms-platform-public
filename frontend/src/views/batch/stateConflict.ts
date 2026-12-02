@@ -2,6 +2,7 @@ import { ElMessage } from "element-plus"
 
 import { ApiRequestError } from "../../api/client"
 import type { BatchItem } from "../../api/queries"
+import { isSessionAbortError } from "../../composables/useSessionGenerationGuard"
 
 /** 409 / STATE_CONFLICT：状态已被其他路径改变，调用方不得自动重试写请求。 */
 export function isStateConflict(error: unknown): boolean {
@@ -37,8 +38,8 @@ export async function refreshBatchSelection(
     if (!stillSelected(host, batchNo, tokenAtStart, signal)) return
     host.setUnconfirmed(false)
     host.applyBatch(batch)
-  } catch {
-    if (!stillSelected(host, batchNo, tokenAtStart, signal)) return
+  } catch (error) {
+    if (!stillSelected(host, batchNo, tokenAtStart, signal) || isSessionAbortError(error)) return
     host.setUnconfirmed(true)
     return
   }

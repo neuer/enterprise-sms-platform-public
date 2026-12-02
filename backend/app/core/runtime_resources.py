@@ -628,6 +628,11 @@ def resource_snapshot() -> RuntimeResourceSnapshot:
 def discard_inherited_runtime_resources() -> None:
     """prefork 子进程启动时清空父进程缓存，避免跨进程复用连接。"""
 
+    from app.core.bulk_admission import discard_deferred_bulk_cleanups  # noqa: PLC0415
+    from app.services.send_admission import clear_send_admission_guard_cache  # noqa: PLC0415
+
+    discard_deferred_bulk_cleanups()
+    clear_send_admission_guard_cache()
     with _RESOURCE_LOCK:
         engines = tuple(_DATABASE_ENGINES.values())
         _DATABASE_ENGINES.clear()
@@ -643,6 +648,15 @@ def discard_inherited_runtime_resources() -> None:
 async def close_runtime_resources() -> None:
     """统一关闭 DB、Redis 及组件登记的资源，记录未归还连接。"""
 
+    from app.core.bulk_admission import drain_deferred_bulk_cleanups  # noqa: PLC0415
+    from app.services.send_admission import clear_send_admission_guard_cache  # noqa: PLC0415
+
+    close_errors: list[BaseException] = []
+    try:
+        await drain_deferred_bulk_cleanups()
+    except BaseException as error:
+        close_errors.append(error)
+    clear_send_admission_guard_cache()
     with _RESOURCE_LOCK:
         clients = tuple(_REDIS_CLIENTS.values())
         close_hooks = tuple(item[0] for item in _RESOURCE_LIFECYCLES.values())
@@ -664,7 +678,6 @@ async def close_runtime_resources() -> None:
                         "checked_out": leaked,
                     },
                 )
-    close_errors: list[BaseException] = []
     for close in close_hooks:
         try:
             await close()

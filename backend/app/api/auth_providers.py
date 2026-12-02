@@ -275,11 +275,13 @@ async def get_provider(
     "/{provider_code}/draft",
     response_model=ProviderAdminModel,
     responses={
+        400: ERROR_RESPONSE,
         401: ERROR_RESPONSE,
         403: ERROR_RESPONSE,
         404: ERROR_RESPONSE,
         409: ERROR_RESPONSE,
         422: ERROR_RESPONSE,
+        503: ERROR_RESPONSE,
     },
 )
 @audited("auth_provider_save_draft")
@@ -313,6 +315,8 @@ async def save_provider_draft(
         return _provider_model(saved, runtime)
     except PROVIDER_ERRORS as error:
         _raise_provider_error(error)
+    except (TypeError, ValueError):
+        raise ApiError(400, "INVALID_PARAM", "认证源配置参数无效", None) from None
 
 
 @router.post(
@@ -394,7 +398,14 @@ async def _set_provider_enabled(
 @router.post(
     "/{provider_code}/activate",
     response_model=ProviderAdminModel,
-    responses={401: ERROR_RESPONSE, 403: ERROR_RESPONSE, 404: ERROR_RESPONSE, 409: ERROR_RESPONSE},
+    responses={
+        400: ERROR_RESPONSE,
+        401: ERROR_RESPONSE,
+        403: ERROR_RESPONSE,
+        404: ERROR_RESPONSE,
+        409: ERROR_RESPONSE,
+        503: ERROR_RESPONSE,
+    },
 )
 @audited("auth_provider_activate")
 async def activate_provider(
@@ -423,7 +434,14 @@ async def activate_provider(
 @router.post(
     "/{provider_code}/disable",
     response_model=ProviderAdminModel,
-    responses={401: ERROR_RESPONSE, 403: ERROR_RESPONSE, 404: ERROR_RESPONSE, 409: ERROR_RESPONSE},
+    responses={
+        400: ERROR_RESPONSE,
+        401: ERROR_RESPONSE,
+        403: ERROR_RESPONSE,
+        404: ERROR_RESPONSE,
+        409: ERROR_RESPONSE,
+        503: ERROR_RESPONSE,
+    },
 )
 @audited("auth_provider_disable")
 async def disable_provider(
@@ -472,11 +490,13 @@ async def list_provider_role_mappings(
     "/{provider_code}/role-mappings",
     response_model=RoleMappingsModel,
     responses={
+        400: ERROR_RESPONSE,
         401: ERROR_RESPONSE,
         403: ERROR_RESPONSE,
         404: ERROR_RESPONSE,
         409: ERROR_RESPONSE,
         422: ERROR_RESPONSE,
+        503: ERROR_RESPONSE,
     },
 )
 @audited("auth_provider_role_mappings_replace")
@@ -517,3 +537,5 @@ async def replace_provider_role_mappings(
         )
     except PROVIDER_ERRORS as error:
         _raise_provider_error(error)
+    except (TypeError, ValueError):
+        raise ApiError(400, "INVALID_PARAM", "角色映射参数无效", None) from None

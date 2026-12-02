@@ -24,6 +24,7 @@ IMAGE_DIGEST_RE = re.compile(r"^[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}$")
 DEFAULT_RELEASE_ROOT = Path("/var/lib/sms-platform/releases")
 DEFAULT_READYZ_URL = "http://127.0.0.1:8000/readyz"
 COMPOSE_WEB_READYZ_URL = "compose://web/readyz"
+COMPOSE_PROBE_TIMEOUT_S = 10.0
 IMAGE_ENV_MAP = {
     "api": "SMS_API_IMAGE", "web": "SMS_WEB_IMAGE",
     "postgres": "SMS_POSTGRES_IMAGE", "redis": "SMS_REDIS_IMAGE",
@@ -145,6 +146,7 @@ _WRAPPER_PRIVATE_ENV_VARS: tuple[str, ...] = (
     "SMS_SECURITY_REPORT_CONTROL_DIR",
     "SMS_SECURITY_REPORT_CONFIG_DIR",
     "SMS_SECURITY_REPORT_NGINX_DIR",
+    "SMS_RELEASE_READYZ_URL",
 )
 
 
@@ -155,14 +157,19 @@ def _sanitized_child_env() -> dict[str, str]:
 def _default_compose_runner(cmd: Sequence[str]) -> None:
     lock_fd = os.environ.get("SMS_LIFECYCLE_LOCK_FD", "")
     pass_fds = (int(lock_fd),) if lock_fd.isdigit() else ()
-    proc = subprocess.run(
-        list(cmd),
-        check=False,
-        capture_output=True,
-        text=True,
-        env=_sanitized_child_env(),
-        pass_fds=pass_fds,
-    )
+    probe_timeout = COMPOSE_PROBE_TIMEOUT_S if (cmd and cmd[-1] == "probe-web-readyz") else None
+    try:
+        proc = subprocess.run(
+            list(cmd),
+            check=False,
+            capture_output=True,
+            text=True,
+            env=_sanitized_child_env(),
+            pass_fds=pass_fds,
+            timeout=probe_timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ReleaseError(f"compose timed out after {probe_timeout}s: {' '.join(cmd)}") from exc
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()
         raise ReleaseError(f"compose failed ({proc.returncode}): {detail}")
@@ -218,11 +225,16 @@ class ReleaseManager:
                 state,
                 allow_empty_host_retry=not self.current_path.exists(),
             )
+        now_iso = datetime.now(UTC).isoformat().replace("+00:00", "Z")
         record: dict[str, object] = {
             "git_sha": manifest["git_sha"], "images": manifest["images"], "mode": self.mode,
             "note": note, "release_id": release_id, "state": state.value,
-            "updated_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+            "updated_at": now_iso,
         }
+        if state == ReleaseState.SUCCEEDED:
+            record["succeeded_at"] = now_iso
+        elif existing is not None and isinstance(existing.get("succeeded_at"), str):
+            record["succeeded_at"] = existing["succeeded_at"]
         _atomic_write_json(vdir / "state.json", record)
         return record
 
@@ -251,7 +263,7 @@ class ReleaseManager:
         if self.readyz_url == COMPOSE_WEB_READYZ_URL and not self._custom_probe:
             try:
                 self._compose("probe-web-readyz")
-            except ReleaseError:
+            except (ReleaseError, subprocess.TimeoutExpired):
                 return False
             return True
         return self.probe_fn(self.readyz_url)
@@ -314,13 +326,16 @@ class ReleaseManager:
                         self._update_env_images(prev_imgs)
                     self._compose("up", "-d", "--remove-orphans")
                     self._verify_runtime_health()
+                    prev_id = str(current["release_id"])
                     _atomic_write_json(self.current_path, current)
-                    self._write_state(release_id, manifest, ReleaseState.ROLLED_BACK, str(err))
+                    if prev_id == release_id:
+                        _atomic_write_json(self._version_dir(prev_id) / "state.json", current)
+                    else:
+                        self._write_state(release_id, manifest, ReleaseState.ROLLED_BACK, str(err))
                 except Exception as rb_err:
                     self._write_state(release_id, manifest, ReleaseState.FAILED, str(rb_err))
                     msg = f"activation failed ({err}) and rollback failed ({rb_err})"
                     raise ReleaseError(msg) from rb_err
-                prev_id = current["release_id"]
                 raise ReleaseError(f"activation failed; rolled back to {prev_id}: {err}") from err
             if prior_env is not None:
                 _atomic_write(self.environment_file, prior_env)
@@ -340,6 +355,23 @@ class ReleaseManager:
             raise ReleaseError("bootstrap refused: current release already exists")
         return self.activate(str(self.prepare(manifest_path)["release_id"]))
 
+    def _is_known_good_rollback_target(
+        self, target_id: str, prev: Mapping[str, object] | None
+    ) -> bool:
+        if (
+            prev is not None
+            and prev.get("release_id") == target_id
+            and prev.get("state") == ReleaseState.SUCCEEDED.value
+        ):
+            return True
+        t_state = self._read_json(self._version_dir(target_id) / "state.json")
+        if t_state is None or t_state.get("state") == ReleaseState.FAILED.value:
+            return False
+        return (
+            t_state.get("state") == ReleaseState.SUCCEEDED.value
+            or isinstance(t_state.get("succeeded_at"), str)
+        )
+
     def rollback(self, release_id: str | None = None) -> dict[str, object]:
         current = self._read_json(self.current_path)
         if current is None:
@@ -352,6 +384,8 @@ class ReleaseManager:
         target_images = None if t_manifest is None else t_manifest.get("images")
         if t_manifest is None or not isinstance(target_images, dict):
             raise ReleaseError(f"rollback target {target_id} manifest is unavailable")
+        if not self._is_known_good_rollback_target(target_id, prev):
+            raise ReleaseError(f"rollback target {target_id} has never succeeded")
 
         prior_env = self._update_env_images({str(k): str(v) for k, v in target_images.items()})
         try:
@@ -375,12 +409,15 @@ class ReleaseManager:
                 )
                 raise ReleaseError(msg) from restore_err
             raise ReleaseError(f"rollback to {target_id} failed; restored {cur_id}: {err}") from err
+        now_iso = datetime.now(UTC).isoformat().replace("+00:00", "Z")
         restored: dict[str, object] = {
             "git_sha": t_manifest["git_sha"], "images": t_manifest["images"], "mode": self.mode,
             "note": f"rolled_back_from:{current['release_id']}", "release_id": target_id,
             "state": ReleaseState.SUCCEEDED.value,
-            "updated_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+            "succeeded_at": now_iso,
+            "updated_at": now_iso,
         }
+        _atomic_write_json(self._version_dir(target_id) / "state.json", restored)
         _atomic_write_json(self.previous_path, current)
         _atomic_write_json(self.current_path, restored)
         return restored

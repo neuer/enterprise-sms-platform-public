@@ -12,7 +12,11 @@ import {
   type SmsSign,
 } from "../../api/signs"
 import { useLatestRead } from "../../composables/useLatestRead"
-import { onSessionClearing, useSessionActionGuard } from "../../composables/useSessionGenerationGuard"
+import {
+  isSessionAbortError,
+  onSessionClearing,
+  useSessionActionGuard,
+} from "../../composables/useSessionGenerationGuard"
 import { useVendorResourceList } from "../../composables/useVendorResourceList"
 import type { ConfirmAuditedActionOptions } from "../../lib/confirm"
 import { errorText } from "../../lib/error"
@@ -105,8 +109,8 @@ export function useSignWorkspace(options: SignWorkspaceOptions) {
           configured.startsWith("【") && configured.endsWith("】") ? configured.slice(1, -1).trim() : configured
         return normalized === signName
       })
-    } catch {
-      if (signal.aborted) return
+    } catch (error) {
+      if (signal.aborted || isSessionAbortError(error)) return
       signAppsError.value = true
       signApps.value = []
     } finally {
@@ -159,7 +163,7 @@ export function useSignWorkspace(options: SignWorkspaceOptions) {
       editorOpen.value = false
       await load()
     } catch (error) {
-      if (!isCurrent()) return
+      if (!isCurrent() || isSessionAbortError(error)) return
       const message = errorText(error, "签名提交失败")
       if (!editorGuard.isCurrent(token)) {
         ElMessage.error(`签名「${submittedName}」提交失败：${message}`)
@@ -181,7 +185,7 @@ export function useSignWorkspace(options: SignWorkspaceOptions) {
       ElMessage.success("审核状态同步请求已入队")
       await load()
     } catch (error) {
-      if (isCurrent()) ElMessage.error(errorText(error, "审核状态同步失败"))
+      if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "审核状态同步失败"))
     } finally {
       syncingId.value = null
     }
@@ -197,6 +201,15 @@ export function useSignWorkspace(options: SignWorkspaceOptions) {
 
   onSessionClearing(
     () => {
+      signAppsRead.cancel()
+      signAppsLoading.value = false
+      signAppsError.value = false
+      signApps.value = []
+      detailOpen.value = false
+      detail.value = null
+      editorOpen.value = false
+      editingSource.value = null
+      name.value = ""
       adoptOpen.value = false
       adoptingSign.value = null
       vendorSignId.value = ""
@@ -231,7 +244,7 @@ export function useSignWorkspace(options: SignWorkspaceOptions) {
         detail.value = items.value.find((candidate) => candidate.id === item.id) ?? detail.value
       }
     } catch (error) {
-      if (isCurrent()) ElMessage.error(errorText(error, "关联已有厂商签名失败"))
+      if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "关联已有厂商签名失败"))
     } finally {
       if (adoptingSign.value === item) adopting.value = false
     }
@@ -257,10 +270,13 @@ export function useSignWorkspace(options: SignWorkspaceOptions) {
       await deleteSign(item.id)
       if (!isCurrent()) return
       ElMessage.success(deletedMessage)
-      if (detail.value?.id === item.id) detailOpen.value = false
+      if (detail.value?.id === item.id) {
+        detailOpen.value = false
+        detail.value = null
+      }
       await load()
     } catch (error) {
-      if (isCurrent()) ElMessage.error(errorText(error, "签名删除失败"))
+      if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "签名删除失败"))
     } finally {
       removingId.value = null
     }

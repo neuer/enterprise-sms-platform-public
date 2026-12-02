@@ -20,6 +20,7 @@ import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import MobileFilterToggle from "../components/MobileFilterToggle.vue"
 import { usePagedList } from "../composables/usePagedList"
 import { useLatestRead } from "../composables/useLatestRead"
+import { isSessionAbortError, onSessionClearing } from "../composables/useSessionGenerationGuard"
 import { copyText } from "../lib/clipboard"
 import { DEFAULT_PAGE_SIZE } from "../lib/labels"
 import { formatDateTime } from "../lib/time"
@@ -65,6 +66,7 @@ const {
   load,
   search: listSearch,
   reset,
+  cancel: cancelList,
 } = usePagedList({
   fetcher: (page, signal) =>
     listAudits(
@@ -162,8 +164,8 @@ async function loadActions(): Promise<void> {
     const actions = await listAuditActions(signal)
     if (signal.aborted) return
     actionOptions.value = actions
-  } catch {
-    if (signal.aborted) return
+  } catch (error) {
+    if (signal.aborted || isSessionAbortError(error)) return
     actionOptions.value = []
     ElMessage.warning("动作选项加载失败，筛选可稍后重试")
   }
@@ -209,6 +211,17 @@ function traceCorrelation(): void {
   moreOpen.value = true
   void load()
 }
+
+onSessionClearing(
+  () => {
+    actionsRead.cancel()
+    cancelList()
+    drawer.value = false
+    moreOpen.value = false
+    selected.value = null
+  },
+  { runOnDispose: true },
+)
 
 onMounted(() => {
   void load()

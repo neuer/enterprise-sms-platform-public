@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable
 from datetime import datetime
@@ -362,7 +363,10 @@ class UsageLedgerService(UsageFrequencyMixin, UsageReleaseMixin):
         try:
             await self._apply_rows(rows)
         except UsageProjectionUnavailable as exc:
-            await self._mark_uncertain(reservation_id, type(exc).__name__)
+            await self._shield_mark_uncertain(reservation_id, type(exc).__name__)
+            raise
+        except asyncio.CancelledError:
+            await self._shield_mark_uncertain(reservation_id, "CancelledError")
             raise
 
 __all__ = [

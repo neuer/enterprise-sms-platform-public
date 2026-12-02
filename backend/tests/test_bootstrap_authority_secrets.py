@@ -473,6 +473,28 @@ def test_verify_failure_branches_and_same_dir_staging(tmp_path: Path) -> None:
     paths.backup_passphrase_path.unlink()
     with pytest.raises(bootstrap.AuthoritySecretsBootstrapError, match="passphrase"):
         bootstrap.verify(paths, allow_current_owner=True)
+
+    # Backup passphrase < 16 UTF-8 bytes or invalid UTF-8 -> plan/init/verify fail closed!
+    for bad_passphrase in (
+        b"short-15-bytes!",
+        b"short-15-bytes!\n",
+        "短口令四字".encode(),
+        b"\xff\xfe" * 10,
+    ):
+        paths.backup_passphrase_path.write_bytes(bad_passphrase)
+        paths.backup_passphrase_path.chmod(0o600)
+        with pytest.raises(bootstrap.AuthoritySecretsBootstrapError, match="passphrase"):
+            bootstrap.plan(paths, allow_current_owner=True)
+        with pytest.raises(bootstrap.AuthoritySecretsBootstrapError, match="passphrase"):
+            bootstrap.init_internal(paths, local_auth_only=True, allow_current_owner=True)
+        with pytest.raises(bootstrap.AuthoritySecretsBootstrapError, match="passphrase"):
+            bootstrap.verify(paths, allow_current_owner=True)
+
+    # Exactly 16 UTF-8 bytes passes both plan and verify.
+    paths.backup_passphrase_path.write_bytes(b"exact-16-byte-pw")
+    paths.backup_passphrase_path.chmod(0o600)
+    assert bootstrap.plan(paths, allow_current_owner=True)["backup_archive_ready"] is True
+    assert bootstrap.verify(paths, allow_current_owner=True)["status"] == "verified"
     paths.backup_passphrase_path.write_bytes(orig_pass)
     paths.backup_passphrase_path.chmod(0o600)
 

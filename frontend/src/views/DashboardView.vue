@@ -11,6 +11,7 @@ import TrendChart from "../components/TrendChart.vue"
 import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import { usePolling } from "../composables/usePolling"
 import { useLatestRead } from "../composables/useLatestRead"
+import { isSessionAbortError, useSessionOriginGuard } from "../composables/useSessionGenerationGuard"
 import { jobDescription } from "../lib/jobDescriptions"
 import { formatNumber, formatPercent } from "../lib/format"
 import { CATEGORY_LABELS } from "../lib/labels"
@@ -82,15 +83,17 @@ function contentFingerprint(value: DashboardSnapshot): string {
 let lastFingerprint = ""
 
 const dashRead = useLatestRead()
+const captureOrigin = useSessionOriginGuard()
 
 async function load(): Promise<void> {
   if (loading.value) return
   const signal = dashRead.start()
+  const isCurrent = captureOrigin()
   loading.value = true
   errorMessage.value = ""
   try {
     const result = await getDashboard(signal)
-    if (signal.aborted) return
+    if (signal.aborted || !isCurrent()) return
     lastRefreshedAt.value = result.refreshed_at
     const channelMonitor = result.operations?.channel_monitor
     if (channelMonitor && !channelMonitor.stale) {
@@ -112,7 +115,7 @@ async function load(): Promise<void> {
       }
     }
   } catch (error) {
-    if (signal.aborted) return
+    if (signal.aborted || !isCurrent() || isSessionAbortError(error)) return
     if (snapshot.value?.operations) {
       snapshot.value = {
         ...snapshot.value,

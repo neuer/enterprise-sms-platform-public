@@ -32,6 +32,7 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
+from render_trusted_proxy_conf import parse_trusted_proxy_cidrs  # noqa: E402
 from secret_primitives import (  # noqa: E402
     LockFileNotRegularError,
     acquire_exclusive_lock,
@@ -325,6 +326,25 @@ def parse_manifest(raw_bytes: bytes) -> HostBaselineManifest:
     )
 
 
+def _parse_env_value(raw_val: str) -> str:
+    """解析 .env 标量值：引号包裹值去引号，未加引号值先截断空白后紧跟的 # 行内注释。"""
+
+    trimmed = raw_val.strip()
+    if not trimmed or trimmed.startswith("#"):
+        return ""
+    if trimmed[0] in {"'", '"'}:
+        quote = trimmed[0]
+        end_idx = trimmed.find(quote, 1)
+        if end_idx != -1:
+            tail = trimmed[end_idx + 1 :].strip()
+            if not tail or tail.startswith("#"):
+                return trimmed[1:end_idx]
+    comment_match = re.search(r"\s+#", trimmed)
+    if comment_match is not None:
+        trimmed = trimmed[: comment_match.start()]
+    return trimmed.strip()
+
+
 def _lstat_optional(path: Path) -> os.stat_result | None:
     try:
         return lstat_optional(path)
@@ -405,7 +425,7 @@ class HostBaselineProvisioner:
             raise HostBaselineError("manifest_read_failed") from exc
         manifest = parse_manifest(raw_bytes)
         self._check_topology_fence(manifest.topology_profile)
-        self._check_platform_env_proxy_contract(manifest)
+        self._check_platform_env_proxy_contract()
         return manifest
 
     def _read_storage_state_profile(self) -> str | None:
@@ -438,7 +458,7 @@ class HostBaselineProvisioner:
         ):
             raise HostBaselineError("topology_conflict_single_disk_state")
 
-    def _check_platform_env_proxy_contract(self, manifest: HostBaselineManifest) -> None:
+    def _check_platform_env_proxy_contract(self) -> None:
         env_path = self.etc_dir / "platform.env"
         meta = _lstat_optional(env_path)
         if meta is None:
@@ -455,27 +475,19 @@ class HostBaselineProvisioner:
             if not stripped or stripped.startswith("#") or "=" not in stripped:
                 continue
             key, _, val = stripped.partition("=")
-            kv[key.strip()] = val.strip().strip("'\"")
+            kv[key.strip()] = _parse_env_value(val)
         if kv.get("SMS_EXTERNAL_TLS_MODE") != "1":
             raise HostBaselineError("platform_env_tls_mode_mismatch")
-        raw_cidrs = [
-            item.strip()
-            for item in kv.get("SMS_TRUSTED_PROXY_CIDRS", "").split(",")
-            if item.strip()
-        ]
-        if not raw_cidrs:
+        raw_cidrs_text = kv.get("SMS_TRUSTED_PROXY_CIDRS", "")
+        if not any(part.strip() for part in raw_cidrs_text.split(",")):
             raise HostBaselineError("platform_env_trusted_proxy_missing")
         try:
-            nets = [ipaddress.ip_network(item, strict=False) for item in raw_cidrs]
+            nets = parse_trusted_proxy_cidrs(raw_cidrs_text)
         except ValueError as exc:
             raise HostBaselineError("platform_env_trusted_proxy_invalid") from exc
-        required_ips = [ipaddress.ip_address("127.0.0.1"), ipaddress.ip_address("172.31.250.1")]
-        up_host, _, _ = manifest.upstream_http.rpartition(":")
-        unwrapped = up_host[1:-1] if up_host.startswith("[") and up_host.endswith("]") else up_host
-        required_ips.append(ipaddress.ip_address(unwrapped))
-        for req_ip in required_ips:
-            if not any(req_ip.version == net.version and req_ip in net for net in nets):
-                raise HostBaselineError("platform_env_trusted_proxy_missing", str(req_ip))
+        required_ip = ipaddress.ip_address("172.31.250.1")
+        if not any(required_ip.version == net.version and required_ip in net for net in nets):
+            raise HostBaselineError("platform_env_trusted_proxy_missing", str(required_ip))
 
     def render_configs(self, manifest: HostBaselineManifest) -> tuple[bytes, bytes]:
         """渲染 nftables 与 Nginx TLS 配置文件并确保无残留占位符。"""

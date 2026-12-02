@@ -30,6 +30,8 @@ def test_schema_rejects_new_legacy_audit_and_uses_transaction_correlation() -> N
     assert "session_user='sms_accept'" in schema
     assert "session_user='sms_send'" in schema
     assert "NEW.actor='system-reconcile' AND NEW.action='raw_replay'" in schema
+    assert "NEW.actor='security-daily-config'" in schema
+    assert "NEW.action='security_daily_config_update'" in schema
 
 
 def test_usage_projection_reconcile_actor_is_authorized_for_send_workers() -> None:

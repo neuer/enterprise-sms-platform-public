@@ -18,7 +18,7 @@ import { useAdminStepUp } from "../composables/useAdminStepUp"
 import { useDebouncedEntries } from "../composables/useDebouncedEntries"
 import { useLatestRead } from "../composables/useLatestRead"
 import { usePagedList } from "../composables/usePagedList"
-import { useSessionActionGuard } from "../composables/useSessionGenerationGuard"
+import { isSessionAbortError, onSessionClearing, useSessionActionGuard } from "../composables/useSessionGenerationGuard"
 import { exceedsCodePoints } from "../lib/codePoints"
 import { useConfirmActions } from "../lib/confirm"
 import { errorText } from "../lib/error"
@@ -45,7 +45,17 @@ const policyOptions = [
   { label: "仅审计", value: "audit" },
 ]
 
-const { items, total, page, loading, errorMessage, load, search, reset } = usePagedList({
+const {
+  items,
+  total,
+  page,
+  loading,
+  errorMessage,
+  load,
+  search,
+  reset,
+  cancel: cancelList,
+} = usePagedList({
   fetcher: (page, signal) => listSensitiveWords({ keyword: keyword.value.trim(), page }, signal),
   errorMessage: "敏感词加载失败",
   resetFilters: () => {
@@ -107,7 +117,7 @@ async function loadPolicy(): Promise<void> {
     if (next !== "block" && next !== "audit") throw new Error("命中策略暂不可用")
     policy.value = next
   } catch (error) {
-    if (signal.aborted) return
+    if (signal.aborted || isSessionAbortError(error)) return
     policyError.value = errorText(error, "命中策略加载失败")
   } finally {
     if (!signal.aborted) policyLoading.value = false
@@ -146,23 +156,45 @@ async function setPolicy(next: string): Promise<void> {
     }
     ElMessage.success(next === "block" ? "敏感词命中将阻断发送" : "敏感词命中仅审计记录")
   } catch (error) {
-    if (!isCurrent()) return
     policy.value = previous
+    if (!isCurrent() || isSessionAbortError(error)) return
     ElMessage.error(errorText(error, "策略更新失败"))
   } finally {
     policySaving.value = false
   }
 }
 
-function openDrawer(): void {
+function clearDraft(): void {
   editorGuard.invalidate()
   wordsText.value = ""
+  flushEntries()
+}
+
+function openDrawer(): void {
+  clearDraft()
   drawerOpen.value = true
 }
 
 watch(drawerOpen, (open) => {
-  if (!open) editorGuard.invalidate()
+  if (!open) clearDraft()
 })
+
+onSessionClearing(
+  () => {
+    policyRead.cancel()
+    cancelList()
+    policyLoading.value = false
+    policySaving.value = false
+    removingId.value = null
+    drawerOpen.value = false
+    clearDraft()
+    items.value = []
+    total.value = 0
+    errorMessage.value = ""
+    policyError.value = ""
+  },
+  { runOnDispose: true },
+)
 
 async function add(): Promise<void> {
   // 大文本粘贴后防抖窗口内也可能点击提交：先落盘最新解析，再做校验与组包。
@@ -193,7 +225,7 @@ async function add(): Promise<void> {
     page.value = 1
     await load()
   } catch (error) {
-    if (!isCurrent()) return
+    if (!isCurrent() || isSessionAbortError(error)) return
     const message = errorText(error, "添加失败")
     if (!editorGuard.isCurrent(token)) {
       ElMessage.error(`敏感词添加失败：${message}`)
@@ -228,7 +260,7 @@ async function remove(item: SensitiveWordItem): Promise<void> {
     if (items.value.length === 1 && page.value > 1) page.value -= 1
     await load()
   } catch (error) {
-    if (!isCurrent()) return
+    if (!isCurrent() || isSessionAbortError(error)) return
     ElMessage.error(errorText(error, "删除失败"))
   } finally {
     removingId.value = null
@@ -331,7 +363,7 @@ onMounted(() => {
     <ListPagination v-model:page="page" :page-size="60" :total="total" testid="sensitive-pagination" @change="load" />
   </section>
 
-  <el-drawer v-model="drawerOpen" class="sensitive-drawer" size="min(440px, 92vw)" :teleported="false">
+  <el-drawer v-model="drawerOpen" class="sensitive-drawer" size="min(440px, 92vw)" :teleported="false" destroy-on-close>
     <template #header>
       <div class="sensitive-drawer-head">
         <div class="sensitive-drawer-title">添加敏感词</div>

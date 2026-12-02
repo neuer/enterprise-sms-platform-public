@@ -9,6 +9,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
 
+from cryptography.exceptions import InvalidTag
+
 from app.core.bounded_executor import run_bounded
 from app.services.export_file import ExportFileCodec
 from app.services.export_repository import ExpiredExport, ExportLeaseRef
@@ -131,7 +133,7 @@ async def reconcile_export_storage(
                 require_manifest=False,
                 timeout_s=30,
             )
-        except (FileNotFoundError, OSError, ValueError):
+        except (FileNotFoundError, InvalidTag, OSError, ValueError):
             await run_bounded(codec.quarantine, path, timeout_s=5)
             await repository.mark_unreadable(item.id, item.file_path)
             _log("unreadable_failed", item.id)
@@ -154,7 +156,7 @@ async def reconcile_export_storage(
                     require_manifest=False,
                     timeout_s=30,
                 )
-            except (FileNotFoundError, OSError, ValueError):
+            except (FileNotFoundError, InvalidTag, OSError, ValueError):
                 await run_bounded(codec.quarantine, artifact.path, timeout_s=5)
                 _log("quarantined", artifact.task_id)
                 quarantined += 1
