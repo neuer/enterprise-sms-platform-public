@@ -475,6 +475,8 @@ async def test_real_daily_route_publishes_only_after_authorized_commit(flow, cas
         assert response.status_code == 200, response.text
         assert response.json()["config_version"] == current.config_version + 1
         assert await flow.daily_control.published_config_version() == current.config_version + 1
+        auto_config = await flow.daily_repo.auto_delivery_configuration()
+        assert auto_config.publish_state == "file_committed"
         replay = await flow.client.put(path, json=body, headers={"X-Admin-Step-Up": grant})
         assert replay.status_code == 401
     else:

@@ -3565,6 +3565,8 @@ BEGIN
               'security_daily_generated','security_daily_generation_unavailable'))
             OR (NEW.actor='security-report-mailer'
                 AND NEW.action='security_daily_delivery_result')
+            OR (NEW.actor='security-daily-config'
+                AND NEW.action='security_daily_config_update')
             OR (NEW.actor IN (
                   'system:usage-projection','system:usage-projection-auto',
                   'operator:usage-projection-cli')
