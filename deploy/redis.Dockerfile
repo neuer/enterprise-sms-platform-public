@@ -1,5 +1,10 @@
 FROM redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
 
+# Retained signed packages; installation never consults a mutable mirror.
+RUN --network=none --mount=type=bind,source=deploy/vendor-apk,target=/apks,ro \
+    --mount=type=bind,source=deploy/install-retained-apk.sh,target=/install-retained-apk.sh,ro \
+    sh /install-retained-apk.sh redis
+
 ARG APP_VERSION
 ARG GIT_SHA
 ARG SCHEMA_REVISION

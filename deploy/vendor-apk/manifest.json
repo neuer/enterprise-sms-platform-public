@@ -16,6 +16,30 @@
     {
       "component": "web",
       "architecture": "x86_64",
+      "filename": "busybox-1.37.0-r32.apk",
+      "sha256": "5aa726009dd00e4b0f07cc78b8ed7310c02dd628e2cc093cd8d2af577538b88b",
+      "package": "busybox",
+      "version": "1.37.0-r32",
+      "license": "GPL-2.0-only",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
+    },
+    {
+      "component": "web",
+      "architecture": "x86_64",
+      "filename": "busybox-binsh-1.37.0-r32.apk",
+      "sha256": "d07c503fd58968b3246c37a03084f053e58aaa81e7317a89983e603e93c30b8b",
+      "package": "busybox-binsh",
+      "version": "1.37.0-r32",
+      "license": "GPL-2.0-only",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
+    },
+    {
+      "component": "web",
+      "architecture": "x86_64",
       "filename": "curl-8.23.0-r0.apk",
       "sha256": "531ae298451a4c1c44f563fc3b2eedc2c1d7e0a26a33bdfc0efe6faaff6a5942",
       "package": "curl",
@@ -124,6 +148,18 @@
     {
       "component": "web",
       "architecture": "x86_64",
+      "filename": "ssl_client-1.37.0-r32.apk",
+      "sha256": "4e3079af6bfb7ff406283fca446100744543defdbae4baa61b1787028e4d7739",
+      "package": "ssl_client",
+      "version": "1.37.0-r32",
+      "license": "GPL-2.0-only",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
+    },
+    {
+      "component": "web",
+      "architecture": "x86_64",
       "filename": "tiff-4.7.2-r0.apk",
       "sha256": "757ce87ebe4923a6be9869d026e250958ca09696529c464781e8a91d2b81670b",
       "package": "tiff",
@@ -144,6 +180,30 @@
       "repository": "v3.24/main",
       "origin": "dl-cdn.alpinelinux.org/alpine",
       "retrieved": "2026-10-24"
+    },
+    {
+      "component": "web",
+      "architecture": "aarch64",
+      "filename": "busybox-1.37.0-r32.apk",
+      "sha256": "eaeb4010d202044699cf0d58dcf4359bc05091d30cc32f1697daa984a7ec1d00",
+      "package": "busybox",
+      "version": "1.37.0-r32",
+      "license": "GPL-2.0-only",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
+    },
+    {
+      "component": "web",
+      "architecture": "aarch64",
+      "filename": "busybox-binsh-1.37.0-r32.apk",
+      "sha256": "532756e34e7416f67a49a95823a37930657edb122b59c43f4c30488558ad52c5",
+      "package": "busybox-binsh",
+      "version": "1.37.0-r32",
+      "license": "GPL-2.0-only",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
     },
     {
       "component": "web",
@@ -256,6 +316,18 @@
     {
       "component": "web",
       "architecture": "aarch64",
+      "filename": "ssl_client-1.37.0-r32.apk",
+      "sha256": "35ae2327d35ec12592ee3e46718dbcb42cac665ec16a1b0b430c331cd4628a97",
+      "package": "ssl_client",
+      "version": "1.37.0-r32",
+      "license": "GPL-2.0-only",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
+    },
+    {
+      "component": "web",
+      "architecture": "aarch64",
       "filename": "tiff-4.7.2-r0.apk",
       "sha256": "606643bc7b0741bc14e325c64640834aa210c74240b4c7595fe8d1d23e77ee5f",
       "package": "tiff",
@@ -264,6 +336,30 @@
       "repository": "v3.24/main",
       "origin": "dl-cdn.alpinelinux.org/alpine",
       "retrieved": "2026-10-11"
+    },
+    {
+      "component": "postgres",
+      "architecture": "x86_64",
+      "filename": "busybox-1.37.0-r32.apk",
+      "sha256": "5aa726009dd00e4b0f07cc78b8ed7310c02dd628e2cc093cd8d2af577538b88b",
+      "package": "busybox",
+      "version": "1.37.0-r32",
+      "license": "GPL-2.0-only",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
+    },
+    {
+      "component": "postgres",
+      "architecture": "x86_64",
+      "filename": "busybox-binsh-1.37.0-r32.apk",
+      "sha256": "d07c503fd58968b3246c37a03084f053e58aaa81e7317a89983e603e93c30b8b",
+      "package": "busybox-binsh",
+      "version": "1.37.0-r32",
+      "license": "GPL-2.0-only",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
     },
     {
       "component": "postgres",
@@ -328,6 +424,18 @@
     {
       "component": "postgres",
       "architecture": "x86_64",
+      "filename": "ssl_client-1.37.0-r32.apk",
+      "sha256": "4e3079af6bfb7ff406283fca446100744543defdbae4baa61b1787028e4d7739",
+      "package": "ssl_client",
+      "version": "1.37.0-r32",
+      "license": "GPL-2.0-only",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
+    },
+    {
+      "component": "postgres",
+      "architecture": "x86_64",
       "filename": "su-exec-0.3-r0.apk",
       "sha256": "4003163f58cd4a75df79973171d25e4912df4284d8bac9850ac267b58b969be5",
       "package": "su-exec",
@@ -336,6 +444,30 @@
       "repository": "v3.24/main",
       "origin": "dl-cdn.alpinelinux.org/alpine",
       "retrieved": "2026-10-11"
+    },
+    {
+      "component": "postgres",
+      "architecture": "aarch64",
+      "filename": "busybox-1.37.0-r32.apk",
+      "sha256": "eaeb4010d202044699cf0d58dcf4359bc05091d30cc32f1697daa984a7ec1d00",
+      "package": "busybox",
+      "version": "1.37.0-r32",
+      "license": "GPL-2.0-only",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
+    },
+    {
+      "component": "postgres",
+      "architecture": "aarch64",
+      "filename": "busybox-binsh-1.37.0-r32.apk",
+      "sha256": "532756e34e7416f67a49a95823a37930657edb122b59c43f4c30488558ad52c5",
+      "package": "busybox-binsh",
+      "version": "1.37.0-r32",
+      "license": "GPL-2.0-only",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
     },
     {
       "component": "postgres",
@@ -400,6 +532,18 @@
     {
       "component": "postgres",
       "architecture": "aarch64",
+      "filename": "ssl_client-1.37.0-r32.apk",
+      "sha256": "35ae2327d35ec12592ee3e46718dbcb42cac665ec16a1b0b430c331cd4628a97",
+      "package": "ssl_client",
+      "version": "1.37.0-r32",
+      "license": "GPL-2.0-only",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
+    },
+    {
+      "component": "postgres",
+      "architecture": "aarch64",
       "filename": "su-exec-0.3-r0.apk",
       "sha256": "e40ecb44d07d25686f0e0836f4990e7c47d5d44d8956bcb523f5cab9108dd156",
       "package": "su-exec",
@@ -408,6 +552,30 @@
       "repository": "v3.24/main",
       "origin": "dl-cdn.alpinelinux.org/alpine",
       "retrieved": "2026-10-11"
+    },
+    {
+      "component": "api",
+      "architecture": "x86_64",
+      "filename": "busybox-1.37.0-r32.apk",
+      "sha256": "5aa726009dd00e4b0f07cc78b8ed7310c02dd628e2cc093cd8d2af577538b88b",
+      "package": "busybox",
+      "version": "1.37.0-r32",
+      "license": "GPL-2.0-only",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
+    },
+    {
+      "component": "api",
+      "architecture": "x86_64",
+      "filename": "busybox-binsh-1.37.0-r32.apk",
+      "sha256": "d07c503fd58968b3246c37a03084f053e58aaa81e7317a89983e603e93c30b8b",
+      "package": "busybox-binsh",
+      "version": "1.37.0-r32",
+      "license": "GPL-2.0-only",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
     },
     {
       "component": "api",
@@ -447,6 +615,42 @@
     },
     {
       "component": "api",
+      "architecture": "x86_64",
+      "filename": "ssl_client-1.37.0-r32.apk",
+      "sha256": "4e3079af6bfb7ff406283fca446100744543defdbae4baa61b1787028e4d7739",
+      "package": "ssl_client",
+      "version": "1.37.0-r32",
+      "license": "GPL-2.0-only",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
+    },
+    {
+      "component": "api",
+      "architecture": "aarch64",
+      "filename": "busybox-1.37.0-r32.apk",
+      "sha256": "eaeb4010d202044699cf0d58dcf4359bc05091d30cc32f1697daa984a7ec1d00",
+      "package": "busybox",
+      "version": "1.37.0-r32",
+      "license": "GPL-2.0-only",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
+    },
+    {
+      "component": "api",
+      "architecture": "aarch64",
+      "filename": "busybox-binsh-1.37.0-r32.apk",
+      "sha256": "532756e34e7416f67a49a95823a37930657edb122b59c43f4c30488558ad52c5",
+      "package": "busybox-binsh",
+      "version": "1.37.0-r32",
+      "license": "GPL-2.0-only",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
+    },
+    {
+      "component": "api",
       "architecture": "aarch64",
       "filename": "krb5-libs-1.22.3-r0.apk",
       "sha256": "f62ef1b759878909fb173e87bf899de428a12c4d4a7a518619d3258e579c25a0",
@@ -478,6 +682,90 @@
       "version": "3.5.10-r0",
       "license": "Apache-2.0",
       "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
+    },
+    {
+      "component": "api",
+      "architecture": "aarch64",
+      "filename": "ssl_client-1.37.0-r32.apk",
+      "sha256": "35ae2327d35ec12592ee3e46718dbcb42cac665ec16a1b0b430c331cd4628a97",
+      "package": "ssl_client",
+      "version": "1.37.0-r32",
+      "license": "GPL-2.0-only",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
+    },
+    {
+      "component": "redis",
+      "architecture": "x86_64",
+      "filename": "busybox-1.37.0-r15.apk",
+      "sha256": "67e1e173513bb4d066b8961c3c3c445822567a744d5ed3b3a2c1eb384077cd5c",
+      "package": "busybox",
+      "version": "1.37.0-r15",
+      "license": "GPL-2.0-only",
+      "repository": "v3.21/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
+    },
+    {
+      "component": "redis",
+      "architecture": "x86_64",
+      "filename": "busybox-binsh-1.37.0-r15.apk",
+      "sha256": "4954cf9708800af5ec91606b746e08e1553ea13b0e3a807e6147c06c5cdaa5bd",
+      "package": "busybox-binsh",
+      "version": "1.37.0-r15",
+      "license": "GPL-2.0-only",
+      "repository": "v3.21/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
+    },
+    {
+      "component": "redis",
+      "architecture": "x86_64",
+      "filename": "ssl_client-1.37.0-r15.apk",
+      "sha256": "478b3e128a19f09bd77344101f0ee212dfb7e9a4a4fa0044df6c308cda2778b9",
+      "package": "ssl_client",
+      "version": "1.37.0-r15",
+      "license": "GPL-2.0-only",
+      "repository": "v3.21/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
+    },
+    {
+      "component": "redis",
+      "architecture": "aarch64",
+      "filename": "busybox-1.37.0-r15.apk",
+      "sha256": "2e68f256500e52f2a99b82d19a9499fa8bd8c4ef5621eeec0a575618811b9130",
+      "package": "busybox",
+      "version": "1.37.0-r15",
+      "license": "GPL-2.0-only",
+      "repository": "v3.21/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
+    },
+    {
+      "component": "redis",
+      "architecture": "aarch64",
+      "filename": "busybox-binsh-1.37.0-r15.apk",
+      "sha256": "172a21fac20f22e96424f187bf5bc8a57bf515180693df1f0225c19aeffd13d5",
+      "package": "busybox-binsh",
+      "version": "1.37.0-r15",
+      "license": "GPL-2.0-only",
+      "repository": "v3.21/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-02"
+    },
+    {
+      "component": "redis",
+      "architecture": "aarch64",
+      "filename": "ssl_client-1.37.0-r15.apk",
+      "sha256": "2667d7f96ede5377d11888c7c9d2c2aa10465beac6febccd44e4ce34c368e102",
+      "package": "ssl_client",
+      "version": "1.37.0-r15",
+      "license": "GPL-2.0-only",
+      "repository": "v3.21/main",
       "origin": "dl-cdn.alpinelinux.org/alpine",
       "retrieved": "2026-12-02"
     }

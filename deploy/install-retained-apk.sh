@@ -3,7 +3,7 @@
 set -eu
 component="${1:-}"
 case "$component" in
-  api|postgres|web) ;;
+  api|postgres|web|redis) ;;
   *) echo 'unsupported retained APK component' >&2; exit 1 ;;
 esac
 arch="$(apk --print-arch)"

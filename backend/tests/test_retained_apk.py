@@ -21,10 +21,12 @@ def test_retained_packages_match_complete_dual_architecture_manifest() -> None:
     checksums: dict[Path, list[str]] = {}
     for record in manifest["packages"]:
         component, architecture = record["component"], record["architecture"]
-        assert component in {"web", "postgres", "api"}
+        assert component in {"web", "postgres", "api", "redis"}
         assert architecture in {"x86_64", "aarch64"}
         assert record["origin"] == "dl-cdn.alpinelinux.org/alpine"
-        assert record["repository"] == "v3.24/main"
+        assert record["repository"] == (
+            "v3.21/main" if component == "redis" else "v3.24/main"
+        )
         assert record["license"]
         filename = f"{record['package']}-{record['version']}.apk"
         assert filename == record["filename"]
@@ -41,7 +43,7 @@ def test_retained_packages_match_complete_dual_architecture_manifest() -> None:
             (record["package"], record["version"])
         )
     assert expected_pool == set(ASSETS.glob("**/*.apk"))
-    assert set(components) == {"web", "postgres", "api"}
+    assert set(components) == {"web", "postgres", "api", "redis"}
     for architectures in components.values():
         assert set(architectures) == {"x86_64", "aarch64"}
         assert architectures["x86_64"] == architectures["aarch64"]
@@ -143,6 +145,32 @@ def test_openssl_libraries_retained_for_alpine_324_images(
         and record["package"] == package
     ]
     assert versions == ["3.5.10-r0"]
+
+
+@pytest.mark.parametrize("architecture", ["x86_64", "aarch64"])
+@pytest.mark.parametrize(
+    ("component", "expected_version"),
+    [
+        ("api", "1.37.0-r32"),
+        ("web", "1.37.0-r32"),
+        ("postgres", "1.37.0-r32"),
+        ("redis", "1.37.0-r15"),
+    ],
+)
+@pytest.mark.parametrize("package", ["busybox", "busybox-binsh", "ssl_client"])
+def test_busybox_packages_retained_for_all_runtime_images(
+    architecture: str, component: str, expected_version: str, package: str
+) -> None:
+    """核心四镜像与独立 mailer 均以双架构签名包覆盖基础层 BusyBox（CVE-2026-140044）。"""
+    manifest = json.loads((ASSETS / "manifest.json").read_text())
+    versions = [
+        record["version"]
+        for record in manifest["packages"]
+        if record["component"] == component
+        and record["architecture"] == architecture
+        and record["package"] == package
+    ]
+    assert versions == [expected_version]
 
 
 @pytest.mark.parametrize(

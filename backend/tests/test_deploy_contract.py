@@ -94,7 +94,7 @@ def test_container_build_files_use_locked_runtime_bases() -> None:
         "FROM nginx:stable-alpine@sha256:"
         "3bc3836dc0be3b811f238210360bf8e7ca8a2d0effdae46160bf1f3578710051" in frontend
     )
-    for dockerfile in (backend, frontend, postgres):
+    for dockerfile in (backend, frontend, postgres, redis):
         assert "RUN --network=none --mount=type=bind" in dockerfile
         assert "sh /install-retained-apk.sh" in dockerfile
         assert "RUN apk add" not in dockerfile
@@ -120,7 +120,7 @@ def test_container_build_files_use_locked_runtime_bases() -> None:
         "FROM redis:7-alpine@sha256:"
         "8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f" in redis
     )
-    assert "install-retained-apk.sh" not in redis
+    assert "sh /install-retained-apk.sh redis" in redis
     assert "RUN apk add" not in redis
     assert "USER 999:1000" in redis
 
