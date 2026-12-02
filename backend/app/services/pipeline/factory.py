@@ -9,7 +9,7 @@ from app.services.app_ratelimit import ApplicationRateLimiter
 from app.services.crypto import CryptoService
 from app.services.idempotency import IdempotencyCoordinator
 from app.services.pipeline.contracts import PipelineConfig
-from app.services.send_admission import get_send_admission_guard
+from app.services.send_admission import resolve_send_admission_guard
 from app.services.sign import SignResolver
 from app.services.sign_repository import SqlSignRepository
 from app.services.usage_ledger import UsageLedgerService
@@ -30,6 +30,7 @@ async def build_send_pipeline(
     from app.services.pipeline_repository import SqlPipelineStore, SqlTemplateRenderer
     from app.services.queue import CeleryQueuePublisher
 
+    explicit_settings = settings
     settings = settings or get_settings()
     store = SqlPipelineStore(settings)
     config = await store.load_config(dept)
@@ -46,6 +47,6 @@ async def build_send_pipeline(
             ApplicationRateLimiter(redis) if include_acceptance_limiter else None
         ),
         usage_ledger=UsageLedgerService(redis, settings),
-        admission_guard=get_send_admission_guard(),
+        admission_guard=resolve_send_admission_guard(explicit_settings),
         config=PipelineConfig.from_mapping(config),
     )

@@ -23,6 +23,7 @@ HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
 IMAGE_DIGEST_RE = re.compile(r"^[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}$")
 DEFAULT_RELEASE_ROOT = Path("/var/lib/sms-platform/releases")
 DEFAULT_READYZ_URL = "http://127.0.0.1:8000/readyz"
+COMPOSE_WEB_READYZ_URL = "compose://web/readyz"
 IMAGE_ENV_MAP = {
     "api": "SMS_API_IMAGE", "web": "SMS_WEB_IMAGE",
     "postgres": "SMS_POSTGRES_IMAGE", "redis": "SMS_REDIS_IMAGE",
@@ -49,8 +50,8 @@ ALLOWED_TRANSITIONS: dict[ReleaseState, frozenset[ReleaseState]] = {
         {ReleaseState.SUCCEEDED, ReleaseState.ROLLING_BACK, ReleaseState.FAILED}
     ),
     ReleaseState.ROLLING_BACK: frozenset({ReleaseState.ROLLED_BACK, ReleaseState.FAILED}),
-    ReleaseState.SUCCEEDED: frozenset(),
-    ReleaseState.ROLLED_BACK: frozenset(),
+    ReleaseState.SUCCEEDED: frozenset({ReleaseState.ACTIVATING}),
+    ReleaseState.ROLLED_BACK: frozenset({ReleaseState.ACTIVATING}),
     ReleaseState.FAILED: frozenset(),
 }
 
@@ -59,7 +60,18 @@ class ReleaseError(RuntimeError):
     """单机发布契约校验、切换或回滚异常。"""
 
 
-def transition_release_state(current: ReleaseState, target: ReleaseState) -> ReleaseState:
+def transition_release_state(
+    current: ReleaseState,
+    target: ReleaseState,
+    *,
+    allow_empty_host_retry: bool = False,
+) -> ReleaseState:
+    if (
+        allow_empty_host_retry
+        and current == ReleaseState.FAILED
+        and target in {ReleaseState.PREPARED, ReleaseState.ACTIVATING}
+    ):
+        return target
     if target not in ALLOWED_TRANSITIONS[current]:
         raise ReleaseError(f"illegal release state transition: {current} -> {target}")
     return target
@@ -175,6 +187,7 @@ class ReleaseManager:
         self.readyz_interval_s = max(0.0, readyz_interval_s)
         self.probe_workers = (mode == "production") if probe_workers is None else probe_workers
         self.compose_runner = compose_runner or _default_compose_runner
+        self._custom_probe = probe_fn is not None
         self.probe_fn = probe_fn or _default_probe
         self.sleeper = sleeper
         self.versions_dir = release_root / "versions"
@@ -200,7 +213,11 @@ class ReleaseManager:
         vdir = self._version_dir(release_id)
         existing = self._read_json(vdir / "state.json")
         if existing is not None and existing.get("state") != state.value:
-            transition_release_state(ReleaseState(str(existing["state"])), state)
+            transition_release_state(
+                ReleaseState(str(existing["state"])),
+                state,
+                allow_empty_host_retry=not self.current_path.exists(),
+            )
         record: dict[str, object] = {
             "git_sha": manifest["git_sha"], "images": manifest["images"], "mode": self.mode,
             "note": note, "release_id": release_id, "state": state.value,
@@ -230,9 +247,18 @@ class ReleaseManager:
     def _compose(self, *args: str) -> None:
         self.compose_runner([str(self.platform_root / "deploy" / "sms-compose"), *args])
 
+    def _probe_readyz_once(self) -> bool:
+        if self.readyz_url == COMPOSE_WEB_READYZ_URL and not self._custom_probe:
+            try:
+                self._compose("probe-web-readyz")
+            except ReleaseError:
+                return False
+            return True
+        return self.probe_fn(self.readyz_url)
+
     def _wait_readyz(self) -> None:
         for attempt in range(self.readyz_attempts):
-            if self.probe_fn(self.readyz_url):
+            if self._probe_readyz_once():
                 return
             if attempt + 1 < self.readyz_attempts:
                 self.sleeper(self.readyz_interval_s)
@@ -250,9 +276,16 @@ class ReleaseManager:
         existing = self._read_json(vdir / "state.json")
         if existing is not None:
             same = self._read_json(vdir / "manifest.json") == manifest
-            if not same or existing.get("state") != "prepared":
-                raise ReleaseError(f"release {rel_id} already exists and cannot be overwritten")
-            return existing
+            existing_state = existing.get("state")
+            if same and existing_state == ReleaseState.PREPARED.value:
+                return existing
+            if (
+                same
+                and existing_state == ReleaseState.FAILED.value
+                and not self.current_path.exists()
+            ):
+                return self._write_state(rel_id, manifest, ReleaseState.PREPARED)
+            raise ReleaseError(f"release {rel_id} already exists and cannot be overwritten")
         _atomic_write_json(vdir / "manifest.json", manifest)
         return self._write_state(rel_id, manifest, ReleaseState.PREPARED)
 
@@ -324,10 +357,24 @@ class ReleaseManager:
         try:
             self._compose("up", "-d", "--remove-orphans")
             self._verify_runtime_health()
-        except Exception:
-            if prior_env is not None:
-                _atomic_write(self.environment_file, prior_env)
-            raise
+        except Exception as err:
+            cur_id = current.get("release_id")
+            try:
+                if prior_env is not None:
+                    _atomic_write(self.environment_file, prior_env)
+                else:
+                    cur_imgs = current.get("images")
+                    if isinstance(cur_imgs, dict):
+                        self._update_env_images({str(k): str(v) for k, v in cur_imgs.items()})
+                self._compose("up", "-d", "--remove-orphans")
+                self._verify_runtime_health()
+            except Exception as restore_err:
+                msg = (
+                    f"rollback to {target_id} failed ({err}) and restoring "
+                    f"{cur_id} failed ({restore_err})"
+                )
+                raise ReleaseError(msg) from restore_err
+            raise ReleaseError(f"rollback to {target_id} failed; restored {cur_id}: {err}") from err
         restored: dict[str, object] = {
             "git_sha": t_manifest["git_sha"], "images": t_manifest["images"], "mode": self.mode,
             "note": f"rolled_back_from:{current['release_id']}", "release_id": target_id,

@@ -14,6 +14,7 @@ from app.core import sql_repository as sql_repository_module
 from app.core.auth.accounts import SecurityPrincipal
 from app.services.outbox import (
     OutboxClaim,
+    OutboxDeferred,
     OutboxDispatcher,
     OutboxEventSpec,
     OutboxExecutor,
@@ -662,6 +663,16 @@ class FakeRepository:
     async def complete(self, event_id: UUID, lease_id: UUID) -> None:
         self.events.append(("complete", (event_id, lease_id)))
 
+    async def defer_execution(
+        self,
+        event_id: UUID,
+        lease_id: UUID,
+        next_attempt_at: datetime,
+        *,
+        reason: str = "MarketWindowDeferred",
+    ) -> None:
+        self.events.append(("deferred", (event_id, lease_id, next_attempt_at, reason)))
+
     async def fail_execution(
         self,
         event_id: UUID,
@@ -967,3 +978,75 @@ async def test_retry_dead_audit_references_batch_no_without_aggregate_id(
         expected["batch_no"] = expected_batch_no
     assert json.loads(audit_params["after"]) == expected
     assert "aggregate_id" not in audit_params
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("expected_type", "raw_reason", "expected_reason"),
+    [
+        ("chunk.ready", "MarketWindowDeferred", "MarketWindowDeferred"),
+        ("import.ready", "BulkAdmissionDeferred", "BulkAdmissionDeferred"),
+        ("import.ready", "13800138000 unsafe", "OutboxError"),
+    ],
+)
+async def test_executor_defers_chunk_and_import_events_with_sanitized_reason(
+    expected_type: str,
+    raw_reason: str,
+    expected_reason: str,
+) -> None:
+    moment = datetime(2026, 7, 12, 8, 5, tzinfo=UTC)
+    repository = FakeRepository()
+    claim = OutboxClaim(uuid4(), uuid4(), expected_type, ("ref-1",))
+    repository.claim = claim
+
+    async def effect(_: OutboxClaim) -> int:
+        raise OutboxDeferred(moment, reason=raw_reason)
+
+    assert (
+        await OutboxExecutor(repository).run(
+            claim.event_id,
+            expected_type=expected_type,
+            effect=effect,
+        )
+        == 0
+    )
+    assert (
+        "deferred",
+        (claim.event_id, claim.lease_id, moment, expected_reason),
+    ) in repository.events
+    assert not any(event[0] == "complete" for event in repository.events)
+
+
+@pytest.mark.asyncio
+async def test_defer_execution_sql_allows_chunk_and_import_without_violating_capacity_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    moment = datetime(2026, 7, 12, 8, 5, tzinfo=UTC)
+    connection = FakeConnection([FakeResult(rowcount=1)])
+    monkeypatch.setattr(
+        sql_repository_module,
+        "database_engine",
+        lambda _database_url: FakeEngine(connection),
+    )
+    settings = type("SettingsStub", (), {"database_url": "postgresql+asyncpg://test"})()
+    repository = SqlOutboxRepository(settings)
+    event_id = uuid4()
+    lease_id = uuid4()
+
+    await repository.defer_execution(
+        event_id,
+        lease_id,
+        moment,
+        reason="BulkAdmissionDeferred",
+    )
+
+    sql, params = connection.calls[0]
+    assert "event_type IN ('chunk.ready','import.ready')" in sql
+    assert "WHEN event_type='chunk.ready' AND :reason='MarketWindowDeferred'" in sql
+    assert "last_error=:reason" in sql
+    assert params == {
+        "event_id": event_id,
+        "lease_id": lease_id,
+        "next_attempt_at": moment,
+        "reason": "BulkAdmissionDeferred",
+    }

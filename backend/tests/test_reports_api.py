@@ -322,3 +322,80 @@ def test_revoked_scope_cannot_query_step_up_or_download(
     assert client.get(base + "/download", headers=headers).status_code == 404
     assert step_up.issues == [] and step_up.consumes == []
     assert not any(call[0] == "download" for call in service.calls)
+
+
+@pytest.mark.parametrize("error", [OSError("socket closed"), TimeoutError("auth store timeout")])
+def test_export_step_up_maps_socket_and_timeout_errors_to_503(
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    client, _, step_up = make_client(role="approver", decrypted=True)
+
+    async def fail_issue(**_kwargs: object) -> str:
+        raise error
+
+    monkeypatch.setattr(step_up, "issue", fail_issue)
+    response = client.post(
+        f"/api/v1/web/reports/export/{PUBLIC_ID}/step-up",
+        headers={"Authorization": "Bearer jwt"},
+        json={"password": "current-password"},
+    )
+    assert response.status_code == 503
+    assert response.json()["code"] == "AUTH_SESSION_UNAVAILABLE"
+
+
+@pytest.mark.parametrize(
+    ("failure_stage", "error", "expected_status", "expected_code"),
+    [
+        ("prepare", FileNotFoundError("missing ciphertext"), 404, "NOT_FOUND"),
+        ("prepare", ValueError("corrupted manifest"), 404, "NOT_FOUND"),
+        ("check_file", OSError("replaced file"), 404, "NOT_FOUND"),
+        ("precheck", TimeoutError("pg connect timeout"), 503, "DEPENDENCY_UNAVAILABLE"),
+        ("downloadable", OSError("pg connection reset"), 503, "DEPENDENCY_UNAVAILABLE"),
+        ("downloadable", TimeoutError("pg statement timeout"), 503, "DEPENDENCY_UNAVAILABLE"),
+    ],
+)
+def test_download_export_distinguishes_local_file_404_from_database_network_503(
+    monkeypatch: pytest.MonkeyPatch,
+    failure_stage: str,
+    error: Exception,
+    expected_status: int,
+    expected_code: str,
+) -> None:
+    client, service, step_up = make_client(role="approver", decrypted=True)
+    prepared_instances: list[FakePrepared] = []
+
+    class TrackingCodec:
+        def prepare_download(self, raw_path: str | Path, *, expected_task_id: int) -> FakePrepared:
+            if failure_stage == "prepare":
+                raise error
+            item = FakePrepared()
+            if failure_stage == "check_file":
+                def bad_check() -> None:
+                    raise error
+
+                item.assert_current = bad_check  # type: ignore[method-assign]
+            prepared_instances.append(item)
+            return item
+
+    client.app.dependency_overrides[module.get_export_codec] = TrackingCodec  # type: ignore[attr-defined]
+    if failure_stage == "precheck":
+        async def fail_precheck(*_args: object, **_kwargs: object) -> ExportTaskInfo:
+            raise error
+
+        monkeypatch.setattr(service, "precheck_downloadable", fail_precheck)
+    elif failure_stage == "downloadable":
+        async def fail_downloadable(*_args: object, **_kwargs: object) -> ExportTaskInfo:
+            raise error
+
+        monkeypatch.setattr(service, "get_downloadable", fail_downloadable)
+
+    response = client.get(
+        f"/api/v1/web/reports/export/{PUBLIC_ID}/download",
+        headers={"Authorization": "Bearer jwt", "X-Export-Step-Up": "one-use-export-token"},
+    )
+    assert response.status_code == expected_status
+    assert response.json()["code"] == expected_code
+    assert all(item.closed for item in prepared_instances)
+    if failure_stage == "downloadable":
+        assert len(step_up.consumes) == 1

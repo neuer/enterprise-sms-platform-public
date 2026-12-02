@@ -104,7 +104,7 @@ def scan_image(name: str, image: str, sha: str, scratch: Path, output: Path) -> 
                 "--input",
                 f"/evidence/{name}.tar",
                 "--scanners",
-                "vuln",
+                "vuln,secret,misconfig",
                 "--severity",
                 "HIGH,CRITICAL",
                 "--exit-code",

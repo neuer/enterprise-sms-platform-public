@@ -9,9 +9,11 @@ import { useConfirmActions } from "../lib/confirm"
 import { errorText } from "../lib/error"
 
 import { useLatestRead } from "../composables/useLatestRead"
+import { isSessionAbortError, useSessionOriginGuard } from "./useSessionGenerationGuard"
 
 export function useOpsQueue() {
   const { confirmAuditedAction } = useConfirmActions()
+  const captureOrigin = useSessionOriginGuard()
   const queue = ref<QueueStatus | null>(null)
 
   const forceResume = ref(false)
@@ -31,7 +33,7 @@ export function useOpsQueue() {
       const result = await getQueueStatus(signal)
       if (!signal.aborted) queue.value = result
     } catch (error) {
-      if (!signal.aborted) errorMessage.value = errorText(error, "运维数据加载失败")
+      if (!signal.aborted && !isSessionAbortError(error)) errorMessage.value = errorText(error, "运维数据加载失败")
     } finally {
       if (!signal.aborted) loading.value = false
     }
@@ -42,6 +44,7 @@ export function useOpsQueue() {
   async function recover(): Promise<void> {
     // 双队列均在运行时服务端只会恢复 0 个批次，直接拦截避免误导性成功提示。
     if (!queueBlocked.value || recovering.value) return
+    const isCurrent = captureOrigin()
     recovering.value = true
     try {
       if (
@@ -57,11 +60,12 @@ export function useOpsQueue() {
       )
         return
       const result = await resumeQueue(forceResume.value)
+      if (!isCurrent()) return
       queueRecovered.value = true
       ElMessage.success(`已恢复 ${result.resumed_batches} 个批次 · 本次操作已记入审计`)
       await load("queue")
     } catch (error) {
-      ElMessage.error(errorText(error, "队列恢复失败"))
+      if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "队列恢复失败"))
     } finally {
       recovering.value = false
     }

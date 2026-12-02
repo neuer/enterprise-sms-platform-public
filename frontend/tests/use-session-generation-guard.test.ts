@@ -2,7 +2,13 @@ import { effectScope } from "vue"
 import { describe, expect, it, vi } from "vitest"
 
 import { SESSION_CLEARING_EVENT } from "../src/api/sessionEvents"
-import { onSessionClearing, useSessionActionGuard } from "../src/composables/useSessionGenerationGuard"
+import { invalidateSessionGeneration, SessionGenerationStaleError } from "../src/api/sessionGeneration"
+import {
+  isSessionAbortError,
+  onSessionClearing,
+  useSessionActionGuard,
+  useSessionOriginGuard,
+} from "../src/composables/useSessionGenerationGuard"
 
 describe("useSessionGenerationGuard", () => {
   it("onSessionClearing 在作用域内自动绑定并在销毁时解绑，默认销毁不执行回调", () => {
@@ -103,5 +109,33 @@ describe("useSessionGenerationGuard", () => {
     const generationAfterStop = guard.generation.value
     window.dispatchEvent(new Event(SESSION_CLEARING_EVENT))
     expect(guard.generation.value).toBe(generationAfterStop)
+  })
+
+  it("isSessionAbortError 精确识别会话切换取消且不吞超时或业务异常", () => {
+    expect(isSessionAbortError(new SessionGenerationStaleError())).toBe(true)
+    expect(isSessionAbortError(new DOMException("会话已切换", "AbortError"))).toBe(true)
+    expect(isSessionAbortError(new DOMException("请求超时", "TimeoutError"))).toBe(false)
+    expect(isSessionAbortError(new Error("业务失败"))).toBe(false)
+    expect(isSessionAbortError("boom")).toBe(false)
+  })
+
+  it("useSessionOriginGuard 在会话代际失效、清理事件与作用域销毁后返回 false", () => {
+    const scope = effectScope()
+    const captureOrigin = scope.run(() => useSessionOriginGuard())!
+
+    const checkGeneration = captureOrigin()
+    expect(checkGeneration()).toBe(true)
+    invalidateSessionGeneration()
+    expect(checkGeneration()).toBe(false)
+
+    const checkClearing = captureOrigin()
+    expect(checkClearing()).toBe(true)
+    window.dispatchEvent(new Event(SESSION_CLEARING_EVENT))
+    expect(checkClearing()).toBe(false)
+
+    const checkDispose = captureOrigin()
+    expect(checkDispose()).toBe(true)
+    scope.stop()
+    expect(checkDispose()).toBe(false)
   })
 })

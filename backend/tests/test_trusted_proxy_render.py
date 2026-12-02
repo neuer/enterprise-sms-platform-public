@@ -24,15 +24,35 @@ def test_direct_mode_never_trusts_client_proxy_headers(tmp_path: Path) -> None:
 
 def test_external_tls_mode_renders_exact_host_trust_contract(tmp_path: Path) -> None:
     content = render("1", "192.0.2.10/32,2001:db8::10/128")
+    trusted_block = content.split("geo $realip_remote_addr $sms_trusted_proxy {", 1)[1].split(
+        "}", 1
+    )[0]
+    plaintext_block = content.split("geo $realip_remote_addr $sms_plaintext_client_allowed {", 1)[
+        1
+    ].split("}", 1)[0]
 
-    assert "192.0.2.10/32 1;" in content
-    assert "2001:db8::10/128 1;" in content
+    assert "192.0.2.10/32 1;" in trusted_block
+    assert "2001:db8::10/128 1;" in trusted_block
+    assert "127.0.0.1/32" not in trusted_block
+    assert "::1/128" not in trusted_block
     assert "set_real_ip_from 192.0.2.10/32;" in content
     assert "set_real_ip_from 2001:db8::10/128;" in content
+    assert "set_real_ip_from 127.0.0.1/32;" not in content
+    assert "set_real_ip_from ::1/128;" not in content
     assert "real_ip_header X-Forwarded-For;" in content
     assert "real_ip_recursive on;" in content
-    assert "geo $realip_remote_addr $sms_plaintext_client_allowed" in content
-    assert "default 0;" in content
+    assert "default 0;" in plaintext_block
+    assert "192.0.2.10/32 1;" in plaintext_block
+    assert "2001:db8::10/128 1;" in plaintext_block
+    assert "127.0.0.1/32 1;" in plaintext_block
+    assert "::1/128 1;" in plaintext_block
+
+    # Loopback already configured as trusted proxy must not emit duplicate geo entries.
+    with_loopback = render("1", "127.0.0.1/32,192.0.2.10/32")
+    plaintext_loop = with_loopback.split(
+        "geo $realip_remote_addr $sms_plaintext_client_allowed {", 1
+    )[1].split("}", 1)[0]
+    assert plaintext_loop.count("127.0.0.1/32 1;") == 1
 
 
 @pytest.mark.parametrize(

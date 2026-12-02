@@ -403,7 +403,10 @@ if promoted == 0:
                 findings = entry.get(finding_key) or []
                 if not isinstance(findings, list) or any(
                     not isinstance(item, dict)
-                    or item.get("Severity") in {"HIGH", "CRITICAL"}
+                    or (
+                        (finding_key != "Misconfigurations" or item.get("Status") != "PASS")
+                        and item.get("Severity") in {"HIGH", "CRITICAL"}
+                    )
                     for item in findings
                 ):
                     sys.stderr.write(f"blocking Trivy {finding_key} finding in {name}\n")

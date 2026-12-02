@@ -126,9 +126,12 @@ else
         backend_changed=1
         contract_changed=1
         ;;
-      scripts/*.py | scripts/*.sh | deploy/* | .github/* | .githooks/*)
+      scripts/*.py | scripts/*.sh | deploy/* | .github/* | .githooks/* | .cursor/* | .dockerignore)
         backend_changed=1
         app_code_changed=1
+        if [[ "$path" == .cursor/* || "$path" == .dockerignore ]]; then
+          contract_changed=1
+        fi
         ;;
       frontend/*)
         frontend_changed=1

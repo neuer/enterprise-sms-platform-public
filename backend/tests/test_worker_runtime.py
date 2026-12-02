@@ -128,3 +128,37 @@ def test_worker_runtime_stops_loop_when_resource_close_fails(
 
 async def _noop_close() -> None:
     return None
+
+
+def test_worker_runtime_cancels_active_rebuild_tasks_before_closing_pools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.usage_ledger import projection as projection_module
+
+    events: list[str] = []
+
+    async def close_resources() -> None:
+        events.append("close_runtime_resources")
+
+    monkeypatch.setattr(worker_runtime, "close_runtime_resources", close_resources)
+    runtime = worker_runtime.WorkerAsyncRuntime()
+
+    async def spawn_orphan_rebuild() -> None:
+        async def hang() -> int:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                events.append("rebuild_cancelled")
+                raise
+            return 0
+
+        task = asyncio.create_task(hang())
+        projection_module._ACTIVE_REBUILD_TASKS.add(task)
+        task.add_done_callback(projection_module._ACTIVE_REBUILD_TASKS.discard)
+        await asyncio.sleep(0)
+
+    runtime.run(spawn_orphan_rebuild())
+    runtime.close()
+
+    assert events == ["rebuild_cancelled", "close_runtime_resources"]
+    assert not projection_module._ACTIVE_REBUILD_TASKS

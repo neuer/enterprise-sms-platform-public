@@ -160,11 +160,24 @@ def test_bootstrap_prepare_activate_auto_rollback_and_manual_rollback(tmp_path: 
     assert rb_res["release_id"] == "rel-v1"
     assert mgr.status()[1]["current"]["release_id"] == "rel-v1"  # type: ignore[index]
 
-    # Manual rollback failure restores prior environment_file bytes cleanly.
-    ready_sequence[:] = [False, False]
+    # Manual rollback failure restores prior environment_file bytes AND recreates current stack!
+    calls.clear()
+    ready_sequence[:] = [False, False, True]
     with pytest.raises(rm.ReleaseError, match="readyz"):
         mgr.rollback("rel-v2")
     assert f"SMS_API_IMAGE=registry.example.com/sms/api@sha256:{'1' * 64}" in env_file.read_text()
+    up_calls = [cmd for cmd in calls if cmd[-3:] == ("up", "-d", "--remove-orphans")]
+    assert len(up_calls) == 2
+
+    # Manual rollback double-fault (target probe fails AND restoring current stack fails).
+    ready_sequence[:] = [False, False, False, False]
+    with pytest.raises(rm.ReleaseError, match="restoring rel-v1 failed"):
+        mgr.rollback("rel-v2")
+
+    # Re-activating previously SUCCEEDED (rel-v2) and ROLLED_BACK (rel-v3) releases succeeds!
+    ready_sequence[:] = [True, True]
+    assert mgr.activate("rel-v2")["state"] == "succeeded"
+    assert mgr.activate("rel-v3")["state"] == "succeeded"
 
 
 def test_sanitized_child_env_strips_private_wrapper_variables(
@@ -187,22 +200,48 @@ def test_first_release_failure_double_fault_and_cli(
     env_file = tmp_path / ".env"
     env_file.write_text("ENVIRONMENT=production\n", encoding="utf-8")
 
-    # Failure with no previous release restores env and marks FAILED.
+    # Failure with no previous release restores env and marks FAILED, then allows empty-host retry!
+    fail_empty = True
+
+    def flaky_empty_compose(_cmd: Sequence[str]) -> None:
+        if fail_empty:
+            raise rm.ReleaseError("migrate boom")
+
     mgr_empty = rm.ReleaseManager(
         platform_root=tmp_path,
         environment_file=env_file,
         release_root=tmp_path / "rel-empty",
         readyz_attempts=1,
-        compose_runner=lambda _c: (_ for _ in ()).throw(rm.ReleaseError("migrate boom")),
-        probe_fn=lambda _: False,
+        compose_runner=flaky_empty_compose,
+        probe_fn=lambda _: not fail_empty,
     )
     m0 = write_manifest(tmp_path / "m0" / "manifest.json", release_id="rel-fail0")
-    mgr_empty.prepare(m0)
     with pytest.raises(rm.ReleaseError, match="no previous release"):
-        mgr_empty.activate("rel-fail0")
+        mgr_empty.bootstrap(m0, confirm_empty_host=True)
     assert mgr_empty.status("rel-fail0")[1]["target"]["state"] == "failed"  # type: ignore[index]
     with pytest.raises(rm.ReleaseError, match="cannot rollback"):
         mgr_empty.rollback()
+
+    # Empty host retry via bootstrap recovers the same release_id cleanly.
+    fail_empty = False
+    retried = mgr_empty.bootstrap(m0, confirm_empty_host=True)
+    assert retried["state"] == "succeeded"
+
+    # Compose-internal readyz URL invokes `sms-compose probe-web-readyz` with default probe.
+    probe_compose_calls: list[tuple[str, ...]] = []
+    mgr_ext_tls = rm.ReleaseManager(
+        platform_root=tmp_path,
+        environment_file=env_file,
+        release_root=tmp_path / "rel-ext-tls",
+        readyz_url=rm.COMPOSE_WEB_READYZ_URL,
+        readyz_attempts=2,
+        readyz_interval_s=0.0,
+        compose_runner=lambda c: probe_compose_calls.append(tuple(c)),
+        sleeper=lambda _: None,
+    )
+    m_tls = write_manifest(tmp_path / "mtls" / "manifest.json", release_id="rel-tls-1")
+    assert mgr_ext_tls.bootstrap(m_tls, confirm_empty_host=True)["state"] == "succeeded"
+    assert any(cmd[-1] == "probe-web-readyz" for cmd in probe_compose_calls)
 
     # CLI main() end-to-end across prepare / bootstrap / status / start-gate / rollback.
     monkeypatch.setattr(rm, "_default_compose_runner", lambda _cmd: None)

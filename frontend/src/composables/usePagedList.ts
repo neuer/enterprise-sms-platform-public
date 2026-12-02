@@ -2,6 +2,7 @@ import { ElMessage } from "element-plus"
 import { ref, type Ref } from "vue"
 
 import { useLatestRead } from "./useLatestRead"
+import { isSessionAbortError } from "./useSessionGenerationGuard"
 
 import { errorText } from "../lib/error"
 
@@ -102,7 +103,7 @@ export function usePagedList<R extends PagedListResult<unknown>>(
       }
       if (needsCorrection) await load({ silent: loadOptions.silent, correction: true })
     } catch (error) {
-      if (signal.aborted || token !== loadToken) return
+      if (signal.aborted || token !== loadToken || isSessionAbortError(error)) return
       if (options.clearOnError) {
         items.value = []
         page.value = 1

@@ -263,3 +263,43 @@ def test_vmdk_mountinfo_isolation_and_single_disk_bypass(
         storage_root, allow_current_owner=True, etc_dir=etc_dir, docker_root=docker_root
     )
     assert res_sd["status"] == "passed"
+
+    # Production Linux preflight (allow_current_owner=False) without credential/env vars must
+    # default to /proc/1/mountinfo instead of silently skipping 5-VMDK isolation!
+    monkeypatch.delenv("SMS_STORAGE_HOST_MOUNTINFO_CREDENTIAL", raising=False)
+    monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
+    monkeypatch.delenv("SMS_STORAGE_MOUNTINFO_PATH", raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(
+        preflight,
+        "_expected_owner",
+        lambda _spec, *, allow_current_owner: (os.geteuid(), os.getegid()),
+    )
+    missing_proc_mountinfo = tmp_path / "missing-proc1-mountinfo"
+    monkeypatch.setattr(preflight, "DEFAULT_HOST_MOUNTINFO", missing_proc_mountinfo)
+
+    # With single-disk-standard still present, missing /proc/1/mountinfo is skipped cleanly.
+    res_linux_sd = preflight.run_preflight(
+        storage_root, allow_current_owner=False, etc_dir=etc_dir, docker_root=docker_root
+    )
+    assert res_linux_sd["status"] == "passed"
+
+    # Without single-disk-standard, unreadable /proc/1/mountinfo fails closed!
+    state_file.unlink()
+    res_linux_unreadable = preflight.run_preflight(
+        storage_root, allow_current_owner=False, etc_dir=etc_dir, docker_root=docker_root
+    )
+    assert res_linux_unreadable["errors"] == ["mountinfo_unreadable"]
+
+    # Non-isolated mountinfo read via default fallback also fails closed!
+    bad_proc_mountinfo = tmp_path / "bad-proc1-mountinfo"
+    bad_proc_mountinfo.write_text(
+        "29 1 253:0 / / rw,relatime shared:1 - ext4 /dev/mapper/root rw\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(preflight, "DEFAULT_HOST_MOUNTINFO", bad_proc_mountinfo)
+    res_linux_bad = preflight.run_preflight(
+        storage_root, allow_current_owner=False, etc_dir=etc_dir, docker_root=docker_root
+    )
+    assert res_linux_bad["status"] == "failed"
+    assert any("mount_missing" in str(x) for x in res_linux_bad["errors"])  # type: ignore[union-attr]

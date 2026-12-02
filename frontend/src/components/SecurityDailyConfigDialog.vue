@@ -9,13 +9,12 @@ import {
 } from "../api/securityDaily"
 import { useAdminStepUp } from "../composables/useAdminStepUp"
 import { useLatestRead } from "../composables/useLatestRead"
-import { onSessionClearing } from "../composables/useSessionGenerationGuard"
-import { useConfirmActions } from "../lib/confirm"
+import { isSessionAbortError, onSessionClearing, useSessionOriginGuard } from "../composables/useSessionGenerationGuard"
 import { apiErrorMessage } from "../lib/securityDaily"
 import AdminStepUpDialog from "./AdminStepUpDialog.vue"
 
 const adminStepUp = useAdminStepUp()
-const { captureCurrent } = useConfirmActions()
+const captureOrigin = useSessionOriginGuard()
 const configOpen = defineModel<boolean>({ default: false })
 const emit = defineEmits<{ saved: []; loading: [value: boolean] }>()
 const configLoading = ref(false)
@@ -34,7 +33,11 @@ function clearConfigurationSecrets(): void {
   read.cancel()
   configLoading.value = false
   configApiKey.value = ""
+  configRecipients.value = ""
   clearConfigApiKey.value = false
+  configEnabled.value = false
+  configErrorMessage.value = ""
+  currentConfiguration.value = null
 }
 
 async function openConfiguration(): Promise<void> {
@@ -50,7 +53,7 @@ async function openConfiguration(): Promise<void> {
     configEnabled.value = configuration.enabled
     configRecipients.value = configuration.recipients.join("\n")
   } catch (error) {
-    if (signal.aborted) return
+    if (signal.aborted || isSessionAbortError(error)) return
     configErrorMessage.value = apiErrorMessage(error, "安全日报配置暂不可用，请刷新重试")
   } finally {
     if (!signal.aborted) configLoading.value = false
@@ -97,7 +100,7 @@ async function saveConfiguration(): Promise<void> {
     resend_api_key: clearConfigApiKey.value ? "" : configApiKey.value.trim() || null,
     expected_config_version: currentConfiguration.value.config_version,
   }
-  const isCurrent = captureCurrent()
+  const isCurrent = captureOrigin()
   configApiKey.value = ""
   configSaving.value = true
   configErrorMessage.value = ""
@@ -122,7 +125,7 @@ async function saveConfiguration(): Promise<void> {
     ElMessage.success("安全日报配置已保存 · 本次操作已记入审计")
     emit("saved")
   } catch (error) {
-    if (isCurrent() && configOpen.value)
+    if (isCurrent() && configOpen.value && !isSessionAbortError(error))
       configErrorMessage.value = apiErrorMessage(error, "安全日报配置保存失败，请检查输入")
   } finally {
     payload.resend_api_key = null
@@ -134,7 +137,13 @@ watch(configOpen, (open) => {
   if (open) void openConfiguration()
   else clearConfigurationSecrets()
 })
-onSessionClearing(clearConfigurationSecrets, { runOnDispose: true })
+onSessionClearing(
+  () => {
+    configOpen.value = false
+    clearConfigurationSecrets()
+  },
+  { runOnDispose: true },
+)
 </script>
 <template>
   <AdminStepUpDialog :controller="adminStepUp" />

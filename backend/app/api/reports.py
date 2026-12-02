@@ -628,6 +628,8 @@ async def export_step_up(
         )
     except ExportNotFound as error:
         raise ApiError(404, "NOT_FOUND", str(error), None) from None
+    except (SQLAlchemyError, OSError, TimeoutError):
+        raise ApiError(503, "AUTH_SESSION_UNAVAILABLE", "二次认证授权暂不可用", None) from None
     if not task.decrypted:
         raise ApiError(400, "INVALID_PARAM", "掩码导出不需要二次认证", None)
     try:
@@ -639,7 +641,7 @@ async def export_step_up(
         )
     except ExportStepUpExpired:
         raise ApiError(401, "STEP_UP_REQUIRED", "二次认证失败", None) from None
-    except (RedisError, SQLAlchemyError):
+    except (RedisError, SQLAlchemyError, OSError, TimeoutError):
         raise ApiError(503, "AUTH_SESSION_UNAVAILABLE", "二次认证授权暂不可用", None) from None
     return ExportStepUpResponseModel(token=token)
 
@@ -678,7 +680,9 @@ async def _prepare_export_download(
         )
     )
     try:
-        return await asyncio.shield(work)
+        prepared = await asyncio.shield(work)
+    except (OSError, ValueError, InvalidTag) as error:
+        raise ExportNotFound("导出文件不存在、不可用或已过期") from error
     except BaseException:
         # 客户端取消不会让线程结果遗失；迟到句柄也必须显式关闭。
         def close_late(result: asyncio.Task[PreparedExportDownload]) -> None:
@@ -687,6 +691,10 @@ async def _prepare_export_download(
 
         work.add_done_callback(close_late)
         raise
+    if prepared.row_count is not None and prepared.row_count != task.row_count:
+        prepared.close()
+        raise ExportNotFound("导出文件不存在、不可用或已过期")
+    return prepared
 
 
 @router.get(
@@ -715,8 +723,6 @@ async def download_export(
         if task.decrypted and export_step_up_token is None:
             raise ExportStepUpExpired("明文导出需要二次认证")
         prepared = await _prepare_export_download(codec, task)
-        if prepared.row_count is not None and prepared.row_count != task.row_count:
-            raise ValueError("export row count does not match authorized task")
         if task.decrypted:
             assert export_step_up_token is not None
             await step_up_service.consume(
@@ -726,6 +732,13 @@ async def download_export(
                 public_id=public_id,
             )
         authorization = ExportDownloadAuthorization.from_claims(claims)
+
+        def check_file() -> None:
+            assert prepared is not None
+            try:
+                prepared.assert_current()
+            except (OSError, ValueError, InvalidTag) as error:
+                raise ExportNotFound("导出文件不存在、不可用或已过期") from error
 
         async def recheck_session(connection: AsyncConnection) -> None:
             if credentials is None:
@@ -752,7 +765,7 @@ async def download_export(
             public_id,
             authorization=authorization,
             expected=task,
-            check_file=prepared.assert_current,
+            check_file=check_file,
             recheck_session=recheck_session,
             ip=_ip(request),
         )
@@ -765,9 +778,9 @@ async def download_export(
         raise ApiError(
             503, "AUTH_SESSION_UNAVAILABLE", "下载二次认证状态暂不可用", None
         ) from None
-    except (ExportNotFound, OSError, ValueError, InvalidTag):
+    except ExportNotFound:
         raise ApiError(404, "NOT_FOUND", "导出文件不存在、不可用或已过期", None) from None
-    except SQLAlchemyError:
+    except (SQLAlchemyError, OSError, TimeoutError):
         raise ApiError(503, "DEPENDENCY_UNAVAILABLE", "下载状态暂不可用", None) from None
     finally:
         if prepared is not None and not response_owns_resource:

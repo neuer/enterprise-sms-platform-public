@@ -307,6 +307,30 @@ class SqlImportRepository(SqlRepositoryBase):
             )
             return [str(value) for value in result.scalars()]
 
+    async def is_parse_settled(self, import_id: str) -> bool:
+        """判断导入解析是否已达终态、已过期或不存在；未终态时禁止提前完成 Outbox。"""
+
+        async with self._engine().connect() as connection:
+            active = await connection.scalar(
+                text(
+                    """
+                    SELECT EXISTS(
+                      SELECT 1 FROM import_task
+                      WHERE import_id=CAST(:import_id AS uuid)
+                        AND parse_status IN ('staging','pending','processing')
+                        AND expires_at>now()
+                        AND NOT (
+                          parse_status='processing'
+                          AND parse_lease_expires_at<=now()
+                          AND parse_attempts>=3
+                        )
+                    )
+                    """
+                ),
+                {"import_id": import_id},
+            )
+            return not bool(active)
+
     async def claim_parse(self, import_id: str) -> ImportParseClaim | None:
         lease_id = uuid4()
         engine = self._engine()

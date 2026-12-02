@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from app.core.apikey import issue_api_key_record
+from app.core.audit import validate_audit_payload
 from app.core.auth.identity import validate_local_login_name
 from app.core.auth.password_screening import OfflinePasswordScreen, PasswordScreeningUnavailable
 from app.core.auth.passwords import (
@@ -29,6 +30,7 @@ from app.core.auth.passwords import (
 from app.core.auth.temporary_password import TEMPORARY_PASSWORD_EXPIRY_SQL
 from app.core.bounded_executor import run_bounded
 from app.core.runtime_resources import bind_connection_audit_subject
+from app.core.sensitive_text import PHONE_IN_TEXT
 from app.services.crypto import (
     CryptoService,
     EncryptionContext,
@@ -238,6 +240,13 @@ class SqlInitAdminRepository:
                     account_id=account_id,
                     identity_id=identity_id,
                 )
+                validate_audit_payload(
+                    {
+                        "provider_code": "local",
+                        "username": username,
+                        "credential_change_required": True,
+                    }
+                )
                 await connection.execute(
                     text(
                         """
@@ -289,9 +298,13 @@ class InitAdminService:
         display_name: str,
     ) -> str:
         normalized = validate_local_login_name(username)
+        if PHONE_IN_TEXT.search(normalized):
+            raise InitAdminError("管理员用户名不得包含手机号")
         normalized_display_name = display_name.strip()
         if not normalized_display_name or len(normalized_display_name) > 128:
             raise InitAdminError("管理员显示名称不能为空且不得超过 128 字符")
+        if PHONE_IN_TEXT.search(normalized_display_name):
+            raise InitAdminError("管理员显示名称不得包含手机号")
         temporary_password = generate_temporary_password(
             username=normalized,
             length=20,

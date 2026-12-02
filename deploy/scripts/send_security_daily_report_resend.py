@@ -19,7 +19,11 @@ from pathlib import Path
 from typing import Protocol
 from uuid import UUID, uuid4
 
-import render_security_daily_report as renderer
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+import render_security_daily_report as renderer  # noqa: E402
 
 RESEND_HOST = "api.resend.com"
 RESEND_PORT = 443
@@ -391,8 +395,8 @@ def _recipient_set_digest(recipients: Sequence[str]) -> str:
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
-def _boot_generation(control_dir: Path) -> str:
-    path = control_dir / ".mailer-boot"
+def _boot_generation(request_dir: Path) -> str:
+    path = request_dir / ".mailer-boot"
     if path.is_file():
         value = path.read_text(encoding="utf-8").strip()
         if value and len(value) <= 64 and " " not in value:
@@ -525,7 +529,8 @@ def _write_control_result(
         raise ResendConfigurationError("control result date is invalid")
     safe_error = error[:MAX_CONTROL_ERROR_LENGTH] if error else None
     result_dir = control_dir / "results"
-    result_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not result_dir.is_dir():
+        result_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     destination = result_dir / f"{request_id}.json"
     temporary = result_dir / f".{request_id}.{uuid4().hex}.tmp"
     body = {
@@ -616,10 +621,12 @@ def serve_control(
     if poll_seconds <= 0 or poll_seconds > 60:
         raise ResendConfigurationError("control polling interval is invalid")
     request_dir = control_dir / "requests"
-    request_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not request_dir.is_dir():
+        request_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     result_dir = control_dir / "results"
-    result_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    boot_generation = _boot_generation(control_dir)
+    if not result_dir.is_dir():
+        result_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    boot_generation = _boot_generation(request_dir)
     wait = sleep or time.sleep
     while True:
         processed = False

@@ -1,6 +1,11 @@
 import { computed, getCurrentScope, onScopeDispose, readonly, ref, type ComputedRef, type Ref } from "vue"
 
 import { SESSION_CLEARING_EVENT } from "../api/sessionEvents"
+import {
+  captureSessionOperationOrigin,
+  isSessionOperationOriginCurrent,
+  SessionGenerationStaleError,
+} from "../api/sessionGeneration"
 
 export interface SessionClearingOptions {
   /** 作用域销毁时是否同步执行一次清理回调。 */
@@ -15,6 +20,27 @@ export interface SessionActionGuard {
   isCurrent: (token: number) => boolean
   finish: (token: number) => void
   invalidate: () => void
+}
+
+/** 判断异常是否源于会话退役/代际切换主动中止（登出或 401 退役时禁止将其作为业务错误弹窗）。 */
+export function isSessionAbortError(error: unknown): boolean {
+  return error instanceof SessionGenerationStaleError || (error instanceof DOMException && error.name === "AbortError")
+}
+
+/** 绑定当前响应式作用域与会话代际来源：登出在途、401 退役、清理事件与作用域销毁后均返回 false。 */
+export function useSessionOriginGuard(): () => () => boolean {
+  let epoch = 0
+  onSessionClearing(
+    () => {
+      epoch += 1
+    },
+    { runOnDispose: true },
+  )
+  return () => {
+    const capturedEpoch = epoch
+    const origin = captureSessionOperationOrigin()
+    return () => capturedEpoch === epoch && isSessionOperationOriginCurrent(origin)
+  }
 }
 
 /** 订阅会话清理事件，并在当前响应式作用域销毁时自动解绑（可选同步执行清理回调）。 */

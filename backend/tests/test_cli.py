@@ -287,6 +287,22 @@ async def test_init_admin_requires_display_flag_and_real_tty_before_database_wri
             show_temporary_password=True,
             output=FakeTty(is_tty=False),
         )
+    with pytest.raises(module.InitAdminError, match="手机号"):
+        await module.run_init_admin(
+            service,
+            username="admin-13800138000",
+            display_name="系统管理员",
+            show_temporary_password=True,
+            output=FakeTty(),
+        )
+    with pytest.raises(module.InitAdminError, match="手机号"):
+        await module.run_init_admin(
+            service,
+            username="admin",
+            display_name="值班员13800138000",
+            show_temporary_password=True,
+            output=FakeTty(),
+        )
 
     assert repository.calls == []
 

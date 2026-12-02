@@ -10,10 +10,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import lru_cache
 from time import monotonic
-from typing import Literal, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Literal, NamedTuple, Protocol
 
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
+
+if TYPE_CHECKING:
+    from app.settings import Settings
 
 LOGGER = logging.getLogger(__name__)
 
@@ -851,3 +854,43 @@ def get_send_admission_guard() -> SendAdmissionGuard:
     from app.services.send_admission_repository import SqlSendAdmissionRepository
 
     return SendAdmissionGuard(SqlSendAdmissionRepository())
+
+
+@lru_cache(maxsize=1)
+def _get_worker_send_admission_guard() -> SendAdmissionGuard:
+    """Worker 默认 Settings 进程内单例，避免重发任务重复构建准入池。"""
+
+    from app.services.send_admission_repository import SqlSendAdmissionRepository
+    from app.settings import get_settings
+
+    return SendAdmissionGuard(SqlSendAdmissionRepository(get_settings()))
+
+
+def resolve_send_admission_guard(settings: Settings | None = None) -> SendAdmissionGuard:
+    """按配置实例与运行组件返回准入守卫；自定义配置不复用默认 API 单例。"""
+
+    from app.services.send_admission_repository import SqlSendAdmissionRepository
+    from app.settings import get_settings
+
+    if settings is None:
+        default_settings = get_settings()
+        component = getattr(default_settings, "sms_component", "api")
+        if component == "api":
+            return get_send_admission_guard()
+        if component == "worker":
+            return _get_worker_send_admission_guard()
+        return SendAdmissionGuard(SqlSendAdmissionRepository(default_settings))
+
+    cache_info = getattr(get_settings, "cache_info", None)
+    cached_default = (
+        (get_settings() if cache_info().currsize else None)
+        if callable(cache_info)
+        else get_settings()
+    )
+    if settings is cached_default:
+        component = getattr(settings, "sms_component", "api")
+        if component == "api":
+            return get_send_admission_guard()
+        if component == "worker":
+            return _get_worker_send_admission_guard()
+    return SendAdmissionGuard(SqlSendAdmissionRepository(settings))

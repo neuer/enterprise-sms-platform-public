@@ -21,6 +21,7 @@ import PhoneMask from "../components/PhoneMask.vue"
 import { blacklistReply, listReplies, type ReplyDisposition, type ReplyItem } from "../api/replies"
 
 import { usePagedList } from "../composables/usePagedList"
+import { isSessionAbortError, onSessionClearing, useSessionOriginGuard } from "../composables/useSessionGenerationGuard"
 
 import { useConfirmActions } from "../lib/confirm"
 import { errorText } from "../lib/error"
@@ -29,6 +30,7 @@ import { formatDateTime } from "../lib/time"
 import { useSessionStore } from "../stores/session"
 
 const { confirmAuditedAction } = useConfirmActions()
+const captureOrigin = useSessionOriginGuard()
 const session = useSessionStore()
 // 测试环境未安装路由时 useRouter 返回 undefined，跳转入口做空值守卫。
 const router = useRouter()
@@ -56,6 +58,7 @@ const {
   load,
   search: listSearch,
   reset,
+  cancel,
 } = usePagedList({
   fetcher: (page, signal) =>
     listReplies(
@@ -126,6 +129,7 @@ function openBatch(batchNo: string): void {
 async function optout(item: ReplyItem): Promise<void> {
   item = { ...item }
   if (optingOutId.value !== null) return
+  const isCurrent = captureOrigin()
   // 进函数即置 busy（confirm 之前），确认框期间拦截重复点击。
   optingOutId.value = item.id
   try {
@@ -139,14 +143,28 @@ async function optout(item: ReplyItem): Promise<void> {
     )
       return
     await blacklistReply(item.id)
+    if (!isCurrent()) return
     ElMessage.success("已加入退订黑名单 · 本次操作已记入审计")
     await load()
   } catch (error) {
-    ElMessage.error(errorText(error, "退订加黑失败"))
+    if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "退订加黑失败"))
   } finally {
     optingOutId.value = null
   }
 }
+
+function clearReplyState(): void {
+  cancel()
+  phone.value = ""
+  range.value = null
+  disposition.value = "all"
+  page.value = 1
+  items.value = []
+  total.value = 0
+  errorMessage.value = ""
+}
+
+onSessionClearing(clearReplyState, { runOnDispose: true })
 
 onMounted(load)
 </script>

@@ -17,6 +17,7 @@ import {
 import LoadErrorAlert from "../../components/LoadErrorAlert.vue"
 import type { AdminStepUpController } from "../../composables/useAdminStepUp"
 import { useLatestRead } from "../../composables/useLatestRead"
+import { isSessionAbortError, useSessionOriginGuard } from "../../composables/useSessionGenerationGuard"
 import { useConfirmActions } from "../../lib/confirm"
 import { errorText } from "../../lib/error"
 import { ROLE_LABELS } from "../../lib/labels"
@@ -27,6 +28,7 @@ const props = defineProps<{
 }>()
 
 const { confirmAction, confirmAuditedAction } = useConfirmActions()
+const captureOrigin = useSessionOriginGuard()
 const providerRead = useLatestRead()
 
 const adProvider = ref<AuthProviderAdmin | null>(null)
@@ -75,7 +77,10 @@ const canActivateProvider = computed(
     (!adProvider.value.enabled || adProvider.value.active_version !== adProvider.value.draft_version),
 )
 
+let editGeneration = 0
+
 function hydrateProvider(provider: AuthProviderAdmin): void {
+  editGeneration += 1
   adProvider.value = provider
   Object.assign(adForm, provider.draft_config)
   providerDirty.value = false
@@ -95,7 +100,7 @@ async function loadProvider(): Promise<void> {
     roleMappingsRevision.value = mappings.revision
     roleMappings.value = mappings.mappings.map((item) => ({ ...item, rowKey: ++roleMappingKeySeq }))
   } catch (error) {
-    if (signal.aborted) return
+    if (signal.aborted || isSessionAbortError(error)) return
     providerError.value = errorText(error, "认证源配置加载失败")
   } finally {
     if (!signal.aborted) providerLoading.value = false
@@ -103,6 +108,7 @@ async function loadProvider(): Promise<void> {
 }
 
 function markProviderDirty(): void {
+  editGeneration += 1
   providerDirty.value = true
   disabledPreserved.value = false
 }
@@ -124,6 +130,8 @@ function providerDraft(): LdapProviderConfig {
 }
 
 async function saveProviderDraft(): Promise<void> {
+  if (providerSaving.value || testing.value) return
+  const isCurrent = captureOrigin()
   providerSaving.value = true
   try {
     const config = providerDraft()
@@ -132,35 +140,43 @@ async function saveProviderDraft(): Promise<void> {
       "修改 AD 认证源配置",
       (token) => saveAuthProviderDraft("ad", config, token),
     )
-    if (!saved) return
+    if (!saved || !isCurrent()) return
     hydrateProvider(saved)
     disabledPreserved.value = false
     ElMessage.success("AD 配置草稿已保存，请测试当前版本 · 本次操作已记入审计")
   } catch (error) {
-    ElMessage.error(errorText(error, "AD 配置草稿保存失败"))
+    if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "AD 配置草稿保存失败"))
   } finally {
     providerSaving.value = false
   }
 }
 
 async function runProviderTest(): Promise<void> {
+  if (testing.value || providerSaving.value) return
+  const isCurrent = captureOrigin()
+  const testedGeneration = editGeneration
   testing.value = true
   try {
     const result = await testAuthProvider("ad")
-    hydrateProvider(await getAuthProvider("ad"))
+    if (!isCurrent() || editGeneration !== testedGeneration || providerDirty.value) return
+    const latest = await getAuthProvider("ad")
+    if (!isCurrent() || editGeneration !== testedGeneration || providerDirty.value) return
+    hydrateProvider(latest)
     if (result.success) {
       ElMessage.success("AD 当前草稿连接测试通过")
     } else {
       ElMessage.error(`连接测试失败：${result.result_code}`)
     }
   } catch (error) {
-    ElMessage.error(errorText(error, "AD 连接测试失败"))
+    if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "AD 连接测试失败"))
   } finally {
     testing.value = false
   }
 }
 
 async function activateProvider(): Promise<void> {
+  if (providerSaving.value || testing.value) return
+  const isCurrent = captureOrigin()
   providerSaving.value = true
   try {
     if (!adProvider.value) return
@@ -173,20 +189,22 @@ async function activateProvider(): Promise<void> {
       "变更 AD 认证源启用状态",
       (token) => activateAuthProvider("ad", token),
     )
-    if (!saved) return
+    if (!saved || !isCurrent()) return
     hydrateProvider(saved)
     disabledPreserved.value = false
     ElMessage.success("AD 认证源已启用 · 本次操作已记入审计")
   } catch (error) {
-    ElMessage.error(errorText(error, "AD 认证源启用失败"))
+    if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "AD 认证源启用失败"))
   } finally {
     providerSaving.value = false
   }
 }
 
 async function disableProvider(): Promise<void> {
+  if (providerSaving.value || testing.value) return
   const provider = adProvider.value
   if (!provider) return
+  const isCurrent = captureOrigin()
   if (
     !(await confirmAuditedAction({
       title: "确认停用 AD",
@@ -199,7 +217,7 @@ async function disableProvider(): Promise<void> {
     return
   try {
     providerSaving.value = true
-    if (!adProvider.value) return
+    if (!adProvider.value || !isCurrent()) return
     const saved = await props.adminStepUp.run(
       {
         operation: "provider_enable_disable",
@@ -209,12 +227,12 @@ async function disableProvider(): Promise<void> {
       "变更 AD 认证源启用状态",
       (token) => disableAuthProvider("ad", token),
     )
-    if (!saved) return
+    if (!saved || !isCurrent()) return
     hydrateProvider(saved)
     disabledPreserved.value = true
     ElMessage.success("AD 已停用，配置与角色映射均已保留 · 本次操作已记入审计")
   } catch (error) {
-    ElMessage.error(errorText(error, "AD 认证源停用失败"))
+    if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "AD 认证源停用失败"))
   } finally {
     providerSaving.value = false
   }
@@ -232,14 +250,16 @@ function removeRoleMapping(index: number): void {
 
 async function reloadRoleMappings(): Promise<void> {
   if (mappingsSaving.value) return
+  const isCurrent = captureOrigin()
   if (!(await confirmAction({ title: "重新加载角色映射", body: "将丢弃本页未保存的映射草稿，读取最新映射。" }))) return
   mappingsSaving.value = true
   try {
     const result = await listAuthProviderRoleMappings("ad")
+    if (!isCurrent()) return
     roleMappingsRevision.value = result.revision
     roleMappings.value = result.mappings.map((item) => ({ ...item, rowKey: ++roleMappingKeySeq }))
   } catch (error) {
-    ElMessage.error(errorText(error, "角色映射加载失败"))
+    if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "角色映射加载失败"))
   } finally {
     mappingsSaving.value = false
   }
@@ -247,6 +267,7 @@ async function reloadRoleMappings(): Promise<void> {
 
 async function saveRoleMappings(): Promise<void> {
   if (mappingsSaving.value || !roleMappingsRevision.value) return
+  const isCurrent = captureOrigin()
   mappingsSaving.value = true
   try {
     const mappings = roleMappings.value
@@ -266,12 +287,12 @@ async function saveRoleMappings(): Promise<void> {
       "替换 AD 目录组角色映射",
       (token) => replaceAuthProviderRoleMappings("ad", mappings, expectedRevision, token),
     )
-    if (!result) return
+    if (!result || !isCurrent()) return
     roleMappingsRevision.value = result.revision
     roleMappings.value = result.mappings.map((item) => ({ ...item, rowKey: ++roleMappingKeySeq }))
     ElMessage.success("AD 目录组角色映射已更新 · 本次操作已记入审计")
   } catch (error) {
-    ElMessage.error(errorText(error, "角色映射保存失败"))
+    if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "角色映射保存失败"))
   } finally {
     mappingsSaving.value = false
   }
@@ -334,7 +355,12 @@ onMounted(() => {
       </div>
       <p v-if="disabledPreserved" class="provider-preserved">配置与角色映射均已保留，可随时重新测试并启用。</p>
 
-      <el-form class="provider-form" label-position="top" @submit.prevent="saveProviderDraft">
+      <el-form
+        class="provider-form"
+        :disabled="testing || providerSaving"
+        label-position="top"
+        @submit.prevent="saveProviderDraft"
+      >
         <div class="provider-field-grid">
           <el-form-item label="LDAP 服务地址" required>
             <el-input

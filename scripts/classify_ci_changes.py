@@ -111,8 +111,13 @@ def _rule(path: str) -> tuple[RuleResult, bool]:
         return NONE, False
     if path.startswith("docs/plans/") or fnmatchcase(path, "docs/TEST-REPORT-*"):
         return NONE, False
+    if (
+        path in {"backend/README.md", "docs/ACCEPTANCE.md", "docs/PERFORMANCE.md"}
+        or (path.startswith("deploy/") and path.endswith(".md"))
+    ):
+        return BACKEND, False
     # 普通说明文档只保留规格/不变量门禁；受保护运行手册已经在前面匹配。
-    if path.endswith(".md") and path.startswith(("docs/", "backend/", "frontend/", "deploy/")):
+    if path.endswith(".md") and path.startswith(("docs/", "backend/", "frontend/")):
         return NONE, False
     if path in CI_CONTROL_SCRIPTS or path.startswith(".github/"):
         return FULL, False
@@ -130,10 +135,6 @@ def _rule(path: str) -> tuple[RuleResult, bool]:
         return BACKEND, False
     if path in BACKEND_RUNTIME_FILES:
         return BACKEND_G2, False
-    if path == "backend/README.md":
-        return BACKEND, False
-    if path.startswith("deploy/") and path.endswith(".md"):
-        return BACKEND, False
     if path.startswith("deploy/"):
         return BACKEND_G2, False
     if path.startswith("scripts/check_") and path.endswith(".py"):

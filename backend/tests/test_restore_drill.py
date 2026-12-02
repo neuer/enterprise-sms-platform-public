@@ -109,7 +109,11 @@ class FakeRestoreRunner(rd.CommandRunner):
         if "drill-crypto-probe" in cmd:
             return json.dumps(
                 {
-                    "counts": {"encrypted_columns": 15, "encrypted_rows": 0},
+                    "counts": {
+                        "audit_context_keys": 4,
+                        "encrypted_columns": 15,
+                        "encrypted_rows": 0,
+                    },
                     "status": self.probe_status,
                 }
             )
@@ -251,7 +255,9 @@ def test_bundle_edge_errors(tmp_path: Path) -> None:
     bad_probes = (
         "[]",
         '{"counts": {}}',
-        '{"counts": {"encrypted_columns": 15}, "status": "bad"}',
+        '{"counts": {"encrypted_columns": 15}, "status": "performed"}',
+        '{"counts": {"encrypted_columns": 15, "audit_context_keys": 3}, "status": "performed"}',
+        '{"counts": {"encrypted_columns": 15, "audit_context_keys": 4}, "status": "bad"}',
     )
     for bad_probe in bad_probes:
         with pytest.raises(ValueError, match="crypto probe"):
@@ -335,6 +341,11 @@ def test_restore_service_success_cleanup_and_cli(
     assert res.status == "verified"
     assert res.alembic_version == "0032_head"
     assert res.checks["audit_append_only"] is True
+    assert res.checks["runtime_roles_least_privilege"] is True
+    sql_queries = [c[-1] for c in runner.calls if "alembic_version" in c[-1]]
+    assert len(sql_queries) == 1
+    assert "has_table_privilege('sms_metrics', 'audit_log', 'INSERT')" in sql_queries[0]
+    assert "rolsuper OR rolcreatedb OR rolcreaterole" in sql_queries[0]
     assert json.loads(report.read_text("utf-8"))["snapshot_id"] == res.snapshot_id
     assert any("DROP DATABASE" in " ".join(c) for c in runner.calls)
 
@@ -352,13 +363,35 @@ def test_restore_service_success_cleanup_and_cli(
     with pytest.raises(rd.RestoreCleanupFailure, match="failed to drop"):
         rd.RestoreService(cfg, runner=FakeRestoreRunner(fail_drop=True)).execute()
 
-    # Missing DRILL_ENV via CLI returns exit 1 JSON error; patched runner via CLI returns 0.
+    # Missing DRILL_ENV via CLI returns exit 1 structured lifecycle_alert; patched runner returns 0.
     monkeypatch.delenv("DRILL_ENV")
     assert rd.main([str(db_path), str(manifest_path), "--allow-current-owner"]) == 1
-    assert json.loads(capsys.readouterr().out)["status"] == "failed"
+    missing_env_alert = json.loads(capsys.readouterr().out)
+    assert missing_env_alert["status"] == "failed"
+    assert missing_env_alert["event"] == "lifecycle_alert"
+    assert missing_env_alert["error_type"] == "ValueError"
 
     monkeypatch.setenv("DRILL_ENV", "1")
-    monkeypatch.setattr(rd, "CommandRunner", lambda: FakeRestoreRunner())
+    rt_dir = tmp_path / "rt-lock-parent"
+    rt_dir.mkdir(mode=0o700)
+    rt_dir.chmod(0o700)
+    monkeypatch.setenv("SMS_RUNTIME_ROOT", str(rt_dir / "secrets"))
+    observed_lock_env: list[tuple[str | None, str | None]] = []
+
+    class LockInspectingRunner(FakeRestoreRunner):
+        def run(
+            self,
+            args: Sequence[str],
+            *,
+            env: Mapping[str, str] | None = None,
+            timeout_seconds: float = 300.0,
+        ) -> str:
+            observed_lock_env.append(
+                (os.environ.get("SMS_LIFECYCLE_LOCKED"), os.environ.get("SMS_LIFECYCLE_LOCK_FD"))
+            )
+            return super().run(args, env=env, timeout_seconds=timeout_seconds)
+
+    monkeypatch.setattr(rd, "CommandRunner", LockInspectingRunner)
     rc = rd.main(
         [
             str(db_path),
@@ -380,3 +413,22 @@ def test_restore_service_success_cleanup_and_cli(
     )
     assert rc == 0
     assert json.loads(capsys.readouterr().out)["status"] == "verified"
+    assert observed_lock_env and all(
+        locked == "1" and bool(fd and fd.isdigit()) for locked, fd in observed_lock_env
+    )
+    assert "SMS_LIFECYCLE_LOCKED" not in os.environ
+
+    # Unexpected OSError in CLI is redacted without leaking sensitive path or phone material.
+    def boom_os_error(_self: rd.RestoreService) -> rd.RestoreResult:
+        raise PermissionError(13, "Permission denied", "/secret/path/13800138000")
+
+    monkeypatch.setattr(rd.RestoreService, "execute", boom_os_error)
+    assert rd.main([str(db_path), str(manifest_path), "--allow-current-owner"]) == 1
+    os_alert = json.loads(capsys.readouterr().out)
+    assert os_alert == {
+        "error": "os_operation_failed",
+        "error_type": "PermissionError",
+        "event": "lifecycle_alert",
+        "operation": "restore-drill",
+        "status": "failed",
+    }

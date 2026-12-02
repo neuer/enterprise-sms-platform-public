@@ -61,3 +61,51 @@ def test_dirty_source_cannot_produce_sha_bound_evidence(monkeypatch: pytest.Monk
     monkeypatch.setattr(gate, "command", lambda *args: " M backend/Dockerfile")
     with pytest.raises(ValueError, match="unclean"):
         gate.source_sha()
+
+
+def test_scan_image_enables_vuln_secret_and_misconfig_scanners(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+    from types import SimpleNamespace
+
+    captured_args: list[tuple[str, ...]] = []
+    monkeypatch.setattr(gate, "inspect_image", lambda _img, _sha: (IMAGE, "linux/amd64"))
+
+    def fake_command(*args: str) -> str:
+        if args[:3] == ("docker", "image", "save"):
+            Path(args[args.index("--output") + 1]).write_text("archive", encoding="utf-8")
+        return ""
+
+    def fake_run(cmd: tuple[str, ...], **kwargs: object) -> SimpleNamespace:
+        captured_args.append(tuple(cmd))
+        stdout = kwargs.get("stdout")
+        if hasattr(stdout, "write"):
+            stdout.write(
+                json.dumps(
+                    {
+                        "SchemaVersion": 2,
+                        "Metadata": {"ImageID": IMAGE},
+                        "Results": [{"Type": "alpine", "Vulnerabilities": []}],
+                    }
+                )
+            )
+            stdout.flush()
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(gate, "command", fake_command)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        gate,
+        "_database_metadata",
+        lambda _p: {"updated_at": (datetime.now(UTC) - timedelta(hours=1)).isoformat()},
+    )
+    scratch = tmp_path / "scratch"
+    output = tmp_path / "out"
+    scratch.mkdir()
+    output.mkdir()
+    gate.scan_image("api", "sms-platform-api:local", SHA, scratch, output)
+    assert captured_args
+    trivy_cmd = captured_args[0]
+    idx = trivy_cmd.index("--scanners")
+    assert trivy_cmd[idx + 1] == "vuln,secret,misconfig"

@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from app.core.auth.admin_authorization import AdminAuthorization
 from app.core.auth.roles import Role
+from app.core.sensitive_text import PHONE_IN_TEXT
 
 LDAP_ATTRIBUTE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,63}$")
 LDAP_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9._-]{0,251}[a-z0-9])?$")
@@ -474,9 +475,13 @@ class AuthProviderService:
             group = mapping.external_group.strip()
             if not group or len(group) > 256:
                 raise InvalidProviderConfig("外部组名称不能为空且不得超过 256 字符")
+            if PHONE_IN_TEXT.search(group):
+                raise InvalidProviderConfig("外部组名称不得包含手机号")
             dept = (mapping.dept or "").strip()
             if not dept or len(dept) > 128:
                 raise InvalidProviderConfig("外部组的授权部门不能为空且不得超过 128 字符")
+            if PHONE_IN_TEXT.search(dept):
+                raise InvalidProviderConfig("外部组的授权部门不得包含手机号")
             key = group.casefold()
             if key in seen:
                 raise DuplicateRoleMapping("同一外部组只能映射一次")

@@ -1194,77 +1194,113 @@ DECLARE
   computed INTEGER;
   active_count INTEGER;
   stored INTEGER;
+  prior_stored INTEGER;
   blocked_at TIMESTAMPTZ;
   dupes INTEGER;
+  inserted_rows INTEGER := 0;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended(p_app_id::text, 868632));
-  SELECT COUNT(*) INTO dupes
+  SELECT reserved_chunks, conservation_blocked_at
+    INTO stored, blocked_at
+    FROM public.send_inflight_balance
+   WHERE app_id = p_app_id
+   FOR UPDATE;
+  IF NOT FOUND THEN
+    SELECT COUNT(*)::integer INTO dupes
+      FROM (
+        SELECT batch_id
+          FROM public.send_inflight_reservation
+         WHERE app_id = p_app_id
+           AND state = ANY (public.send_inflight_active_states())
+           AND batch_id IS NOT NULL
+         GROUP BY batch_id
+        HAVING COUNT(*) > 1
+      ) d;
+    SELECT COALESCE(SUM(reserved_chunks), 0)::integer, COUNT(*)::integer
+      INTO computed, active_count
+      FROM public.send_inflight_reservation
+     WHERE app_id = p_app_id
+       AND state = ANY (public.send_inflight_active_states());
+    IF dupes = 0 AND computed = 0 THEN
+      RETURN 'matched';
+    END IF;
+    INSERT INTO public.send_inflight_balance(app_id, reserved_chunks)
+    VALUES (p_app_id, 0)
+    ON CONFLICT (app_id) DO NOTHING;
+    GET DIAGNOSTICS inserted_rows = ROW_COUNT;
+    SELECT reserved_chunks, conservation_blocked_at
+      INTO stored, blocked_at
+      FROM public.send_inflight_balance
+     WHERE app_id = p_app_id
+     FOR UPDATE;
+  END IF;
+
+  SELECT COUNT(*)::integer INTO dupes
     FROM (
       SELECT batch_id
-        FROM send_inflight_reservation
+        FROM public.send_inflight_reservation
        WHERE app_id = p_app_id
-         AND state = ANY (send_inflight_active_states())
+         AND state = ANY (public.send_inflight_active_states())
          AND batch_id IS NOT NULL
        GROUP BY batch_id
       HAVING COUNT(*) > 1
     ) d;
   SELECT COALESCE(SUM(reserved_chunks), 0)::integer, COUNT(*)::integer
     INTO computed, active_count
-    FROM send_inflight_reservation
+    FROM public.send_inflight_reservation
    WHERE app_id = p_app_id
-     AND state = ANY (send_inflight_active_states());
-  SELECT reserved_chunks, conservation_blocked_at
-    INTO stored, blocked_at
-    FROM send_inflight_balance
-   WHERE app_id = p_app_id
-   FOR UPDATE;
+     AND state = ANY (public.send_inflight_active_states());
+
+  prior_stored := CASE WHEN inserted_rows > 0 THEN NULL ELSE stored END;
+
   IF dupes > 0 THEN
-    IF FOUND THEN
-      UPDATE send_inflight_balance
+    IF inserted_rows > 0 THEN
+      UPDATE public.send_inflight_balance
+         SET reserved_chunks = computed,
+             conservation_blocked_at = COALESCE(conservation_blocked_at, now()),
+             updated_at = now()
+       WHERE app_id = p_app_id;
+    ELSE
+      UPDATE public.send_inflight_balance
          SET conservation_blocked_at = COALESCE(conservation_blocked_at, now()),
              updated_at = now()
        WHERE app_id = p_app_id;
     END IF;
-    INSERT INTO send_inflight_reconcile_fact(
+    INSERT INTO public.send_inflight_reconcile_fact(
       app_id, stored_balance, computed_active_sum, delta,
       active_reservation_count, result
     ) VALUES (
-      p_app_id, stored, computed, computed - COALESCE(stored, 0),
+      p_app_id, prior_stored, computed, computed - COALESCE(prior_stored, 0),
       active_count, 'blocked'
     );
     RETURN 'blocked';
   END IF;
-  IF NOT FOUND THEN
-    IF computed = 0 THEN
-      RETURN 'matched';
-    END IF;
-    INSERT INTO send_inflight_balance(app_id, reserved_chunks)
-    VALUES (p_app_id, computed);
-    INSERT INTO send_inflight_reconcile_fact(
-      app_id, stored_balance, computed_active_sum, delta,
-      active_reservation_count, result
-    ) VALUES (p_app_id, NULL, computed, computed, active_count, 'repaired');
-    RETURN 'repaired';
-  END IF;
-  IF stored = computed THEN
+
+  IF prior_stored IS NOT NULL AND prior_stored = computed THEN
     IF blocked_at IS NOT NULL THEN
-      UPDATE send_inflight_balance
+      UPDATE public.send_inflight_balance
          SET conservation_blocked_at = NULL,
              updated_at = now()
        WHERE app_id = p_app_id;
     END IF;
     RETURN 'matched';
   END IF;
-  UPDATE send_inflight_balance
+
+  IF prior_stored IS NULL AND computed = 0 THEN
+    RETURN 'matched';
+  END IF;
+
+  UPDATE public.send_inflight_balance
      SET reserved_chunks = computed,
          conservation_blocked_at = NULL,
          updated_at = now()
    WHERE app_id = p_app_id;
-  INSERT INTO send_inflight_reconcile_fact(
+  INSERT INTO public.send_inflight_reconcile_fact(
     app_id, stored_balance, computed_active_sum, delta,
     active_reservation_count, result
   ) VALUES (
-    p_app_id, stored, computed, computed - stored, active_count, 'repaired'
+    p_app_id, prior_stored, computed, computed - COALESCE(prior_stored, 0),
+    active_count, 'repaired'
   );
   RETURN 'repaired';
 END;
@@ -1511,9 +1547,11 @@ SET search_path=pg_catalog,public AS $$
 DECLARE candidate TEXT;
 BEGIN
   FOREACH candidate IN ARRAY NEW.custom_ids LOOP
-    IF candidate !~ '^[A-Za-z0-9]{32}$'
+    IF candidate IS NULL
+       OR candidate !~ '^[A-Za-z0-9]{32}$'
        OR NOT EXISTS (
-         SELECT 1 FROM public.sms_chunk c WHERE c.custom_id=candidate
+         SELECT 1 FROM public.sms_chunk c
+         WHERE c.custom_id = CAST(candidate AS char(32))
        ) THEN
       RAISE EXCEPTION 'raw vendor customId is not a known platform identifier'
         USING ERRCODE='23514';
@@ -2245,6 +2283,11 @@ CREATE FUNCTION compact_lifecycle_ledgers(
             retention_text text;
             retention_days integer;
             affected bigint;
+            batch_ids bigint[];
+            claim_ids bigint[];
+            bound_affected bigint := 0;
+            unbound_affected bigint := 0;
+            remaining_limit integer;
         BEGIN
             IF p_stream IS NULL
                OR p_stream NOT IN ('usage_chunk_allocation', 'idempotency_claim')
@@ -2266,19 +2309,29 @@ CREATE FUNCTION compact_lifecycle_ledgers(
                 WITH due AS MATERIALIZED (
                     SELECT a.chunk_id
                     FROM public.usage_chunk_allocation a
-                    JOIN public.usage_reservation r ON r.id=a.reservation_id
+                    LEFT JOIN public.usage_reservation r ON r.id=a.reservation_id
                     JOIN public.sms_batch b ON b.id=a.batch_id
-                    WHERE r.usage_date < ((p_cutoff AT TIME ZONE 'Asia/Shanghai')::date - retention_days)
-                      AND r.state IN ('released','committed')
-                      AND b.status IN ('completed','rejected','expired','cancelled')
-                      AND NOT EXISTS (
-                        SELECT 1 FROM public.usage_quota_entry q
-                        WHERE q.reservation_id=r.id AND q.expires_at>p_cutoff
+                    WHERE (
+                        (
+                          a.reservation_id IS NULL
+                          AND b.created_at <= p_cutoff - make_interval(days => retention_days)
+                        )
+                        OR (
+                          a.reservation_id IS NOT NULL
+                          AND r.id IS NOT NULL
+                          AND r.usage_date < ((p_cutoff AT TIME ZONE 'Asia/Shanghai')::date - retention_days)
+                          AND r.state IN ('released','committed')
+                          AND NOT EXISTS (
+                            SELECT 1 FROM public.usage_quota_entry q
+                            WHERE q.reservation_id=r.id AND q.expires_at>p_cutoff
+                          )
+                          AND NOT EXISTS (
+                            SELECT 1 FROM public.usage_frequency_entry f
+                            WHERE f.reservation_id=r.id AND f.expires_at>p_cutoff
+                          )
+                        )
                       )
-                      AND NOT EXISTS (
-                        SELECT 1 FROM public.usage_frequency_entry f
-                        WHERE f.reservation_id=r.id AND f.expires_at>p_cutoff
-                      )
+                      AND b.status IN ('completed','completed_unknown','rejected','expired','cancelled')
                       AND NOT EXISTS (
                         SELECT 1 FROM public.sms_chunk c
                         WHERE c.batch_id=a.batch_id
@@ -2310,38 +2363,168 @@ CREATE FUNCTION compact_lifecycle_ledgers(
             IF retention_days NOT BETWEEN 1 AND 3650 THEN
                 RAISE EXCEPTION 'invalid idempotency claim retention policy' USING ERRCODE='22023';
             END IF;
-            WITH due AS MATERIALIZED (
-                SELECT q.id
+
+            -- 遵照 sms_batch -> idempotency_claim 锁序串行化，并在持锁后的新语句快照重验保护条件。
+            SELECT ARRAY(
+                SELECT b.id
                 FROM public.idempotency_claim q
-                LEFT JOIN public.sms_batch b ON b.id=q.batch_id
-                WHERE q.state IN ('completed','released','expired')
-                  AND q.expires_at <= p_cutoff - make_interval(days=>retention_days)
-                  AND (q.result_expires_at IS NULL OR q.result_expires_at <= p_cutoff)
+                JOIN public.sms_batch b ON b.id=q.batch_id
+                WHERE q.batch_id IS NOT NULL
+                  AND (
+                    (
+                      q.state='completed'
+                      AND q.result_expires_at IS NOT NULL
+                      AND q.result_expires_at <= p_cutoff - make_interval(days => retention_days)
+                    )
+                    OR (
+                      q.state IN ('released','expired')
+                      AND q.expires_at <= p_cutoff - make_interval(days => retention_days)
+                      AND (q.result_expires_at IS NULL OR q.result_expires_at <= p_cutoff)
+                    )
+                  )
                   AND NOT EXISTS (
                     SELECT 1 FROM public.idempotency_record i
                     WHERE i.scope_kind=q.scope_kind AND i.scope_id=q.scope_id AND i.biz_id=q.biz_id
                   )
-                  AND (
-                    q.batch_id IS NULL
-                    OR (
-                      b.id IS NOT NULL
-                      AND b.status IN ('completed','rejected','expired','cancelled')
-                      AND NOT EXISTS (
-                        SELECT 1 FROM public.sms_chunk c
-                        WHERE c.batch_id=b.id AND c.status NOT IN ('submitted','failed')
-                      )
-                      AND NOT EXISTS (
-                        SELECT 1 FROM public.callback_task t
-                        WHERE t.batch_id=b.id AND t.status NOT IN ('done','dead')
-                      )
-                    )
+                  AND b.status IN ('completed','rejected','expired','cancelled')
+                  AND NOT (
+                    b.status='completed' AND b.total>0
+                    AND NOT EXISTS (SELECT 1 FROM public.sms_chunk c WHERE c.batch_id=b.id)
                   )
-                ORDER BY q.id LIMIT p_limit FOR UPDATE OF q SKIP LOCKED
-            ), removed AS (
-                DELETE FROM public.idempotency_claim q USING due
-                WHERE q.id=due.id RETURNING q.id
-            )
-            SELECT count(*) INTO affected FROM removed;
+                  AND NOT EXISTS (
+                    SELECT 1 FROM public.sms_chunk c
+                    WHERE c.batch_id=b.id AND c.status NOT IN ('submitted','failed')
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM public.callback_task t
+                    WHERE t.batch_id=b.id AND t.status NOT IN ('done','dead')
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM public.callback_batch_event e
+                    JOIN public.callback_task snapshot_task ON snapshot_task.id=e.task_id
+                    WHERE e.batch_id=b.id AND snapshot_task.status NOT IN ('done','dead')
+                  )
+                ORDER BY b.id, q.id
+                LIMIT p_limit
+                FOR UPDATE OF b SKIP LOCKED
+            ) INTO batch_ids;
+
+            IF coalesce(cardinality(batch_ids), 0) > 0 THEN
+                SELECT ARRAY(
+                    SELECT q.id
+                    FROM public.idempotency_claim q
+                    WHERE q.batch_id = ANY(batch_ids)
+                      AND (
+                        (
+                          q.state='completed'
+                          AND q.batch_id IS NOT NULL
+                          AND q.result_expires_at IS NOT NULL
+                          AND q.result_expires_at <= p_cutoff - make_interval(days => retention_days)
+                        )
+                        OR (
+                          q.state IN ('released','expired')
+                          AND q.expires_at <= p_cutoff - make_interval(days => retention_days)
+                          AND (q.result_expires_at IS NULL OR q.result_expires_at <= p_cutoff)
+                        )
+                      )
+                    ORDER BY q.id
+                    LIMIT p_limit
+                    FOR UPDATE OF q SKIP LOCKED
+                ) INTO claim_ids;
+
+                IF coalesce(cardinality(claim_ids), 0) > 0 THEN
+                    WITH removed_bound AS (
+                        DELETE FROM public.idempotency_claim q
+                        USING public.sms_batch b
+                        WHERE q.id = ANY(claim_ids)
+                          AND b.id = q.batch_id
+                          AND b.id = ANY(batch_ids)
+                          AND (
+                            (
+                              q.state='completed'
+                              AND q.batch_id IS NOT NULL
+                              AND q.result_expires_at IS NOT NULL
+                              AND q.result_expires_at <= p_cutoff - make_interval(days => retention_days)
+                            )
+                            OR (
+                              q.state IN ('released','expired')
+                              AND q.expires_at <= p_cutoff - make_interval(days => retention_days)
+                              AND (q.result_expires_at IS NULL OR q.result_expires_at <= p_cutoff)
+                            )
+                          )
+                          AND NOT EXISTS (
+                            SELECT 1 FROM public.idempotency_record i
+                            WHERE i.scope_kind=q.scope_kind
+                              AND i.scope_id=q.scope_id
+                              AND i.biz_id=q.biz_id
+                          )
+                          AND b.status IN ('completed','rejected','expired','cancelled')
+                          AND NOT (
+                            b.status='completed' AND b.total>0
+                            AND NOT EXISTS (
+                              SELECT 1 FROM public.sms_chunk c WHERE c.batch_id=b.id
+                            )
+                          )
+                          AND NOT EXISTS (
+                            SELECT 1 FROM public.sms_chunk c
+                            WHERE c.batch_id=b.id AND c.status NOT IN ('submitted','failed')
+                          )
+                          AND NOT EXISTS (
+                            SELECT 1 FROM public.callback_task t
+                            WHERE t.batch_id=b.id AND t.status NOT IN ('done','dead')
+                          )
+                          AND NOT EXISTS (
+                            SELECT 1 FROM public.callback_batch_event e
+                            JOIN public.callback_task snapshot_task ON snapshot_task.id=e.task_id
+                            WHERE e.batch_id=b.id AND snapshot_task.status NOT IN ('done','dead')
+                          )
+                        RETURNING q.id
+                    )
+                    SELECT count(*) INTO bound_affected FROM removed_bound;
+                END IF;
+            END IF;
+
+            remaining_limit := p_limit - bound_affected::integer;
+            IF remaining_limit > 0 THEN
+                SELECT ARRAY(
+                    SELECT q.id
+                    FROM public.idempotency_claim q
+                    WHERE q.batch_id IS NULL
+                      AND q.state IN ('released','expired')
+                      AND q.expires_at <= p_cutoff - make_interval(days => retention_days)
+                      AND (q.result_expires_at IS NULL OR q.result_expires_at <= p_cutoff)
+                      AND NOT EXISTS (
+                        SELECT 1 FROM public.idempotency_record i
+                        WHERE i.scope_kind=q.scope_kind
+                          AND i.scope_id=q.scope_id
+                          AND i.biz_id=q.biz_id
+                      )
+                    ORDER BY q.id
+                    LIMIT remaining_limit
+                    FOR UPDATE OF q SKIP LOCKED
+                ) INTO claim_ids;
+
+                IF coalesce(cardinality(claim_ids), 0) > 0 THEN
+                    WITH removed_unbound AS (
+                        DELETE FROM public.idempotency_claim q
+                        WHERE q.id = ANY(claim_ids)
+                          AND q.batch_id IS NULL
+                          AND q.state IN ('released','expired')
+                          AND q.expires_at <= p_cutoff - make_interval(days => retention_days)
+                          AND (q.result_expires_at IS NULL OR q.result_expires_at <= p_cutoff)
+                          AND NOT EXISTS (
+                            SELECT 1 FROM public.idempotency_record i
+                            WHERE i.scope_kind=q.scope_kind
+                              AND i.scope_id=q.scope_id
+                              AND i.biz_id=q.biz_id
+                          )
+                        RETURNING q.id
+                    )
+                    SELECT count(*) INTO unbound_affected FROM removed_unbound;
+                END IF;
+            END IF;
+
+            affected := bound_affected + unbound_affected;
             RETURN affected;
         END
         $$;
@@ -2625,6 +2808,9 @@ CREATE INDEX idx_outbox_processing_lease
 CREATE INDEX idx_outbox_backlog
     ON outbox_event(state,created_at)
     WHERE state<>'completed';
+CREATE INDEX idx_outbox_completed_cleanup
+    ON outbox_event(completed_at, id)
+    WHERE state='completed';
 
 -- ─────────────── 配额/频控事实账本 ───────────────
 -- PostgreSQL 是唯一事实源；Redis 只保存带版本的绝对值投影。

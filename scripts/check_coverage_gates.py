@@ -40,8 +40,14 @@ def _matches(group: str) -> Callable[[str], bool]:
         # 发送受理与用量账本子包整体计入 pipeline 门槛，不得落回较低的 services 门槛。
         pipeline_exact = {
             "app/services/idempotency.py",
+            "app/services/idempotency_claim_sql.py",
+            "app/services/idempotency_lifecycle.py",
             "app/services/pipeline_repository.py",
             "app/services/quota.py",
+            "app/services/send_admission.py",
+            "app/services/send_admission_repository.py",
+            "app/services/send_inflight.py",
+            "app/services/usage_subject.py",
         }
         return lambda path: (
             path in pipeline_exact

@@ -168,9 +168,17 @@ class WorkerAsyncRuntime:
             return
         close_error: BaseException | None = None
         if loop.is_running():
+            async def shutdown() -> None:
+                from app.services.usage_ledger.projection import cancel_active_rebuild_tasks
+
+                try:
+                    await cancel_active_rebuild_tasks()
+                finally:
+                    await close_runtime_resources()
+
             try:
                 asyncio.run_coroutine_threadsafe(
-                    close_runtime_resources(),
+                    shutdown(),
                     loop,
                 ).result(timeout=30)
             except BaseException as error:

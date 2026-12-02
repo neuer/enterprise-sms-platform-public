@@ -415,6 +415,19 @@ async def test_role_mapping_replace_is_provider_scoped_validated_and_local_is_im
             actor=ADMIN,
             ip=IP,
         )
+    for bad_mapping in (
+        ExternalRoleMapping("CN=13800138000", "viewer", "业务一部"),
+        ExternalRoleMapping("CN=SMS-Viewers", "viewer", "部门13800138000"),
+    ):
+        with pytest.raises(InvalidProviderConfig, match="手机号"):
+            await service.replace_role_mappings(
+                "ad",
+                (bad_mapping,),
+                expected_revision=role_mapping_revision(()),
+                authorization=AUTHORIZATION,
+                actor=ADMIN,
+                ip=IP,
+            )
 
 
 @pytest.mark.parametrize(

@@ -10,7 +10,7 @@ import {
   type SmsTemplate,
   type TemplatePayload,
 } from "../../api/templates"
-import { useSessionActionGuard } from "../../composables/useSessionGenerationGuard"
+import { isSessionAbortError, useSessionActionGuard } from "../../composables/useSessionGenerationGuard"
 import { useVendorResourceList } from "../../composables/useVendorResourceList"
 import type { ConfirmAuditedActionOptions } from "../../lib/confirm"
 import { errorText } from "../../lib/error"
@@ -140,7 +140,7 @@ export function useTemplateWorkspace(options: TemplateWorkspaceOptions) {
       editorOpen.value = false
       await load()
     } catch (error) {
-      if (!isCurrent()) return
+      if (!isCurrent() || isSessionAbortError(error)) return
       const message = errorText(error, "模板提交失败")
       if (!editorGuard.isCurrent(token)) {
         ElMessage.error(`模板「${submittedName}」提交失败：${message}`)
@@ -162,7 +162,7 @@ export function useTemplateWorkspace(options: TemplateWorkspaceOptions) {
       ElMessage.success("审核状态同步请求已入队")
       await load()
     } catch (error) {
-      if (isCurrent()) ElMessage.error(errorText(error, "审核状态同步失败"))
+      if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "审核状态同步失败"))
     } finally {
       syncingId.value = null
     }
@@ -188,9 +188,13 @@ export function useTemplateWorkspace(options: TemplateWorkspaceOptions) {
       await deleteTemplate(item.id)
       if (!isCurrent()) return
       ElMessage.success(deletedMessage)
+      if (detail.value?.id === item.id) {
+        detailOpen.value = false
+        detail.value = null
+      }
       await load()
     } catch (error) {
-      if (isCurrent()) ElMessage.error(errorText(error, "模板删除失败"))
+      if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "模板删除失败"))
     } finally {
       removingId.value = null
     }

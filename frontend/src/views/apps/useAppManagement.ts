@@ -17,7 +17,11 @@ import {
 } from "../../api/apps"
 import { useAdminStepUp } from "../../composables/useAdminStepUp"
 import { useLatestRead } from "../../composables/useLatestRead"
-import { onSessionClearing } from "../../composables/useSessionGenerationGuard"
+import {
+  isSessionAbortError,
+  onSessionClearing,
+  useSessionOriginGuard,
+} from "../../composables/useSessionGenerationGuard"
 import { copyText } from "../../lib/clipboard"
 import { useConfirmActions } from "../../lib/confirm"
 import { errorText } from "../../lib/error"
@@ -35,7 +39,8 @@ export interface AppManagementOptions {
 /** 应用管理状态与写操作：承载应用列表、一次性密钥弹窗、管理员二次认证与全部受控写操作。 */
 export function useAppManagement(options: AppManagementOptions) {
   const { drawerOpen, keyGraceHours, buildDisableConsequenceBody } = options
-  const { confirmAuditedAction, captureCurrent } = useConfirmActions()
+  const { confirmAuditedAction } = useConfirmActions()
+  const captureOrigin = useSessionOriginGuard()
   const adminStepUp = useAdminStepUp()
   const { usageUnavailable, consumedOf, rateOf, loadDailyUsage } = useAppDailyUsage()
   const listRead = useLatestRead()
@@ -63,7 +68,7 @@ export function useAppManagement(options: AppManagementOptions) {
       const result = await listApps(signal)
       if (!signal.aborted) items.value = result
     } catch (error) {
-      if (!signal.aborted) errorMessage.value = errorText(error, "应用列表加载失败")
+      if (!signal.aborted && !isSessionAbortError(error)) errorMessage.value = errorText(error, "应用列表加载失败")
     } finally {
       if (!signal.aborted) loading.value = false
     }
@@ -113,7 +118,7 @@ export function useAppManagement(options: AppManagementOptions) {
     config?: AppPayload,
   ): Promise<T | undefined> {
     const expectedUpdatedAt = item.updated_at
-    const isCurrent = captureCurrent()
+    const isCurrent = captureOrigin()
     const result = await adminStepUp.run(
       {
         operation,
@@ -127,7 +132,7 @@ export function useAppManagement(options: AppManagementOptions) {
   }
 
   watch(drawerOpen, (open) => {
-    if (!open && saving.value) adminStepUp.cancel()
+    if (!open && saving.value && adminStepUp.state.open) adminStepUp.cancel()
   })
 
   async function save(body: AppPayload, name: string, targetId: number | null, revision: string | null): Promise<void> {
@@ -137,7 +142,7 @@ export function useAppManagement(options: AppManagementOptions) {
     delete snapshot.name
     if (creating) delete snapshot.status
     if (creating) secretOperation.value = "create-app"
-    const isCurrent = captureCurrent()
+    const isCurrent = captureOrigin()
     let secretRevealed = false
     saving.value = true
     try {
@@ -171,13 +176,13 @@ export function useAppManagement(options: AppManagementOptions) {
           (authorization) => updateApp(targetId, snapshot, authorization),
           snapshot,
         )
-        if (!result) return
+        if (!result || !isCurrent()) return
         ElMessage.success("应用配置已更新 · 本次操作已记入审计")
       }
       drawerOpen.value = false
       await load()
     } catch (error) {
-      if (isCurrent()) ElMessage.error(errorText(error, "应用保存失败"))
+      if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "应用保存失败"))
     } finally {
       saving.value = false
       if (creating && !secretRevealed) clearSecret()
@@ -187,6 +192,7 @@ export function useAppManagement(options: AppManagementOptions) {
   async function rotateKey(item: ManagedApp): Promise<void> {
     item = { ...item }
     if (secretOperation.value !== null) return
+    const isCurrent = captureOrigin()
     secretOperation.value = "rotate-api-key"
     rotatingKeyId.value = item.id
     let secretRevealed = false
@@ -210,7 +216,7 @@ export function useAppManagement(options: AppManagementOptions) {
         `为「${item.name}」轮换 API Key`,
         (authorization) => rotateAppKey(item.id, authorization),
       )
-      if (!result) return
+      if (!result || !isCurrent()) return
       secretRevealed = true
       reveal(
         "这是当前最终 API Key（仅展示一次）",
@@ -219,7 +225,7 @@ export function useAppManagement(options: AppManagementOptions) {
       )
       await load()
     } catch (error) {
-      ElMessage.error(errorText(error, "API Key 轮换失败"))
+      if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "API Key 轮换失败"))
     } finally {
       if (!secretRevealed) clearSecret()
     }
@@ -228,6 +234,7 @@ export function useAppManagement(options: AppManagementOptions) {
   async function revokeKey(item: ManagedApp): Promise<void> {
     item = { ...item }
     if (!item.old_key_prefix || !item.old_key_expires_at || revokingKeyId.value !== null) return
+    const isCurrent = captureOrigin()
     revokingKeyId.value = item.id
     try {
       if (
@@ -248,11 +255,11 @@ export function useAppManagement(options: AppManagementOptions) {
           return true
         },
       )
-      if (!completed) return
+      if (!completed || !isCurrent()) return
       ElMessage.success("旧 API Key 已作废 · 本次操作已记入审计")
       await load()
     } catch (error) {
-      ElMessage.error(errorText(error, "作废失败"))
+      if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "作废失败"))
     } finally {
       revokingKeyId.value = null
     }
@@ -261,6 +268,7 @@ export function useAppManagement(options: AppManagementOptions) {
   async function rotateCallback(item: ManagedApp): Promise<void> {
     item = { ...item }
     if (secretOperation.value !== null) return
+    const isCurrent = captureOrigin()
     secretOperation.value = "rotate-callback-secret"
     rotatingCallbackId.value = item.id
     let secretRevealed = false
@@ -280,12 +288,12 @@ export function useAppManagement(options: AppManagementOptions) {
         `为「${item.name}」轮换回调密钥`,
         (authorization) => rotateCallbackSecret(item.id, authorization),
       )
-      if (!result) return
+      if (!result || !isCurrent()) return
       secretRevealed = true
       reveal("新回调密钥（仅展示一次）", result.callback_secret)
       await load()
     } catch (error) {
-      ElMessage.error(errorText(error, "回调密钥轮换失败"))
+      if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "回调密钥轮换失败"))
     } finally {
       if (!secretRevealed) clearSecret()
     }
@@ -294,6 +302,7 @@ export function useAppManagement(options: AppManagementOptions) {
   async function disable(item: ManagedApp): Promise<void> {
     item = { ...item }
     if (statusBusyId.value !== null) return
+    const isCurrent = captureOrigin()
     statusBusyId.value = item.id
     try {
       if (
@@ -314,11 +323,11 @@ export function useAppManagement(options: AppManagementOptions) {
           return true
         },
       )
-      if (!completed) return
+      if (!completed || !isCurrent()) return
       ElMessage.success(`应用 ${item.name} 已停用 · 本次操作已记入审计`)
       await load()
     } catch (error) {
-      ElMessage.error(errorText(error, "停用失败"))
+      if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "停用失败"))
     } finally {
       statusBusyId.value = null
     }
@@ -329,7 +338,7 @@ export function useAppManagement(options: AppManagementOptions) {
     item = { ...item }
     if (statusBusyId.value !== null) return
     statusBusyId.value = item.id
-    const isCurrent = captureCurrent()
+    const isCurrent = captureOrigin()
     try {
       if (
         !(await confirmAuditedAction({
@@ -369,11 +378,11 @@ export function useAppManagement(options: AppManagementOptions) {
         (authorization) => updateApp(item.id, config, authorization),
         config,
       )
-      if (!result) return
+      if (!result || !isCurrent()) return
       ElMessage.success(`应用 ${item.name} 已启用 · 本次操作已记入审计`)
       await load()
     } catch (error) {
-      ElMessage.error(errorText(error, "启用失败"))
+      if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "启用失败"))
     } finally {
       statusBusyId.value = null
     }

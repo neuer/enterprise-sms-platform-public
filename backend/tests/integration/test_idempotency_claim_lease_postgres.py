@@ -1306,3 +1306,229 @@ async def test_r8_missing_result_facts_are_conservatively_retained(
             """), {"id": batch_id})
     assert (await _r8_cleanup_one(engine, batch_id)).affected == 0
     assert await store.exists(scope, biz, number)
+
+
+@pytest.mark.asyncio
+async def test_compact_idempotency_claim_preserves_orphan_and_enforces_full_protection(
+    claim_env: tuple[Any, SqlPipelineStore, Redis, int],
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.services.housekeeping import LifecyclePolicy
+    from app.services.housekeeping_repository import SqlHousekeepingRepository
+    from app.services.idempotency import IdempotencyConflict
+
+    engine, store, redis, app_id = claim_env
+    cutoff = datetime.now(UTC)
+    expired_cutoff = cutoff - timedelta(days=31)
+    unexpired_retention = cutoff - timedelta(days=5)
+
+    runtime = create_async_engine(make_url(os.environ["OUTBOX_POSTGRES_DSN"]))
+
+    @event.listens_for(runtime.sync_engine, "connect")
+    def role(connection: Any, _: Any) -> None:
+        cursor = connection.cursor()
+        cursor.execute("SET ROLE sms_send")
+        cursor.close()
+
+    repo = SqlHousekeepingRepository()
+    repo._engine = lambda: runtime  # type: ignore[method-assign]
+    try:
+        # 1) 历史孤儿 completed Claim（result_expires_at IS NULL）绝不可被删除。
+        orphan_scope, orphan_biz, _, orphan_batch_id, _, _ = await _r8_expired_result(claim_env)
+        # 2) callback_batch_event 快照任务未终态（snapshot_task.batch_id IS NULL）时保留。
+        cbe_scope, cbe_biz, _, cbe_batch_id, _, _ = await _r8_expired_result(claim_env)
+        # 3) completed 且 total > 0 但缺失 sms_chunk 时保留。
+        no_chunk_scope, no_chunk_biz, _, no_chunk_batch_id, _, _ = await _r8_expired_result(
+            claim_env
+        )
+        # 4) result_expires_at 已过 cutoff 但未满 job_history_days 保留期时保留，满期后可删。
+        due_scope, due_biz, _, due_batch_id, _, _ = await _r8_expired_result(claim_env)
+        # 5) released 且无关联批次的过期 Claim 可正常回收。
+        rel_biz = "r8-rel-" + new_business_id()[:12]
+        rel_coord = IdempotencyCoordinator(redis, store)
+        rel_tok = await rel_coord.claim(due_scope, rel_biz, fingerprint="9" * 64)
+        assert rel_tok is not None
+        await rel_coord.release(due_scope, rel_biz, rel_tok)
+
+        snapshot_task_id: int
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("DELETE FROM idempotency_record WHERE batch_id=ANY(:ids)"),
+                {"ids": [orphan_batch_id, cbe_batch_id, no_chunk_batch_id, due_batch_id]},
+            )
+            await connection.execute(
+                text("""
+                    UPDATE idempotency_claim
+                    SET expires_at=:old, result_expires_at=NULL
+                    WHERE batch_id=:id
+                """),
+                {"old": expired_cutoff, "id": orphan_batch_id},
+            )
+            await connection.execute(
+                text("""
+                    UPDATE idempotency_claim
+                    SET expires_at=:old, result_expires_at=:old
+                    WHERE batch_id=ANY(:ids)
+                """),
+                {"old": expired_cutoff, "ids": [cbe_batch_id, no_chunk_batch_id]},
+            )
+            await connection.execute(
+                text("""
+                    UPDATE idempotency_claim
+                    SET expires_at=:old, result_expires_at=:recent
+                    WHERE batch_id=:id
+                """),
+                {"old": expired_cutoff, "recent": unexpired_retention, "id": due_batch_id},
+            )
+            await connection.execute(
+                text("""
+                    UPDATE idempotency_claim
+                    SET expires_at=:old
+                    WHERE scope_kind=:kind AND scope_id=:sid AND biz_id=:biz
+                """),
+                {
+                    "old": expired_cutoff,
+                    "kind": due_scope.kind,
+                    "sid": due_scope.id,
+                    "biz": rel_biz,
+                },
+            )
+            await connection.execute(
+                text("DELETE FROM sms_chunk WHERE batch_id=:id"),
+                {"id": no_chunk_batch_id},
+            )
+            snapshot_task_id = int(
+                (
+                    await connection.execute(
+                        text("""
+                            INSERT INTO callback_task(
+                              app_id, event, batch_id, url, callback_secret_enc,
+                              callback_secret_key_version, status
+                            ) VALUES (
+                              :app, 'batch.finished', NULL, 'http://127.0.0.1/cb',
+                              :secret, 1, 'pending'
+                            ) RETURNING id
+                        """),
+                        {"app": app_id, "secret": b"synthetic"},
+                    )
+                ).scalar_one()
+            )
+            await connection.execute(
+                text("""
+                    INSERT INTO callback_batch_event(
+                      task_id, batch_id, batch_no, category, finished_at, legacy_unavailable
+                    ) VALUES (:task_id, :batch_id, :batch_no, 'notice', now(), true)
+                """),
+                {"task_id": snapshot_task_id, "batch_id": cbe_batch_id, "batch_no": uuid4().hex},
+            )
+
+        # 首轮仅回收 released 无批次 Claim；四个有隐患/未满保留期的 completed Claim 全部保留。
+        first = await repo.cleanup_page(
+            "idempotency_claims",
+            LifecyclePolicy(90, 90, 30),
+            cutoff=cutoff,
+            cursor=None,
+            limit=50,
+        )
+        assert first.affected >= 1
+        async with engine.connect() as connection:
+            assert (
+                await connection.execute(
+                    text("""
+                        SELECT count(*) FROM idempotency_claim
+                        WHERE scope_kind=:kind AND scope_id=:sid AND biz_id=:biz
+                    """),
+                    {"kind": due_scope.kind, "sid": due_scope.id, "biz": rel_biz},
+                )
+            ).scalar_one() == 0
+            still_present = set(
+                (
+                    await connection.execute(
+                        text(
+                            "SELECT batch_id FROM idempotency_claim WHERE batch_id=ANY(:ids)"
+                        ),
+                        {"ids": [orphan_batch_id, cbe_batch_id, no_chunk_batch_id, due_batch_id]},
+                    )
+                ).scalars()
+            )
+            assert still_present == {
+                orphan_batch_id,
+                cbe_batch_id,
+                no_chunk_batch_id,
+                due_batch_id,
+            }
+
+        # 孤儿 completed Claim 仍触发 409 冲突，禁止自动重发。
+        coordinator = IdempotencyCoordinator(redis, store)
+        with pytest.raises(IdempotencyConflict, match="禁止自动重发"):
+            await coordinator.claim(orphan_scope, orphan_biz, fingerprint="8" * 64)
+
+        # 将 due_batch 满保留期、cbe 快照任务置 done，但持锁 due_batch 验证 SKIP LOCKED 串行化。
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE idempotency_claim SET result_expires_at=:old WHERE batch_id=:id"),
+                {"old": expired_cutoff, "id": due_batch_id},
+            )
+            await connection.execute(
+                text("UPDATE callback_task SET status='done' WHERE id=:id"),
+                {"id": snapshot_task_id},
+            )
+
+        async with engine.begin() as batch_holder:
+            await batch_holder.execute(
+                text("SELECT id FROM sms_batch WHERE id=:id FOR UPDATE"),
+                {"id": due_batch_id},
+            )
+            while_locked = await repo.cleanup_page(
+                "idempotency_claims",
+                LifecyclePolicy(90, 90, 30),
+                cutoff=cutoff,
+                cursor=None,
+                limit=50,
+            )
+            assert while_locked.affected == 1
+            async with engine.connect() as observer:
+                remaining_mid = set(
+                    (
+                        await observer.execute(
+                            text(
+                                "SELECT batch_id FROM idempotency_claim "
+                                "WHERE batch_id=ANY(:ids)"
+                            ),
+                            {
+                                "ids": [
+                                    orphan_batch_id,
+                                    cbe_batch_id,
+                                    no_chunk_batch_id,
+                                    due_batch_id,
+                                ]
+                            },
+                        )
+                    ).scalars()
+                )
+                # cbe_batch 已解锁终态被清理；due_batch 因批次行锁被 SKIP LOCKED 保留。
+                assert remaining_mid == {orphan_batch_id, no_chunk_batch_id, due_batch_id}
+
+        after_unlock = await repo.cleanup_page(
+            "idempotency_claims",
+            LifecyclePolicy(90, 90, 30),
+            cutoff=cutoff,
+            cursor=None,
+            limit=50,
+        )
+        assert after_unlock.affected == 1
+        async with engine.connect() as connection:
+            final_remaining = set(
+                (
+                    await connection.execute(
+                        text(
+                            "SELECT batch_id FROM idempotency_claim WHERE batch_id=ANY(:ids)"
+                        ),
+                        {"ids": [orphan_batch_id, cbe_batch_id, no_chunk_batch_id, due_batch_id]},
+                    )
+                ).scalars()
+            )
+            assert final_remaining == {orphan_batch_id, no_chunk_batch_id}
+    finally:
+        await runtime.dispose()

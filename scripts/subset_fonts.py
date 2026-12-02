@@ -33,10 +33,10 @@ import tempfile
 from pathlib import Path
 from typing import Final
 
-from fontTools.merge import Merger
-from fontTools.subset import Options, Subsetter
-from fontTools.ttLib import TTFont
-from fontTools.varLib.instancer import instantiateVariableFont
+from fontTools.merge import Merger  # type: ignore[import-not-found]
+from fontTools.subset import Options, Subsetter  # type: ignore[import-not-found]
+from fontTools.ttLib import TTFont  # type: ignore[import-not-found]
+from fontTools.varLib.instancer import instantiateVariableFont  # type: ignore[import-not-found]
 
 ROOT = Path(__file__).resolve().parents[1]
 FONT_DIR: Final = ROOT / "frontend" / "src" / "assets" / "fonts"

@@ -10,7 +10,7 @@ from typing import Protocol
 from sqlalchemy import text
 
 from app.core.redis_eval import RedisEval
-from app.core.runtime_resources import redis_client
+from app.core.runtime_resources import ManagedAsyncEngine, database_engine, redis_client
 from app.core.sql_repository import SqlRepositoryBase
 from app.services.callback_admission import UNRESOLVED_CALLBACK_DEAD_SQL
 from app.services.outbox import (
@@ -77,6 +77,14 @@ class SqlSendAdmissionRepository(SqlRepositoryBase):
         self.redis = redis if redis is not None else redis_client(self.settings.redis_control_url)
         self.database_timeout_s = database_timeout_s
         self.control_timeout_s = control_timeout_s
+
+    def _engine(self) -> ManagedAsyncEngine:
+        component = (
+            "worker"
+            if getattr(self.settings, "sms_component", "api") == "worker"
+            else self._db_component
+        )
+        return database_engine(self.settings.database_url, component=component)
 
     async def load(self) -> SendAdmissionFacts:
         """同一组 SQL/Redis 键与 current-alerts 对齐；uncertain 逾期固定 24 小时。"""

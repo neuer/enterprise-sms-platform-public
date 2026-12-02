@@ -222,8 +222,7 @@ def fetch_check_runs(url: str, *, token: str | None) -> dict[str, Any]:
                     f"got {len(collected)} of {total_count}; "
                     "paginate via Link header or page= until complete"
                 )
-            current = None
-            continue
+            break
         fallback = next_page_url(current)
         if fallback is not None and fallback not in seen_urls:
             current = fallback

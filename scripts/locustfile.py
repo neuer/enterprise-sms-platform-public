@@ -5,11 +5,43 @@ from __future__ import annotations
 import json
 import os
 import threading
+from collections.abc import Callable
 from itertools import count
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, TypeVar
 
-from locust import HttpUser, constant_throughput, task  # pyright: ignore[reportMissingImports]
+if TYPE_CHECKING:
+    _TaskFn = TypeVar("_TaskFn", bound=Callable[..., object])
+
+    class _Runner:
+        def quit(self) -> None: ...
+
+    class _Environment:
+        runner: _Runner | None
+
+    class _Client:
+        def post(
+            self,
+            url: str,
+            *,
+            name: str = ...,
+            headers: dict[str, str] | None = ...,
+            json: object = ...,
+        ) -> object: ...
+
+    class HttpUser:
+        wait_time: object
+        client: _Client
+        environment: _Environment
+
+    def constant_throughput(task_runs_per_sec: float) -> object: ...
+    def task(weight: int = 1) -> Callable[[_TaskFn], _TaskFn]: ...
+else:
+    from locust import (  # pyright: ignore[reportMissingImports]
+        HttpUser,
+        constant_throughput,
+        task,
+    )
 
 TARGET_TOTAL = 100_000
 SECONDS_PER_DAY = 86_400
@@ -22,7 +54,7 @@ def _load_keys() -> dict[str, str]:
     raw_path = os.environ.get("PERF_KEYS_FILE", "")
     if not raw_path:
         raise RuntimeError("PERF_KEYS_FILE is required")
-    value: Any = json.loads(Path(raw_path).read_text(encoding="utf-8"))
+    value: object = json.loads(Path(raw_path).read_text(encoding="utf-8"))
     required = {"app-iam", "app-oa", "app-mkt"}
     if not isinstance(value, dict) or not required.issubset(value):
         raise RuntimeError("PERF_KEYS_FILE is incomplete")
@@ -60,8 +92,7 @@ class SmsAllDayUser(HttpUser):
         with _lock:
             _completed += 1
             if _completed >= TARGET_TOTAL and self.environment.runner is not None:
-                environment = self.environment
-                environment.runner.quit()
+                self.environment.runner.quit()
 
     @task(2)
     def verify(self) -> None:

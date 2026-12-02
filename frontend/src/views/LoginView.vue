@@ -98,7 +98,7 @@ onBeforeUnmount(() => {
         :typing="typing"
         :status-text="statusText"
         :progress="progress"
-        :restart-disabled="step === 'verifying' || step === 'changing' || step === 'done'"
+        :restart-disabled="step === 'loading' || step === 'verifying' || step === 'changing' || step === 'done'"
         @restart="openConversation"
       />
 

@@ -1,5 +1,8 @@
 # 声明式宿主防火墙与 DOCKER-USER 转发隔离基线（由 provision_host_baseline.py 渲染校验）
 table inet sms_platform_host {
+}
+flush table inet sms_platform_host
+table inet sms_platform_host {
     chain input {
         type filter hook input priority filter; policy drop;
 

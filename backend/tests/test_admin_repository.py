@@ -357,3 +357,43 @@ async def test_grant_for_different_value_rejects_before_business_sql():
         )
     assert error.value.status_code == 401
     assert connection.calls == []
+
+
+@pytest.mark.asyncio
+async def test_config_update_redacts_legacy_phone_like_before_val_so_admin_can_repair_it() -> None:
+    before = [
+        config_row("alert_mail_to", "13800138000@example.com", "str"),
+        config_row("alert_smtp_host", "smtp", "str"),
+        config_row("vendor_qps", "5", "int"),
+        config_row("reserved_realtime_qps", "2", "int"),
+    ]
+    after = [
+        config_row("alert_mail_to", "ops@example.com", "str"),
+    ]
+    repo, connection = repository(
+        [
+            FakeResult([{"database_user": "sms_accept", "txid": 81}]),
+            FakeResult(),
+            FakeResult(),
+            FakeResult(before),
+            FakeResult(),
+            FakeResult(),
+            FakeResult(after),
+        ]
+    )
+    updates = (ConfigUpdate("alert_mail_to", "ops@example.com", NOW),)
+
+    result = await repo.update_configs(
+        updates,
+        authorization=grant(updates),
+        principal=ADMIN,
+        ip="10.0.0.8",
+    )
+
+    assert result[0].value == "ops@example.com"
+    audit_params = next(
+        params for sql, params in connection.calls if "INSERT INTO audit_log" in sql
+    )
+    assert audit_params["before"] == '{"redacted_pii": true}'
+    assert audit_params["after"] == '{"value": "ops@example.com"}'
+    assert "13800138000" not in str(audit_params)

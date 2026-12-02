@@ -12,13 +12,28 @@ import secrets
 import shutil
 import stat
 import subprocess
+import sys
+import tempfile
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import IO
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from run_with_lifecycle_lock import (  # noqa: E402
+    LifecycleLockError,
+    _ensure_private_directory,
+    _normalize_runtime_root,
+    _open_lock,
+    _verify_held_lock,
+)
 
 GENERATION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,63}$")
 DRILL_DB_RE = re.compile(r"^sms_restore_drill_[a-z0-9_]{6,45}$")
@@ -30,6 +45,7 @@ DEFAULT_PASSPHRASE_FILE = Path("/etc/sms-platform/backup-secrets/sms-backup-pass
 PREPRODUCTION_MARKER = Path("/etc/sms-platform/preproduction-restore-host")
 PREPRODUCTION_MARKER_CONTENT = "preproduction-restore-host-v1\n"
 CLEANUP_TIMEOUT_SECONDS = 30.0
+CRYPTO_PROBE_AUDIT_KEYS = 4
 CRYPTO_PROBE_COLUMNS = 15
 
 
@@ -323,9 +339,11 @@ class CommandRunner:
                 env=merged, pass_fds=pass_fds, timeout=timeout_seconds,
             )
         except subprocess.TimeoutExpired as exc:
-            raise CommandTimeout(f"command timed out: {args[0]}") from exc
+            cmd_name = Path(args[0]).name if args else "command"
+            raise CommandTimeout(f"command timed out: {cmd_name}") from exc
         if proc.returncode != 0:
-            raise CommandFailure(f"command failed ({proc.returncode}): {args[0]}")
+            cmd_name = Path(args[0]).name if args else "command"
+            raise CommandFailure(f"command failed ({proc.returncode}): {cmd_name}")
         return proc.stdout
 
     def pipeline_to_file(
@@ -406,6 +424,8 @@ class RestoreService:
         counts, status = data.get("counts"), data.get("status")
         if not isinstance(counts, dict) or counts.get("encrypted_columns") != CRYPTO_PROBE_COLUMNS:
             raise ValueError("crypto probe encrypted_columns must equal 15")
+        if counts.get("audit_context_keys") != CRYPTO_PROBE_AUDIT_KEYS:
+            raise ValueError("crypto probe audit_context_keys must equal 4")
         if status not in {"performed", "not_applicable_empty"}:
             raise ValueError("crypto probe status is invalid")
         return data
@@ -449,13 +469,20 @@ class RestoreService:
             return left
 
         created, primary_error = False, None
+        roles_array = (
+            "ARRAY['sms_auth','sms_accept','sms_send','sms_callback',"
+            "'sms_export','sms_scheduler','sms_metrics']"
+        )
         audit_sql = (
             "SELECT version_num FROM alembic_version LIMIT 1;"
             "SELECT COUNT(*) FROM sms_batch;SELECT COUNT(*) FROM sms_message;"
             "SELECT COUNT(*) FROM audit_log;"
-            "SELECT BOOL_OR(has_table_privilege(r, 'audit_log', p)) FROM unnest(ARRAY["
-            "'sms_auth','sms_accept','sms_send','sms_callback','sms_export','sms_scheduler',"
-            "'sms_metrics']) r CROSS JOIN unnest(ARRAY['UPDATE','DELETE','TRUNCATE']) p;"
+            f"SELECT (BOOL_OR(has_table_privilege(r, 'audit_log', p))"
+            " OR has_table_privilege('sms_metrics', 'audit_log', 'INSERT')"
+            f" OR EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ANY({roles_array})"
+            " AND (rolsuper OR rolcreatedb OR rolcreaterole)))"
+            f" FROM unnest({roles_array}) r"
+            " CROSS JOIN unnest(ARRAY['UPDATE','DELETE','TRUNCATE']) p;"
         )
         psql_pg = ("db-lifecycle", "psql-admin", "postgres")
         try:
@@ -510,6 +537,7 @@ class RestoreService:
                 {
                     "audit_append_only": True,
                     "historical_ciphertext_validation": pre_receipt["status"],
+                    "runtime_roles_least_privilege": True,
                 },
                 {"pre_migration": pre_receipt, "post_migration": post_receipt},
             )
@@ -529,13 +557,86 @@ class RestoreService:
                     msg = (
                         "failed to drop drill db"
                         if primary_error is None
-                        else f"restore failed ({primary_error}) and cleanup failed"
+                        else (
+                            f"restore failed ({safe_lifecycle_error_message(primary_error)}) "
+                            "and cleanup failed"
+                        )
                     )
                     raise RestoreCleanupFailure(msg) from cleanup_exc
 
         if cfg.report_path is not None:
             atomic_write_json(cfg.report_path, asdict(result))
         return result
+
+
+def safe_lifecycle_error_message(
+    exc: BaseException,
+    *,
+    extra_safe_types: tuple[type[BaseException], ...] = (),
+) -> str:
+    """将生命周期异常转换为不含路径、凭据、命令原始输出或 PII 的安全消息。"""
+    if isinstance(exc, (json.JSONDecodeError, UnicodeError)):
+        return "invalid_encoding_or_json"
+    if isinstance(exc, OSError):
+        return "os_operation_failed"
+    safe_types: tuple[type[BaseException], ...] = (
+        ValueError,
+        LifecycleLockError,
+        CommandFailure,
+        DeadlineExceeded,
+        RestoreCleanupFailure,
+        RestoreCommandFailure,
+        *extra_safe_types,
+    )
+    if isinstance(exc, safe_types):
+        return str(exc)
+    return "unexpected_internal_error"
+
+
+@contextmanager
+def _cli_lifecycle_lock(*, allow_current_owner: bool = False) -> Iterator[None]:
+    """独立 CLI 执行时获取或验证与 sms-compose 同一路径/协议的 lifecycle lock。"""
+    raw_root = os.environ.get("SMS_RUNTIME_ROOT", "").strip()
+    if raw_root:
+        runtime_root = _normalize_runtime_root(raw_root)
+    elif os.geteuid() != 0 and (
+        allow_current_owner or os.environ.get("SMS_SECRETS_MODE") == "development"
+    ):
+        runtime_root = (
+            Path(tempfile.gettempdir()).resolve()
+            / f"sms-platform-{os.geteuid()}"
+            / "secrets"
+        )
+    else:
+        runtime_root = Path("/run/sms-platform/secrets")
+
+    if os.environ.get("SMS_LIFECYCLE_LOCKED") == "1":
+        lock_fd_raw = os.environ.get("SMS_LIFECYCLE_LOCK_FD", "")
+        if not lock_fd_raw.isdigit():
+            raise LifecycleLockError("inherited lifecycle lock fd is invalid")
+        _verify_held_lock(runtime_root, int(lock_fd_raw))
+        yield
+        return
+
+    lock_path = Path(f"{runtime_root}.lifecycle.lock")
+    _ensure_private_directory(lock_path.parent)
+    descriptor = _open_lock(lock_path)
+    saved_env = {
+        key: os.environ.get(key)
+        for key in ("SMS_RUNTIME_ROOT", "SMS_LIFECYCLE_LOCKED", "SMS_LIFECYCLE_LOCK_FD")
+    }
+    os.environ["SMS_RUNTIME_ROOT"] = str(runtime_root)
+    os.environ["SMS_LIFECYCLE_LOCKED"] = "1"
+    os.environ["SMS_LIFECYCLE_LOCK_FD"] = str(descriptor)
+    try:
+        yield
+    finally:
+        for key, value in saved_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        os.close(descriptor)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -582,9 +683,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         gid,
     )
     try:
-        result = RestoreService(cfg).execute()
+        if os.environ.get("DRILL_ENV") != "1":
+            raise ValueError("DRILL_ENV=1 is required for isolated restore drill")
+        with _cli_lifecycle_lock(allow_current_owner=args.allow_current_owner):
+            result = RestoreService(cfg).execute()
     except Exception as exc:
-        print(json.dumps({"status": "failed", "error": str(exc)}, ensure_ascii=False))
+        alert = {
+            "error": safe_lifecycle_error_message(exc),
+            "error_type": type(exc).__name__,
+            "event": "lifecycle_alert",
+            "operation": "restore-drill",
+            "status": "failed",
+        }
+        print(json.dumps(alert, ensure_ascii=False, sort_keys=True))
         return 1
     print(json.dumps(asdict(result), ensure_ascii=False, sort_keys=True))
     return 0

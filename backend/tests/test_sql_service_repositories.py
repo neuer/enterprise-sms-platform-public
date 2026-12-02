@@ -31,6 +31,7 @@ from app.services.imports import ImportPhone, ImportResult, RemovedPhone
 from app.services.pipeline.factory import build_send_pipeline
 from app.services.pipeline_repository import SqlPipelineStore, SqlTemplateRenderer
 from app.services.reconcile_repository import SqlRecoveryRepository
+from app.services.reply_repository import SqlReplyRepository
 from app.services.report_ingest import ProtectedReport, ReportApplyResult
 from app.services.report_repository import SqlReportRepository
 from app.services.resend import SqlResendRepository
@@ -1100,9 +1101,44 @@ async def test_report_repository_commits_raw_then_updates_matched_and_unmatched(
     connection = FakeConnection([FakeResult(scalars=["known000000000000000000000000001"])])
     bind_engine(monkeypatch, repository, connection)
     assert await repository.filter_known_custom_ids(
-        ["known000000000000000000000000001", "untrusted"]
+        [
+            " known000000000000000000000000001 ",
+            "known000000000000000000000000001X",
+            "untrusted",
+        ]
     ) == ["known000000000000000000000000001"]
-    assert "FROM sms_chunk" in connection.calls[0][0]
+    assert (
+        "WHERE custom_id = ANY(CAST(:custom_ids AS char(32)[]))"
+        in connection.calls[0][0]
+    )
+    assert connection.calls[0][1] == {
+        "custom_ids": ["known000000000000000000000000001"]
+    }
+
+    empty_conn = FakeConnection([])
+    bind_engine(monkeypatch, repository, empty_conn)
+    assert await repository.filter_known_custom_ids(
+        ["untrusted", "known000000000000000000000000001X"]
+    ) == []
+    assert empty_conn.calls == []
+
+    reply_repo = SqlReplyRepository()
+    reply_conn = FakeConnection([FakeResult(scalars=["known000000000000000000000000002"])])
+    bind_engine(monkeypatch, reply_repo, reply_conn)
+    assert await reply_repo.filter_known_custom_ids(
+        [
+            "known000000000000000000000000002",
+            "known000000000000000000000000002Z",
+            "bad-id",
+        ]
+    ) == ["known000000000000000000000000002"]
+    assert (
+        "WHERE custom_id = ANY(CAST(:custom_ids AS char(32)[]))"
+        in reply_conn.calls[0][0]
+    )
+    assert reply_conn.calls[0][1] == {
+        "custom_ids": ["known000000000000000000000000002"]
+    }
 
 
 @pytest.mark.asyncio

@@ -17,6 +17,11 @@ import {
 } from "../../api/securityDaily"
 import { useLatestRead } from "../../composables/useLatestRead"
 import { usePagedList } from "../../composables/usePagedList"
+import {
+  isSessionAbortError,
+  onSessionClearing,
+  useSessionOriginGuard,
+} from "../../composables/useSessionGenerationGuard"
 import type { ConfirmAuditedActionOptions } from "../../lib/confirm"
 import { DEFAULT_PAGE_SIZE } from "../../lib/labels"
 import { apiErrorMessage } from "../../lib/securityDaily"
@@ -35,6 +40,7 @@ export interface SecurityDailyWorkspaceOptions {
 /** 安全日报工作台状态与操作：承载概览、列表筛选分页、详情预览与手动生成/投递流程。 */
 export function useSecurityDailyWorkspace(options: SecurityDailyWorkspaceOptions) {
   const { confirmAuditedAction, deliveryAcceptedMessage } = options
+  const captureOrigin = useSessionOriginGuard()
 
   const overview = ref<SecurityDailyOverview | null>(null)
   const detailLoading = ref(false)
@@ -109,6 +115,7 @@ export function useSecurityDailyWorkspace(options: SecurityDailyWorkspaceOptions
     loading,
     errorMessage: reportsErrorMessage,
     load: loadReports,
+    cancel: cancelReports,
   } = usePagedList({
     page: toRef(filters, "page"),
     fetcher: (page, signal) =>
@@ -139,7 +146,7 @@ export function useSecurityDailyWorkspace(options: SecurityDailyWorkspaceOptions
     try {
       overview.value = await getSecurityDailyOverview(signal)
     } catch (error) {
-      if (signal.aborted) return
+      if (signal.aborted || isSessionAbortError(error)) return
       overview.value = null
       overviewErrorMessage.value = apiErrorMessage(error, "安全日报概览暂不可用，请刷新重试")
     }
@@ -194,6 +201,7 @@ export function useSecurityDailyWorkspace(options: SecurityDailyWorkspaceOptions
 
   async function openReport(reportId: number): Promise<void> {
     const signal = detailRead.start()
+    const isCurrent = captureOrigin()
     previewRead.cancel()
     selected.value = null
     previewText.value = ""
@@ -207,10 +215,10 @@ export function useSecurityDailyWorkspace(options: SecurityDailyWorkspaceOptions
     })
     try {
       const report = await getSecurityDailyReport(reportId, signal)
-      if (signal.aborted) return
+      if (signal.aborted || !isCurrent()) return
       selected.value = report
     } catch (error) {
-      if (signal.aborted) return
+      if (signal.aborted || !isCurrent() || isSessionAbortError(error)) return
       ElMessage.error(apiErrorMessage(error, "日报详情暂不可用，请刷新重试"))
       drawerOpen.value = false
     } finally {
@@ -219,6 +227,7 @@ export function useSecurityDailyWorkspace(options: SecurityDailyWorkspaceOptions
   }
 
   async function generateReport(): Promise<void> {
+    const isCurrent = captureOrigin()
     if (
       !(await confirmAuditedAction({
         title: "确认立即生成",
@@ -231,15 +240,20 @@ export function useSecurityDailyWorkspace(options: SecurityDailyWorkspaceOptions
     try {
       generationLoading.value = true
       const report = await generateSecurityDailyReport()
+      if (!isCurrent()) return
       await refresh()
+      if (!isCurrent()) return
       await openReport(report.id)
+      if (!isCurrent()) return
       if (report.generation_status === "ready") {
         ElMessage.success(securityDailyGenerationMessage(report))
       } else {
         ElMessage.warning(securityDailyGenerationMessage(report))
       }
     } catch (error) {
-      ElMessage.error(apiErrorMessage(error, "安全日报生成失败，请刷新重试"))
+      if (isCurrent() && !isSessionAbortError(error)) {
+        ElMessage.error(apiErrorMessage(error, "安全日报生成失败，请刷新重试"))
+      }
     } finally {
       generationLoading.value = false
     }
@@ -249,14 +263,15 @@ export function useSecurityDailyWorkspace(options: SecurityDailyWorkspaceOptions
     if (!selected.value || previewLoading.value) return
     const reportId = selected.value.id
     const signal = previewRead.start()
+    const isCurrent = captureOrigin()
     previewLoading.value = true
     try {
       const preview = await previewSecurityDailyReport(reportId, signal)
-      if (signal.aborted) return
+      if (signal.aborted || !isCurrent()) return
       previewText.value = preview.available ? preview.text : (preview.message ?? "数据不可用")
       previewOpen.value = true
     } catch (error) {
-      if (signal.aborted) return
+      if (signal.aborted || !isCurrent() || isSessionAbortError(error)) return
       ElMessage.error(apiErrorMessage(error, "预览暂不可用，请刷新重试"))
     } finally {
       if (!signal.aborted) previewLoading.value = false
@@ -266,6 +281,7 @@ export function useSecurityDailyWorkspace(options: SecurityDailyWorkspaceOptions
   async function requestDelivery(action: "send" | "retry"): Promise<void> {
     if (!selected.value || delivering.value) return
     const report = selected.value
+    const isCurrent = captureOrigin()
     const operation = action === "retry" ? "重试投递" : "手动投递"
     if (
       !(await confirmAuditedAction({
@@ -284,11 +300,15 @@ export function useSecurityDailyWorkspace(options: SecurityDailyWorkspaceOptions
       } else {
         await sendSecurityDailyReport(report.id)
       }
+      if (!isCurrent()) return
       ElMessage.success(deliveryAcceptedMessage)
       await refresh()
+      if (!isCurrent()) return
       if (drawerOpen.value && selected.value?.id === report.id) await openReport(report.id)
     } catch (error) {
-      ElMessage.error(apiErrorMessage(error, "投递请求失败，请刷新重试"))
+      if (isCurrent() && !isSessionAbortError(error)) {
+        ElMessage.error(apiErrorMessage(error, "投递请求失败，请刷新重试"))
+      }
     } finally {
       delivering.value = false
     }
@@ -315,6 +335,28 @@ export function useSecurityDailyWorkspace(options: SecurityDailyWorkspaceOptions
   function openRow(row: SecurityDailyReport): void {
     void openReport(row.id)
   }
+
+  onSessionClearing(
+    () => {
+      overviewRead.cancel()
+      cancelReports()
+      detailRead.cancel()
+      previewRead.cancel()
+      configOpen.value = false
+      drawerOpen.value = false
+      previewOpen.value = false
+      detailLoading.value = false
+      previewLoading.value = false
+      selected.value = null
+      previewText.value = ""
+      overview.value = null
+      overviewErrorMessage.value = ""
+      reportsErrorMessage.value = ""
+      reports.value = []
+      total.value = 0
+    },
+    { runOnDispose: true },
+  )
 
   return {
     overview,

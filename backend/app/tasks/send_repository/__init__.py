@@ -6,7 +6,10 @@ import logging
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Protocol
 
+from celery.exceptions import CeleryError
+from kombu.exceptions import KombuError  # type: ignore[import-untyped]
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -117,7 +120,14 @@ class SqlChunkStore(ChunkPayloadMixin, VendorFailoverMixin):
                 ignore_result=True,
                 timeout_s=3,
             )
-        except (ExecutorBackpressure, TimeoutError) as error:
+        except (
+            ExecutorBackpressure,
+            TimeoutError,
+            CeleryError,
+            KombuError,
+            RedisError,
+            OSError,
+        ) as error:
             LOGGER.warning(
                 "chunk retry enqueue deferred to reconciler",
                 extra={
