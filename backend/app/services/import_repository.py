@@ -102,6 +102,33 @@ async def consume_import_reservation(
         raise ImportStateConflict("导入包预留已失效，请重试")
 
 
+async def _settle_import_outbox(
+    connection: AsyncConnection,
+    import_id: UUID,
+) -> None:
+    """导入达终态时在同一事务内幂等结清未完成或租约已过期的 Outbox 事件。"""
+
+    await connection.execute(
+        text(
+            """
+            UPDATE outbox_event SET
+              state='completed',
+              completed_at=COALESCE(completed_at, now()),
+              lease_id=NULL,
+              lease_expires_at=NULL,
+              last_error=NULL,
+              updated_at=now()
+            WHERE dedup_key=:outbox_dedup_key
+              AND (
+                state IN ('pending','leased','published')
+                OR (state='processing' AND lease_expires_at<=now())
+              )
+            """
+        ),
+        {"outbox_dedup_key": f"import.parse:{import_id}"},
+    )
+
+
 class SqlImportRepository(SqlRepositoryBase):
     RESERVATION_LEASE_SECONDS = 300
 
@@ -512,6 +539,7 @@ class SqlImportRepository(SqlRepositoryBase):
                     "blacklisted": blacklisted,
                 },
             )
+            await _settle_import_outbox(connection, claim.import_id)
             return True
 
     async def release_parse(self, claim: ImportParseClaim) -> None:
@@ -578,6 +606,7 @@ class SqlImportRepository(SqlRepositoryBase):
                     text("DELETE FROM import_phone WHERE import_task_id=:task_id"),
                     {"task_id": task_id},
                 )
+                await _settle_import_outbox(connection, claim.import_id)
             return task_id is not None
 
     async def clear_source(self, claim: ImportParseClaim) -> None:

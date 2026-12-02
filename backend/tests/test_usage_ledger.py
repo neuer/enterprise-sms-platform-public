@@ -664,3 +664,113 @@ def test_latest_projection_rows_keep_higher_version_per_key() -> None:
     newer = ProjectionRow(f"{key}:m", "frequency", date(2026, 8, 22), 2, 9, expires)
     other = ProjectionRow(f"{key}:d", "frequency", date(2026, 8, 22), 4, 4, expires)
     assert _latest_projection_rows((older, other, newer)) == (other, newer)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["frequency", "quota"])
+async def test_cancelled_apply_rows_marks_reservation_uncertain_under_shield(
+    operation: str,
+) -> None:
+    import asyncio
+    from uuid import UUID
+
+    from app.services.freq import FrequencyLimits
+    from app.services.usage_ledger import FrequencyDecisionItem
+    from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
+
+    reservation_id = UUID("12345678-1234-4234-8234-1234567890ab")
+    now = datetime(2026, 8, 22, 8, 0, tzinfo=UTC)
+    expires = datetime(2026, 8, 23, 0, 0, tzinfo=UTC)
+    redis = ProjectionRedis()
+    service = UsageLedgerService(redis, object(), clock=lambda: now)  # type: ignore[arg-type]
+
+    marking = asyncio.Event()
+    finish_mark = asyncio.Event()
+    marked: list[tuple[UUID, str]] = []
+
+    async def ready(_moment: datetime) -> None:
+        return None
+
+    async def cancelled_apply(_rows: object) -> None:
+        raise asyncio.CancelledError
+
+    async def record_uncertain(rid: UUID, reason: str) -> None:
+        marking.set()
+        await finish_mark.wait()
+        marked.append((rid, reason))
+
+    service.ensure_ready = ready  # type: ignore[method-assign]
+    service._apply_rows = cancelled_apply  # type: ignore[method-assign]
+    service._mark_uncertain = record_uncertain  # type: ignore[method-assign]
+
+    if operation == "frequency":
+        digest = "a" * 64
+
+        async def fake_chunk(
+            *_args: object, **_kwargs: object
+        ) -> tuple[list[bool], tuple[ProjectionRow, ...]]:
+            return [True], (
+                ProjectionRow(f"freq:v:{digest}:m", "frequency", date(2026, 8, 22), 1, 1, expires),
+            )
+
+        service._allow_frequency_chunk = fake_chunk  # type: ignore[method-assign]
+        coro = service.allow_frequency_many(
+            reservation_id,
+            "verify",
+            app_id=7,
+            items=(FrequencyDecisionItem(digest, {1: digest}),),
+            limits=FrequencyLimits(1, 5, 1),
+            now=now,
+        )
+    else:
+        connection = FakeConnection(
+            [
+                FakeResult(
+                    {
+                        "state": "reserved",
+                        "app_id": 7,
+                        "dept": "平台部",
+                        "category": "notice",
+                        "usage_date": date(2026, 8, 22),
+                        "quota_cost": 2,
+                        "app_limit": 100,
+                        "dept_limit": 200,
+                    }
+                ),
+                FakeResult(scalar=3),
+                FakeResult(scalars=["quota:app:7:20260822"]),
+                FakeResult(
+                    [
+                        {
+                            "dimension_key": "quota:app:7:20260822",
+                            "kind": "quota",
+                            "usage_date": date(2026, 8, 22),
+                            "value": 2,
+                            "version": 5,
+                            "expires_at": expires,
+                        }
+                    ]
+                ),
+            ]
+        )
+        service._engine = lambda: FakeEngine(connection)  # type: ignore[method-assign]
+        coro = service.reserve_quota(
+            reservation_id,
+            app_id=7,
+            dept="平台部",
+            category="notice",
+            date_key="20260822",
+            cost=2,
+            app_limit=100,
+            dept_limit=200,
+            expires_at=expires,
+        )
+
+    task = asyncio.create_task(coro)
+    await marking.wait()
+    task.cancel()
+    finish_mark.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert marked == [(reservation_id, "CancelledError")]

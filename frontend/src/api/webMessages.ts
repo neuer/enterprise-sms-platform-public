@@ -94,7 +94,7 @@ export function importFailureMessage(code: string | null | undefined): string {
 export async function uploadPhones(file: File, signal?: AbortSignal): Promise<ImportResult> {
   const form = new FormData()
   form.append("file", file)
-  let result = await apiRequest<ImportResult>("/messages/import", { method: "POST", body: form })
+  let result = await apiRequest<ImportResult>("/messages/import", { method: "POST", body: form, signal })
   const deadline = Date.now() + 120_000
   let delay = 250
   while (result.status === "pending" || result.status === "processing") {
@@ -103,6 +103,7 @@ export async function uploadPhones(file: File, signal?: AbortSignal): Promise<Im
     }
     signal?.throwIfAborted()
     await new Promise((resolve) => window.setTimeout(resolve, delay))
+    signal?.throwIfAborted()
     result = await apiRequest<ImportResult>(`/messages/import/${result.import_id}`, {
       method: "GET",
       signal,

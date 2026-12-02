@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import sys
 from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
@@ -18,6 +21,7 @@ from app.services.approval import requires_approval
 from app.services.category import CategoryPolicy
 from app.services.crypto import EncryptionContext, ProtectedPhone
 from app.services.pipeline.acceptance import (
+    LOGGER,
     AcceptanceStagesMixin,
     PreparedContent,
     _Acceptance,
@@ -171,66 +175,202 @@ class AcceptanceCommitMixin(AcceptanceStagesMixin):
             )
             await acceptance.check_ownership()
             save_attempted = True
+            acceptance.allow_unbound_release = False
             stored = await self.store.save(command)
-        except Exception as original:
+        except asyncio.CancelledError:
             if save_attempted:
-                resolution = await self._resolve_acceptance_commit(
-                    app=app,
-                    request=request,
-                    command=command,
-                    idem_scope=idem_scope,
-                    inflight=acceptance.inflight,
-                )
-                if resolution.kind == "BOUND_TO_EXPECTED_BATCH":
-                    acceptance.inflight_bound = True
-                    acceptance.allow_unbound_release = False
-                    if not acceptance.usage_reservation_reused:
-                        await self._release_usage(acceptance, "idempotent-reuse")
-                    return await self.store.response_for(resolution.batch_no or command.batch_no)
-                if resolution.kind == "BOUND_TO_CONFLICTING_BATCH":
-                    acceptance.allow_unbound_release = False
-                    raise AcceptCommitConflict(
-                        "在途预留已绑定不一致批次，禁止释放或重发"
-                    ) from original
-                if resolution.kind == "UNKNOWN":
-                    acceptance.allow_unbound_release = False
-                    raise AcceptCommitUnknown(
-                        "受理提交结果尚未确认，请查询原批次状态后重试"
-                    ) from original
-                if request.biz_id:
-                    assert idem_scope is not None
-                    try:
-                        existing = await self.idempotency.lookup(
-                            idem_scope,
-                            request.biz_id,
-                        )
-                    except Exception:
-                        await self._release_usage(acceptance, "acceptance-failed")
-                        raise original from None
-                    if existing is not None:
-                        try:
-                            policy = self.resolve_policy(app, request)
-                            await self.ensure_same_request(
-                                idem_scope,
-                                request.biz_id,
-                                request,
-                                app,
-                                policy,
-                            )
-                        except Exception:
-                            await self._release_usage(acceptance, "acceptance-failed")
-                            raise
-                        if not acceptance.usage_reservation_reused:
-                            await self._release_usage(acceptance, "idempotent-reuse")
-                        return await self.store.response_for(existing)
-            await self._release_usage(acceptance, "acceptance-failed")
+                await self._arbitrate_cancelled_save(acceptance, command)
             raise
+        except Exception as original:
+            if not save_attempted:
+                await self._release_usage(acceptance, "acceptance-failed")
+                raise
+            try:
+                return await self._recover_failed_save(acceptance, command, original)
+            except asyncio.CancelledError:
+                await self._arbitrate_cancelled_save(acceptance, command)
+                raise
+        if stored.idempotent:
+            acceptance.allow_unbound_release = True
+            if acceptance.usage_reservation_reused:
+                acceptance.usage_reservation_settled = True
+        else:
+            acceptance.inflight_bound = True
+            acceptance.allow_unbound_release = False
+            acceptance.usage_reservation_settled = True
         return _PersistedBatch(
             stored=stored,
             status=status,
             deferred_reason=deferred_reason,
             scheduled_at=scheduled_at,
         )
+
+    async def _recover_failed_save(
+        self,
+        acceptance: _Acceptance,
+        command: BatchCommand,
+        original: Exception,
+    ) -> BatchResponse:
+        app = acceptance.app
+        request = acceptance.request
+        idem_scope = acceptance.idem_scope
+        resolution = await self._resolve_acceptance_commit(
+            app=app,
+            request=request,
+            command=command,
+            idem_scope=idem_scope,
+            inflight=acceptance.inflight,
+        )
+        if resolution.kind == "BOUND_TO_EXPECTED_BATCH":
+            acceptance.inflight_bound = True
+            acceptance.allow_unbound_release = False
+            if not acceptance.usage_reservation_reused:
+                await self._release_usage(acceptance, "idempotent-reuse")
+            acceptance.usage_reservation_settled = True
+            return await self.store.response_for(resolution.batch_no or command.batch_no)
+        if resolution.kind == "BOUND_TO_CONFLICTING_BATCH":
+            acceptance.allow_unbound_release = False
+            raise AcceptCommitConflict(
+                "在途预留已绑定不一致批次，禁止释放或重发"
+            ) from original
+        if resolution.kind == "UNKNOWN":
+            acceptance.allow_unbound_release = False
+            raise AcceptCommitUnknown(
+                "受理提交结果尚未确认，请查询原批次状态后重试"
+            ) from original
+        acceptance.allow_unbound_release = True
+        if request.biz_id:
+            assert idem_scope is not None
+            try:
+                existing = await self.idempotency.lookup(
+                    idem_scope,
+                    request.biz_id,
+                )
+            except Exception:
+                await self._release_usage(acceptance, "acceptance-failed")
+                raise original from None
+            if existing is not None:
+                try:
+                    policy = self.resolve_policy(app, request)
+                    await self.ensure_same_request(
+                        idem_scope,
+                        request.biz_id,
+                        request,
+                        app,
+                        policy,
+                    )
+                except Exception:
+                    await self._release_usage(acceptance, "acceptance-failed")
+                    raise
+                if not acceptance.usage_reservation_reused:
+                    await self._release_usage(acceptance, "idempotent-reuse")
+                acceptance.usage_reservation_settled = True
+                return await self.store.response_for(existing)
+        await self._release_usage(acceptance, "acceptance-failed")
+        raise original
+
+    async def _arbitrate_cancelled_save(
+        self,
+        acceptance: _Acceptance,
+        command: BatchCommand,
+    ) -> None:
+        """在提交被取消后屏蔽外部取消完成状态仲裁，未知结果严格失败关闭。"""
+
+        if acceptance.inflight_bound or (
+            acceptance.allow_unbound_release and acceptance.usage_reservation_settled
+        ):
+            return
+
+        async def arbitrate() -> None:
+            try:
+                async with asyncio.timeout(5.0):
+                    resolution = await self._resolve_acceptance_commit(
+                        app=acceptance.app,
+                        request=acceptance.request,
+                        command=command,
+                        idem_scope=acceptance.idem_scope,
+                        inflight=acceptance.inflight,
+                    )
+                    if resolution.kind == "BOUND_TO_EXPECTED_BATCH":
+                        acceptance.inflight_bound = True
+                        acceptance.allow_unbound_release = False
+                        if not acceptance.usage_reservation_reused:
+                            await self._release_usage(acceptance, "idempotent-reuse")
+                        acceptance.usage_reservation_settled = True
+                        return
+                    if resolution.kind in {"BOUND_TO_CONFLICTING_BATCH", "UNKNOWN"}:
+                        acceptance.allow_unbound_release = False
+                        return
+                    acceptance.allow_unbound_release = True
+                    if acceptance.request.biz_id:
+                        assert acceptance.idem_scope is not None
+                        existing = await self.idempotency.lookup(
+                            acceptance.idem_scope,
+                            acceptance.request.biz_id,
+                        )
+                        if existing is not None:
+                            policy = self.resolve_policy(acceptance.app, acceptance.request)
+                            await self.ensure_same_request(
+                                acceptance.idem_scope,
+                                acceptance.request.biz_id,
+                                acceptance.request,
+                                acceptance.app,
+                                policy,
+                            )
+                            if not acceptance.usage_reservation_reused:
+                                await self._release_usage(acceptance, "idempotent-reuse")
+                            acceptance.usage_reservation_settled = True
+            except Exception as exc:
+                LOGGER.error(
+                    "cancelled acceptance commit arbitration unavailable",
+                    extra={
+                        "app_id": acceptance.app.app_id,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+
+        coro = arbitrate()
+        try:
+            task = asyncio.get_running_loop().create_task(coro)
+        except BaseException:
+            coro.close()
+            raise
+        while not task.done():
+            with suppress(asyncio.CancelledError):
+                await asyncio.shield(task)
+        task.result()
+
+    async def _shield_idempotent_usage_release(self, acceptance: _Acceptance) -> None:
+        original_error = sys.exception()
+
+        async def release() -> None:
+            try:
+                async with asyncio.timeout(5.0):
+                    await self._release_usage(acceptance, "idempotent-reuse")
+            except TimeoutError:
+                LOGGER.error(
+                    "usage reservation release timed out",
+                    extra={
+                        "app_id": acceptance.app.app_id,
+                        "reservation_id": str(acceptance.usage_reservation_id),
+                    },
+                )
+
+        coro = release()
+        try:
+            task = asyncio.get_running_loop().create_task(coro)
+        except BaseException:
+            coro.close()
+            raise
+        cancelled = False
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                cancelled = True
+        task.result()
+        if cancelled and original_error is None:
+            raise asyncio.CancelledError
 
     async def _finish_acceptance(
         self,
@@ -263,7 +403,7 @@ class AcceptanceCommitMixin(AcceptanceStagesMixin):
                 return await self.store.response_for(stored.batch_no)
             finally:
                 if not acceptance.usage_reservation_reused:
-                    await self._release_usage(acceptance, "idempotent-reuse")
+                    await self._shield_idempotent_usage_release(acceptance)
         acceptance.inflight_bound = True
         acceptance.allow_unbound_release = False
         if request.biz_id:

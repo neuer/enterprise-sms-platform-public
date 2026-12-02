@@ -11,6 +11,7 @@ import AppEditorDrawer from "../components/AppEditorDrawer.vue"
 import FilterSeg from "../components/FilterSeg.vue"
 import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import { useLatestRead } from "../composables/useLatestRead"
+import { isSessionAbortError, onSessionClearing } from "../composables/useSessionGenerationGuard"
 import { CATEGORY_OPTIONS, type MessageCategory } from "../lib/labels"
 import AppListTable from "./apps/AppListTable.vue"
 import { useAppManagement } from "./apps/useAppManagement"
@@ -109,8 +110,8 @@ async function loadKeyGraceHours(): Promise<void> {
     const raw = configs.find((item) => item.key === "key_grace_hours")?.value
     const value = Number(raw)
     keyGraceHours.value = Number.isInteger(value) && value > 0 ? value : null
-  } catch {
-    if (signal.aborted) return
+  } catch (error) {
+    if (signal.aborted || isSessionAbortError(error)) return
     keyGraceHours.value = null
     ElMessage.warning("密钥轮换宽限期读取失败，页面显示可能不完整")
   }
@@ -145,6 +146,19 @@ function openDemo(item: ManagedApp): void {
   demoApp.value = item
   demoOpen.value = true
 }
+
+onSessionClearing(
+  () => {
+    keyGraceRead.cancel()
+    drawerOpen.value = false
+    editorDrawer.value?.prepare(null)
+    detailOpen.value = false
+    detailId.value = null
+    demoOpen.value = false
+    demoApp.value = null
+  },
+  { runOnDispose: true },
+)
 
 onMounted(() => {
   void load()

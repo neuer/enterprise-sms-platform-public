@@ -20,6 +20,7 @@ from app.services.idempotency import (
     IdempotencyScope,
 )
 from app.services.pipeline.acceptance import (
+    LOGGER,
     PreparedContent,
     _Acceptance,
     prepare_content,
@@ -315,5 +316,54 @@ class SendPipeline(AcceptanceCommitMixin):
                 acceptance, policy, prepared, screened, accepted, hold, persisted
             )
         finally:
-            if acceptance.allow_unbound_release and not acceptance.inflight_bound:
-                await self._release_inflight(acceptance, "acceptance-failed")
+            need_usage_release = (
+                acceptance.allow_unbound_release
+                and acceptance.usage_reservation_id is not None
+                and not acceptance.usage_reservation_settled
+            )
+            need_inflight_release = (
+                acceptance.allow_unbound_release and not acceptance.inflight_bound
+            )
+            if need_usage_release or need_inflight_release:
+                original_error = sys.exception()
+                cleanup = asyncio.get_running_loop().create_task(
+                    self._cleanup_acceptance(acceptance)
+                )
+                cancelled = False
+                while not cleanup.done():
+                    try:
+                        await asyncio.shield(cleanup)
+                    except asyncio.CancelledError:
+                        cancelled = True
+                cleanup.result()
+                if cancelled and original_error is None:
+                    raise asyncio.CancelledError
+
+    async def _cleanup_acceptance(self, acceptance: _Acceptance) -> None:
+        """在有界超时内释放尚未绑定的用量与在途预留，异常只记录日志不覆盖业务错误。"""
+
+        if (
+            acceptance.allow_unbound_release
+            and acceptance.usage_reservation_id is not None
+            and not acceptance.usage_reservation_settled
+        ):
+            try:
+                async with asyncio.timeout(5.0):
+                    await self._release_usage(acceptance, "acceptance-failed")
+            except TimeoutError:
+                LOGGER.error(
+                    "usage reservation release timed out",
+                    extra={
+                        "app_id": acceptance.app.app_id,
+                        "reservation_id": str(acceptance.usage_reservation_id),
+                    },
+                )
+        if acceptance.allow_unbound_release and not acceptance.inflight_bound:
+            try:
+                async with asyncio.timeout(5.0):
+                    await self._release_inflight(acceptance, "acceptance-failed")
+            except TimeoutError:
+                LOGGER.error(
+                    "in-flight reservation release timed out",
+                    extra={"app_id": acceptance.app.app_id},
+                )

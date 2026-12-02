@@ -121,6 +121,37 @@ def test_core_deployment_docs_exclude_retired_dangerous_entrypoints() -> None:
         runbook = (ROOT / runbook_rel).read_text(encoding="utf-8")
         assert "docker compose -f deploy/docker-compose.yml" not in runbook
 
+    retired_pr986_terms = (
+        "prepare-forward-rollback",
+        "offline-release-signing",
+        "Ed25519",
+        "writer_cutover",
+        "写者切换",
+        "production_control_snapshot",
+        "受验证的控制快照",
+        "production-control-approved",
+    )
+    for doc_rel in (
+        "deploy/README.md",
+        "docs/threat-model.md",
+        "docs/runbooks/production-phase0-baseline.md",
+        "docs/runbooks/production-resource-responsibility-freeze.md",
+        "docs/poll-report-queue-split.md",
+    ):
+        doc_text = (ROOT / doc_rel).read_text(encoding="utf-8")
+        for retired_term in retired_pr986_terms:
+            assert retired_term not in doc_text, f"{doc_rel} 不得残留已退役机制: {retired_term}"
+
+    deploy_readme = (ROOT / "deploy/README.md").read_text(encoding="utf-8")
+    assert "二十组（共 20 项）" in deploy_readme
+    assert "十六组" not in deploy_readme
+    assert "升级 0012" not in deploy_readme
+    for manifest_key in ("schema_version", "release_id", "git_sha", "built_at", "images"):
+        assert f"`{manifest_key}`" in deploy_readme
+
+    test_manual = (ROOT / "docs/TEST-MANUAL.md").read_text(encoding="utf-8")
+    assert "vendor-control-agent" not in test_manual
+
 
 def test_compose_and_secret_runbook_cover_exact_production_secrets() -> None:
     compose = yaml.safe_load((DEPLOY / "docker-compose.yml").read_text(encoding="utf-8"))

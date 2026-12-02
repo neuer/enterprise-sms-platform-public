@@ -656,3 +656,91 @@ async def test_get_delivery_request_reads_manual_or_auto_by_request_id() -> None
     assert found.delivery_generation == 2
     assert found.recipient_set_digest == "ab" * 32
     assert found.requested_at == requested_at
+
+
+@pytest.mark.asyncio
+async def test_mark_configuration_publish_state_propagates_sqlalchemy_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    repo, connection = repository([FakeResult(), FakeResult([]), FakeResult(), FakeResult()])
+
+    async def fail_audit_bind(*_: object, **__: object) -> None:
+        raise OperationalError("INSERT INTO audit_log", {}, RuntimeError("audit write failed"))
+
+    monkeypatch.setattr(
+        "app.services.security_daily_repository.bind_connection_system_audit",
+        fail_audit_bind,
+    )
+
+    with pytest.raises(OperationalError):
+        await repo.mark_configuration_publish_state(
+            config_version=2,
+            publish_state="file_committed",
+        )
+    assert any("pg_advisory_xact_lock" in sql for sql, _ in connection.calls)
+
+
+@pytest.mark.asyncio
+async def test_mark_configuration_publish_state_ignores_stale_version_and_deduplicates() -> None:
+    stale_repo, stale_conn = repository(
+        [
+            FakeResult(),
+            FakeResult(
+                [
+                    {"key": "security_daily_config_version", "value": "4"},
+                    {"key": "security_daily_config_publish_state", "value": "file_pending"},
+                ]
+            ),
+        ]
+    )
+    await stale_repo.mark_configuration_publish_state(
+        config_version=3,
+        publish_state="file_committed",
+    )
+    assert all("INSERT INTO sys_config" not in sql for sql, _ in stale_conn.calls)
+    assert all("INSERT INTO audit_log" not in sql for sql, _ in stale_conn.calls)
+
+    synced_repo, synced_conn = repository(
+        [
+            FakeResult(),
+            FakeResult(
+                [
+                    {"key": "security_daily_config_version", "value": "4"},
+                    {"key": "security_daily_config_publish_state", "value": "file_committed"},
+                    {"key": "security_daily_config_file_version", "value": "4"},
+                ]
+            ),
+        ]
+    )
+    await synced_repo.mark_configuration_publish_state(
+        config_version=4,
+        publish_state="file_committed",
+    )
+    assert all("INSERT INTO sys_config" not in sql for sql, _ in synced_conn.calls)
+    assert all("INSERT INTO audit_log" not in sql for sql, _ in synced_conn.calls)
+
+
+@pytest.mark.asyncio
+async def test_auto_delivery_configuration_treats_mismatched_file_version_as_pending() -> None:
+    repo, _ = repository(
+        [
+            FakeResult(
+                [
+                    {"key": "security_daily_enabled", "value": "true"},
+                    {"key": "security_daily_resend_configured", "value": "true"},
+                    {"key": "security_daily_recipient_count", "value": "1"},
+                    {"key": "security_daily_config_version", "value": "5"},
+                    {"key": "security_daily_config_publish_state", "value": "file_committed"},
+                    {"key": "security_daily_config_file_version", "value": "4"},
+                    {"key": "security_daily_recipient_set_digest", "value": "a" * 64},
+                ]
+            )
+        ]
+    )
+
+    configuration = await repo.auto_delivery_configuration()
+
+    assert configuration.config_version == 5
+    assert configuration.publish_state == "file_pending"

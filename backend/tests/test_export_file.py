@@ -246,3 +246,18 @@ async def test_manifest_digest_mismatch_is_rejected(tmp_path: Path) -> None:
     path.write_bytes(tampered)
     with pytest.raises((InvalidTag, ValueError)):
         codec.verify_ready(path, expected_task_id=9, expected_lease_id=LEASE_ID)
+
+
+@pytest.mark.asyncio
+async def test_find_reusable_final_skips_tampered_ciphertext_raising_invalid_tag(
+    tmp_path: Path,
+) -> None:
+    codec = ExportFileCodec(make_crypto(b"e"), tmp_path, frame_size=32)
+    path = await codec.write_csv(9, LEASE_ID, ("phone", "content", "status"), rows())
+    tampered = bytearray(path.read_bytes())
+    tampered[-2] ^= 0x01
+    path.write_bytes(tampered)
+
+    with pytest.raises(InvalidTag):
+        codec.verify_ready(path, expected_task_id=9, expected_lease_id=LEASE_ID)
+    assert codec.find_reusable_final(9) is None

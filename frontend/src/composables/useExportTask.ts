@@ -9,6 +9,7 @@ import { saveBlob } from "../lib/download"
 import { errorText } from "../lib/error"
 import { useLatestRead } from "./useLatestRead"
 import { usePolling } from "./usePolling"
+import { isSessionAbortError, useSessionOriginGuard } from "./useSessionGenerationGuard"
 
 export type ExportTracking = "idle" | "tracking" | "paused" | "terminal"
 
@@ -54,7 +55,7 @@ export interface ExportPasswordPrompt {
  */
 /** 可重试的状态查询：网络、超时和 5xx 不把后台任务判成失败。 */
 function exportQueryKind(error: unknown): "cancel" | "auth" | "terminal" | "retry" {
-  if (error instanceof DOMException && error.name === "AbortError") return "cancel"
+  if (isSessionAbortError(error)) return "cancel"
   if (!(error instanceof ApiRequestError)) return "retry"
   if (error.status === 401) return "auth"
   if (error.status === 403 || error.status === 404 || error.status === 410) return "terminal"
@@ -68,6 +69,7 @@ function terminalQueryMessage(error: ApiRequestError): string {
 }
 
 export function useExportTask(options: UseExportTaskOptions): ExportTaskController {
+  const captureOrigin = useSessionOriginGuard()
   const exportTask = ref<ExportTask | null>(null)
   const exportError = ref("")
   const exportTracking = ref<ExportTracking>("idle")
@@ -233,6 +235,7 @@ export function useExportTask(options: UseExportTaskOptions): ExportTaskControll
 
   async function start(create: () => Promise<ExportTask>): Promise<boolean> {
     if (disposed) return false
+    const isCurrent = captureOrigin()
     downloadController?.abort()
     const signal = lifecycle.start()
     current = signal
@@ -244,7 +247,7 @@ export function useExportTask(options: UseExportTaskOptions): ExportTaskControll
     failureStreak = 0
     try {
       const result = await create()
-      if (signal.aborted) return false
+      if (signal.aborted || !isCurrent()) return false
       exportTask.value = result
       failureStreak = 0
       exportError.value = ""
@@ -253,7 +256,7 @@ export function useExportTask(options: UseExportTaskOptions): ExportTaskControll
       polling.restart()
       return true
     } catch (error) {
-      if (signal.aborted) return false
+      if (signal.aborted || !isCurrent() || isSessionAbortError(error)) return false
       exportError.value = errorText(error, "导出创建失败")
       return false
     } finally {
@@ -288,7 +291,7 @@ export function useExportTask(options: UseExportTaskOptions): ExportTaskControll
       if (!live()) return
       saveBlob(blob, `${filenamePrefix}-${task.id}.csv`)
     } catch (error) {
-      if (live()) ElMessage.error(errorText(error, "下载失败"))
+      if (live() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "下载失败"))
     } finally {
       password = null
       stepUpToken = undefined

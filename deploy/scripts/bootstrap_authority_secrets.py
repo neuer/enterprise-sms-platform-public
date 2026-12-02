@@ -68,6 +68,7 @@ _RECOVERY_GEN_SLOT: Final = "recovery-crypto-generation-id"
 _BACKUP_GEN_SLOT: Final = "generation-id"
 RECEIPT_SCHEMA_VERSION: Final = 1
 MAX_RECEIPT_BYTES: Final = 64 * 1024
+MIN_BACKUP_PASSPHRASE_BYTES: Final = 16
 
 __all__ = [
     "AUDIT_SECRET_NAMES",
@@ -81,6 +82,7 @@ __all__ = [
     "KEYRING_SECRET_NAMES",
     "LOCK_FILE_NAME",
     "MAX_RECEIPT_BYTES",
+    "MIN_BACKUP_PASSPHRASE_BYTES",
     "RECEIPT_FILE_NAME",
     "RECEIPT_SCHEMA_VERSION",
     "REDIS_PASSWORD_NAMES",
@@ -226,6 +228,22 @@ def _verify_generation_id_file(path: Path, owner: tuple[int, int], label: str) -
         _ = read_root_generation_id_file(path, expected_uid=owner[0], expected_gid=owner[1])
     except ValueError as exc:
         raise AuthoritySecretsBootstrapError(f"{label} is invalid") from exc
+
+
+def _read_existing_backup_passphrase(path: Path, owner: tuple[int, int]) -> bytes | None:
+    raw = _read_existing_secret(path, BACKUP_ARCHIVE_SLOT, owner)
+    if raw is None:
+        return None
+    try:
+        decoded = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise AuthoritySecretsBootstrapError("backup passphrase must be valid UTF-8") from exc
+    effective = decoded.rstrip("\r\n").encode("utf-8")
+    if len(effective) < MIN_BACKUP_PASSPHRASE_BYTES:
+        raise AuthoritySecretsBootstrapError(
+            f"backup passphrase must be at least {MIN_BACKUP_PASSPHRASE_BYTES} UTF-8 bytes"
+        )
+    return raw
 
 
 def _install_secret(
@@ -413,9 +431,7 @@ def plan(
     backup_gen_ok = False
     if bak_exists:
         archive_ok = (
-            _read_existing_secret(
-                paths.backup_passphrase_path, BACKUP_ARCHIVE_SLOT, owner,
-            )
+            _read_existing_backup_passphrase(paths.backup_passphrase_path, owner)
             is not None
         )
         if _lstat_optional(paths.backup_generation_path, _BACKUP_GEN_SLOT) is not None:
@@ -552,6 +568,7 @@ def init_internal(
 
         aux_created: list[str] = []
         aux_skipped: list[str] = []
+        _ = _read_existing_backup_passphrase(paths.backup_passphrase_path, owner)
         for aux_path, aux_label, aux_payload in (
             (paths.recovery_generation_path, _RECOVERY_GEN_SLOT,
              f"rcg-{uuid.uuid4().hex}\n".encode("ascii")),
@@ -675,9 +692,7 @@ def verify(paths: BootstrapPaths, *, allow_current_owner: bool = False) -> dict[
         strict_0700=True, create=False,
     ):
         raise AuthoritySecretsBootstrapError("backup secrets directory is missing")
-    if _read_existing_secret(
-        paths.backup_passphrase_path, BACKUP_ARCHIVE_SLOT, owner,
-    ) is None:
+    if _read_existing_backup_passphrase(paths.backup_passphrase_path, owner) is None:
         raise AuthoritySecretsBootstrapError("backup passphrase file is missing")
     _verify_generation_id_file(
         paths.recovery_generation_path, owner, "recovery crypto generation id",

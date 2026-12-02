@@ -446,3 +446,59 @@ def test_bulk_admission_waits_for_real_bounded_thread_after_coroutine_exit(
         thread_finish.set()
         executor.close()
         runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_close_runtime_resources_drains_deferred_async_bulk_cleanups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.core.runtime_resources as resources
+    from app.core import bounded_executor
+
+    executor = bounded_executor.BoundedExecutor(max_workers=1, max_pending=1)
+    entered = Event()
+    thread_finish = Event()
+    events: list[str] = []
+
+    class Lease:
+        async def try_acquire(self) -> bool:
+            events.append("acquired")
+            return True
+
+        async def release(self) -> None:
+            events.append("lease_released")
+
+    class ClosableClient:
+        async def aclose(self) -> None:
+            events.append("redis_closed")
+
+    def blocking_work() -> int:
+        entered.set()
+        assert thread_finish.wait(5)
+        events.append("thread_finished")
+        return 1
+
+    monkeypatch.setattr(bounded_executor, "_current_executor", lambda _pool: executor)
+    monkeypatch.setattr(bulk_admission, "SqlBulkTaskLease", Lease)
+
+    try:
+        with pytest.raises(TimeoutError):
+            async with bulk_admission.async_bulk_task_admission():
+                await bounded_executor.run_bounded(blocking_work, timeout_s=0.02)
+        assert entered.wait(2)
+        assert events == ["acquired"]
+        assert len(bulk_admission._DEFERRED_ASYNC_CLEANUPS) == 1
+
+        resources._REDIS_CLIENTS["redis://drain-test"] = ClosableClient()  # type: ignore[assignment]
+        close_task = asyncio.create_task(resources.close_runtime_resources())
+        await asyncio.sleep(0.02)
+        assert not close_task.done()
+
+        thread_finish.set()
+        await close_task
+        assert not bulk_admission._DEFERRED_ASYNC_CLEANUPS
+        assert events == ["acquired", "thread_finished", "lease_released", "redis_closed"]
+    finally:
+        thread_finish.set()
+        await bulk_admission.drain_deferred_bulk_cleanups()
+        executor.close()

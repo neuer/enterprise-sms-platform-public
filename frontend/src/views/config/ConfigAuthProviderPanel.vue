@@ -12,6 +12,7 @@ import {
   testAuthProvider,
   type AuthProviderAdmin,
   type ExternalRoleMapping,
+  type ExternalRoleMappingUpdate,
   type LdapProviderConfig,
 } from "../../api/admin"
 import LoadErrorAlert from "../../components/LoadErrorAlert.vue"
@@ -265,18 +266,39 @@ async function reloadRoleMappings(): Promise<void> {
   }
 }
 
+const EMBEDDED_PHONE_RE = /(?:^|\D)1\d{10}(?:\D|$)/
+
+/** 二次认证前本地预检角色映射草稿，避免无效输入消耗一次性 Step-Up 令牌。 */
+function validateRoleMappings(items: EditableRoleMapping[]): ExternalRoleMappingUpdate[] | string {
+  const seenGroups = new Set<string>()
+  const normalized: ExternalRoleMappingUpdate[] = []
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]
+    const external_group = item.external_group.trim()
+    const dept = item.dept?.trim() || ""
+    const rowLabel = `第 ${index + 1} 条角色映射`
+    if (!external_group) return `${rowLabel}的目录组不能为空`
+    if (external_group.length > 255) return `${rowLabel}的目录组长度不能超过 255 个字符`
+    if (EMBEDDED_PHONE_RE.test(external_group)) return `${rowLabel}的目录组不得包含手机号`
+    const groupKey = external_group.toLowerCase()
+    if (seenGroups.has(groupKey)) return `目录组「${external_group}」存在重复映射（不区分大小写）`
+    seenGroups.add(groupKey)
+    if (item.role === "approver" && !dept) return `${rowLabel}为审批人时必须填写授权部门`
+    normalized.push({ external_group, role: item.role, dept })
+  }
+  return normalized
+}
+
 async function saveRoleMappings(): Promise<void> {
   if (mappingsSaving.value || !roleMappingsRevision.value) return
+  const mappings = validateRoleMappings(roleMappings.value)
+  if (typeof mappings === "string") {
+    ElMessage.error(mappings)
+    return
+  }
   const isCurrent = captureOrigin()
   mappingsSaving.value = true
   try {
-    const mappings = roleMappings.value
-      .map((item) => ({
-        external_group: item.external_group.trim(),
-        role: item.role,
-        dept: item.dept?.trim() || "",
-      }))
-      .filter((item) => item.external_group)
     const expectedRevision = roleMappingsRevision.value
     const result = await props.adminStepUp.run(
       {

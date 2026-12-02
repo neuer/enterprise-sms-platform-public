@@ -155,3 +155,36 @@ async def test_unreadable_interrupt_between_quarantine_and_mark_converges(
 
     second = await reconcile_export_storage(repository, codec)
     assert second.total == 0
+
+
+@pytest.mark.asyncio
+async def test_tampered_ready_and_orphan_ciphertext_raising_invalid_tag_are_quarantined(
+    tmp_path: Path,
+) -> None:
+    from cryptography.exceptions import InvalidTag
+
+    codec = ExportFileCodec(make_crypto(b"r"), tmp_path)
+    ready_path = await codec.write_csv(9, LEASE_A, ("phone",), rows())
+    orphan_path = await codec.write_csv(11, LEASE_B, ("phone",), rows())
+    for target, task_id, lease_id in (
+        (ready_path, 9, LEASE_A),
+        (orphan_path, 11, LEASE_B),
+    ):
+        tampered = bytearray(target.read_bytes())
+        tampered[-2] ^= 0x01
+        target.write_bytes(tampered)
+        with pytest.raises(InvalidTag):
+            codec.verify_ready(target, expected_task_id=task_id, expected_lease_id=lease_id)
+
+    repository = FakeRepository()
+    repository._ready = [ExpiredExport(9, str(ready_path))]
+
+    stats = await reconcile_export_storage(repository, codec)
+
+    assert stats.unreadable_failed == 1
+    assert stats.quarantined == 2
+    assert repository.unreadables == [(9, str(ready_path))]
+    assert not ready_path.exists()
+    assert not orphan_path.exists()
+    assert (tmp_path / QUARANTINE_DIR_NAME / ready_path.name).is_file()
+    assert (tmp_path / QUARANTINE_DIR_NAME / orphan_path.name).is_file()

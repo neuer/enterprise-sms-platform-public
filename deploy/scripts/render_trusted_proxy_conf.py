@@ -24,7 +24,8 @@ CONTAINER_LOOPBACK_NETWORKS: tuple[PlaintextOrProxyNetwork, ...] = (
 )
 
 
-def _parse_cidrs(raw: str) -> list[PlaintextOrProxyNetwork]:
+def parse_trusted_proxy_cidrs(raw: str) -> list[PlaintextOrProxyNetwork]:
+    """解析并校验可信代理精确单主机 CIDR（强制 strict=True 且 IPv4 /32、IPv6 /128）。"""
     networks: list[PlaintextOrProxyNetwork] = []
     for item in (part.strip() for part in raw.split(",")):
         if not item:
@@ -33,7 +34,7 @@ def _parse_cidrs(raw: str) -> list[PlaintextOrProxyNetwork]:
             network = ipaddress.ip_network(item, strict=True)
         except ValueError as error:
             raise ValueError(f"trusted proxy CIDR 无法解析: {item}") from error
-        if network.prefixlen == 0:
+        if network.prefixlen == 0 or network.is_unspecified:
             raise ValueError("trusted proxy CIDR 禁止为 0.0.0.0/0 或 ::/0")
         if network.version == 4 and network.prefixlen != EXACT_IPV4_PREFIX:
             raise ValueError(
@@ -45,6 +46,9 @@ def _parse_cidrs(raw: str) -> list[PlaintextOrProxyNetwork]:
             )
         networks.append(network)
     return networks
+
+
+_parse_cidrs = parse_trusted_proxy_cidrs
 
 
 def render(mode: str, cidrs: str) -> str:

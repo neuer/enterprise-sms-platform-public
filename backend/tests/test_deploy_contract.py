@@ -414,6 +414,10 @@ def test_nginx_serves_spa_and_proxies_api() -> None:
     assert "server_tokens off" in config
     assert "try_files $uri $uri/ /index.html" in config
     assert "livez|readyz|healthz" in config
+    health_block = config.split("location ~ ^/(?:livez|readyz|healthz)$ {", 1)[1].split("}", 1)[0]
+    assert "proxy_connect_timeout 2s;" in health_block
+    assert "proxy_send_timeout 3s;" in health_block
+    assert "proxy_read_timeout 3s;" in health_block
     assert "location /api/" in config
     assert "location = /api/v1/web/messages/import" in config
     assert config.count("proxy_pass http://api:8000;") == 3

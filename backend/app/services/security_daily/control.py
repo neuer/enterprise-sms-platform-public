@@ -6,6 +6,7 @@ import asyncio
 import fcntl
 import json
 import os
+import stat
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
@@ -71,6 +72,33 @@ def _fsync_path(path: Path) -> None:
         os.close(descriptor)
 
 
+def _ensure_readable_dir(path: Path, message: str) -> None:
+    """校验目录存在、为目录类型且当前进程具备读与遍历权限。"""
+
+    try:
+        mode = os.stat(path).st_mode
+        if not stat.S_ISDIR(mode):
+            raise SecurityDailyControlError(message)
+        with os.scandir(path):
+            pass
+    except OSError as error:
+        raise SecurityDailyControlError(message) from error
+
+
+def _regular_file_exists(path: Path, message: str) -> bool:
+    """仅 FileNotFoundError 视为不存在；其它 OSError 或非普通文件失败关闭。"""
+
+    try:
+        mode = os.stat(path).st_mode
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        raise SecurityDailyControlError(message) from error
+    if not stat.S_ISREG(mode):
+        raise SecurityDailyControlError(message)
+    return True
+
+
 class FileSecurityDailyControl:
     """通过请求目录和独立配置目录与 mailer 交换日报配置和投递请求。"""
 
@@ -85,10 +113,23 @@ class FileSecurityDailyControl:
         await asyncio.to_thread(self._write_configuration, configuration)
 
     def _read_published_version(self) -> int | None:
-        if not self.config_path.is_file():
-            return None
         try:
+            dir_mode = os.stat(self.config_dir).st_mode
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            raise SecurityDailyControlError("安全日报配置同步失败") from error
+        if not stat.S_ISDIR(dir_mode):
+            raise SecurityDailyControlError("安全日报配置同步失败")
+        try:
+            with os.scandir(self.config_dir):
+                pass
+            mode = os.stat(self.config_path).st_mode
+            if not stat.S_ISREG(mode):
+                raise SecurityDailyControlError("安全日报配置同步失败")
             value = json.loads(self.config_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
         except (OSError, UnicodeError, ValueError) as error:
             raise SecurityDailyControlError("安全日报配置同步失败") from error
         if not isinstance(value, dict):
@@ -105,20 +146,20 @@ class FileSecurityDailyControl:
     def _write_configuration(self, configuration: SecurityDailyConfiguration) -> None:
         """按版本 CAS 原子同步 UI 配置；每个 Writer 使用独立临时文件。"""
 
-        self.config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         operation_id = uuid4().hex
         temporary = self.config_dir / f".resend.{operation_id}.tmp"
         lock_path = self.config_dir / ".resend.json.lock"
-        encoded = json.dumps(
-            {
-                "api_key": validate_resend_api_key(configuration.api_key),
-                "recipients": list(validate_resend_recipients(configuration.recipients)),
-                "config_version": configuration.config_version,
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
         try:
+            self.config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            encoded = json.dumps(
+                {
+                    "api_key": validate_resend_api_key(configuration.api_key),
+                    "recipients": list(validate_resend_recipients(configuration.recipients)),
+                    "config_version": configuration.config_version,
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
             with lock_path.open("w", encoding="utf-8") as lock:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
                 published = self._read_published_version()
@@ -154,11 +195,33 @@ class FileSecurityDailyControl:
         await asyncio.to_thread(self._write_request, request, payload)
 
     def inspect_delivery_sync(self, request_id: UUID) -> DeliveryEvidence:
-        if (self.result_dir / f"{request_id}.json").is_file():
+        _ensure_readable_dir(self.control_dir, "安全日报独立投递器未连接")
+        try:
+            with os.scandir(self.result_dir):
+                pass
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            raise SecurityDailyControlError("安全日报投递证据不可读") from error
+        if _regular_file_exists(
+            self.result_dir / f"{request_id}.json", "安全日报投递证据不可读"
+        ):
             return "result"
-        if any(self.request_dir.glob(f".{request_id}.*.processing")):
-            return "claimed"
-        if (self.request_dir / f"{request_id}.json").is_file():
+        prefix = f".{request_id}."
+        try:
+            with os.scandir(self.request_dir) as entries:
+                if any(
+                    entry.name.startswith(prefix) and entry.name.endswith(".processing")
+                    for entry in entries
+                ):
+                    return "claimed"
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            raise SecurityDailyControlError("安全日报投递证据不可读") from error
+        if _regular_file_exists(
+            self.request_dir / f"{request_id}.json", "安全日报投递证据不可读"
+        ):
             return "published"
         return "missing"
 
@@ -170,10 +233,7 @@ class FileSecurityDailyControl:
         request: SecurityDailyDeliveryRequest,
         payload: Mapping[str, object],
     ) -> RequestPublishResult:
-        if not self.control_dir.is_dir():
-            raise SecurityDailyControlError("安全日报独立投递器未连接")
-        self.request_dir.mkdir(mode=0o700, exist_ok=True)
-        self.result_dir.mkdir(mode=0o700, exist_ok=True)
+        _ensure_readable_dir(self.control_dir, "安全日报独立投递器未连接")
         path = self.request_dir / f"{request.request_id}.json"
         operation_id = uuid4().hex
         temporary = self.request_dir / f".{request.request_id}.{operation_id}.tmp"
@@ -191,6 +251,8 @@ class FileSecurityDailyControl:
         if request.recipient_set_digest:
             body["recipient_set_digest"] = request.recipient_set_digest
         try:
+            self.request_dir.mkdir(mode=0o700, exist_ok=True)
+            self.result_dir.mkdir(mode=0o700, exist_ok=True)
             with lock_path.open("w", encoding="utf-8") as lock:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
                 evidence = self.inspect_delivery_sync(request.request_id)
@@ -223,21 +285,35 @@ class FileSecurityDailyControl:
         return await asyncio.to_thread(self._read_result, request_id)
 
     def _read_result(self, request_id: UUID) -> SecurityDailyControlResult | None:
-        path = self.result_dir / f"{request_id}.json"
-        if not path.is_file():
-            return None
+        _ensure_readable_dir(self.control_dir, "安全日报独立投递器未连接")
         try:
-            value = json.loads(path.read_text(encoding="utf-8"))
+            with os.scandir(self.result_dir):
+                pass
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            raise SecurityDailyControlError("安全日报投递结果无效") from error
+        path = self.result_dir / f"{request_id}.json"
+        try:
+            mode = os.stat(path).st_mode
+            if not stat.S_ISREG(mode):
+                raise SecurityDailyControlError("安全日报投递结果无效")
+            raw = path.read_text(encoding="utf-8")
+            value = json.loads(raw)
             if not isinstance(value, dict):
                 raise ValueError
             result = SecurityDailyControlResult(
                 request_id=UUID(str(value["request_id"])),
                 report_date=date.fromisoformat(str(value["report_date"])),
                 state=cast(Literal["sent", "failed"], str(value["state"])),
-                completed_at=_parse_shanghai_timestamp(str(value["completed_at"]), "completed_at"),
+                completed_at=_parse_shanghai_timestamp(
+                    str(value["completed_at"]), "completed_at"
+                ),
                 error=str(value["error"])[:256] if value.get("error") else None,
             )
-        except (KeyError, TypeError, ValueError, OSError) as error:
+        except FileNotFoundError:
+            return None
+        except (OSError, UnicodeError, KeyError, TypeError, ValueError) as error:
             raise SecurityDailyControlError("安全日报投递结果无效") from error
         if result.request_id != request_id or result.state not in {"sent", "failed"}:
             raise SecurityDailyControlError("安全日报投递结果不匹配")

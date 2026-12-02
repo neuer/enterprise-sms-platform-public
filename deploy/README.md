@@ -239,8 +239,7 @@ scripts/test_rebuild.sh --ref origin/main
 ```
 
 入口先核验目标 commit 的精确 `ci-gate=success`，再让服务器检出该 commit 并执行
-`scripts/local_test.sh reset`：销毁 PostgreSQL、Redis 与 Mock 目录卷，重新构建、迁移、
-完成写者切换并 `seed-dev`。只有输出 `state=rebuilt` 且对应表面验收完成才算成功。
+`scripts/local_test.sh reset`：销毁 PostgreSQL、Redis 与 Mock 目录卷，重新构建、迁移并 `seed-dev`。只有输出 `state=rebuilt` 且对应表面验收完成才算成功。
 测试环境只跑 Mock：服务器残留旧联调标记或 `.env` 不是纯 Mock 时入口失败关闭。重建不安装正式 Key，也不执行管理员初始化。
 
 production `up` 白名单只接受 `-d`/`--detach`、`--remove-orphans`、`--no-deps`、`--force-recreate`，以及显式服务 `postgres`、`redis`、`migrate`、`api`、`worker-realtime`、`worker-report`、`worker-bulk`、`worker-callback`、`outbox-dispatcher`、`beat`、`web`。`mock-vendor`、未知服务、所有 `--scale`、`--profile`、`--env-file`、`--build`、`--pull` 和其他未列出的参数均在 Python/Docker 调用前退出 2；development 仍可使用 Mock 调试参数。所有 `up/down/run --rm migrate/rotate backend` 由 `run_with_lifecycle_lock.py` 使用 Python `fcntl.flock` 共用非阻塞 lifecycle lock。helper 以 `Popen(..., pass_fds=...)` 让受控子 wrapper 继承锁 FD；私有 `__locked` 在 dispatch 前调用 `verify-held` 核对 FD 类型、mode、euid 与 dev/ino，独立 probe 只确认该 inode 已有锁，再对传入 FD 本身执行幂等 `LOCK_EX|LOCK_NB`：只有继承的同一 open-file-description 成功，指向同 inode 但未加锁的 FD 会在另一个 holder 存在时失败。单独伪造 marker 或 FD 均无效。helper 对 TERM/INT/HUP 转发给子进程并继续等待；即使 helper 遭 SIGKILL，继承锁 FD 仍由子进程及其后代持有，到最后一个持有者退出才由内核释放。`SMS_RUNTIME_ROOT` 必须是无 `..` 的绝对路径，词法规范化会去除尾斜杠，因此等价写法使用同一 `${SMS_RUNTIME_ROOT}.lifecycle.lock`。首次启动/reboot 时 helper 安全创建最终锁父目录，要求 mode `0700`、当前 euid、非符号链接；锁文件以 `O_NOFOLLOW` 创建为 `0600` 普通常规文件。诊断命令不取得该锁，runtime cleanup 也不删除锁 inode。
@@ -258,7 +257,7 @@ sudo /usr/local/sbin/sms-compose init-admin --show-temporary-password
 
 API 已运行时，包装器通过 `exec` 的独立终端执行初始化；否则使用专用
 `docker-compose.init-admin.yml` 关闭一次性容器的日志驱动。该覆盖文件只用于初始化，
-常驻 API 与其他服务保留原有日志策略。生产入口从受验证的控制快照读取覆盖文件。
+常驻 API 与其他服务保留原有日志策略。生产入口固定从 `/opt/sms-platform/deploy/docker-compose.init-admin.yml` 读取覆盖文件。
 
 ## AD 认证源配置
 
@@ -273,7 +272,7 @@ AD 默认禁用，初始化本地管理员并完成首次改密后，由管理�
 
 ## 四镜像统一发布
 
-统一发布以 API、Web、PostgreSQL、Redis 四个镜像和一个 Git commit 为不可拆分候选。发布包是一个 `0700` 目录，内部只能有 mode `0600` 的 `manifest.json` 及清单点名的证据/归档文件；不允许额外文件、符号链接、重复 JSON 字段或相对清单路径。`manifest.json` 必须精确记录：`release_id`、40 位 commit、`development|production` mode、四镜像的 ref/ID/changed、迁移 from/target/compatibility，以及证据文件名。`manual` 兼容性、未绑定证据、脏 Git、镜像 ID/平台不符均在容器变更前失败关闭。
+统一发布以 API、Web、PostgreSQL、Redis 四个镜像和一个 Git commit 为不可拆分候选。发布暂存目录中的 `manifest.json` 必须为 mode `0600` 的普通非符号链接 JSON 文件，采用精简 5 字段 schema：`schema_version`、`release_id`、40 位小写十六进制 `git_sha`、`built_at`，以及精确声明 `api`、`web`、`postgres`、`redis` 四个 `image@sha256:<64-hex>` 摘要的 `images` 映射。脏 Git、未通过受保护 `main` CI 门禁的 commit、未固定 `@sha256:` digest 或字段缺失均在容器变更前失败关闭。
 
 ### 公开候选与私有仓库认证边界
 
@@ -283,8 +282,8 @@ development archive、G2、快速更新和数据镜像验证会自动进入一�
 全局 Docker 配置、不得解锁 Keychain，也不得在 public 会话执行 login、logout、push
 或 registry output。
 
-以下 authenticated 通道只适用于内部 Registry 建成后的 production RepoDigest 路径；临时离线
-路径不得借用它绕过后文的 attestation、索引和签名合同。推送私有仓库以及对四个最终
+以下 authenticated 通道适用于受控私有 Registry 的 production RepoDigest 路径；不得借用它绕过
+后文的 Release Gate attestation 与 CI commit 核验合同。推送私有仓库以及对四个最终
 RepoDigest 做不可变身份复验
 必须在受控 CI、专用 Linux 发布构建机或操作者已建立认证上下文的交互会话执行，并显式
 设置：
@@ -344,7 +343,7 @@ SMS_DOCKER_ACCESS=authenticated \
   --report /secure/releases/release-20260715/release-gate.json
 ```
 
-环境变量只放非密钥镜像引用。门禁成功后将 `release_id`、`git_sha` 与四个固定 `image@sha256:...` digest 写入 `0600` 的 `manifest.json`，供单机 `release_manager.py` 校验消费。G2 阶段 9 通过 `verify_data_images.sh` 执行 PostgreSQL 角色/重启持久化与 Redis AOF 重启持久化烟测，不替代 Trivy 扫描。
+环境变量只放非密钥镜像引用。门禁成功后将精简 5 字段（`schema_version`、`release_id`、`git_sha`、`built_at`、`images` 四个固定 `image@sha256:...` digest）写入 `0600` 的 `manifest.json`，供单机 `release_manager.py` 校验消费。G2 阶段 9 通过 `verify_data_images.sh` 执行 PostgreSQL 角色/重启持久化与 Redis AOF 重启持久化烟测，不替代 Trivy 扫描。
 
 ### development archive、production preloaded digest 与临时离线无迁移整包快速更新
 
@@ -383,17 +382,15 @@ systemd 不直接执行 release；release activate/rollback 与 systemd unit 共
 
 `首次引导`时，从公司内部只读 Git 镜像检出精确 commit（`git status --porcelain` 必须为空），核对 `SMS_SECRETS_MODE=production` 与 `systemctl is-active --quiet sms-platform.service`；在**工具沙箱**受限环境中涉及外部网络或目标机的操作均须经人工显式授权。每次发布与回退完成后都必须执行**浏览器登录验收**，验证登录、首页加载、角色显示与退出。
 
-每次生产执行必须有生产变更单，记录 release_id、commit、交付模式、manifest SHA-256 与闭集逐文件 SHA-256/size、
-签名 key ID、四个 image ID 与 archive hash/size（Registry 模式另记 RepoDigest）、
-Trivy/attestation、实际提供的数据/备份恢复证据、changed subset、迁移兼容性、维护窗口、执行人、复核方式、
-回退决策人、开始/结束时间和终态；不记录任何 secret 或手机号。
+每次生产执行必须有生产变更单，记录 `release_id`、40 位 `git_sha`、`manifest.json` SHA-256、
+四个 `image@sha256:RepoDigest`、GitHub Release Gate `release-gate.json` attestation 与 Trivy/SBOM 证据、
+实际提供的数据/备份恢复证据、维护窗口、执行人、复核方式、回退决策人、开始/结束时间和终态；不记录任何 secret 或手机号。
 
-“临时离线无迁移整包快速更新”只适用于 schema v2、四镜像全部 changed、migration
-`from == target`，且提交差异不涉及 PostgreSQL/Redis 镜像定义或固定基础镜像、初始化脚本、
-Compose 存储/拓扑、`schema.sql` 或 Alembic。无迁移全量更新维持显式风险例外，可省略
-`data_images`、`backup_restore_change` 和同包预生产；任何已提供证据的 SHA-256、size 和内容绑定
-仍全部执行。该例外不关闭每日备份，不删除或重建数据卷，也不放宽签名、attestation、四 archive、
-镜像 ID/platform/OCI labels、迁移兼容性、健康检查和失败补偿。Registry expand 失败补偿保留已向前的
+“临时离线无迁移整包快速更新”只适用于提交差异不涉及 PostgreSQL/Redis 镜像定义或固定基础镜像、初始化脚本、
+Compose 存储/拓扑、`schema.sql` 或 Alembic 的纯应用变更。无迁移全量更新维持显式风险例外，可省略
+`data_images`、`backup_restore_change` 和同候选预生产；任何已提供证据的 SHA-256、size 和内容绑定
+仍全部执行。该例外不关闭每日备份，不删除或重建数据卷，也不放宽 Release Gate attestation、CI commit 核验、
+四个 `@sha256:` digest 固定、就绪探针和失败自动回退补偿。激活失败补偿保留已向前的
 schema，不尝试 destructive downgrade。
 未满足上述零结构差异条件时必须附完整数据镜像与备份恢复证据；默认仍失败关闭。
 Phase 0 只有一名管理员时允许同一具名操作者执行并自复核，但必须如实记录为单人变更，禁止伪造
@@ -416,8 +413,8 @@ bash scripts/verify_release.sh
 脚本要求 Git 工作树（含暂存区与未跟踪文件）干净，打印候选 commit，并使用 Docker volume `trivycache` 复用漏洞库缓存；它不读取生产 secrets。归档材料必须包含候选 commit、完整扫描报告、Trivy 镜像 digest、最终 API/Web/PostgreSQL/Redis 镜像 digest 与执行时间。首次运行或缓存失效会联网下载漏洞库，失败时不得把旧报告冒充本次证据。
 
 四个生产镜像引用由 `.env` 的 `SMS_API_IMAGE`、`SMS_WEB_IMAGE`、`SMS_POSTGRES_IMAGE`、
-`SMS_REDIS_IMAGE` 提供；本地默认标签只用于构建。Registry 路径必须是受控仓库的
-`image@sha256:RepoDigest`；临时离线路径由 release manager 写入验签并受控导入后的精确 image ID，
+`SMS_REDIS_IMAGE` 提供；本地默认标签只用于构建。生产路径必须是受控仓库固定摘要的
+`image@sha256:RepoDigest`，由 `release_manager.py` 严格校验后原子写入环境文件，
 不得手改成本地 tag。生成制品前还要对同一候选的数据镜像执行：
 
 ```bash
@@ -484,8 +481,8 @@ bash scripts/verify_data_images.sh
 失败时禁止手工 chmod `0644`、改 root 容器、绕过预处理器或部分启动新容器。
 
 上面的重启和 `/run` 删除步骤**只限隔离 Mock 演练**，不得在生产中通过恢复旧 Compose、包装器、
-预处理器或 unit 来做代码回退。生产 succeeded release 的常规回退只能构建新 commit、新 digest、
-保持当前 schema 的 forward-rollback manifest，再执行 `prepare-forward-rollback` 和 `activate`；
+预处理器或 unit 来做代码回退。生产 succeeded release 的回退只能构建新 commit、新 digest 走标准
+`release prepare` 与 `release activate` 前推发布，或对无破坏性 schema 变更的上一已知成功版本执行受控 `release rollback`；
 发布工具自身也必须随新候选评审，禁止停 unit 后手工替换旧工具绕过 release state。
 `recovery_required` 仅允许在保持维护窗口时，由 DBA、发布负责人和安全复核人根据归档 state/event、
 容器和 migration 只读证据批准专项恢复方案，不得伪装成常规回退。
@@ -498,10 +495,6 @@ bash scripts/verify_data_images.sh
 变更彻底撤销 systemd 托管，可执行 `sudo systemctl disable --now sms-platform.service`，但不得把
 后续生产操作切回 raw Compose。
 
-### v1.6.11 回调事件迁移前置检查
-
-升级 0012 前必须暂停 callback worker 并清空或完成所有 pending/retrying 回调。迁移会对 legacy `message.report` 引用执行严格预检：重复复合消息引用、消息分区已缺失或报告字段不完整都会 fail-closed，错误仅包含安全任务标识/计数。出现失败时先在隔离库按变更单核对并处置相关任务，禁止删除约束、填充空 key 或强行 stamp 版本。`callback_report_event` 保留窗口跟随 `sys_config.raw_log_retention_days`，housekeeping 只删除已无任何任务引用的旧事件。产生同一消息多事件后，0012 downgrade 会在破坏性 DDL 前 fail-closed；必须前滚恢复或按变更单处置，禁止强行 stamp 旧版本。
-
 ## Prometheus 验收清单
 
 Phase 0 的 Prometheus/agent 位于生产 VM 宿主，只从固定 ingress 地址
@@ -512,7 +505,7 @@ Phase 0 的 Prometheus/agent 位于生产 VM 宿主，只从固定 ingress 地�
 宿主内采集不能证明整 VM 存活，必须另有 VMware/宿主外心跳告警。生命周期、存储预检和
 Docker unit 的固定 `journal` 事件只提供信号，外部采集/告警链负责送达企业微信与公司邮件；
 两个渠道的真实接收回执才构成闭环。开发测试阶段不执行生产监控/故障切换验收；进入生产
-准备后再按本节留存证据。部署后确认以下十六组 family 均存在：
+准备后再按本节留存证据。部署后确认以下二十组（共 20 项）family 均存在：
 
 - `sms_queue_depth`
 - `sms_send_rate_per_second`

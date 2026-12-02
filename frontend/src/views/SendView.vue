@@ -11,7 +11,7 @@ import SendPrecheckCards from "../components/SendPrecheckCards.vue"
 import SendResultCard from "../components/SendResultCard.vue"
 import { useLatestRead } from "../composables/useLatestRead"
 import { useMobileLayout } from "../composables/useMobileLayout"
-import { onSessionClearing } from "../composables/useSessionGenerationGuard"
+import { isSessionAbortError, onSessionClearing } from "../composables/useSessionGenerationGuard"
 import { copyText } from "../lib/clipboard"
 import { formatNumber } from "../lib/format"
 import { formatDateTime } from "../lib/time"
@@ -130,8 +130,8 @@ async function loadUiPolicy(): Promise<void> {
     if (signal.aborted) return
     const value = result.ui_policy.test_send_max
     testSendMax.value = typeof value === "number" && Number.isInteger(value) && value > 0 ? value : null
-  } catch {
-    if (signal.aborted) return
+  } catch (error) {
+    if (signal.aborted || isSessionAbortError(error)) return
     testSendMax.value = null
     ElMessage.warning("测试发送号码上限读取失败，测试发送的号码上限提示暂不可用；正式发送不受影响")
   }
@@ -176,7 +176,13 @@ function goOpsQueue(): void {
   void router?.push("/ops?tab=queue")
 }
 
-onSessionClearing(clearSessionDraft, { runOnDispose: true })
+onSessionClearing(
+  () => {
+    uiPolicyRead.cancel()
+    clearSessionDraft()
+  },
+  { runOnDispose: true },
+)
 
 onMounted(() => {
   void loadTemplates().then(applyTemplateQuery)

@@ -8,9 +8,10 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from functools import lru_cache
+from threading import Lock
 from time import monotonic
 from typing import TYPE_CHECKING, Literal, NamedTuple, Protocol
+from weakref import WeakKeyDictionary
 
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
@@ -480,6 +481,11 @@ class SendAdmissionGuard:
         self.limits = limits or SendAdmissionLimits()
         self.clock = clock
         self.load_timeout_s = load_timeout_s
+        self._state_lock = Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._loop_locks: WeakKeyDictionary[
+            asyncio.AbstractEventLoop, tuple[asyncio.Lock, asyncio.Lock]
+        ] = WeakKeyDictionary()
         self._lock = asyncio.Lock()
         self._snapshot: SendAdmissionSnapshot | None = None
         self._version = 0
@@ -487,6 +493,22 @@ class SendAdmissionGuard:
         self._callback_lock = asyncio.Lock()
         self._callback_cache: OrderedDict[int, tuple[float, AppCallbackFacts]] = OrderedDict()
         self._callback_cache_limit = 256
+
+    def _locks(self) -> tuple[asyncio.Lock, asyncio.Lock]:
+        """按当前运行事件循环获取锁；循环切换时重建锁并清空跨循环快照缓存。"""
+
+        running = asyncio.get_running_loop()
+        with self._state_lock:
+            pair = self._loop_locks.get(running)
+            if pair is None:
+                pair = (asyncio.Lock(), asyncio.Lock())
+                self._loop_locks[running] = pair
+            if self._loop is not running:
+                self._loop = running
+                self._snapshot = None
+                self._callback_cache.clear()
+            self._lock, self._callback_lock = pair
+            return pair
 
     def _fresh(self, now: float) -> SendAdmissionSnapshot | None:
         cached = self._snapshot
@@ -497,11 +519,12 @@ class SendAdmissionGuard:
         return cached
 
     async def snapshot(self) -> SendAdmissionSnapshot:
+        lock, _ = self._locks()
         now = float(self.clock())
         cached = self._fresh(now)
         if cached is not None:
             return cached
-        async with self._lock:
+        async with lock:
             now = float(self.clock())
             cached = self._fresh(now)
             if cached is not None:
@@ -770,10 +793,11 @@ class SendAdmissionGuard:
             self._callback_cache.move_to_end(app_id)
             return facts
 
+        _, callback_lock = self._locks()
         facts = cached()
         if facts is None:
             try:
-                async with asyncio.timeout(self.load_timeout_s), self._callback_lock:
+                async with asyncio.timeout(self.load_timeout_s), callback_lock:
                     facts = cached()
                     if facts is None:
                         started = self._callback_clock()
@@ -847,40 +871,64 @@ class SendAdmissionGuard:
             raise SendAdmissionRejected("degraded", "recovery_rate", 1)
 
 
-@lru_cache(maxsize=1)
-def get_send_admission_guard() -> SendAdmissionGuard:
-    """API 进程内单例，使短 TTL 快照在同实例请求间复用。"""
+_GUARD_CACHE_LOCK = Lock()
+_GUARD_CACHE: dict[tuple[object, str, str], SendAdmissionGuard] = {}
 
+
+def clear_send_admission_guard_cache() -> None:
+    """清空进程内准入守卫缓存，供运行时关闭、fork 与测试隔离调用。"""
+
+    with _GUARD_CACHE_LOCK:
+        _GUARD_CACHE.clear()
+
+
+def _cached_guard_for_settings(
+    settings: Settings,
+    *,
+    override_component: str | None = None,
+) -> SendAdmissionGuard:
     from app.services.send_admission_repository import SqlSendAdmissionRepository
 
-    return SendAdmissionGuard(SqlSendAdmissionRepository())
+    component = override_component or str(getattr(settings, "sms_component", "api") or "api")
+    key = (settings.database_url, str(settings.redis_control_url), component)
+    with _GUARD_CACHE_LOCK:
+        guard = _GUARD_CACHE.get(key)
+        if guard is None:
+            guard = SendAdmissionGuard(SqlSendAdmissionRepository(settings))
+            _GUARD_CACHE[key] = guard
+        return guard
 
 
-@lru_cache(maxsize=1)
-def _get_worker_send_admission_guard() -> SendAdmissionGuard:
-    """Worker 默认 Settings 进程内单例，避免重发任务重复构建准入池。"""
+class _CachedAdmissionGuardGetter:
+    """兼容无参调用与 cache_clear 的准入守卫访问器。"""
 
-    from app.services.send_admission_repository import SqlSendAdmissionRepository
-    from app.settings import get_settings
+    def __init__(self, default_component: str | None = None) -> None:
+        self._default_component = default_component
 
-    return SendAdmissionGuard(SqlSendAdmissionRepository(get_settings()))
+    def __call__(self) -> SendAdmissionGuard:
+        from app.settings import get_settings
+
+        return _cached_guard_for_settings(
+            get_settings(),
+            override_component=self._default_component,
+        )
+
+    def cache_clear(self) -> None:
+        clear_send_admission_guard_cache()
+
+
+get_send_admission_guard = _CachedAdmissionGuardGetter()
+_get_worker_send_admission_guard = _CachedAdmissionGuardGetter("worker")
 
 
 def resolve_send_admission_guard(settings: Settings | None = None) -> SendAdmissionGuard:
-    """按配置实例与运行组件返回准入守卫；自定义配置不复用默认 API 单例。"""
+    """按 (database_url, redis_control_url, component) 返回准入守卫。"""
 
     from app.services.send_admission_repository import SqlSendAdmissionRepository
     from app.settings import get_settings
 
     if settings is None:
-        default_settings = get_settings()
-        component = getattr(default_settings, "sms_component", "api")
-        if component == "api":
-            return get_send_admission_guard()
-        if component == "worker":
-            return _get_worker_send_admission_guard()
-        return SendAdmissionGuard(SqlSendAdmissionRepository(default_settings))
-
+        return _cached_guard_for_settings(get_settings())
     cache_info = getattr(get_settings, "cache_info", None)
     cached_default = (
         (get_settings() if cache_info().currsize else None)
@@ -888,9 +936,18 @@ def resolve_send_admission_guard(settings: Settings | None = None) -> SendAdmiss
         else get_settings()
     )
     if settings is cached_default:
-        component = getattr(settings, "sms_component", "api")
-        if component == "api":
-            return get_send_admission_guard()
-        if component == "worker":
-            return _get_worker_send_admission_guard()
+        return _cached_guard_for_settings(settings)
+    component = str(getattr(settings, "sms_component", "api") or "api")
+    default_key = (
+        (
+            cached_default.database_url,
+            str(cached_default.redis_control_url),
+            str(getattr(cached_default, "sms_component", "api") or "api"),
+        )
+        if cached_default is not None
+        else None
+    )
+    key = (settings.database_url, str(settings.redis_control_url), component)
+    if key != default_key:
+        return _cached_guard_for_settings(settings)
     return SendAdmissionGuard(SqlSendAdmissionRepository(settings))

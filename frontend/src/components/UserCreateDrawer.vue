@@ -5,6 +5,7 @@ import { computed, reactive } from "vue"
 import type { PasswordPolicy, UserRole } from "../api/auth"
 import { createLocalUser } from "../api/users"
 import type { AdminStepUpController } from "../composables/useAdminStepUp"
+import { isSessionAbortError } from "../composables/useSessionGenerationGuard"
 import { errorText } from "../lib/error"
 import { ROLE_LABELS } from "../lib/labels"
 import {
@@ -138,7 +139,8 @@ async function saveLocalUser(): Promise<void> {
     )
     emit("created")
   } catch (error) {
-    if (operation.isCurrent()) ElMessage.error(`本地账号「${username}」创建失败：${errorText(error, "请稍后重试")}`)
+    if (operation.isCurrent() && !isSessionAbortError(error))
+      ElMessage.error(`本地账号「${username}」创建失败：${errorText(error, "请稍后重试")}`)
   } finally {
     operation.finish()
   }

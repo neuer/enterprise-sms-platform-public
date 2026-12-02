@@ -1765,3 +1765,130 @@ async def test_build_send_pipeline_respects_injected_and_worker_settings_for_adm
     assert worker_pipeline.admission_guard.repository.settings is custom_worker  # type: ignore[attr-defined]
     admission_module.get_send_admission_guard.cache_clear()
     admission_module._get_worker_send_admission_guard.cache_clear()
+
+
+def test_get_send_admission_guard_snapshot_across_event_loops_and_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.services import send_admission as admission_module
+
+    class SlowRepo(FakeFacts):
+        async def load(self) -> SendAdmissionFacts:
+            await asyncio.sleep(0.01)
+            return await super().load()
+
+        async def load_app_callbacks(self, app_id: int) -> AppCallbackFacts:
+            await asyncio.sleep(0.01)
+            return AppCallbackFacts(0, 0)
+
+    repo = SlowRepo(facts())
+    settings_stub = type(
+        "LoopSettings",
+        (),
+        {
+            "database_url": "postgresql+asyncpg://loop-test",
+            "redis_control_url": "redis://loop-test",
+            "sms_component": "api",
+        },
+    )()
+    monkeypatch.setattr("app.settings.get_settings", lambda: settings_stub)
+    monkeypatch.setattr(
+        "app.services.send_admission_repository.SqlSendAdmissionRepository",
+        lambda _settings=None: repo,
+    )
+    admission_module.get_send_admission_guard.cache_clear()
+
+    async def exercise_guard() -> tuple[int, int]:
+        guard = admission_module.get_send_admission_guard()
+        first, second, _, _ = await asyncio.gather(
+            guard.snapshot(),
+            guard.snapshot(),
+            guard._authorize_app_callbacks(1),
+            guard._authorize_app_callbacks(1),
+        )
+        return first.version, second.version
+
+    try:
+        v1_a, v1_b = asyncio.run(exercise_guard())
+        v2_a, v2_b = asyncio.run(exercise_guard())
+        assert v1_a == v1_b == 1
+        # 切换事件循环后旧快照失效，并发调用在新循环上重建锁且不抛 RuntimeError。
+        assert v2_a == v2_b == 2
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = [pool.submit(lambda: asyncio.run(exercise_guard())) for _ in range(6)]
+            for item in futures:
+                left, right = item.result(timeout=5)
+                assert left >= 2 and right >= 2
+    finally:
+        admission_module.get_send_admission_guard.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_send_admission_guard_and_repository_follow_settings_and_runtime_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.core.runtime_resources as resources
+    import app.services.send_admission_repository as repo_module
+    from app.services import send_admission as admission_module
+
+    redis_instances: dict[str, list[FakeRedis]] = {}
+
+    def fake_redis_client(url: str) -> FakeRedis:
+        bucket = redis_instances.setdefault(url, [])
+        if not bucket or url not in resources._REDIS_CLIENTS:
+            created = FakeRedis([None, None, "0"])
+            resources._REDIS_CLIENTS[url] = type(
+                "Closable", (), {"aclose": lambda self=None: _noop_close()}
+            )()  # type: ignore[assignment]
+            bucket.append(created)
+        return bucket[-1]
+
+    async def _noop_close() -> None:
+        return None
+
+    settings_a = type(
+        "SettingsA",
+        (),
+        {
+            "database_url": "postgresql+asyncpg://db-a",
+            "redis_control_url": "redis://control-a",
+            "sms_component": "api",
+        },
+    )()
+    settings_b = type(
+        "SettingsB",
+        (),
+        {
+            "database_url": "postgresql+asyncpg://db-b",
+            "redis_control_url": "redis://control-b",
+            "sms_component": "api",
+        },
+    )()
+    current = {"value": settings_a}
+    monkeypatch.setattr("app.settings.get_settings", lambda: current["value"])
+    monkeypatch.setattr(repo_module, "redis_client", fake_redis_client)
+    admission_module.get_send_admission_guard.cache_clear()
+
+    guard_a1 = admission_module.get_send_admission_guard()
+    guard_a2 = admission_module.get_send_admission_guard()
+    assert guard_a1 is guard_a2
+
+    current["value"] = settings_b
+    guard_b = admission_module.get_send_admission_guard()
+    assert guard_b is not guard_a1
+    assert guard_b.repository.settings is settings_b  # type: ignore[attr-defined]
+
+    repo = SqlSendAdmissionRepository(settings_a)  # type: ignore[arg-type]
+    first_redis = repo.redis
+    assert repo.redis is first_redis
+
+    await resources.close_runtime_resources()
+    rebuilt_guard = admission_module.get_send_admission_guard()
+    assert rebuilt_guard is not guard_b
+    second_redis = repo.redis
+    assert second_redis is not first_redis
+    admission_module.get_send_admission_guard.cache_clear()

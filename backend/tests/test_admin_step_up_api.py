@@ -200,3 +200,87 @@ def test_provider_changes_require_exact_single_use_reauthentication(action: str)
     assert len(mutations) == 1
     assert browser.request(method, url, json=payload, headers=headers).status_code == 401
     assert len([name for name, _ in business.calls if name != "get"]) == 1
+
+
+@pytest.mark.parametrize(
+    "bad_mappings",
+    [
+        [{"external_group": "   ", "role": "admin", "dept": "synthetic"}],
+        [{"external_group": "g" * 256, "role": "admin", "dept": "synthetic"}],
+        [{"external_group": "ops-13800138000", "role": "admin", "dept": "synthetic"}],
+        [
+            {"external_group": "Ops-Admin", "role": "admin", "dept": "synthetic"},
+            {"external_group": "ops-admin", "role": "viewer", "dept": "synthetic"},
+        ],
+    ],
+)
+def test_invalid_role_mapping_parameters_return_400_without_wasting_reauth_or_token(
+    bad_mappings: list[dict[str, str]],
+) -> None:
+    from fastapi.exceptions import RequestValidationError
+
+    from app.api import auth_providers
+    from app.core.errors import validation_error_handler
+    from tests.test_auth_provider_api import FakeProviderService
+
+    application = FastAPI()
+    application.add_exception_handler(ApiError, api_error_handler)  # type: ignore[arg-type]
+    application.add_exception_handler(RequestValidationError, validation_error_handler)  # type: ignore[arg-type]
+    grants, _, auth, _ = setup()
+    business = FakeProviderService()
+    application.dependency_overrides[get_auth_facade] = lambda: auth
+    application.dependency_overrides[auth_providers.get_auth_provider_admin_service] = lambda: (
+        business
+    )
+    application.dependency_overrides[admin_step_up.get_admin_step_up_service] = lambda: grants
+    application.include_router(auth_providers.router)
+    application.include_router(admin_step_up.router)
+    browser = TestClient(application, client=("127.0.0.1", 5000))
+    headers = {"Authorization": "Bearer synthetic-access"}
+
+    rejected_step_up = browser.post(
+        "/api/v1/web/admin/step-up",
+        headers=headers,
+        json={
+            "operation": "provider_role_mapping_change",
+            "target_id": "ad",
+            "parameters": {"expected_revision": "0" * 64, "mappings": bad_mappings},
+            "password": "wrong-password-not-checked",
+        },
+    )
+    assert rejected_step_up.status_code == 400
+    assert rejected_step_up.json()["code"] == "INVALID_PARAM"
+    assert auth.reauth == []
+
+    valid_payload = {
+        "expected_revision": "0" * 64,
+        "mappings": [{"external_group": "Ops-Admin", "role": "admin", "dept": "synthetic"}],
+    }
+    issued = browser.post(
+        "/api/v1/web/admin/step-up",
+        headers=headers,
+        json={
+            "operation": "provider_role_mapping_change",
+            "target_id": "ad",
+            "parameters": valid_payload,
+            "password": "synthetic-valid",
+        },
+    )
+    assert issued.status_code == 200
+    step_headers = {**headers, "X-Admin-Step-Up": issued.json()["token"]}
+
+    rejected_put = browser.put(
+        "/api/v1/web/admin/auth-providers/ad/role-mappings",
+        headers=step_headers,
+        json={"expected_revision": "0" * 64, "mappings": bad_mappings},
+    )
+    assert rejected_put.status_code == 400
+    assert rejected_put.json()["code"] == "INVALID_PARAM"
+    assert business.calls == []
+
+    accepted_put = browser.put(
+        "/api/v1/web/admin/auth-providers/ad/role-mappings",
+        headers=step_headers,
+        json=valid_payload,
+    )
+    assert accepted_put.status_code == 200

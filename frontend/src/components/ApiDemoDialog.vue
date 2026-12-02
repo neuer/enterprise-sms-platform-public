@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useApprovedResources } from "../composables/useApprovedResources"
+import { onSessionClearing } from "../composables/useSessionGenerationGuard"
 import { computed, ref, toRef, watch } from "vue"
 import { ElMessage } from "element-plus"
 import type { ManagedApp } from "../api/apps"
@@ -70,6 +71,14 @@ watch(demoOpen, (open) => {
   demoTemplateId.value = null
   void loadApprovedTemplates()
 })
+
+onSessionClearing(
+  () => {
+    demoOpen.value = false
+    demoTemplateId.value = null
+  },
+  { runOnDispose: true },
+)
 
 async function copyDemo(): Promise<void> {
   if (!demoScript.value) return

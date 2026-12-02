@@ -342,22 +342,17 @@ volume。
 
 ## 12. 失败恢复与前向回退
 
-不能把“重新激活发布 A”写成生产方案：现有 release manager 禁止对已成功发布执行
-原地 rollback，也禁止直接切回历史镜像；当前临时离线 schema v2 又不支持
-`prepare-forward-rollback`。
+发布 B 包含拓扑与路由切换，一旦进入 `succeeded`，常规恢复优先采用保持当前 schema 的新候选前推发布，不通过手工替换旧镜像或裸 Compose 回退。
 
 因此分两种情况处理。
 
 ### 12.1 B 激活尚未成功
 
-若 B 在 `activate` 内失败且尚未进入 `succeeded`，只使用该次发布自带的补偿、
-`status`、`resume` 或允许的 `rollback` 路径恢复激活前的 A 运行态。不得同时手工执行
-Compose、Docker 或另一次发布；`recovery_required` 时停止自动动作并保留现场。
+若 B 在 `activate` 内失败且尚未进入 `succeeded`，`release_manager.py` 会在同一个生命周期锁内自动回退至上一已知良好版本 A 并复验 `/readyz` 与 worker 探针；也可通过 `status` 核对状态并在必要时使用受控 `release rollback` 恢复上一成功版本。不得同时手工执行 Compose、Docker 或另一次发布；出现迁移/恢复阻断时停止自动动作并保留现场。
 
 ### 12.2 B 已成功后的前向回退
 
-若 B 已是 `succeeded`，制作新发布 R。R 是新 commit 和全新四镜像离线整包，通过普通
-`prepare -> activate -> status` 发布；不复用 A/B 的历史 image ID 或 digest。
+若 B 已是 `succeeded`，制作新发布 R。R 是新 commit 和全新四个 `image@sha256:RepoDigest` 候选，通过标准 `release prepare -> release activate -> release status` 前推发布；不复用 A/B 的历史镜像摘要。
 
 R 只恢复 A 的路由行为，不退回 A 的旧拓扑：
 

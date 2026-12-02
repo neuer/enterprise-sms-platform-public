@@ -5,6 +5,7 @@ import { computed, onMounted, reactive, ref } from "vue"
 import { estimateWorstCaseCapacity, parseFrequencyOverride, type AppPayload, type ManagedApp } from "../api/apps"
 import { listSigns } from "../api/signs"
 import { useApprovedResources } from "../composables/useApprovedResources"
+import { onSessionClearing } from "../composables/useSessionGenerationGuard"
 import { errorText } from "../lib/error"
 import { formatNumber } from "../lib/format"
 import type { MessageCategory } from "../lib/labels"
@@ -172,6 +173,14 @@ function submit(): void {
 function beforeClose(done: () => void): void {
   if (!props.saving) done()
 }
+
+onSessionClearing(
+  () => {
+    open.value = false
+    prepare(null)
+  },
+  { runOnDispose: true },
+)
 
 onMounted(() => {
   void loadApprovedSigns()

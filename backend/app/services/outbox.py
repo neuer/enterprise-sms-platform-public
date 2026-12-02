@@ -54,6 +54,8 @@ STRUCTURED_REFERENCE = re.compile(
     r"batch:[0-9a-f]{32}:cancelled|"
     r"approval:[1-9][0-9]*:(?:approved|rejected|expired)|"
     r"callback:[1-9][0-9]*:attempt:[0-9]+|"
+    r"callback:[1-9][0-9]*:authority-busy:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-"
+    r"[89ab][0-9a-f]{3}-[0-9a-f]{12}|"
     r"alert:[1-9][0-9]*:(?:wecom|smtp)|"
     r"template[.]sync:[1-9][0-9]*:[1-9][0-9]*|"
     r"usage[.]release:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-"
@@ -411,7 +413,17 @@ def validate_spec(spec: OutboxEventSpec) -> None:
         and not template_sync_reference
         and not sign_adoption_reference
     ):
-        _assert_safe(spec.aggregate_id)
+        integer_aggregate_reference = (
+            spec.task_name in {"app.tasks.deliver_callback", "app.tasks.outbox.deliver_alert"}
+            and spec.aggregate_id.isdecimal()
+            and not spec.aggregate_id.startswith("0")
+            and len(spec.args) >= 1
+            and isinstance(spec.args[0], int)
+            and not isinstance(spec.args[0], bool)
+            and spec.args[0] == int(spec.aggregate_id)
+        )
+        if not integer_aggregate_reference:
+            _assert_safe(spec.aggregate_id)
         _assert_safe(spec.args)
         _assert_safe(spec.dedup_key)
     if not isinstance(spec.args, tuple) or any(

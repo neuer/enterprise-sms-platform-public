@@ -1050,3 +1050,80 @@ async def test_defer_execution_sql_allows_chunk_and_import_without_violating_cap
         "next_attempt_at": moment,
         "reason": "BulkAdmissionDeferred",
     }
+
+
+def test_outbox_contract_accepts_callback_authority_busy_with_phone_shaped_ids() -> None:
+    from pathlib import Path
+
+    lease_id = UUID("13800138-000a-4000-8000-a13800138000")
+    task_id = 13_800_138_000
+    spec = OutboxEventSpec(
+        event_type="callback.ready",
+        aggregate_type="callback_task",
+        aggregate_id=str(task_id),
+        task_name="app.tasks.deliver_callback",
+        queue="callback",
+        args=(task_id,),
+        dedup_key=f"callback:{task_id}:authority-busy:{lease_id}",
+    )
+    validate_spec(spec)
+    validate_spec(
+        replace(
+            spec,
+            aggregate_id="7",
+            args=(7,),
+            dedup_key=f"callback:7:authority-busy:{lease_id}",
+        )
+    )
+
+    schema_text = (Path(__file__).parents[2] / "schema.sql").read_text(encoding="utf-8")
+    assert (
+        "callback[:][1-9][0-9]*[:]authority-busy[:]"
+        "[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|"
+    ) in schema_text
+
+    for bad_spec in (
+        replace(spec, dedup_key="callback:0:authority-busy:" + str(lease_id)),
+        replace(spec, dedup_key=f"callback:{task_id}:authority-busy:13800138000"),
+        replace(spec, dedup_key="random:13800138000"),
+        replace(spec, args=("13800138000",)),
+    ):
+        with pytest.raises(ValueError):
+            validate_spec(bad_spec)
+
+
+@pytest.mark.asyncio
+async def test_complete_is_idempotent_when_already_completed_and_fails_otherwise(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = type("SettingsStub", (), {"database_url": "postgresql+asyncpg://test"})()
+    event_id = uuid4()
+    lease_id = uuid4()
+
+    already_completed = FakeConnection(
+        [
+            FakeResult(rowcount=0),
+            FakeResult(scalar="completed"),
+        ]
+    )
+    monkeypatch.setattr(
+        sql_repository_module,
+        "database_engine",
+        lambda _database_url: FakeEngine(already_completed),
+    )
+    await SqlOutboxRepository(settings).complete(event_id, lease_id)
+    assert len(already_completed.calls) == 2
+
+    stolen_lease = FakeConnection(
+        [
+            FakeResult(rowcount=0),
+            FakeResult(scalar="processing"),
+        ]
+    )
+    monkeypatch.setattr(
+        sql_repository_module,
+        "database_engine",
+        lambda _database_url: FakeEngine(stolen_lease),
+    )
+    with pytest.raises(OutboxLeaseLost):
+        await SqlOutboxRepository(settings).complete(event_id, lease_id)

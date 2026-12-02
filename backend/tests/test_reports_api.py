@@ -344,6 +344,22 @@ def test_export_step_up_maps_socket_and_timeout_errors_to_503(
     assert response.json()["code"] == "AUTH_SESSION_UNAVAILABLE"
 
 
+def test_export_step_up_preserves_429_rate_limited(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _, step_up = make_client(role="approver", decrypted=True)
+
+    async def rate_limited(**_kwargs: object) -> str:
+        raise ApiError(429, "RATE_LIMITED", "请求过于频繁，请稍后重试", None)
+
+    monkeypatch.setattr(step_up, "issue", rate_limited)
+    response = client.post(
+        f"/api/v1/web/reports/export/{PUBLIC_ID}/step-up",
+        headers={"Authorization": "Bearer jwt"},
+        json={"password": "current-password"},
+    )
+    assert response.status_code == 429
+    assert response.json()["code"] == "RATE_LIMITED"
+
+
 @pytest.mark.parametrize(
     ("failure_stage", "error", "expected_status", "expected_code"),
     [

@@ -20,6 +20,7 @@ import {
 import { errorText } from "../../lib/error"
 
 import { useLatestRead } from "../../composables/useLatestRead"
+import { isSessionAbortError, onSessionClearing } from "../../composables/useSessionGenerationGuard"
 
 import { DEFAULT_PAGE_SIZE } from "../../lib/labels"
 
@@ -125,7 +126,7 @@ async function load(_tab?: string): Promise<void> {
     const result = await getCurrentAlerts(signal)
     if (!signal.aborted) currentAlerts.value = result
   } catch (error) {
-    if (!signal.aborted) snapshotError.value = errorText(error, "运维数据加载失败")
+    if (!signal.aborted && !isSessionAbortError(error)) snapshotError.value = errorText(error, "运维数据加载失败")
   } finally {
     if (!signal.aborted) snapshotLoading.value = false
   }
@@ -207,6 +208,18 @@ watch(
   },
   { immediate: true },
 )
+onSessionClearing(
+  () => {
+    alertList.cancel()
+    snapshotRead.cancel()
+    snapshotLoading.value = false
+    snapshotError.value = ""
+    alertDetailVisible.value = false
+    selectedAlert.value = null
+  },
+  { runOnDispose: true },
+)
+
 onMounted(() => currentAlertPolling.start())
 </script>
 <template>

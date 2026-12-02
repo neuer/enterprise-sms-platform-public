@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from functools import wraps
@@ -108,8 +108,53 @@ async def async_bulk_task_admission(
             current = asyncio.current_task()
             cancelling = current is not None and current.cancelling() > 0
             if work.has_pending or cancelling:
-                cleanup = asyncio.create_task(release_after_work())
-                _DEFERRED_ASYNC_CLEANUPS.add(cleanup)
-                cleanup.add_done_callback(_DEFERRED_ASYNC_CLEANUPS.discard)
+                register_deferred_bulk_cleanup(release_after_work())
             else:
                 await lease.release()
+
+
+def register_deferred_bulk_cleanup(
+    coro: Coroutine[object, object, None],
+) -> asyncio.Task[None]:
+    """登记需要在后台完成并参与关闭排水的异步清理任务。"""
+
+    try:
+        cleanup = asyncio.get_running_loop().create_task(coro)
+    except BaseException:
+        coro.close()
+        raise
+    _DEFERRED_ASYNC_CLEANUPS.add(cleanup)
+    cleanup.add_done_callback(_DEFERRED_ASYNC_CLEANUPS.discard)
+    return cleanup
+
+
+def discard_deferred_bulk_cleanups() -> None:
+    """fork 后丢弃继承自父进程的延迟清理任务集合。"""
+
+    _DEFERRED_ASYNC_CLEANUPS.clear()
+
+
+async def drain_deferred_bulk_cleanups() -> None:
+    """等待当前事件循环上挂起的 bulk 延迟清理任务收敛，防止遗漏会话锁释放。"""
+
+    running = asyncio.get_running_loop()
+    errors: list[BaseException] = []
+    while _DEFERRED_ASYNC_CLEANUPS:
+        current_tasks: list[asyncio.Task[None]] = []
+        for task in tuple(_DEFERRED_ASYNC_CLEANUPS):
+            if task.done() or task.get_loop() is not running or task.get_loop().is_closed():
+                _DEFERRED_ASYNC_CLEANUPS.discard(task)
+            else:
+                current_tasks.append(task)
+        if not current_tasks:
+            break
+        results = await asyncio.gather(*current_tasks, return_exceptions=True)
+        for task in current_tasks:
+            _DEFERRED_ASYNC_CLEANUPS.discard(task)
+        for result in results:
+            if isinstance(result, BaseException) and not isinstance(
+                result, asyncio.CancelledError
+            ):
+                errors.append(result)
+    if errors:
+        raise errors[0]

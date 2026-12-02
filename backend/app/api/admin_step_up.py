@@ -66,6 +66,7 @@ class AdminStepUpResponse(BaseModel):
     "/step-up",
     response_model=AdminStepUpResponse,
     responses={
+        400: ERROR_RESPONSE,
         401: ERROR_RESPONSE,
         403: ERROR_RESPONSE,
         422: ERROR_RESPONSE,
@@ -84,8 +85,10 @@ async def issue_admin_step_up(
 ) -> AdminStepUpResponse:
     try:
         intent = admin_intent(payload.operation, payload.target_id, payload.parameters)
-    except (InvalidProviderConfig, TypeError, ValueError):
+    except InvalidProviderConfig:
         raise ApiError(422, "INVALID_PARAM", "二次认证操作参数无效", None) from None
+    except (TypeError, ValueError):
+        raise ApiError(400, "INVALID_PARAM", "二次认证操作参数无效", None) from None
     token = await service.issue(
         claims=actor,
         password=payload.password.get_secret_value(),

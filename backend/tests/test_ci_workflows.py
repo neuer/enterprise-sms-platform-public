@@ -429,6 +429,7 @@ def test_release_workflow_is_manual_or_tag_only_and_fail_closed() -> None:
     assert triggers["push"]["tags"] == ["v*"]
     assert workflow["permissions"] == {
         "actions": "read",
+        "checks": "read",
         "contents": "read",
         "id-token": "write",
         "attestations": "write",
@@ -454,6 +455,10 @@ def test_release_workflow_is_manual_or_tag_only_and_fail_closed() -> None:
         "--scan-dir",
         'test "$GITHUB_REF" = "refs/heads/main"',
         'git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main',
+        (
+            'python3 scripts/verify_ci_commit.py '
+            '--repository "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA"'
+        ),
     ):
         assert command in build_commands
 
@@ -475,6 +480,8 @@ def test_release_workflow_is_manual_or_tag_only_and_fail_closed() -> None:
     assert_actions_are_immutable(workflow)
 
     build_steps = {step["name"]: step for step in build_job["steps"]}
+    verify_sha_step = build_steps["Verify release SHA is protected main"]
+    assert verify_sha_step["env"] == {"GITHUB_TOKEN": "${{ github.token }}"}
     assert "actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35" in source
     assert "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" in source
     assert (

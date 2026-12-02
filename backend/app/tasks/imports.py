@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import os
 from collections.abc import Iterator
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import SpooledTemporaryFile
@@ -12,11 +13,12 @@ from tempfile import SpooledTemporaryFile
 from cryptography.exceptions import InvalidTag
 from redis.asyncio import Redis
 
-from app.core.bounded_executor import run_bounded
+from app.core.bounded_executor import _WORK_SCOPE, bounded_work_scope, run_bounded
 from app.core.bulk_admission import (
     BulkTaskBusy,
     async_bulk_task_admission,
     bulk_task_admission,
+    register_deferred_bulk_cleanup,
 )
 from app.core.jobtrack import tracked_job
 from app.core.worker_runtime import run_worker_async
@@ -111,6 +113,25 @@ async def process_import_once(
         if defer_on_contended and not await repository.is_parse_settled(import_id):
             raise _defer_import_outbox("ImportParseActive")
         return 0
+    return await _parse_claimed_import(
+        import_id,
+        claim,
+        settings=settings,
+        repository=repository,
+        defer_on_contended=defer_on_contended,
+    )
+
+
+async def _parse_claimed_import(
+    import_id: str,
+    claim: ImportParseClaim,
+    *,
+    settings: Settings,
+    repository: SqlImportRepository,
+    defer_on_contended: bool,
+) -> int:
+    """解析已领取的导入源；若后台线程仍在读取临时缓冲则延迟至线程结束后再关闭。"""
+
     crypto = CryptoService.from_settings(settings)
     policy = await SqlRuntimePolicyLoader(settings).load()
     limits = ImportLimits.from_policy(policy)
@@ -123,110 +144,131 @@ async def process_import_once(
     invalid_count = 0
     duplicate_count = 0
     blacklisted_count = 0
-    try:
-        temporary = await run_bounded(
-            codec.decrypt_to_memory,
-            claim.source_file,
-            expected_import_id=claim.import_id,
-            expected_size=claim.source_size,
-            max_bytes=limits.max_bytes,
-            timeout_s=30,
-        )
-        parser = ImportParser(
-            crypto,
-            _Blacklist(redis, settings),
-            limits=limits,
-        )
-        chunks = parser.iter_chunks(
-            claim.filename,
-            temporary,
-            size=claim.source_size,
-            chunk_size=500,
-        )
-        while True:
-            chunk = await run_bounded(_next_chunk, chunks, timeout_s=30)
-            if chunk is None:
-                break
-            blocked_candidates = await parser.blacklist.matches(
-                set().union(*chunk.candidates_by_active.values())
-                if chunk.candidates_by_active
-                else set()
+    existing_scope = _WORK_SCOPE.get()
+    scope_cm = (
+        nullcontext(existing_scope) if existing_scope is not None else bounded_work_scope()
+    )
+    with scope_cm as parse_work:
+        try:
+            temporary = await run_bounded(
+                codec.decrypt_to_memory,
+                claim.source_file,
+                expected_import_id=claim.import_id,
+                expected_size=claim.source_size,
+                max_bytes=limits.max_bytes,
+                timeout_s=30,
             )
-            blocked_active = {
-                active
-                for active, candidates in chunk.candidates_by_active.items()
-                if not candidates.isdisjoint(blocked_candidates)
-            }
-            accepted = tuple(item for item in chunk.valid if item.phone_hmac not in blocked_active)
-            blocked = [
-                RemovedPhone(item.phone_mask, item.source_row, "blacklist")
-                for item in chunk.valid
-                if item.phone_hmac in blocked_active
-            ]
-            if not await repository.append_parse_batch(claim, accepted):
+            parser = ImportParser(
+                crypto,
+                _Blacklist(redis, settings),
+                limits=limits,
+            )
+            chunks = parser.iter_chunks(
+                claim.filename,
+                temporary,
+                size=claim.source_size,
+                chunk_size=500,
+            )
+            while True:
+                chunk = await run_bounded(_next_chunk, chunks, timeout_s=30)
+                if chunk is None:
+                    break
+                blocked_candidates = await parser.blacklist.matches(
+                    set().union(*chunk.candidates_by_active.values())
+                    if chunk.candidates_by_active
+                    else set()
+                )
+                blocked_active = {
+                    active
+                    for active, candidates in chunk.candidates_by_active.items()
+                    if not candidates.isdisjoint(blocked_candidates)
+                }
+                accepted = tuple(
+                    item for item in chunk.valid if item.phone_hmac not in blocked_active
+                )
+                blocked = [
+                    RemovedPhone(item.phone_mask, item.source_row, "blacklist")
+                    for item in chunk.valid
+                    if item.phone_hmac in blocked_active
+                ]
+                if not await repository.append_parse_batch(claim, accepted):
+                    if defer_on_contended:
+                        raise _defer_import_outbox("ImportParseActive")
+                    return 0
+                valid_count += len(accepted)
+                blacklisted_count += len(blocked)
+                invalid_count += sum(item.reason == "invalid" for item in chunk.removed)
+                duplicate_count += sum(item.reason == "duplicate" for item in chunk.removed)
+                removed.extend(chunk.removed)
+                removed.extend(blocked)
+            removed_file = await run_bounded(
+                _write_removed,
+                settings.import_storage_dir,
+                claim,
+                removed,
+                timeout_s=10,
+            )
+            if not await repository.finish_parse(
+                claim,
+                valid=valid_count,
+                invalid=invalid_count,
+                duplicate=duplicate_count,
+                blacklisted=blacklisted_count,
+                invalid_file=removed_file,
+            ):
+                if removed_file is not None:
+                    await run_bounded(
+                        (settings.import_storage_dir / removed_file).unlink,
+                        missing_ok=True,
+                        timeout_s=5,
+                    )
                 if defer_on_contended:
                     raise _defer_import_outbox("ImportParseActive")
                 return 0
-            valid_count += len(accepted)
-            blacklisted_count += len(blocked)
-            invalid_count += sum(item.reason == "invalid" for item in chunk.removed)
-            duplicate_count += sum(item.reason == "duplicate" for item in chunk.removed)
-            removed.extend(chunk.removed)
-            removed.extend(blocked)
-        removed_file = await run_bounded(
-            _write_removed,
-            settings.import_storage_dir,
-            claim,
-            removed,
-            timeout_s=10,
-        )
-        if not await repository.finish_parse(
-            claim,
-            valid=valid_count,
-            invalid=invalid_count,
-            duplicate=duplicate_count,
-            blacklisted=blacklisted_count,
-            invalid_file=removed_file,
-        ):
-            if removed_file is not None:
-                await run_bounded(
-                    (settings.import_storage_dir / removed_file).unlink,
-                    missing_ok=True,
-                    timeout_s=5,
-                )
-            if defer_on_contended:
-                raise _defer_import_outbox("ImportParseActive")
+            await run_bounded(codec.remove, claim.source_file, timeout_s=5)
+            await repository.clear_source(claim)
+            return valid_count
+        except OutboxDeferred:
+            raise
+        except TimeoutError:
+            await repository.release_parse(claim)
+            raise
+        except ImportTooLarge:
+            if await repository.fail_parse(claim, "IMPORT_TOO_LARGE"):
+                await _discard_failed_source(repository, codec, claim)
+            elif defer_on_contended and not await repository.is_parse_settled(import_id):
+                raise _defer_import_outbox("ImportParseActive") from None
             return 0
-        await run_bounded(codec.remove, claim.source_file, timeout_s=5)
-        await repository.clear_source(claim)
-        return valid_count
-    except OutboxDeferred:
-        raise
-    except ImportTooLarge:
-        if await repository.fail_parse(claim, "IMPORT_TOO_LARGE"):
-            await _discard_failed_source(repository, codec, claim)
-        elif defer_on_contended and not await repository.is_parse_settled(import_id):
-            raise _defer_import_outbox("ImportParseActive") from None
-        return 0
-    except ImportFormatError:
-        if await repository.fail_parse(claim, "IMPORT_FORMAT_INVALID"):
-            await _discard_failed_source(repository, codec, claim)
-        elif defer_on_contended and not await repository.is_parse_settled(import_id):
-            raise _defer_import_outbox("ImportParseActive") from None
-        return 0
-    except (InvalidTag, OSError, UnicodeError, ValueError):
-        if await repository.fail_parse(claim, "IMPORT_PARSE_FAILED"):
-            await _discard_failed_source(repository, codec, claim)
-        elif defer_on_contended and not await repository.is_parse_settled(import_id):
-            raise _defer_import_outbox("ImportParseActive") from None
-        return 0
-    except BaseException:
-        await repository.release_parse(claim)
-        raise
-    finally:
-        if temporary is not None:
-            temporary.close()
-        await redis.aclose()
+        except ImportFormatError:
+            if await repository.fail_parse(claim, "IMPORT_FORMAT_INVALID"):
+                await _discard_failed_source(repository, codec, claim)
+            elif defer_on_contended and not await repository.is_parse_settled(import_id):
+                raise _defer_import_outbox("ImportParseActive") from None
+            return 0
+        except (InvalidTag, OSError, UnicodeError, ValueError):
+            if await repository.fail_parse(claim, "IMPORT_PARSE_FAILED"):
+                await _discard_failed_source(repository, codec, claim)
+            elif defer_on_contended and not await repository.is_parse_settled(import_id):
+                raise _defer_import_outbox("ImportParseActive") from None
+            return 0
+        except BaseException:
+            await repository.release_parse(claim)
+            raise
+        finally:
+            if temporary is not None:
+                if parse_work.has_pending:
+                    deferred_temp = temporary
+
+                    async def _close_temporary_after_work() -> None:
+                        try:
+                            await parse_work.wait_finished()
+                        finally:
+                            deferred_temp.close()
+
+                    register_deferred_bulk_cleanup(_close_temporary_after_work())
+                else:
+                    temporary.close()
+            await redis.aclose()
 
 
 class ImportSender:

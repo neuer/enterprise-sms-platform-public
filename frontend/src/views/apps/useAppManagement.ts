@@ -388,7 +388,20 @@ export function useAppManagement(options: AppManagementOptions) {
     }
   }
 
-  onSessionClearing(closeSecret, { runOnDispose: true })
+  onSessionClearing(
+    () => {
+      listRead.cancel()
+      loading.value = false
+      saving.value = false
+      revokingKeyId.value = null
+      statusBusyId.value = null
+      drawerOpen.value = false
+      closeSecret()
+      items.value = []
+      errorMessage.value = ""
+    },
+    { runOnDispose: true },
+  )
 
   return {
     adminStepUp,

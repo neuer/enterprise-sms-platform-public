@@ -17,6 +17,7 @@ import UserRoleDrawer from "../components/UserRoleDrawer.vue"
 import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import { usePagedList } from "../composables/usePagedList"
 import { useLatestRead } from "../composables/useLatestRead"
+import { isSessionAbortError, onSessionClearing, useSessionOriginGuard } from "../composables/useSessionGenerationGuard"
 import { useConfirmActions } from "../lib/confirm"
 import { errorText } from "../lib/error"
 import { DEFAULT_PAGE_SIZE, ROLE_LABELS, toOptions } from "../lib/labels"
@@ -25,6 +26,7 @@ import { formatDateTime } from "../lib/time"
 
 const adminStepUp = useAdminStepUp()
 const { confirmAuditedAction } = useConfirmActions()
+const captureOrigin = useSessionOriginGuard()
 
 // 行级账号动作在途守卫：进入即置位（confirm 之前），拦截确认框期间的重复点击。
 const userActionBusyId = ref<number | null>(null)
@@ -127,6 +129,7 @@ const {
   load,
   search,
   reset: resetFilters,
+  cancel: cancelUsers,
 } = usePagedList({
   fetcher: (page, signal) => listUsers({ ...filters, page }, signal),
   errorMessage: "用户台账加载失败",
@@ -141,9 +144,10 @@ const {
 const policyRead = useLatestRead()
 async function loadPolicy(): Promise<void> {
   const signal = policyRead.start()
+  const isCurrent = captureOrigin()
   try {
     const policy = await passwordPolicyRequest(signal)
-    if (signal.aborted) return
+    if (signal.aborted || !isCurrent()) return
     passwordPolicy.value = policy
   } catch {
     // 后端仍会执行同一密码策略；规则接口短暂不可用或被取消时保留当前版本的安全缺省文案。
@@ -186,6 +190,7 @@ function openPasswordReset(user: ManagedUser): void {
 async function changeStatus(user: ManagedUser): Promise<void> {
   user = { ...user }
   if (userActionBusyId.value !== null) return
+  const isCurrent = captureOrigin()
   const nextStatus: 0 | 1 = user.status === 1 ? 0 : 1
   const action = nextStatus === 1 ? "启用" : "停用"
   // 进函数即置 busy（confirm 之前），确认框期间拦截重复点击。
@@ -204,16 +209,17 @@ async function changeStatus(user: ManagedUser): Promise<void> {
       }))
     )
       return
+    if (!isCurrent()) return
     const saved = await adminStepUp.run(
       { operation: "user_status_change", target_id: String(user.account_id), parameters: { status: nextStatus } },
       `${action}账号`,
       (token) => updateUserStatus(user.account_id, nextStatus, token),
     )
-    if (!saved) return
+    if (!saved || !isCurrent()) return
     ElMessage.success(`账号已${action} · 本次操作已记入审计`)
     await load()
   } catch (error) {
-    ElMessage.error(errorText(error, `账号${action}失败`))
+    if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, `账号${action}失败`))
   } finally {
     userActionBusyId.value = null
   }
@@ -222,6 +228,7 @@ async function changeStatus(user: ManagedUser): Promise<void> {
 async function forceLogout(user: ManagedUser): Promise<void> {
   user = { ...user }
   if (userActionBusyId.value !== null) return
+  const isCurrent = captureOrigin()
   userActionBusyId.value = user.account_id
   try {
     if (
@@ -233,14 +240,32 @@ async function forceLogout(user: ManagedUser): Promise<void> {
       }))
     )
       return
+    if (!isCurrent()) return
     await revokeUserSessions(user.account_id)
+    if (!isCurrent()) return
     ElMessage.success("用户已强制下线 · 本次操作已记入审计")
   } catch (error) {
-    ElMessage.error(errorText(error, "强制下线失败"))
+    if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "强制下线失败"))
   } finally {
     userActionBusyId.value = null
   }
 }
+
+onSessionClearing(
+  () => {
+    policyRead.cancel()
+    cancelUsers()
+    userActionBusyId.value = null
+    createDrawerOpen.value = false
+    roleDrawerOpen.value = false
+    resetDrawerOpen.value = false
+    selected.value = null
+    users.value = []
+    total.value = 0
+    errorMessage.value = ""
+  },
+  { runOnDispose: true },
+)
 
 onMounted(() => {
   void load()

@@ -2776,6 +2776,7 @@ CREATE TABLE outbox_event (
           || 'batch[:][0-9a-f]{32}[:]cancelled|'
           || 'approval[:][1-9][0-9]*[:](approved|rejected|expired)|'
           || 'callback[:][1-9][0-9]*[:]attempt[:][0-9]+|'
+          || 'callback[:][1-9][0-9]*[:]authority-busy[:][0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|'
           || 'alert[:][1-9][0-9]*[:](wecom|smtp)|'
           || 'template[.]sync[:][1-9][0-9]*[:][1-9][0-9]*|'
           || '(template[.]bind|sign[.]bind|sign[.]adopt)[:][1-9][0-9]*[:]'

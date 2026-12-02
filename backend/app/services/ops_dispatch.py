@@ -244,7 +244,7 @@ class SignAdoptionSender:
                         max_attempts=3,
                     ),
                 )
-        except SQLAlchemyError as error:
+        except (SQLAlchemyError, OSError, TimeoutError) as error:
             raise SignAdoptionUnavailable(
                 "sign adoption persistence unavailable"
             ) from error

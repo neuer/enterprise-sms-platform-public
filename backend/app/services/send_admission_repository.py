@@ -74,9 +74,17 @@ class SqlSendAdmissionRepository(SqlRepositoryBase):
         control_timeout_s: float = 1.0,
     ) -> None:
         super().__init__(settings)
-        self.redis = redis if redis is not None else redis_client(self.settings.redis_control_url)
+        self._explicit_redis = redis
         self.database_timeout_s = database_timeout_s
         self.control_timeout_s = control_timeout_s
+
+    @property
+    def redis(self) -> AdmissionControlRedis:
+        """未显式注入时动态解析受管控制面 Redis，随生命周期关闭与 fork 重建。"""
+
+        if self._explicit_redis is not None:
+            return self._explicit_redis
+        return redis_client(self.settings.redis_control_url)
 
     def _engine(self) -> ManagedAsyncEngine:
         component = (

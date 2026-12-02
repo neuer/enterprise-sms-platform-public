@@ -489,5 +489,56 @@ def test_standalone_restore_drill_cli_and_external_tls_quoted_env(tmp_path: Path
     )
     assert boot_tls.returncode == 0, boot_tls.stderr + boot_tls.stdout
     tls_logged = call_log.read_text("utf-8")
-    assert "exec -T web wget -q -O /dev/null http://127.0.0.1:8080/readyz" in tls_logged
+    assert "exec -T web wget -q -T 3 -O /dev/null http://127.0.0.1:8080/readyz" in tls_logged
     assert "--mode 1 --cidrs 172.31.250.1/32 --validate-only" in tls_logged
+
+
+def test_real_production_mode_ignores_external_readyz_url_override(tmp_path: Path) -> None:
+    proj, env, call_log = _setup_sandbox_root(tmp_path / "real-prod", prod=True)
+    # Smoke mode explicitly honors SMS_RELEASE_READYZ_URL when set.
+    _write_exec(
+        proj / "deploy" / "scripts" / "release_manager.py",
+        """#!/usr/bin/env python3
+import os, sys
+env_val = os.environ.get("SMS_RELEASE_READYZ_URL", "")
+with open(os.environ["CALL_LOG"], "a", encoding="utf-8") as fh:
+    fh.write("release_manager " + " ".join(sys.argv[1:]) + f" ENV={env_val}\\n")
+""",
+    )
+    smoke_custom = _run(
+        proj,
+        {**env, "SMS_RELEASE_READYZ_URL": "http://127.0.0.1:29999/smoke-readyz"},
+        "release",
+        "status",
+    )
+    assert smoke_custom.returncode == 0
+    assert (
+        "--readyz-url http://127.0.0.1:29999/smoke-readyz status "
+        "ENV=http://127.0.0.1:29999/smoke-readyz"
+    ) in call_log.read_text("utf-8")
+
+    # Simulate real production mode (PRODUCTION_SMOKE=0, no SMS_RELEASE_SMOKE) on a sandbox copy
+    # whose /opt/sms-platform root check points at `proj`.
+    call_log.write_text("", encoding="utf-8")
+    wrapper_copy = proj / "deploy" / "sms-compose"
+    wrapper_text = wrapper_copy.read_text("utf-8").replace("/opt/sms-platform", str(proj))
+    wrapper_text = wrapper_text.replace("/usr/bin/python3", sys.executable)
+    wrapper_copy.write_text(wrapper_text, encoding="utf-8")
+    (proj / ".env").write_text(
+        "ENVIRONMENT=production\nDEBUG=0\nAUTH_MOCK=0\nVENDOR_MOCK=0\n"
+        "REDIS_HA_MODE=isolated-standalone\nMETRICS_ALLOWED_CIDRS=172.31.250.1/32\n"
+        "SMS_EXTERNAL_TLS_MODE=0\nWEB_BIND_IP=127.0.0.1\nWEB_PORT=18080\n",
+        encoding="utf-8",
+    )
+    (proj / ".env").chmod(0o600)
+    real_prod_env = {
+        k: v
+        for k, v in env.items()
+        if k not in {"SMS_PRODUCTION_SMOKE", "SMS_RELEASE_SMOKE", "SMS_RELEASE_ROOT"}
+    }
+    real_prod_env["SMS_RELEASE_READYZ_URL"] = "http://127.0.0.1:9999/spoofed-readyz"
+    res_real = _run(proj, real_prod_env, "release", "status")
+    assert res_real.returncode == 0, res_real.stderr
+    real_logged = call_log.read_text("utf-8")
+    assert "--readyz-url http://127.0.0.1:18080/readyz status ENV=\n" in real_logged
+    assert "spoofed-readyz" not in real_logged

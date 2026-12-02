@@ -234,7 +234,36 @@ def test_symlink_nonroot_space_and_root_chown_branches(
 
     # Simulated root execution exercises fchown for both directories and state receipt.
     monkeypatch.setattr(os, "statvfs", lambda _: make_vfs(100))
+    root_sim = tmp_path / "root-sim"
+    etc_sim = tmp_path / "etc-sim"
+    mountinfo_ok = tmp_path / "mountinfo-5vmdk"
+    mountinfo_ok.write_text(
+        "\n".join(
+            [
+                "21 1 253:0 / / rw - ext4 /dev/mapper/root rw",
+                "22 21 8:16 / /var/lib/docker rw - xfs /dev/sdb rw",
+                f"23 21 8:32 / {root_sim / 'postgres'} rw - xfs /dev/sdc rw",
+                f"24 21 8:48 / {root_sim / 'redis'} rw - xfs /dev/sdd rw",
+                f"25 21 8:64 / {root_sim / 'runtime'} rw - xfs /dev/sde rw",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SMS_STORAGE_MOUNTINFO_PATH", str(mountinfo_ok))
     chown_seen: list[tuple[int, int]] = []
+    real_lstat = os.lstat
+
+    def root_owned_lstat(target: str | os.PathLike[str]) -> os.stat_result:
+        st_res = real_lstat(target)
+        if Path(target) == etc_sim / storage_init.STATE_FILENAME:
+            fields = list(st_res)
+            fields[stat.ST_UID] = 0
+            fields[stat.ST_GID] = 0
+            return os.stat_result(fields)
+        return st_res
+
+    monkeypatch.setattr(os, "lstat", root_owned_lstat)
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     monkeypatch.setattr(os, "getegid", lambda: 0)
     monkeypatch.setattr(os, "fchown", lambda _fd, u, g: chown_seen.append((u, g)))
@@ -244,7 +273,7 @@ def test_symlink_nonroot_space_and_root_chown_branches(
         lambda *_a, **_k: {"checked_directories": 12, "errors": [], "free_gib": 100.0},
     )
     res = storage_init.apply_storage(
-        tmp_path / "root-sim", etc_dir=tmp_path / "etc-sim", allow_current_owner=False
+        root_sim, etc_dir=etc_sim, allow_current_owner=False
     )
     assert res["status"] == "initialized"
     assert (70, 70) in chown_seen
@@ -252,8 +281,98 @@ def test_symlink_nonroot_space_and_root_chown_branches(
     assert (10001, 10001) in chown_seen
 
     # Bad state mode triggers drifted status.
-    (tmp_path / "etc-sim" / storage_init.STATE_FILENAME).chmod(0o644)
+    (etc_sim / storage_init.STATE_FILENAME).chmod(0o644)
     drifted = storage_init.verify_storage(
-        tmp_path / "root-sim", etc_dir=tmp_path / "etc-sim", allow_current_owner=False
+        root_sim, etc_dir=etc_sim, allow_current_owner=False
     )
     assert drifted["status"] == "drifted"
+
+
+def test_enterprise_5vmdk_mount_isolation_precheck_and_state_owner_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(os, "statvfs", lambda _: make_vfs(80))
+    bad_mountinfo = tmp_path / "mountinfo-single-root"
+    bad_mountinfo.write_text(
+        "21 1 253:0 / / rw - ext4 /dev/mapper/ubuntu--vg-ubuntu--lv rw\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SMS_STORAGE_MOUNTINFO_PATH", str(bad_mountinfo))
+
+    unmounted_root = tmp_path / "unmounted-5vmdk"
+    unmounted_etc = tmp_path / "unmounted-etc"
+
+    # Both plan_storage and apply_storage reject missing 5-VMDK mounts BEFORE creating
+    # any directory or writing production-storage-state.json!
+    with pytest.raises(storage_init.StorageInitError, match="mount isolation"):
+        storage_init.plan_storage(
+            unmounted_root, allow_current_owner=True, topology_profile="enterprise-5vmdk"
+        )
+    assert not unmounted_root.exists()
+
+    with pytest.raises(storage_init.StorageInitError, match="mount isolation"):
+        storage_init.apply_storage(
+            unmounted_root,
+            etc_dir=unmounted_etc,
+            allow_current_owner=True,
+            topology_profile="enterprise-5vmdk",
+        )
+    assert not unmounted_root.exists()
+    assert not (unmounted_etc / storage_init.STATE_FILENAME).exists()
+
+    # Even if an old single-disk-standard state file exists in etc_dir, switching to
+    # enterprise-5vmdk still enforces mount isolation upfront!
+    unmounted_etc.mkdir(parents=True)
+    prior_state = unmounted_etc / storage_init.STATE_FILENAME
+    prior_state.write_text('{"topology_profile": "single-disk-standard"}\n', encoding="utf-8")
+    prior_state.chmod(0o600)
+    with pytest.raises(storage_init.StorageInitError, match="mount isolation"):
+        storage_init.apply_storage(
+            unmounted_root,
+            etc_dir=unmounted_etc,
+            allow_current_owner=True,
+            topology_profile="enterprise-5vmdk",
+        )
+    assert not unmounted_root.exists()
+    assert json.loads(prior_state.read_text("utf-8"))["topology_profile"] == "single-disk-standard"
+
+    # Explicit single-disk-standard profile succeeds cleanly under the single-root mountinfo.
+    sd_root = tmp_path / "single-disk-root"
+    sd_etc = tmp_path / "single-disk-etc"
+    planned_sd = storage_init.plan_storage(
+        sd_root, allow_current_owner=True, topology_profile="single-disk-standard"
+    )
+    assert planned_sd["status"] == "planned"
+    applied_sd = storage_init.apply_storage(
+        sd_root,
+        etc_dir=sd_etc,
+        allow_current_owner=True,
+        topology_profile="single-disk-standard",
+    )
+    assert applied_sd["status"] == "initialized"
+
+    # verify_storage checks state_path owner in both allow_current_owner=False and True modes.
+    real_lstat = os.lstat
+
+    def nonroot_state_lstat(target: str | os.PathLike[str]) -> os.stat_result:
+        st_res = real_lstat(target)
+        if Path(target) == sd_etc / storage_init.STATE_FILENAME:
+            fields = list(st_res)
+            fields[stat.ST_UID] = 1000
+            fields[stat.ST_GID] = 1000
+            return os.stat_result(fields)
+        return st_res
+
+    monkeypatch.setattr(os, "lstat", nonroot_state_lstat)
+    owner_drift_prod = storage_init.verify_storage(
+        sd_root, etc_dir=sd_etc, allow_current_owner=False
+    )
+    assert owner_drift_prod["status"] == "drifted"
+    assert owner_drift_prod["errors"] == ["state_invalid_owner"]
+
+    monkeypatch.setattr(os, "geteuid", lambda: 2000)
+    owner_drift_cur = storage_init.verify_storage(
+        sd_root, etc_dir=sd_etc, allow_current_owner=True
+    )
+    assert owner_drift_cur["status"] == "drifted"
+    assert owner_drift_cur["errors"] == ["state_invalid_owner"]

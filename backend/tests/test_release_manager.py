@@ -146,6 +146,10 @@ def test_bootstrap_prepare_activate_auto_rollback_and_manual_rollback(tmp_path: 
         tmp_path / "s3" / "manifest.json", release_id="rel-v3", git_sha="c" * 40, tag_char="3"
     )
     mgr.prepare(m3)
+    # Rollback to a release that is only `prepared` (never migrated/succeeded) must be refused!
+    with pytest.raises(rm.ReleaseError, match="never succeeded"):
+        mgr.rollback("rel-v3")
+
     ready_sequence[:] = [False, False, True]
     with pytest.raises(rm.ReleaseError, match="rolled back to rel-v2"):
         mgr.activate("rel-v3")
@@ -154,11 +158,32 @@ def test_bootstrap_prepare_activate_auto_rollback_and_manual_rollback(tmp_path: 
     assert mgr.status("rel-v3")[0] == 1
     assert f"SMS_API_IMAGE=registry.example.com/sms/api@sha256:{'2' * 64}" in env_file.read_text()
 
+    # Rollback to a `rolled_back` release that has never succeeded must also be refused!
+    with pytest.raises(rm.ReleaseError, match="never succeeded"):
+        mgr.rollback("rel-v3")
+
+    # Prepare v4 whose activation and auto-rollback both fail (`failed` state) -> rollback refused!
+    m4 = write_manifest(
+        tmp_path / "s4" / "manifest.json", release_id="rel-v4", git_sha="d" * 40, tag_char="4"
+    )
+    mgr.prepare(m4)
+    ready_sequence[:] = [False, False, False, False]
+    with pytest.raises(rm.ReleaseError, match="rollback failed"):
+        mgr.activate("rel-v4")
+    assert mgr.status("rel-v4")[1]["target"]["state"] == "failed"  # type: ignore[index]
+    with pytest.raises(rm.ReleaseError, match="never succeeded"):
+        mgr.rollback("rel-v4")
+
     # Explicit manual rollback from rel-v2 back to rel-v1 (recorded in previous.json).
+    ready_sequence[:] = [True]
     assert any(cmd[-1] == "probe-workers" for cmd in calls)
     rb_res = mgr.rollback()
     assert rb_res["release_id"] == "rel-v1"
-    assert mgr.status()[1]["current"]["release_id"] == "rel-v1"  # type: ignore[index]
+    status_code, global_status = mgr.status()
+    rel_code, rel_status = mgr.status("rel-v1")
+    assert status_code == 0 and rel_code == 0
+    assert global_status["current"]["release_id"] == "rel-v1"  # type: ignore[index]
+    assert rel_status["target"] == global_status["current"]
 
     # Manual rollback failure restores prior environment_file bytes AND recreates current stack!
     calls.clear()
@@ -186,12 +211,49 @@ def test_sanitized_child_env_strips_private_wrapper_variables(
     monkeypatch.setenv("SMS_INTERNAL_PLATFORM_ENV_FILE", "/tmp/private.env")
     monkeypatch.setenv("SMS_AUTH_POLICY_DIR", "/tmp/auth-policy")
     monkeypatch.setenv("SMS_SECURITY_REPORT_CONTROL_DIR", "/tmp/sec-ctrl")
+    monkeypatch.setenv("SMS_RELEASE_READYZ_URL", "http://127.0.0.1:9999/evil")
     monkeypatch.setenv("SMS_LIFECYCLE_LOCKED", "1")
     cleaned = rm._sanitized_child_env()
     assert "SMS_INTERNAL_PLATFORM_ENV_FILE" not in cleaned
     assert "SMS_AUTH_POLICY_DIR" not in cleaned
     assert "SMS_SECURITY_REPORT_CONTROL_DIR" not in cleaned
+    assert "SMS_RELEASE_READYZ_URL" not in cleaned
     assert cleaned["SMS_LIFECYCLE_LOCKED"] == "1"
+
+
+def test_compose_probe_web_readyz_enforces_bounded_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess as sp
+
+    seen_timeouts: list[float | None] = []
+
+    def fake_subprocess_run(
+        cmd: list[str], **kwargs: object
+    ) -> sp.CompletedProcess[str]:
+        timeout_arg = kwargs.get("timeout")
+        seen_timeouts.append(float(timeout_arg) if isinstance(timeout_arg, int | float) else None)
+        if cmd[-1] == "probe-web-readyz":
+            raise sp.TimeoutExpired(cmd=cmd, timeout=rm.COMPOSE_PROBE_TIMEOUT_S)
+        return sp.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(sp, "run", fake_subprocess_run)
+    rm._default_compose_runner(["/opt/sms-platform/deploy/sms-compose", "up", "-d"])
+    assert seen_timeouts == [None]
+
+    with pytest.raises(rm.ReleaseError, match="timed out"):
+        rm._default_compose_runner(["/opt/sms-platform/deploy/sms-compose", "probe-web-readyz"])
+    assert seen_timeouts[-1] == rm.COMPOSE_PROBE_TIMEOUT_S
+
+    mgr = rm.ReleaseManager(
+        platform_root=tmp_path,
+        environment_file=tmp_path / ".env",
+        release_root=tmp_path / "releases",
+        readyz_url=rm.COMPOSE_WEB_READYZ_URL,
+        readyz_attempts=1,
+        sleeper=lambda _: None,
+    )
+    assert mgr._probe_readyz_once() is False
 
 
 def test_first_release_failure_double_fault_and_cli(

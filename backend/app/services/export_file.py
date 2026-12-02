@@ -18,6 +18,8 @@ from threading import Lock
 from typing import BinaryIO
 from uuid import UUID
 
+from cryptography.exceptions import InvalidTag
+
 from app.services.crypto import (
     BOUND_ENVELOPE_MAGIC,
     NONCE_SIZE,
@@ -772,7 +774,7 @@ class ExportFileCodec:
                         require_manifest=True,
                     )
                 )
-            except (FileNotFoundError, OSError, ValueError):
+            except (FileNotFoundError, InvalidTag, OSError, ValueError):
                 continue
         if not candidates:
             return None

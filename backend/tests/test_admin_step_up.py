@@ -178,10 +178,13 @@ async def test_final_authority_or_storage_failure_prevents_authorization(changed
             raise OSError("synthetic audit failure")
 
         service.audit_sink = fail_audit
-    with pytest.raises((ApiError, OSError)):
+    with pytest.raises(ApiError) as rejected:
         await service.consume(
             token, claims=CLAIMS, access_token="access", ip="synthetic", intent=INTENT
         )
+    if changed in {"audit_failure", "store_failure"}:
+        assert rejected.value.status_code == 503
+        assert rejected.value.code == "AUTH_SESSION_UNAVAILABLE"
     if changed != "store_failure":
         assert not store.values
 
@@ -209,3 +212,133 @@ def test_mapping_revision_and_configuration_are_bound_independently() -> None:
     assert (
         len({original.fingerprint, changed_revision.fingerprint, changed_mapping.fingerprint}) == 3
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "audit_error_factory",
+    [
+        lambda: OSError("audit socket error"),
+        lambda: TimeoutError("audit timeout"),
+    ],
+)
+async def test_issue_reauth_failure_and_audit_failure_fails_closed_503(
+    audit_error_factory: object,
+) -> None:
+    from redis.exceptions import RedisError
+    from sqlalchemy.exc import SQLAlchemyError
+
+    for error in (
+        audit_error_factory(),  # type: ignore[operator]
+        RedisError("redis down"),
+        SQLAlchemyError("db down"),
+    ):
+        service, store, auth, _ = setup()
+
+        async def fail_audit(_event: AuditEvent, exc: Exception = error) -> None:
+            raise exc
+
+        service.audit_sink = fail_audit
+        with pytest.raises(ApiError) as wrong_pw_err:
+            await service.issue(claims=CLAIMS, password="wrong", ip="synthetic", intent=INTENT)
+        assert wrong_pw_err.value.status_code == 503
+        assert wrong_pw_err.value.code == "AUTH_SESSION_UNAVAILABLE"
+        assert not store.values
+
+        async def reauth_503(*_args: object) -> None:
+            raise ApiError(503, "AUTH_SESSION_UNAVAILABLE", "provider down", None)
+
+        auth.reauthenticate_current = reauth_503  # type: ignore[method-assign]
+        with pytest.raises(ApiError) as upstream_503:
+            await service.issue(claims=CLAIMS, password="wrong", ip="synthetic", intent=INTENT)
+        assert upstream_503.value.status_code == 503
+        assert upstream_503.value.code == "AUTH_SESSION_UNAVAILABLE"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["required", "unavailable", "rejected", "consumed", "verify"])
+async def test_consume_audit_and_verify_errors_all_fail_closed_503(stage: str) -> None:
+    from redis.exceptions import RedisError
+    from sqlalchemy.exc import SQLAlchemyError
+
+    for infra_error in (
+        RedisError("redis failure"),
+        SQLAlchemyError("db failure"),
+        OSError("network failure"),
+        TimeoutError("timeout"),
+    ):
+        service, store, auth, _ = setup()
+        token = await service.issue(
+            claims=CLAIMS, password="synthetic-valid", ip="synthetic", intent=INTENT
+        )
+
+        if stage == "verify":
+            async def fail_verify(_token: str, exc: Exception = infra_error) -> JwtClaims:
+                raise exc
+
+            auth.verify = fail_verify  # type: ignore[method-assign]
+            call_token: str | None = token
+        else:
+            async def fail_audit(_event: AuditEvent, exc: Exception = infra_error) -> None:
+                raise exc
+
+            service.audit_sink = fail_audit
+            if stage == "required":
+                call_token = None
+            elif stage == "unavailable":
+                store.fail = True
+                call_token = token
+            elif stage == "rejected":
+                call_token = "wrong-token"
+            else:
+                call_token = token
+
+        with pytest.raises(ApiError) as exc_info:
+            await service.consume(
+                call_token,
+                claims=CLAIMS,
+                access_token="access",
+                ip="synthetic",
+                intent=INTENT,
+            )
+        assert exc_info.value.status_code == 503
+        assert exc_info.value.code == "AUTH_SESSION_UNAVAILABLE"
+        if stage in {"consumed", "verify"}:
+            assert not store.values
+
+
+@pytest.mark.parametrize(
+    "bad_mappings",
+    [
+        [{"external_group": "   ", "role": "admin", "dept": "平台部"}],
+        [{"external_group": "g" * 256, "role": "admin", "dept": "平台部"}],
+        [{"external_group": "ops-13800138000", "role": "admin", "dept": "平台部"}],
+        [
+            {"external_group": "Ops-Group", "role": "admin", "dept": "平台部"},
+            {"external_group": " ops-group ", "role": "viewer", "dept": "平台部"},
+        ],
+    ],
+)
+def test_role_mapping_intent_rejects_blank_overlong_phone_and_duplicates(
+    bad_mappings: list[dict[str, str]],
+) -> None:
+    with pytest.raises(ValueError):
+        admin_intent(
+            "provider_role_mapping_change",
+            "ad",
+            {"expected_revision": "a" * 64, "mappings": bad_mappings},
+        )
+
+
+def test_role_mapping_intent_accepts_255_char_trimmed_group() -> None:
+    intent = admin_intent(
+        "provider_role_mapping_change",
+        "ad",
+        {
+            "expected_revision": "a" * 64,
+            "mappings": [
+                {"external_group": " " + "g" * 255 + " ", "role": "admin", "dept": "平台部"}
+            ],
+        },
+    )
+    assert intent.operation == "provider_role_mapping_change"

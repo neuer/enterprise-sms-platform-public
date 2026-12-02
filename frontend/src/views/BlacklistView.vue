@@ -16,7 +16,7 @@ import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import PhoneMask from "../components/PhoneMask.vue"
 import { useDebouncedEntries } from "../composables/useDebouncedEntries"
 import { usePagedList } from "../composables/usePagedList"
-import { onSessionClearing, useSessionActionGuard } from "../composables/useSessionGenerationGuard"
+import { isSessionAbortError, onSessionClearing, useSessionActionGuard } from "../composables/useSessionGenerationGuard"
 import { useConfirmActions } from "../lib/confirm"
 import { errorText } from "../lib/error"
 import { BLACKLIST_SOURCE_LABELS } from "../lib/labels"
@@ -167,7 +167,7 @@ async function add(): Promise<void> {
     page.value = 1
     await load()
   } catch (error) {
-    if (!isCurrent()) return
+    if (!isCurrent() || isSessionAbortError(error)) return
     const message = errorText(error, "添加失败")
     if (!editorGuard.isCurrent(token)) {
       ElMessage.error(`黑名单添加失败：${message}`)
@@ -202,7 +202,7 @@ async function remove(item: BlacklistItem): Promise<void> {
     if (items.value.length === 1 && page.value > 1) page.value -= 1
     await load()
   } catch (error) {
-    if (!isCurrent()) return
+    if (!isCurrent() || isSessionAbortError(error)) return
     ElMessage.error(errorText(error, "移除失败"))
   } finally {
     removingHmac.value = null

@@ -606,6 +606,8 @@ async def get_export(
         403: ERROR_RESPONSE,
         404: ERROR_RESPONSE,
         423: ERROR_RESPONSE,
+        429: ERROR_RESPONSE,
+        503: ERROR_RESPONSE,
     },
 )
 @audited("export_step_up")
