@@ -322,7 +322,8 @@ async def config_context(
             .mappings()
             .one()
         )
-    principal = await _create_admin(owner, login="config-" + uuid4().hex[:12])
+    alpha = uuid4().hex[:12].translate(str.maketrans("0123456789", "ghijklmnop"))
+    principal = await _create_admin(owner, login="config-" + alpha)
     try:
         async with owner.begin() as c:
             for role, _, _ in roles:

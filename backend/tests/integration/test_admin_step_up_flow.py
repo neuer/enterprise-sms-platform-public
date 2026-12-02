@@ -579,7 +579,10 @@ async def test_operational_admin_client_uses_real_http_grants_and_revisions(flow
                                       failure=RuntimeError, label="synthetic operational probe")
             configured = client.update_configs({"vendor_qps": "6"})
             assert configured.status == 200
-            created = client.create_app({"name": "client-" + uuid4().hex, "dept": "test"})
+            digits_to_alpha = str.maketrans("0123456789", "ghijklmnop")
+            created_suffix = uuid4().hex.translate(digits_to_alpha)
+            ssrf_suffix = uuid4().hex.translate(digits_to_alpha)
+            created = client.create_app({"name": "client-" + created_suffix, "dept": "test"})
             assert created.status == 200
             app_id = created.data["id"]
             updated = client.update_app(app_id, {
@@ -588,7 +591,7 @@ async def test_operational_admin_client_uses_real_http_grants_and_revisions(flow
             })
             assert updated.status == 200 and updated.data["daily_quota"] == 100
             assert client.disable_app(app_id).status == 204
-            denied = client.create_app({"name": "ssrf-" + uuid4().hex, "dept": "test",
+            denied = client.create_app({"name": "ssrf-" + ssrf_suffix, "dept": "test",
                                         "callback_url": "http://127.0.0.1:9028/_mock/callback"})
             assert denied.status == 400 and denied.data["code"] == "INVALID_PARAM"
             return app_id
