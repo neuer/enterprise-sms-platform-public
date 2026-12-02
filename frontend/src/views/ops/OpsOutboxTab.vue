@@ -19,6 +19,7 @@ import {
 } from "../../api/ops"
 
 import { useConfirmActions } from "../../lib/confirm"
+import { isSessionAbortError, useSessionOriginGuard } from "../../composables/useSessionGenerationGuard"
 import { errorText } from "../../lib/error"
 import { DEFAULT_PAGE_SIZE } from "../../lib/labels"
 import { formatDateTime, formatDuration } from "../../lib/time"
@@ -26,6 +27,7 @@ import EmptyState from "../../components/EmptyState.vue"
 import LoadErrorAlert from "../../components/LoadErrorAlert.vue"
 
 const { confirmAuditedAction } = useConfirmActions()
+const captureOrigin = useSessionOriginGuard()
 const props = defineProps<{ active: boolean }>()
 
 const outboxStats = ref<OutboxStats | null>(null)
@@ -97,6 +99,7 @@ function outboxStateMeta(state: OutboxState): { label: string; tag: "info" | "wa
 async function retryOutbox(item: OutboxEventItem): Promise<void> {
   item = { ...item }
   if (retryingOutboxId.value !== null) return
+  const isCurrent = captureOrigin()
   // 进函数即置 busy（confirm 之前），确认框期间拦截重复点击。
   retryingOutboxId.value = item.id
   try {
@@ -114,10 +117,11 @@ async function retryOutbox(item: OutboxEventItem): Promise<void> {
     )
       return
     await retryOutboxEvent(item.id)
+    if (!isCurrent()) return
     ElMessage.success("事件已重置为待投递 · 本次操作已记入审计")
     await load("outbox")
   } catch (error) {
-    ElMessage.error(errorText(error, "事件重推失败"))
+    if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "事件重推失败"))
   } finally {
     retryingOutboxId.value = null
   }

@@ -762,3 +762,62 @@ def test_new_delivery_generation_uses_new_provider_identity() -> None:
         f"security-daily-{report.report_date}-10086-g1",
         f"security-daily-{report.report_date}-10086-g2",
     ]
+
+
+def test_readonly_control_dir_writes_boot_generation_into_requests_and_cli_imports_cleanly(
+    tmp_path: Path,
+) -> None:
+    import subprocess
+
+    module = _module()
+    control_dir = tmp_path / "ro-control"
+    request_dir = control_dir / "requests"
+    result_dir = control_dir / "results"
+    request_dir.mkdir(parents=True, mode=0o700)
+    result_dir.mkdir(parents=True, mode=0o700)
+    request_id = uuid4()
+    payload = json.loads(SAMPLE.read_text(encoding="utf-8"))
+    _write_mailer_request(
+        request_dir / f"{request_id}.json", request_id=request_id, payload=payload
+    )
+    config_file = tmp_path / "resend.json"
+    _write_mailer_config(config_file)
+    transport = FakeTransport([(200, b'{"id":"email-ro-ctrl"}')])
+
+    control_dir.chmod(0o555)
+    try:
+        rc = module.serve_control(
+            control_dir,
+            config_file=config_file,
+            once=True,
+            transport=transport,
+            sleep=lambda _delay: None,
+        )
+        assert rc == 0
+        assert not (control_dir / ".mailer-boot").exists()
+        boot_file = request_dir / ".mailer-boot"
+        assert boot_file.is_file()
+        assert list(request_dir.glob("*.json")) == []
+        assert list(request_dir.glob(".*.processing")) == []
+        assert json.loads((result_dir / f"{request_id}.json").read_text("utf-8"))["state"] == "sent"
+
+        # Clean subprocess without PYTHONPATH also imports render_security_daily_report cleanly.
+        clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        cli_proc = subprocess.run(
+            [
+                sys.executable,
+                str(SENDER_SCRIPT),
+                "--once",
+                "--control-dir",
+                str(control_dir),
+                "--config-file",
+                str(config_file),
+            ],
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert cli_proc.returncode == 0, cli_proc.stderr
+    finally:
+        control_dir.chmod(0o700)

@@ -54,9 +54,21 @@ def test_high_percent_partial_app_inventory_is_rejected() -> None:
         evaluate_coverage(_report(), expected_files={"app/missing.py"})
 
 
-def test_subpackage_modules_stay_in_pipeline_threshold() -> None:
+@pytest.mark.parametrize(
+    "module_path",
+    [
+        "app/services/pipeline/contracts.py",
+        "app/services/idempotency_claim_sql.py",
+        "app/services/idempotency_lifecycle.py",
+        "app/services/usage_subject.py",
+        "app/services/send_admission.py",
+        "app/services/send_admission_repository.py",
+        "app/services/send_inflight.py",
+    ],
+)
+def test_subpackage_modules_stay_in_pipeline_threshold(module_path: str) -> None:
     report = _report()
-    report["files"]["app/services/pipeline/contracts.py"] = _entry(100, 70)  # type: ignore[index]
+    report["files"][module_path] = _entry(100, 70)  # type: ignore[index]
 
     with pytest.raises(CoverageGateError, match=r"pipeline=80.00%<85.00%"):
         evaluate_coverage(report)

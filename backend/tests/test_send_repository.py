@@ -1000,3 +1000,38 @@ async def test_delay_exhaustion_fails_submitting_chunk(
     aggregate_sql = connection.calls[5][0]
     assert "count(*) FILTER (WHERE status='failed')" in aggregate_sql
     assert "s.active=0" in aggregate_sql
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "broker_error",
+    [
+        OSError("broker socket closed"),
+        send_repository_module.CeleryError("celery publish failed"),
+        send_repository_module.KombuError("kombu transport failed"),
+        send_repository_module.RedisError("redis broker unavailable"),
+    ],
+)
+async def test_enqueue_retry_swallows_broker_errors_after_retrying_commit(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    broker_error: Exception,
+) -> None:
+    import logging
+
+    store = chunk_store()
+    connection = _sequence_connection([FakeResult(scalar="notice")])
+    monkeypatch.setattr(store, "_engine", lambda: FakeEngine(connection))
+
+    async def fail_send(*_args: object, **_kwargs: object) -> None:
+        raise broker_error
+
+    monkeypatch.setattr(send_repository_module, "run_bounded", fail_send)
+    with caplog.at_level(logging.WARNING, logger="app.tasks.send_repository"):
+        assert await store.schedule_retry(7, 5002, 1, 16) is True
+
+    assert any(
+        record.getMessage() == "chunk retry enqueue deferred to reconciler"
+        and getattr(record, "error_type", None) == type(broker_error).__name__
+        for record in caplog.records
+    )

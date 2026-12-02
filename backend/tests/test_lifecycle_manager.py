@@ -47,7 +47,12 @@ class FakeLifecycleRunner(rd.CommandRunner):
             Path(cmd[cmd.index("create") + 1]).write_bytes(b"fake-git-bundle")
             return ""
         if "drill-crypto-probe" in cmd:
-            return json.dumps({"counts": {"encrypted_columns": 15}, "status": "performed"})
+            return json.dumps(
+                {
+                    "counts": {"audit_context_keys": 4, "encrypted_columns": 15},
+                    "status": "performed",
+                }
+            )
         if "alembic_version" in joined:
             return "0032_head\n1\n5\n2\nf\n"
         return ""
@@ -230,4 +235,12 @@ def test_failure_cleanup_staleness_and_cli(
     }
 
     assert lm.main(["backup", "--config", str(tmp_path / "missing.json")]) == 1
-    assert json.loads(capsys.readouterr().out)["status"] == "failed"
+    failed_alert = json.loads(capsys.readouterr().out)
+    assert failed_alert == {
+        "error": "os_operation_failed",
+        "error_type": "FileNotFoundError",
+        "event": "lifecycle_alert",
+        "operation": "backup",
+        "status": "failed",
+    }
+    assert "missing.json" not in json.dumps(failed_alert)

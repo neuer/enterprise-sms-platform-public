@@ -481,3 +481,576 @@ async def test_real_alembic_baseline_creates_runtime_tables_and_rejects_downgrad
     with pytest.raises(RuntimeError, match="baseline downgrade is intentionally disabled"):
         await asyncio.to_thread(command.downgrade, config, "base")
     assert await snapshot() == before
+
+
+async def test_outbox_completed_cleanup_uses_partial_index_and_composite_cursor(
+    engines: tuple[AsyncEngine, AsyncEngine],
+) -> None:
+    owner, runtime = engines
+    repo = repository(runtime)
+    shared_ts = CUTOFF - timedelta(days=40)
+    older_ts = CUTOFF - timedelta(days=45)
+    recent_ts = CUTOFF - timedelta(days=5)
+    ids = sorted(uuid4() for _ in range(5))
+    specs = [
+        (ids[0], older_ts, "completed"),
+        (ids[1], shared_ts, "completed"),
+        (ids[2], shared_ts, "completed"),
+        (ids[3], recent_ts, "completed"),
+        (ids[4], older_ts, "dead"),
+    ]
+    try:
+        async with owner.begin() as connection:
+            for event_id, completed_at, state in specs:
+                batch_no = event_id.hex
+                await connection.execute(
+                    text("""
+                        INSERT INTO outbox_event(
+                          id, dedup_key, event_type, aggregate_type, aggregate_id,
+                          task_name, queue, args, state, completed_at, created_at
+                        ) VALUES (
+                          :id, :dedup_key, 'batch.ready', 'sms_batch', :batch_no,
+                          'app.tasks.send.process_batch', 'realtime',
+                          CAST(:args AS jsonb),
+                          :state, :completed_at, :completed_at
+                        )
+                    """),
+                    {
+                        "id": event_id,
+                        "dedup_key": f"batch.ready:{batch_no}",
+                        "batch_no": batch_no,
+                        "args": f'["{batch_no}"]',
+                        "state": state,
+                        "completed_at": completed_at,
+                    },
+                )
+            await connection.execute(text("SET LOCAL enable_seqscan = off"))
+            plan_json = (
+                await connection.execute(
+                    text("""
+                        EXPLAIN (FORMAT JSON)
+                        SELECT p.completed_at, p.id
+                        FROM outbox_event p
+                        WHERE p.state='completed'
+                          AND p.completed_at IS NOT NULL
+                          AND p.completed_at < CAST(:cutoff AS timestamptz) - interval '30 days'
+                        ORDER BY p.completed_at, p.id
+                        LIMIT 2
+                    """),
+                    {"cutoff": CUTOFF},
+                )
+            ).scalar_one()
+            assert "idx_outbox_completed_cleanup" in str(plan_json)
+
+        cursor = None
+        removed = 0
+        for _ in range(4):
+            page = await repo.cleanup_page(
+                "outbox",
+                LifecyclePolicy(90, 90, 30),
+                cutoff=CUTOFF,
+                cursor=cursor,
+                limit=2,
+            )
+            removed += page.affected
+            cursor = page.cursor
+            if page.affected == 0:
+                break
+        assert removed == 3
+        async with owner.connect() as connection:
+            remaining = set(
+                (
+                    await connection.execute(
+                        text("SELECT id FROM outbox_event WHERE id=ANY(:ids)"),
+                        {"ids": ids},
+                    )
+                ).scalars()
+            )
+        assert remaining == {ids[3], ids[4]}
+    finally:
+        async with owner.begin() as connection:
+            await connection.execute(
+                text("DELETE FROM outbox_event WHERE id=ANY(:ids)"),
+                {"ids": ids},
+            )
+
+
+async def test_usage_chunk_allocation_compacts_completed_unknown_and_null_reservation(
+    engines: tuple[AsyncEngine, AsyncEngine],
+) -> None:
+    owner, runtime = engines
+    repo = repository(runtime)
+    cutoff = datetime(2026, 7, 1, tzinfo=UTC)
+    old_created = cutoff - timedelta(days=95)
+    recent_created = cutoff - timedelta(days=10)
+    old_date = (cutoff - timedelta(days=95)).date()
+    batch_unknown = uuid4().hex
+    batch_null_old = uuid4().hex
+    batch_null_recent = uuid4().hex
+    reservation_id = uuid4()
+    created_batches: list[int] = []
+    created_users: list[int] = []
+    resolution_id: int | None = None
+    try:
+        async with owner.begin() as connection:
+            for idx in range(2):
+                uid = (
+                    await connection.execute(
+                        text("""
+                            INSERT INTO user_account(
+                              display_name, dept, role, status
+                            ) VALUES (:name, '平台部', 'admin', 1)
+                            RETURNING id
+                        """),
+                        {"name": f"u-{uuid4().hex[:8]}-{idx}"},
+                    )
+                ).scalar_one()
+                created_users.append(int(uid))
+            b_unk = int(
+                (
+                    await connection.execute(
+                        text("""
+                            INSERT INTO sms_batch(
+                              batch_no, channel, dept, content, display_content_enc,
+                              send_content_enc, status, total, created_at
+                            ) VALUES (
+                              :no, 'web', '平台部', '[encrypted]', :c, :c,
+                              'completed_unknown', 1, :created
+                            ) RETURNING id
+                        """),
+                        {"no": batch_unknown, "c": b"cipher", "created": old_created},
+                    )
+                ).scalar_one()
+            )
+            b_null_old = int(
+                (
+                    await connection.execute(
+                        text("""
+                            INSERT INTO sms_batch(
+                              batch_no, channel, dept, content, display_content_enc,
+                              send_content_enc, status, total, created_at
+                            ) VALUES (
+                              :no, 'web', '平台部', '[encrypted]', :c, :c,
+                              'completed', 1, :created
+                            ) RETURNING id
+                        """),
+                        {"no": batch_null_old, "c": b"cipher", "created": old_created},
+                    )
+                ).scalar_one()
+            )
+            b_null_recent = int(
+                (
+                    await connection.execute(
+                        text("""
+                            INSERT INTO sms_batch(
+                              batch_no, channel, dept, content, display_content_enc,
+                              send_content_enc, status, total, created_at
+                            ) VALUES (
+                              :no, 'web', '平台部', '[encrypted]', :c, :c,
+                              'completed', 1, :created
+                            ) RETURNING id
+                        """),
+                        {"no": batch_null_recent, "c": b"cipher", "created": recent_created},
+                    )
+                ).scalar_one()
+            )
+            created_batches.extend([b_unk, b_null_old, b_null_recent])
+            await connection.execute(
+                text("""
+                    INSERT INTO usage_reservation(
+                      id, request_key, app_id, dept, category, usage_date, state,
+                      quota_cost, committed_at
+                    ) VALUES (
+                      :id, :req_key, 0, '平台部', 'notice', :usage_date, 'committed',
+                      1, :created
+                    )
+                """),
+                {
+                    "id": reservation_id,
+                    "req_key": f"legacy:batch:{batch_unknown}",
+                    "usage_date": old_date,
+                    "created": old_created,
+                },
+            )
+            c_unk = int(
+                (
+                    await connection.execute(
+                        text("""
+                            INSERT INTO sms_chunk(
+                              batch_id, chunk_no, custom_id, phone_count, status
+                            ) VALUES (:b, 1, :cid, 1, 'unknown_terminal') RETURNING id
+                        """),
+                        {"b": b_unk, "cid": uuid4().hex},
+                    )
+                ).scalar_one()
+            )
+            c_null_old = int(
+                (
+                    await connection.execute(
+                        text("""
+                            INSERT INTO sms_chunk(
+                              batch_id, chunk_no, custom_id, phone_count, status
+                            ) VALUES (:b, 1, :cid, 1, 'submitted') RETURNING id
+                        """),
+                        {"b": b_null_old, "cid": uuid4().hex},
+                    )
+                ).scalar_one()
+            )
+            c_null_recent = int(
+                (
+                    await connection.execute(
+                        text("""
+                            INSERT INTO sms_chunk(
+                              batch_id, chunk_no, custom_id, phone_count, status
+                            ) VALUES (:b, 1, :cid, 1, 'submitted') RETURNING id
+                        """),
+                        {"b": b_null_recent, "cid": uuid4().hex},
+                    )
+                ).scalar_one()
+            )
+            await connection.execute(
+                text("""
+                    INSERT INTO usage_chunk_allocation(
+                      chunk_id, batch_id, reservation_id, recipient_count, segment_count
+                    ) VALUES
+                      (:c_unk, :b_unk, :res, 1, 1),
+                      (:c_old, :b_old, NULL, 1, 1),
+                      (:c_rec, :b_rec, NULL, 1, 1)
+                """),
+                {
+                    "c_unk": c_unk,
+                    "b_unk": b_unk,
+                    "res": reservation_id,
+                    "c_old": c_null_old,
+                    "b_old": b_null_old,
+                    "c_rec": c_null_recent,
+                    "b_rec": b_null_recent,
+                },
+            )
+            resolution_id = int(
+                (
+                    await connection.execute(
+                        text("""
+                            INSERT INTO sms_uncertain_resolution(
+                              chunk_id, batch_id, action, state, proposer_account_id
+                            ) VALUES (:c, :b, 'keep_unknown', 'proposed', :p)
+                            RETURNING id
+                        """),
+                        {"c": c_unk, "b": b_unk, "p": created_users[0]},
+                    )
+                ).scalar_one()
+            )
+
+        # 未闭环的 completed_unknown 保留；过期的 NULL reservation 分配被清理，近期 NULL 分配保留。
+        first_page = await repo.cleanup_page(
+            "usage_chunk_allocations",
+            LifecyclePolicy(90, 90, 30, 90),
+            cutoff=cutoff,
+            cursor=None,
+            limit=10,
+        )
+        assert first_page.affected == 1
+        async with owner.begin() as connection:
+            remaining_chunks = set(
+                (
+                    await connection.execute(
+                        text(
+                            "SELECT chunk_id FROM usage_chunk_allocation "
+                            "WHERE batch_id=ANY(:batches)"
+                        ),
+                        {"batches": created_batches},
+                    )
+                ).scalars()
+            )
+            assert remaining_chunks == {c_unk, c_null_recent}
+            await connection.execute(
+                text("""
+                    UPDATE sms_uncertain_resolution
+                    SET state='closed',
+                        confirmer_account_id=:confirmer,
+                        confirmed_at=:confirmed_at
+                    WHERE id=:id
+                """),
+                {
+                    "confirmer": created_users[1],
+                    "confirmed_at": old_created,
+                    "id": resolution_id,
+                },
+            )
+
+        second_page = await repo.cleanup_page(
+            "usage_chunk_allocations",
+            LifecyclePolicy(90, 90, 30, 90),
+            cutoff=cutoff,
+            cursor=None,
+            limit=10,
+        )
+        assert second_page.affected == 1
+        usage_page = await repo.cleanup_page(
+            "usage",
+            LifecyclePolicy(90, 90, 30, 90),
+            cutoff=cutoff,
+            cursor=None,
+            limit=10,
+        )
+        assert usage_page.affected >= 1
+        async with owner.connect() as connection:
+            assert (
+                await connection.execute(
+                    text("SELECT count(*) FROM usage_reservation WHERE id=:id"),
+                    {"id": reservation_id},
+                )
+            ).scalar_one() == 0
+    finally:
+        async with owner.begin() as connection:
+            if created_batches:
+                await connection.execute(
+                    text("DELETE FROM usage_chunk_allocation WHERE batch_id=ANY(:b)"),
+                    {"b": created_batches},
+                )
+                if resolution_id is not None:
+                    await connection.execute(
+                        text("DELETE FROM sms_uncertain_resolution WHERE id=:id"),
+                        {"id": resolution_id},
+                    )
+                await connection.execute(
+                    text("DELETE FROM sms_chunk WHERE batch_id=ANY(:b)"),
+                    {"b": created_batches},
+                )
+                await connection.execute(
+                    text("DELETE FROM sms_batch WHERE id=ANY(:b)"),
+                    {"b": created_batches},
+                )
+            await connection.execute(
+                text("DELETE FROM usage_reservation WHERE id=:id"),
+                {"id": reservation_id},
+            )
+            if created_users:
+                await connection.execute(
+                    text("DELETE FROM user_account WHERE id=ANY(:u)"),
+                    {"u": created_users},
+                )
+
+
+@pytest.mark.concurrency
+async def test_reconcile_send_inflight_app_locks_balance_before_reading_reservations(
+    engines: tuple[AsyncEngine, AsyncEngine],
+) -> None:
+    owner, runtime = engines
+    app_id: int | None = None
+    try:
+        async with owner.begin() as connection:
+            app_id = int(
+                (
+                    await connection.execute(
+                        text("""
+                            INSERT INTO app(
+                              name, api_key_hash, api_key_prefix, dept, created_by
+                            ) VALUES (:name, :hash, :prefix, '平台部', 'seed')
+                            RETURNING id
+                        """),
+                        {
+                            "name": f"inflight-{uuid4().hex[:10]}",
+                            "hash": uuid4().hex * 2,
+                            "prefix": uuid4().hex[:8],
+                        },
+                    )
+                ).scalar_one()
+            )
+            # 无 balance 且无活动预留时返回 matched 且不建多余行。
+            assert (
+                await connection.execute(
+                    text("SELECT reconcile_send_inflight_app(:app_id)"),
+                    {"app_id": app_id},
+                )
+            ).scalar_one() == "matched"
+            assert (
+                await connection.execute(
+                    text("SELECT count(*) FROM send_inflight_balance WHERE app_id=:app_id"),
+                    {"app_id": app_id},
+                )
+            ).scalar_one() == 0
+
+            await connection.execute(
+                text("""
+                    INSERT INTO send_inflight_balance(app_id, reserved_chunks)
+                    VALUES (:app_id, 2)
+                """),
+                {"app_id": app_id},
+            )
+            await connection.execute(
+                text("""
+                    INSERT INTO send_inflight_reservation(
+                      app_id, reserved_chunks, state, generation, expires_at
+                    ) VALUES (:app_id, 2, 'reserved', 1, now() + interval '10 minutes')
+                """),
+                {"app_id": app_id},
+            )
+
+        reconcile_entered = asyncio.Event()
+        reconcile_pid: list[int] = []
+
+        async def run_reconcile() -> str:
+            async with runtime.begin() as conn:
+                reconcile_pid.append(
+                    int((await conn.execute(text("SELECT pg_backend_pid()"))).scalar_one())
+                )
+                reconcile_entered.set()
+                return str(
+                    (
+                        await conn.execute(
+                            text("SELECT reconcile_send_inflight_app(:app_id)"),
+                            {"app_id": app_id},
+                        )
+                    ).scalar_one()
+                )
+
+        async with owner.begin() as online_tx:
+            await online_tx.execute(
+                text("SELECT app_id FROM send_inflight_balance WHERE app_id=:app_id FOR UPDATE"),
+                {"app_id": app_id},
+            )
+            reconcile_task = asyncio.create_task(run_reconcile())
+            await asyncio.wait_for(reconcile_entered.wait(), timeout=3)
+            async with asyncio.timeout(3), owner.connect() as observer:
+                while not (
+                    await observer.execute(
+                        text("SELECT cardinality(pg_blocking_pids(:pid)) > 0"),
+                        {"pid": reconcile_pid[0]},
+                    )
+                ).scalar_one():
+                    assert not reconcile_task.done()
+                    await asyncio.sleep(0.01)
+            # 在线事务在持锁期间新增预留并推进 balance 到 5 后提交。
+            await online_tx.execute(
+                text("""
+                    INSERT INTO send_inflight_reservation(
+                      app_id, reserved_chunks, state, generation, expires_at
+                    ) VALUES (:app_id, 3, 'reserved', 1, now() + interval '10 minutes')
+                """),
+                {"app_id": app_id},
+            )
+            await online_tx.execute(
+                text("""
+                    UPDATE send_inflight_balance
+                    SET reserved_chunks = 5, updated_at = now()
+                    WHERE app_id = :app_id
+                """),
+                {"app_id": app_id},
+            )
+
+        assert await asyncio.wait_for(reconcile_task, timeout=3) == "matched"
+        async with owner.connect() as connection:
+            assert (
+                await connection.execute(
+                    text("SELECT reserved_chunks FROM send_inflight_balance WHERE app_id=:app_id"),
+                    {"app_id": app_id},
+                )
+            ).scalar_one() == 5
+    finally:
+        if app_id is not None:
+            async with owner.begin() as connection:
+                await connection.execute(text("SET CONSTRAINTS ALL DEFERRED"))
+                await connection.execute(
+                    text("DELETE FROM send_inflight_reconcile_fact WHERE app_id=:app_id"),
+                    {"app_id": app_id},
+                )
+                await connection.execute(
+                    text("DELETE FROM send_inflight_reservation WHERE app_id=:app_id"),
+                    {"app_id": app_id},
+                )
+                await connection.execute(
+                    text("DELETE FROM send_inflight_balance WHERE app_id=:app_id"),
+                    {"app_id": app_id},
+                )
+                await connection.execute(
+                    text("DELETE FROM app WHERE id=:app_id"),
+                    {"app_id": app_id},
+                )
+
+
+async def test_custom_id_char32_cast_hits_unique_index(
+    engines: tuple[AsyncEngine, AsyncEngine],
+) -> None:
+    owner, _ = engines
+    batch_no = uuid4().hex
+    custom_id = uuid4().hex
+    batch_id: int | None = None
+    raw_id: int | None = None
+    try:
+        async with owner.begin() as connection:
+            batch_id = int(
+                (
+                    await connection.execute(
+                        text("""
+                            INSERT INTO sms_batch(
+                              batch_no, channel, dept, content, display_content_enc,
+                              send_content_enc, status, total
+                            ) VALUES (:no, 'web', '平台部', '[encrypted]', :c, :c, 'completed', 1)
+                            RETURNING id
+                        """),
+                        {"no": batch_no, "c": b"cipher"},
+                    )
+                ).scalar_one()
+            )
+            await connection.execute(
+                text("""
+                    INSERT INTO sms_chunk(batch_id, chunk_no, custom_id, phone_count, status)
+                    VALUES (:b, 1, :cid, 1, 'submitted')
+                """),
+                {"b": batch_id, "cid": custom_id},
+            )
+            raw_id = int(
+                (
+                    await connection.execute(
+                        text("""
+                            INSERT INTO raw_vendor_log(
+                              source, payload_enc, payload_sha256, key_version, custom_ids
+                            ) VALUES (
+                              'report', :enc, :sha, 1, ARRAY[CAST(:cid AS text)]
+                            ) RETURNING id
+                        """),
+                        {"enc": b"cipher", "sha": "a" * 64, "cid": custom_id},
+                    )
+                ).scalar_one()
+            )
+            await connection.execute(text("SET LOCAL enable_seqscan = off"))
+            plan_single = (
+                await connection.execute(
+                    text("""
+                        EXPLAIN (FORMAT JSON)
+                        SELECT 1 FROM sms_chunk c
+                        WHERE c.custom_id = CAST(:cid AS char(32))
+                    """),
+                    {"cid": custom_id},
+                )
+            ).scalar_one()
+            plan_array = (
+                await connection.execute(
+                    text("""
+                        EXPLAIN (FORMAT JSON)
+                        SELECT trim(custom_id) AS custom_id
+                        FROM sms_chunk
+                        WHERE custom_id = ANY(CAST(:cids AS char(32)[]))
+                    """),
+                    {"cids": [custom_id]},
+                )
+            ).scalar_one()
+            assert "sms_chunk_custom_id_key" in str(plan_single)
+            assert "sms_chunk_custom_id_key" in str(plan_array)
+    finally:
+        async with owner.begin() as connection:
+            if raw_id is not None:
+                await connection.execute(
+                    text("DELETE FROM raw_vendor_log WHERE id=:id"),
+                    {"id": raw_id},
+                )
+            if batch_id is not None:
+                await connection.execute(
+                    text("DELETE FROM sms_chunk WHERE batch_id=:id"),
+                    {"id": batch_id},
+                )
+                await connection.execute(
+                    text("DELETE FROM sms_batch WHERE id=:id"),
+                    {"id": batch_id},
+                )

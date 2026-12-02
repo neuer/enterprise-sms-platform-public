@@ -18,6 +18,11 @@ import { useLatestRead } from "../../composables/useLatestRead"
 import { usePagedList } from "../../composables/usePagedList"
 import { usePolling } from "../../composables/usePolling"
 import {
+  isSessionAbortError,
+  onSessionClearing,
+  useSessionOriginGuard,
+} from "../../composables/useSessionGenerationGuard"
+import {
   REVIEW_STALE_TEXT,
   captureReview,
   formatSchedule,
@@ -43,6 +48,7 @@ export function useApprovalWorkspace(fetchApprovalDetail: typeof getApproval = g
   const session = useSessionStore()
   const approvalBadge = useApprovalBadgeStore()
   const { confirmAuditedAction } = useConfirmActions()
+  const captureOrigin = useSessionOriginGuard()
 
   const status = ref<ApprovalStatus>("pending")
   const category = ref<Category | "">("")
@@ -100,6 +106,7 @@ export function useApprovalWorkspace(fetchApprovalDetail: typeof getApproval = g
     load,
     search,
     reset: resetFilters,
+    cancel: cancelList,
   } = usePagedList({
     fetcher: (currentPage, signal) => {
       listEpoch = approvalBadge.epoch
@@ -153,14 +160,15 @@ export function useApprovalWorkspace(fetchApprovalDetail: typeof getApproval = g
     drawerOpen.value = true
     const token = ++detailToken
     const signal = detailRead.start()
+    const isCurrent = captureOrigin()
     detailLoading.value = true
     try {
       const result = await fetchApprovalDetail(item.id, signal)
-      if (signal.aborted || token !== detailToken) return
+      if (signal.aborted || token !== detailToken || !isCurrent()) return
       detail.value = result
       review.value = result ? captureReview(result) : null
     } catch (error) {
-      if (signal.aborted || token !== detailToken) return
+      if (signal.aborted || token !== detailToken || !isCurrent() || isSessionAbortError(error)) return
       drawerOpen.value = false
       if (error instanceof ApiRequestError && error.status === 409) {
         ElMessage.warning("该审批单已被处理或状态已变化，列表已刷新")
@@ -208,9 +216,11 @@ export function useApprovalWorkspace(fetchApprovalDetail: typeof getApproval = g
       target.applicant_account_id === session.accountId
     )
       return
+    const isCurrent = captureOrigin()
     decidingId.value = id
     try {
       const outcome = await decideApproval(id, action, expectedGeneration, reason)
+      if (!isCurrent()) return
       if (action === "approve") {
         ElMessage.success(`审批已通过，${outcomeText(outcome, laneOf(id))}`)
       } else {
@@ -219,6 +229,7 @@ export function useApprovalWorkspace(fetchApprovalDetail: typeof getApproval = g
       closeDrawer()
       await load({ silent: true })
     } catch (error) {
+      if (!isCurrent() || isSessionAbortError(error)) return
       if (error instanceof ApiRequestError && error.status === 409) {
         ElMessage.warning("该审批单已被处理或状态已变化，列表已刷新")
         closeDrawer()
@@ -289,6 +300,17 @@ export function useApprovalWorkspace(fetchApprovalDetail: typeof getApproval = g
     listPolling.start()
     tickPolling.start()
   }
+
+  onSessionClearing(
+    () => {
+      cancelList()
+      closeDrawer()
+      items.value = []
+      total.value = 0
+      errorMessage.value = ""
+    },
+    { runOnDispose: true },
+  )
 
   return {
     session,

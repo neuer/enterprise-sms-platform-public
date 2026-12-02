@@ -7,6 +7,7 @@ from uuid import UUID
 
 from sqlalchemy import RowMapping, text
 
+from app.core.audit import validate_audit_payload
 from app.core.auth.accounts import SecurityPrincipal
 from app.core.auth.admin_authorization import AdminAuthorization, hold_admin_authorization
 from app.core.auth.session_policy import AuthSessionPolicy
@@ -14,6 +15,7 @@ from app.core.auth.session_policy_sync import POLICY_SELECT, policy_from_mapping
 from app.core.errors import ApiError
 from app.core.query_bounds import ensure_page_offset
 from app.core.runtime_resources import bind_connection_audit_subject
+from app.core.sensitive_text import PHONE_IN_TEXT
 from app.core.sql_repository import SqlRepositoryBase
 from app.services.admin import (
     SENSITIVE_CONFIG_KEYS,
@@ -193,12 +195,18 @@ class SqlAdminRepository(SqlRepositoryBase):
             for item in updates:
                 old_value = before[item.key].value
                 sensitive = item.key in SENSITIVE_CONFIG_KEYS
-                before_payload = (
-                    {"configured": bool(old_value)} if sensitive else {"value": old_value}
+                before_payload: dict[str, object] = (
+                    {"configured": bool(old_value)}
+                    if sensitive
+                    else {"redacted_pii": True}
+                    if PHONE_IN_TEXT.search(old_value)
+                    else {"value": old_value}
                 )
-                after_payload = (
+                after_payload: dict[str, object] = (
                     {"configured": bool(item.value)} if sensitive else {"value": item.value}
                 )
+                validate_audit_payload(before_payload)
+                validate_audit_payload(after_payload)
                 await connection.execute(
                     text(
                         """

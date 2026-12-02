@@ -176,6 +176,22 @@ describe("usePagedList", () => {
     spy.mockRestore()
   })
 
+  it("会话退役主动中止的 AbortError 不写入 errorMessage 也不弹浮层错误", async () => {
+    const spy = vi.spyOn(ElMessage, "error").mockImplementation(() => ({ close: () => undefined }) as never)
+    const list = usePagedList({
+      fetcher: async () => {
+        throw new DOMException("会话已切换", "AbortError")
+      },
+      errorMessage: "列表加载失败",
+      toastError: true,
+    })
+    await list.load()
+    expect(spy).not.toHaveBeenCalled()
+    expect(list.errorMessage.value).toBe("")
+    expect(list.loading.value).toBe(false)
+    spy.mockRestore()
+  })
+
   it("formatError 覆盖错误文案提取；onLoaded 只对新鲜结果触发", async () => {
     const gate = deferred<{ items: Row[]; total: number }>()
     const onLoaded = vi.fn()

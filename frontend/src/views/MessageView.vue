@@ -25,6 +25,7 @@ import {
   type TimelineResult,
 } from "../api/queries"
 import { usePagedList } from "../composables/usePagedList"
+import { onSessionClearing } from "../composables/useSessionGenerationGuard"
 import { CATEGORY_LABELS, type MessageCategory } from "../lib/labels"
 import { phoneProblem, maskPhone, PHONE_RE } from "../lib/phone"
 import { dateKeyWeekday, formatDateTime, shanghaiDateKey } from "../lib/time"
@@ -182,7 +183,6 @@ function reset(): void {
   range.value = null
   mode.value = "list"
   page.value = 1
-  searched.value = false
   searchedPhone.value = ""
   searchedMask.value = ""
   badgeRevealed.value = false
@@ -193,6 +193,8 @@ function reset(): void {
   total.value = 0
   errorMessage.value = ""
 }
+
+onSessionClearing(reset, { runOnDispose: true })
 
 function applyFilters(): void {
   if (!searched.value) return

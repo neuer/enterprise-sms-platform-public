@@ -39,6 +39,10 @@ def _setup_sandbox_root(tmp_path: Path, *, prod: bool = False) -> tuple[Path, di
         ROOT / "deploy" / "scripts" / "initialize_production_storage.py",
         proj / "deploy" / "scripts" / "initialize_production_storage.py",
     )
+    shutil.copy2(
+        ROOT / "deploy" / "scripts" / "restore_drill.py",
+        proj / "deploy" / "scripts" / "restore_drill.py",
+    )
     for compose_name in (
         "docker-compose.yml",
         "docker-compose.init-admin.yml",
@@ -62,6 +66,8 @@ os.chmod(rt, 0o700)
 cur = rt / "current"
 gen_dir = rt / "generations" / ("generation-" + "a" * 32)
 if cmd in ("prepare", "revoke-vendor"):
+    with open(os.environ["CALL_LOG"], "a", encoding="utf-8") as fh:
+        fh.write(f"prepare_runtime_secrets {cmd}\\n")
     gen_dir.mkdir(parents=True, exist_ok=True)
     if cur.is_symlink() or cur.exists():
         cur.unlink()
@@ -113,6 +119,15 @@ args = sys.argv[1:]
 if "ps" in args and "-q" in args:
     if os.environ.get("FAKE_REMAINING") == "1":
         print("cid123")
+    raise SystemExit(0)
+if "recovery_crypto_probe" in " ".join(args):
+    print('{"counts":{"audit_context_keys":4,"encrypted_columns":15,"encrypted_rows":0},"status":"not_applicable_empty"}')
+    raise SystemExit(0)
+if "alembic_version" in " ".join(args):
+    print("0032_head\\n0\\n0\\n0\\nf")
+    raise SystemExit(0)
+if "pg_restore" in args:
+    sys.stdin.buffer.read()
     raise SystemExit(0)
 if os.environ.get("FAIL_RECREATE") == "1" and "--force-recreate" in args:
     raise SystemExit(1)
@@ -337,6 +352,8 @@ def test_production_safety_boundaries_and_release_lifecycle(tmp_path: Path) -> N
     assert _run(proj, env, "partition-maintenance").returncode == 0
     assert _run(proj, env, "host-lifecycle", "backup").returncode == 0
     assert _run(proj, env, "security-report").returncode == 0
+    assert _run(proj, env, "probe-workers").returncode == 0
+    assert _run(proj, env, "probe-web-readyz").returncode == 0
 
     # Unsafe production .env flags (DEBUG=1, VENDOR_MOCK=1, shell image override) fail closed.
     assert _run(proj, {**env, "SMS_API_IMAGE": "evil:latest"}, "up", "-d").returncode == 1
@@ -346,3 +363,131 @@ def test_production_safety_boundaries_and_release_lifecycle(tmp_path: Path) -> N
         encoding="utf-8",
     )
     assert _run(proj, env, "up", "-d").returncode == 1
+
+
+def test_standalone_restore_drill_cli_and_external_tls_quoted_env(tmp_path: Path) -> None:
+    from tests.test_restore_drill import build_valid_bundle, write_0600
+
+    proj, env, call_log = _setup_sandbox_root(tmp_path / "prod-drill", prod=True)
+    # Prepare active runtime generation once (simulating running sms-platform.service).
+    subprocess.run(
+        [
+            sys.executable,
+            str(proj / "deploy" / "scripts" / "prepare_runtime_secrets.py"),
+            "prepare",
+            "--source-dir",
+            str(proj / "deploy" / "secrets"),
+            "--runtime-root",
+            env["SMS_RUNTIME_ROOT"],
+        ],
+        env=env,
+        check=True,
+    )
+    call_log.write_text("", encoding="utf-8")
+
+    # Create valid AES-256-CBC encrypted snapshot payload using real openssl so standalone CLI runs!
+    pw_file = write_0600(tmp_path / "pw", "strong-drill-passphrase-1234")
+    rcg_file = write_0600(tmp_path / "rcg", "rcg-001\n")
+    bkg_file = write_0600(tmp_path / "bkg", "bkg-001\n")
+    marker_file = write_0600(tmp_path / "marker", "preproduction-restore-host-v1\n")
+    db_path, manifest_path = build_valid_bundle(tmp_path / "bundle")
+    subprocess.run(
+        [
+            "openssl",
+            "enc",
+            "-aes-256-cbc",
+            "-pbkdf2",
+            "-iter",
+            "600000",
+            "-salt",
+            "-pass",
+            f"file:{pw_file}",
+            "-out",
+            str(db_path),
+        ],
+        input=b"fake-pg-dump-stream",
+        check=True,
+    )
+    db_path.chmod(0o600)
+    # Recompute manifest & SHA256SUMS after writing real openssl ciphertext.
+    sys.path.insert(0, str(ROOT / "deploy" / "scripts"))
+    import restore_drill as rd
+
+    sha, size = rd.sha256_file(db_path)
+    manifest = json.loads(manifest_path.read_text("utf-8"))
+    manifest["files"]["database"] = {"name": db_path.name, "sha256": sha, "size_bytes": size}
+    rd.atomic_write_json(manifest_path, manifest)
+    m_sha, _ = rd.sha256_file(manifest_path)
+    sums = [f"{m_sha}  manifest.json"] + [
+        f"{manifest['files'][r]['sha256']}  {manifest['files'][r]['name']}"
+        for r in manifest["files"]
+    ]
+    write_0600(manifest_path.parent / "SHA256SUMS", "\n".join(sorted(sums)) + "\n")
+
+    # Run standalone restore_drill.py CLI WITHOUT pre-holding SMS_LIFECYCLE_LOCKED!
+    drill_proc = subprocess.run(
+        [
+            sys.executable,
+            str(proj / "deploy" / "scripts" / "restore_drill.py"),
+            str(db_path),
+            str(manifest_path),
+            "--root",
+            str(proj),
+            "--passphrase-file",
+            str(pw_file),
+            "--recovery-crypto-generation-id-file",
+            str(rcg_file),
+            "--backup-passphrase-generation-id-file",
+            str(bkg_file),
+            "--preproduction-marker-file",
+            str(marker_file),
+            "--drill-database",
+            "sms_restore_drill_cli001",
+            "--allow-current-owner",
+        ],
+        env={**env, "DRILL_ENV": "1"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert drill_proc.returncode == 0, drill_proc.stderr + drill_proc.stdout
+    assert json.loads(drill_proc.stdout)["status"] == "verified"
+    logged = call_log.read_text("utf-8")
+    # Existing production `current` runtime generation was reused (not re-prepared)!
+    assert "prepare_runtime_secrets prepare" not in logged
+    # `drill-migrate` invoked `run --rm --no-deps -e DB_NAME=... migrate`!
+    assert "run --rm --no-deps -e DB_NAME=sms_restore_drill_cli001 migrate\n" in logged
+
+    # Quoted .env values with SMS_EXTERNAL_TLS_MODE="1" use container-internal web readyz probe!
+    call_log.write_text("", encoding="utf-8")
+    (proj / ".env").write_text(
+        'ENVIRONMENT="production"\nDEBUG="0"\nAUTH_MOCK=\'0\'\nVENDOR_MOCK="0"\n'
+        "REDIS_HA_MODE=isolated-standalone\nMETRICS_ALLOWED_CIDRS=172.31.250.1/32\n"
+        'SMS_EXTERNAL_TLS_MODE="1"\nSMS_TRUSTED_PROXY_CIDRS="172.31.250.1/32"\n'
+        'WEB_BIND_IP="127.0.0.1"\n',
+        encoding="utf-8",
+    )
+    (proj / ".env").chmod(0o600)
+    m_dir = tmp_path / "staged-tls"
+    m_dir.mkdir()
+    m_tls = m_dir / "manifest.json"
+    m_tls.write_text(
+        json.dumps(
+            {
+                "release_id": "tls-rel-01",
+                "git_sha": "f" * 40,
+                "images": {
+                    role: f"registry.example.com/sms/{role}@sha256:{'3' * 64}"
+                    for role in ("api", "web", "postgres", "redis")
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    boot_tls = _run(
+        proj, env, "release", "bootstrap", "--manifest", str(m_tls), "--confirm-empty-host"
+    )
+    assert boot_tls.returncode == 0, boot_tls.stderr + boot_tls.stdout
+    tls_logged = call_log.read_text("utf-8")
+    assert "exec -T web wget -q -O /dev/null http://127.0.0.1:8080/readyz" in tls_logged
+    assert "--mode 1 --cidrs 172.31.250.1/32 --validate-only" in tls_logged

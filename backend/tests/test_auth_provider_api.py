@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import pytest
 from fastapi.testclient import TestClient
 
 import app.api.auth_providers as providers_api
@@ -157,7 +158,11 @@ class FakeProviderService:
 class ApprovedStepUp:
     """业务错误映射测试使用已批准授权；安全边界由真实服务 API 测试覆盖。"""
 
+    def __init__(self) -> None:
+        self.consumed = 0
+
     async def consume(self, token: str | None, **kwargs: object) -> None:
+        self.consumed += 1
         del token, kwargs
 
 
@@ -291,3 +296,34 @@ def test_provider_payload_forbids_credentials_and_test_failure_is_safe() -> None
     assert "do-not-store" not in invalid.text
     assert tested.json() == {"success": False, "result_code": "LDAP_CONNECTION_FAILED"}
     assert "password" not in tested.text.casefold()
+
+
+@pytest.mark.parametrize("field", ["external_group", "dept"])
+def test_role_mapping_rejects_phone_number_before_consuming_step_up_token(field: str) -> None:
+    app = create_app()
+    step_up = ApprovedStepUp()
+    service = FakeProviderService()
+    app.dependency_overrides[get_admin_step_up_service] = lambda: step_up
+    app.dependency_overrides[get_auth_facade] = lambda: FakeFacade("admin")
+    app.dependency_overrides[providers_api.get_auth_provider_admin_service] = lambda: service
+    app.dependency_overrides[providers_api.get_provider_runtime_status] = lambda: (
+        providers_api.ProviderRuntimeStatus(True, True)
+    )
+    browser = TestClient(app)
+    mapping = {
+        "external_group": "CN=SMS-Operators,OU=Groups,DC=example,DC=com",
+        "role": "operator",
+        "dept": "业务一部",
+    }
+    mapping[field] = "组-13800138000"
+
+    response = browser.put(
+        "/api/v1/web/admin/auth-providers/ad/role-mappings",
+        headers={"Authorization": "Bearer admin.jwt", "X-Admin-Step-Up": "one-shot-token"},
+        json={"expected_revision": "a" * 64, "mappings": [mapping]},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "INVALID_PARAM"
+    assert step_up.consumed == 0
+    assert service.calls == []

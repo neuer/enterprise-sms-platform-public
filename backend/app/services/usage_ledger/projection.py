@@ -88,6 +88,29 @@ return 1
 _ACTIVE_REBUILD_TASKS: set[asyncio.Task[int]] = set()
 
 
+async def cancel_active_rebuild_tasks(timeout_s: float = 2.0) -> None:
+    """在连接池关闭前取消并有界等待当前事件循环上的后台投影重建任务。"""
+
+    if timeout_s <= 0:
+        raise ValueError("rebuild drain timeout must be positive")
+    loop = asyncio.get_running_loop()
+    pending: list[asyncio.Task[int]] = []
+    for task in tuple(_ACTIVE_REBUILD_TASKS):
+        if task.done():
+            _ACTIVE_REBUILD_TASKS.discard(task)
+            continue
+        if task.get_loop() is loop:
+            task.cancel()
+            pending.append(task)
+    if not pending:
+        return
+    done, _ = await asyncio.wait(pending, timeout=timeout_s)
+    for task in done:
+        _ACTIVE_REBUILD_TASKS.discard(task)
+        if not task.cancelled():
+            _ = task.exception()
+
+
 PUBLISH_PROJECTION_READY_LUA = """
 local owner = redis.call('GET', KEYS[1])
 if ARGV[1] == '' then

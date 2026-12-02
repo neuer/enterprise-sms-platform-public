@@ -1656,3 +1656,112 @@ async def test_repository_recovery_budget_uses_shared_window_and_epoch_fence() -
             segments=1,
             limits=SendAdmissionLimits(),
         )
+
+
+def test_send_admission_repository_selects_worker_or_api_pool_by_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.services.send_admission_repository as repo_module
+
+    observed: list[tuple[object, str | None]] = []
+
+    def fake_engine(url: object, *, component: str | None = None) -> object:
+        observed.append((url, component))
+        return ("engine", component)
+
+    monkeypatch.setattr(repo_module, "database_engine", fake_engine)
+    assert SqlSendAdmissionRepository._db_component == "api"
+
+    api_settings = type(
+        "ApiSettings",
+        (),
+        {
+            "database_url": "postgresql+asyncpg://api",
+            "redis_control_url": "redis://control",
+            "sms_component": "api",
+        },
+    )()
+    worker_settings = type(
+        "WorkerSettings",
+        (),
+        {
+            "database_url": "postgresql+asyncpg://worker",
+            "redis_control_url": "redis://control",
+            "sms_component": "worker",
+        },
+    )()
+
+    api_repo = SqlSendAdmissionRepository(settings=api_settings, redis=FakeRedis([]))  # type: ignore[arg-type]
+    worker_repo = SqlSendAdmissionRepository(settings=worker_settings, redis=FakeRedis([]))  # type: ignore[arg-type]
+
+    assert api_repo._engine() == ("engine", "api")
+    assert worker_repo._engine() == ("engine", "worker")
+    assert observed == [
+        ("postgresql+asyncpg://api", "api"),
+        ("postgresql+asyncpg://worker", "worker"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_build_send_pipeline_respects_injected_and_worker_settings_for_admission_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import base64
+
+    from app.services import send_admission as admission_module
+    from app.services.pipeline import factory as factory_module
+
+    key = base64.b64encode(b"k" * 32).decode()
+    default_api = type(
+        "DefaultApiSettings",
+        (),
+        {
+            "database_url": "postgresql+asyncpg://default-api",
+            "redis_control_url": "redis://default-control",
+            "sms_component": "api",
+            "credential": lambda _self, _name: key,
+            "optional_credential": lambda _self, _name: None,
+        },
+    )()
+    custom_worker = type(
+        "CustomWorkerSettings",
+        (),
+        {
+            "database_url": "postgresql+asyncpg://custom-worker",
+            "redis_control_url": "redis://custom-control",
+            "sms_component": "worker",
+            "credential": lambda _self, _name: key,
+            "optional_credential": lambda _self, _name: None,
+        },
+    )()
+
+    class DummyStore:
+        def __init__(self, settings: object) -> None:
+            self.settings = settings
+
+        async def load_config(self, _dept: str) -> dict[str, str]:
+            return {}
+
+    monkeypatch.setattr("app.settings.get_settings", lambda: default_api)
+    monkeypatch.setattr(factory_module, "get_settings", lambda: default_api)
+    monkeypatch.setattr(factory_module, "redis_client", lambda _url: FakeRedis([]))
+    monkeypatch.setattr(
+        "app.services.send_admission_repository.redis_client",
+        lambda _url: FakeRedis([]),
+    )
+    monkeypatch.setattr("app.services.pipeline_repository.SqlPipelineStore", DummyStore)
+    admission_module.get_send_admission_guard.cache_clear()
+    admission_module._get_worker_send_admission_guard.cache_clear()
+
+    singleton = admission_module.get_send_admission_guard()
+    api_pipeline = await factory_module.build_send_pipeline(dept="平台部")
+    worker_pipeline = await factory_module.build_send_pipeline(
+        dept="平台部",
+        settings=custom_worker,  # type: ignore[arg-type]
+    )
+
+    assert api_pipeline.admission_guard is singleton
+    assert worker_pipeline.admission_guard is not singleton
+    assert worker_pipeline.admission_guard.repository.settings is custom_worker  # type: ignore[attr-defined]
+    admission_module.get_send_admission_guard.cache_clear()
+    admission_module._get_worker_send_admission_guard.cache_clear()

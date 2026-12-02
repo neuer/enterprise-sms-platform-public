@@ -15,6 +15,7 @@ from app.core.auth.admin_authorization import AdminAuthorization
 from app.core.auth.backends import SessionStateUnavailable
 from app.core.auth.session_policy import AuthSessionPolicy
 from app.core.query_bounds import ensure_page_offset
+from app.core.sensitive_text import PHONE_IN_TEXT
 from app.services.alert import validate_alert_destinations
 from app.services.app_contract import canonical_app_revision
 from app.services.runtime_policy import (
@@ -203,6 +204,8 @@ class AdminService:
             raise InvalidAdminQuery("配置 alert_wecom_webhook 超过最大长度")
         if len(value) > 512:
             raise InvalidAdminQuery(f"配置 {row.key} 超过最大长度")
+        if row.key not in SENSITIVE_CONFIG_KEYS and PHONE_IN_TEXT.search(value):
+            raise InvalidAdminQuery(f"配置 {row.key} 不得包含手机号")
         if row.value_type == "int":
             try:
                 number = int(value)

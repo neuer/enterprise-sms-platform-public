@@ -122,7 +122,59 @@ async def test_retention_drops_old_message_partition_with_report_projection() ->
                         {"key": event_key},
                     )
                 ).scalar_one() == 0
+                assert (
+                    await connection.execute(text("SHOW lock_timeout"))
+                ).scalar_one() == "2s"
             finally:
                 await transaction.rollback()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_partition_ddl_fails_fast_with_lock_timeout_under_active_share_lock() -> None:
+    engine = create_async_engine(make_url(os.environ["OUTBOX_POSTGRES_DSN"]))
+    try:
+        async with engine.connect() as reader, engine.connect() as maint_conn:
+            reader_tx = await reader.begin()
+            maint_tx = await maint_conn.begin()
+            try:
+                await bind_connection_system_audit(
+                    maint_conn,
+                    actor_name="partition-maintenance",
+                    action="partition.maintenance",
+                    producer_domain="api",
+                )
+                await maint_conn.execute(
+                    text("""
+                    CREATE TABLE sms_reply_2000_01 PARTITION OF sms_reply
+                    FOR VALUES FROM ('2000-01-01 00:00:00+08') TO ('2000-02-01 00:00:00+08')
+                """)
+                )
+                # 先确保未来分区就绪，再在第二事务验证 DROP TABLE 受 2s lock_timeout 保护。
+                await maintain(maint_conn, future_months=3, drop_expired=False, audit_noop=False)
+                await maint_tx.commit()
+
+                await reader.execute(text("LOCK TABLE sms_reply IN ACCESS SHARE MODE"))
+                maint_tx2 = await maint_conn.begin()
+                try:
+                    await bind_connection_system_audit(
+                        maint_conn,
+                        actor_name="partition-maintenance",
+                        action="partition.maintenance",
+                        producer_domain="api",
+                    )
+                    with pytest.raises(Exception, match="lock timeout"):
+                        await maintain(maint_conn, future_months=3, drop_expired=True)
+                finally:
+                    await maint_tx2.rollback()
+            finally:
+                await reader_tx.rollback()
+                if maint_tx.is_active:
+                    await maint_tx.rollback()
+                async with engine.begin() as cleanup_conn:
+                    await cleanup_conn.execute(
+                        text("DROP TABLE IF EXISTS sms_reply_2000_01")
+                    )
     finally:
         await engine.dispose()

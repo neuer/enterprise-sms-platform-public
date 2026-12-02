@@ -16,6 +16,7 @@ import {
 } from "../../api/ops"
 
 import { useConfirmActions } from "../../lib/confirm"
+import { isSessionAbortError, useSessionOriginGuard } from "../../composables/useSessionGenerationGuard"
 import { errorText } from "../../lib/error"
 import { DEFAULT_PAGE_SIZE } from "../../lib/labels"
 import { formatDuration } from "../../lib/time"
@@ -25,6 +26,7 @@ import StatusTag from "../../components/StatusTag.vue"
 import { useSessionStore } from "../../stores/session"
 
 const { confirmAuditedAction } = useConfirmActions()
+const captureOrigin = useSessionOriginGuard()
 const props = defineProps<{ active: boolean }>()
 
 const session = useSessionStore()
@@ -80,6 +82,7 @@ const resolutionBusy = ref(false)
 async function proposeResolution(item: UncertainItem, action: UncertainResolutionAction): Promise<void> {
   item = { ...item }
   if (resolutionBusy.value) return
+  const isCurrent = captureOrigin()
   // 进函数即置 busy（confirm 之前），确认框期间拦截重复点击；取消、关闭和异常都在 finally 放开。
   resolutionBusy.value = true
   try {
@@ -93,10 +96,11 @@ async function proposeResolution(item: UncertainItem, action: UncertainResolutio
     )
       return
     await proposeUncertainResolution(item.chunk_id, action)
+    if (!isCurrent()) return
     ElMessage.success("已提出处置 · 本次操作已记入审计")
     await load("uncertain")
   } catch (error) {
-    ElMessage.error(errorText(error, "提出处置失败"))
+    if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "提出处置失败"))
   } finally {
     resolutionBusy.value = false
   }
@@ -105,6 +109,7 @@ async function proposeResolution(item: UncertainItem, action: UncertainResolutio
 async function confirmResolution(item: UncertainItem): Promise<void> {
   item = { ...item }
   if (item.resolution_id == null || resolutionBusy.value) return
+  const isCurrent = captureOrigin()
   resolutionBusy.value = true
   try {
     if (
@@ -117,10 +122,11 @@ async function confirmResolution(item: UncertainItem): Promise<void> {
     )
       return
     await confirmUncertainResolution(item.resolution_id)
+    if (!isCurrent()) return
     ElMessage.success("处置已确认 · 本次操作已记入审计")
     await load("uncertain")
   } catch (error) {
-    ElMessage.error(errorText(error, "确认处置失败"))
+    if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "确认处置失败"))
   } finally {
     resolutionBusy.value = false
   }

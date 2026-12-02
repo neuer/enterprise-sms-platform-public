@@ -72,6 +72,7 @@ export function useLoginController(options: LoginControllerOptions) {
   let pendingChange: { token: string; expiresAt: number } | null = null
   let draftPassword = ""
   let changeTimer = 0
+  let conversationGeneration = 0
   let disposed = false
 
   const { items, threadRef, leadsGroup, push, bot, sys, chips, me, markRead, markUndelivered } = useLoginThread(netWarn)
@@ -138,6 +139,8 @@ export function useLoginController(options: LoginControllerOptions) {
 
   /** 开场：读取认证源；回访且记忆源仍开通时直接要账号，否则请用户显式选择。 */
   async function openConversation(): Promise<void> {
+    const gen = ++conversationGeneration
+    policyRead.cancel()
     clearInitialChange()
     items.value = []
     helpOffered = false
@@ -154,6 +157,7 @@ export function useLoginController(options: LoginControllerOptions) {
     try {
       await session.loadProviders()
     } catch (error) {
+      if (disposed || gen !== conversationGeneration) return
       typing.value = false
       netWarn.value = true
       mood.value = "lost"
@@ -162,6 +166,7 @@ export function useLoginController(options: LoginControllerOptions) {
       setStep("blocked")
       return
     }
+    if (disposed || gen !== conversationGeneration) return
     typing.value = false
     if (!PROVIDER_ORDER.some(isEnabled)) {
       mood.value = "lost"
@@ -373,11 +378,13 @@ export function useLoginController(options: LoginControllerOptions) {
       expireInitialChange()
       return
     }
+    const gen = conversationGeneration
     setStep("changing")
     mood.value = "think"
     typing.value = true
     try {
       await initialPasswordChangeRequest(change.token, draft)
+      if (disposed || gen !== conversationGeneration) return
       typing.value = false
       clearInitialChange()
       netWarn.value = false
@@ -386,6 +393,7 @@ export function useLoginController(options: LoginControllerOptions) {
       mood.value = "shy"
       setStep("password")
     } catch (error) {
+      if (disposed || gen !== conversationGeneration) return
       typing.value = false
       if (error instanceof AuthApiError && error.status === 401) {
         clearInitialChange()
@@ -446,6 +454,8 @@ export function useLoginController(options: LoginControllerOptions) {
 
   function dispose(): void {
     disposed = true
+    conversationGeneration += 1
+    policyRead.cancel()
     clearInitialChange()
     password.value = ""
   }

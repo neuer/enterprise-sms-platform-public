@@ -298,3 +298,183 @@ async def test_process_import_streams_chunks_and_cleans_encrypted_source(
     assert "138****8000" not in removed_text
     assert "139****9000" in removed_text
     assert "137****7000" in removed_text
+
+
+@pytest.mark.asyncio
+async def test_import_outbox_defers_across_sustained_bulk_slot_contention_without_dead_letter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.core import bulk_admission
+    from app.services import outbox_repository as outbox_repo_module
+    from app.services.outbox import OutboxClaim, OutboxDispatcher, OutboxLease
+
+    import_id = str(uuid4())
+    event_id = uuid4()
+    now = datetime(2026, 9, 10, 8, 0, tzinfo=UTC)
+    state: dict[str, Any] = {
+        "state": "pending",
+        "attempts": 0,
+        "max_attempts": 3,
+        "failure_count": 0,
+        "last_error": None,
+        "lease_id": None,
+        "next_attempt_at": now,
+    }
+    slot_busy = True
+    parsed_calls: list[tuple[str, bool]] = []
+
+    class FakeOutboxRepo:
+        async def lease_due(self, *, limit: int, lease_seconds: int) -> list[OutboxLease]:
+            if state["state"] == "pending" and state["attempts"] >= state["max_attempts"]:
+                state["state"] = "dead"
+                return []
+            if state["state"] != "pending" or state["next_attempt_at"] > now:
+                return []
+            lease_id = uuid4()
+            state["state"] = "leased"
+            state["attempts"] += 1
+            state["lease_id"] = lease_id
+            return [
+                OutboxLease(
+                    event_id,
+                    lease_id,
+                    "import.ready",
+                    "app.tasks.process_import",
+                    "bulk",
+                    (import_id,),
+                    state["attempts"],
+                )
+            ]
+
+        async def mark_published(self, eid: Any, lid: Any) -> None:
+            assert eid == event_id and lid == state["lease_id"]
+            state["state"] = "published"
+
+        async def mark_publish_failed(self, *_args: object) -> None:
+            raise AssertionError("publish should succeed")
+
+        async def claim_execution(self, eid: Any, *, lease_seconds: int) -> OutboxClaim | None:
+            assert eid == event_id
+            if state["state"] not in {"leased", "published"}:
+                return None
+            lease_id = uuid4()
+            state["state"] = "processing"
+            state["lease_id"] = lease_id
+            return OutboxClaim(event_id, lease_id, "import.ready", (import_id,))
+
+        async def heartbeat(self, *_args: object, **_kwargs: object) -> bool:
+            return True
+
+        async def defer_execution(
+            self,
+            eid: Any,
+            lid: Any,
+            next_attempt_at: datetime,
+            *,
+            reason: str = "MarketWindowDeferred",
+        ) -> None:
+            assert eid == event_id and lid == state["lease_id"]
+            assert state["state"] == "processing"
+            state["state"] = "pending"
+            state["attempts"] = max(0, state["attempts"] - 1)
+            state["next_attempt_at"] = next_attempt_at
+            state["last_error"] = reason
+            state["lease_id"] = None
+
+        async def fail_execution(self, *_args: object) -> None:
+            state["failure_count"] += 1
+            state["state"] = (
+                "dead" if state["attempts"] >= state["max_attempts"] else "pending"
+            )
+
+        async def complete(self, eid: Any, lid: Any) -> None:
+            assert eid == event_id and lid == state["lease_id"]
+            state["state"] = "completed"
+            state["last_error"] = None
+            state["lease_id"] = None
+
+    class Lease:
+        def __init__(self) -> None:
+            self.acquired = False
+
+        async def try_acquire(self) -> bool:
+            if slot_busy:
+                return False
+            self.acquired = True
+            return True
+
+        async def release(self) -> None:
+            self.acquired = False
+
+    class Publisher:
+        async def publish(self, lease: OutboxLease) -> None:
+            assert lease.args == (import_id,)
+
+    async def fake_parse(selected_id: str, *, defer_on_contended: bool = False) -> int:
+        parsed_calls.append((selected_id, defer_on_contended))
+        return 3
+
+    async def noop_heartbeat(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    repo = FakeOutboxRepo()
+    monkeypatch.setattr(bulk_admission, "SqlBulkTaskLease", Lease)
+    monkeypatch.setattr(outbox_repo_module, "SqlOutboxRepository", lambda *_a: repo)
+    monkeypatch.setattr(imports_module, "get_settings", lambda: object())
+    monkeypatch.setattr(imports_module, "process_import_once", fake_parse)
+    monkeypatch.setattr(
+        "app.services.runtime_heartbeat.touch_runtime_heartbeat",
+        noop_heartbeat,
+    )
+
+    dispatcher = OutboxDispatcher(repo, Publisher())
+    # 连续繁忙超过 3 分钟（15 轮 * 16s = 240s），绝不耗尽 max_attempts=3 进入 dead。
+    for _ in range(15):
+        assert await dispatcher.dispatch_once() == 1
+        assert state["state"] == "published"
+        assert await imports_module._process_import_outbox(import_id, str(event_id)) == 0
+        assert state["state"] == "pending"
+        assert state["attempts"] == 0
+        assert state["failure_count"] == 0
+        assert state["last_error"] == "BulkAdmissionDeferred"
+        now = state["next_attempt_at"] + timedelta(seconds=1)
+
+    assert parsed_calls == []
+    slot_busy = False
+    assert await dispatcher.dispatch_once() == 1
+    assert await imports_module._process_import_outbox(import_id, str(event_id)) == 3
+    assert state["state"] == "completed"
+    assert parsed_calls == [(import_id, True)]
+
+
+@pytest.mark.asyncio
+async def test_import_outbox_defers_when_another_worker_holds_active_parse_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.outbox import OutboxDeferred
+
+    import_id = str(uuid4())
+    settled = False
+
+    class ContendedRepo:
+        async def claim_parse(self, requested: str) -> None:
+            assert requested == import_id
+            return None
+
+        async def is_parse_settled(self, requested: str) -> bool:
+            assert requested == import_id
+            return settled
+
+    monkeypatch.setattr(imports_module, "get_settings", lambda: object())
+    monkeypatch.setattr(imports_module, "SqlImportRepository", lambda _settings: ContendedRepo())
+
+    with pytest.raises(OutboxDeferred) as deferred:
+        await process_import_once(import_id, defer_on_contended=True)
+    assert deferred.value.reason == "ImportParseActive"
+
+    # Beat 兜底路径保持无参数返回 0；终态后 Outbox 路径也幂等返回 0。
+    assert await process_import_once(import_id, defer_on_contended=False) == 0
+    settled = True
+    assert await process_import_once(import_id, defer_on_contended=True) == 0

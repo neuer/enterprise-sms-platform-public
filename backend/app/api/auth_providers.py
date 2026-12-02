@@ -9,7 +9,7 @@ from typing import Annotated, NoReturn
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.api.admin_step_up import AdminStepUp, AdminStepUpToken
 from app.api.auth import ERROR_RESPONSE, bearer_scheme
@@ -22,6 +22,7 @@ from app.core.auth.runtime import AuthFacade, get_auth_facade
 from app.core.auth.users import SqlUserRepository
 from app.core.client_ip import trusted_client_ip
 from app.core.errors import ApiError
+from app.core.sensitive_text import PHONE_IN_TEXT
 from app.services.admin_step_up import admin_intent
 from app.services.auth_provider import (
     AuthProviderService,
@@ -101,6 +102,13 @@ class RoleMappingUpdateModel(StrictModel):
     external_group: str = Field(min_length=1, max_length=256)
     role: Role
     dept: str = Field(min_length=1, max_length=128)
+
+    @field_validator("external_group", "dept")
+    @classmethod
+    def _reject_phone_in_mapping(cls, value: str) -> str:
+        if PHONE_IN_TEXT.search(value):
+            raise ValueError("角色映射字段不得包含手机号")
+        return value
 
 
 class RoleMappingsUpdateModel(StrictModel):

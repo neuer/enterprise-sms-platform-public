@@ -209,12 +209,14 @@ async def update_configs(
         updates = tuple(
             ConfigUpdate(item.key, item.value, item.expected_updated_at) for item in payload.items
         )
+        # 先做参数规范化与非脱敏字段手机号校验，拒绝时不得消耗单次 step-up 令牌。
+        intent = admin_intent("config_update", "default", config_write_parameters(updates))
         authorization = await step_up.consume(
             step_up_token,
             claims=claims,
             access_token=credentials.credentials if credentials is not None else "",
             ip=ip,
-            intent=admin_intent("config_update", "default", config_write_parameters(updates)),
+            intent=intent,
         )
         values = await service.update_configs(
             updates,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from uuid import UUID
 
 import pytest
 
@@ -57,6 +58,45 @@ async def test_lifecycle_ledger_compaction_uses_restricted_definer_function() ->
     assert connection.calls[5][1]["stream"] == "idempotency_claim"
     assert "state='completed'" in PLANS["outbox"].predicate
     assert "dead" not in PLANS["outbox"].predicate
+    assert PLANS["outbox"].keys == (("completed_at", "timestamptz"), ("id", "uuid"))
+
+
+@pytest.mark.asyncio
+async def test_outbox_cleanup_orders_and_paginates_by_completed_at_and_id() -> None:
+    ts = datetime(2025, 11, 1, 12, 0, tzinfo=UTC)
+    id_low = UUID("00000000-0000-4000-8000-000000000001")
+    id_high = UUID("00000000-0000-4000-8000-000000000009")
+    repo, connection = repository(
+        [
+            FakeResult(),
+            FakeResult(),
+            FakeResult(
+                [
+                    {"completed_at": ts, "id": id_low},
+                    {"completed_at": ts, "id": id_high},
+                ]
+            ),
+        ]
+    )
+    cutoff = datetime(2026, 1, 1, tzinfo=UTC)
+    prior_cursor = (datetime(2025, 10, 31, 23, 59, tzinfo=UTC), id_low)
+    page = await repo.cleanup_page(
+        "outbox",
+        LifecyclePolicy(90, 90, 30),
+        cutoff=cutoff,
+        cursor=prior_cursor,
+        limit=2,
+    )
+    sql, params = connection.calls[-1]
+    assert page.affected == 2
+    assert page.cursor == (ts, id_high)
+    assert "ORDER BY p.completed_at,p.id LIMIT :limit" in sql
+    assert (
+        "AND (p.completed_at,p.id) > (CAST(:after_0 AS timestamptz),CAST(:after_1 AS uuid))"
+        in sql
+    )
+    assert params["after_0"] == prior_cursor[0]
+    assert params["after_1"] == prior_cursor[1]
 
 
 @pytest.mark.asyncio

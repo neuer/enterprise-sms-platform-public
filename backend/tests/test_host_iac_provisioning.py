@@ -201,6 +201,8 @@ def test_host_baseline_example_manifest_and_rendered_templates_contract() -> Non
     nft_text = nft_bytes.decode("utf-8")
     nginx_text = nginx_bytes.decode("utf-8")
 
+    assert "table inet sms_platform_host {\n}\nflush table inet sms_platform_host" in nft_text
+    assert nft_text.index("flush table inet sms_platform_host") < nft_text.index("chain input {")
     assert "80, 443, 8080, 8443, 8000, 9028" in nft_text
     assert "flush chain ip filter DOCKER-USER" in nft_text
     assert "flush chain ip6 filter DOCKER-USER" in nft_text

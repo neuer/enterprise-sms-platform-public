@@ -377,6 +377,20 @@ async def test_disable_rejects_a_draft_changed_since_step_up_before_any_mutation
     )
 
 
+@pytest.mark.asyncio
+async def test_role_mapping_audit_rejects_phone_number_payload_before_sql() -> None:
+    repo, connection = repository([])
+    with pytest.raises(ValueError, match="phone number"):
+        await repo._audit_role_mappings(
+            connection,  # type: ignore[arg-type]
+            code="ad",
+            mappings=(ExternalRoleMapping("CN=13800138000", "operator", "业务一部"),),
+            actor="admin",
+            ip="10.0.0.8",
+        )
+    assert connection.calls == []
+
+
 @pytest.fixture(autouse=True)
 def authorized_transaction(monkeypatch, request):
     async def check(connection, authorization, *, operation, target, parameters):

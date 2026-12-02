@@ -129,11 +129,8 @@ def _validate_partition_bound(name: str, value: str) -> None:
 
 
 async def _invalidate_message_partition_counts(connection: Any, name: str) -> None:
-    """删除消息分区前使计数失效；业务占锁时立即退出，交由既有入口重试。"""
+    """删除消息分区前仅锁定过期子分区并使计数失效；业务占锁时立即退出重试。"""
 
-    await connection.execute(
-        text(f"LOCK TABLE ONLY {_qualified('sms_message')} IN ACCESS EXCLUSIVE MODE NOWAIT")
-    )
     await connection.execute(
         text(f"LOCK TABLE {_qualified(name)} IN ACCESS EXCLUSIVE MODE NOWAIT")
     )
@@ -225,6 +222,8 @@ async def maintain(
         else []
     )
     if not dry_run:
+        if missing or expired:
+            await connection.execute(text("SET LOCAL lock_timeout = '2s'"))
         for spec in missing:
             await connection.execute(
                 DDL(  # type: ignore[no-untyped-call]
@@ -260,6 +259,12 @@ async def maintain(
                     WHERE exclusion.message_id=message.id
                       AND exclusion.message_created_at=message.created_at
                 """)
+                )
+                await connection.execute(
+                    text(
+                        f"LOCK TABLE ONLY {_qualified('sms_message')} "
+                        "IN ACCESS EXCLUSIVE MODE NOWAIT"
+                    )
                 )
                 # 正常 DETACH 校验外键并移除分区依赖；禁止 CASCADE 删除全局约束。
                 await connection.execute(

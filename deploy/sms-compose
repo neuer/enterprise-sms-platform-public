@@ -108,7 +108,11 @@ usage() {
 trim_non_secret_value() {
   local value="${1%%#*}"
   value="${value#"${value%%[![:space:]]*}"}"
-  printf '%s' "${value%"${value##*[![:space:]]}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  if [[ ${#value} -ge 2 && ( ( "$value" == \"* && "$value" == *\" ) || ( "$value" == \'* && "$value" == *\' ) ) ]]; then
+    value="${value#?}"; value="${value%?}"
+  fi
+  printf '%s' "$value"
 }
 
 configure_internal_compose_env() {
@@ -508,21 +512,22 @@ validate_manifest_arg() {
 }
 
 resolve_production_readyz_url() {
-  local line key value web_ip="127.0.0.1" web_port="18080"
+  local line key value env_ip="127.0.0.1" env_port="18080" env_tls="0" web_ip web_port tls_mode
   if [[ -f "$PLATFORM_ENV_FILE" && ! -L "$PLATFORM_ENV_FILE" ]]; then
     while IFS= read -r line || [[ -n "$line" ]]; do
-      if [[ "$line" =~ ^[[:space:]]*(WEB_BIND_IP|WEB_PORT)[[:space:]]*=(.*)$ ]]; then
+      if [[ "$line" =~ ^[[:space:]]*(WEB_BIND_IP|WEB_PORT|SMS_EXTERNAL_TLS_MODE)[[:space:]]*=(.*)$ ]]; then
         key="${BASH_REMATCH[1]}"; value="$(trim_non_secret_value "${BASH_REMATCH[2]}")"
-        [[ "$key" == WEB_BIND_IP && -n "$value" ]] && web_ip="$value"
-        [[ "$key" == WEB_PORT && "$value" =~ ^[0-9]+$ ]] && web_port="$value"
+        [[ "$key" == WEB_BIND_IP && -n "$value" ]] && env_ip="$value"
+        [[ "$key" == WEB_PORT && "$value" =~ ^[0-9]+$ ]] && env_port="$value"
+        [[ "$key" == SMS_EXTERNAL_TLS_MODE && -n "$value" ]] && env_tls="$value"
       fi
     done < "$PLATFORM_ENV_FILE"
   fi
-  if [[ "$web_ip" == *:* && "$web_ip" != \[*\] ]]; then
-    printf 'http://[%s]:%s/readyz' "$web_ip" "$web_port"
-  else
-    printf 'http://%s:%s/readyz' "$web_ip" "$web_port"
-  fi
+  tls_mode="$(trim_non_secret_value "${SMS_EXTERNAL_TLS_MODE-$env_tls}")"
+  [[ "$tls_mode" == 1 ]] && { printf 'compose://web/readyz'; return 0; }
+  web_ip="$(trim_non_secret_value "${WEB_BIND_IP-$env_ip}")"; [[ -n "$web_ip" ]] || web_ip="127.0.0.1"
+  web_port="$(trim_non_secret_value "${WEB_PORT-$env_port}")"; [[ "$web_port" =~ ^[0-9]+$ ]] || web_port="$env_port"
+  [[ "$web_ip" == *:* && "$web_ip" != \[*\] ]] && printf 'http://[%s]:%s/readyz' "$web_ip" "$web_port" || printf 'http://%s:%s/readyz' "$web_ip" "$web_port"
 }
 
 run_release_manager() {
@@ -539,27 +544,30 @@ validate_production_diagnostic_args() {
   local action="$1" arg
   shift
   case "$action" in
-    config)
-      [[ $# -eq 0 || ( $# -eq 1 && "$1" == --quiet ) ]] || return 2 ;;
-    ps)
-      [[ $# -eq 0 || ( $# -eq 1 && ( "$1" == -a || "$1" == --all ) ) ]] || return 2 ;;
+    config) [[ $# -eq 0 || ( $# -eq 1 && "$1" == --quiet ) ]] || return 2 ;;
+    ps) [[ $# -eq 0 || ( $# -eq 1 && ( "$1" == -a || "$1" == --all ) ) ]] || return 2 ;;
     logs)
       for arg in "$@"; do
         case "$arg" in
-          --no-color | --timestamps | --tail=* | --since=*) ;;
+          --no-color | --timestamps) ;;
+          --tail=*) [[ "${arg#--tail=}" =~ ^[1-9][0-9]{0,3}$ ]] || return 2 ;;
+          --since=*) [[ "${arg#--since=}" =~ ^[1-9][0-9]{0,3}[smh]$ ]] || return 2 ;;
           postgres | redis | redis-auth | redis-control | migrate | api | worker-realtime | worker-report | worker-bulk | worker-callback | outbox-dispatcher | beat | web) ;;
           *) return 2 ;;
         esac
-      done
-      for arg in "$@"; do
-        if [[ "$arg" == --tail=* ]]; then
-          [[ "${arg#--tail=}" =~ ^[1-9][0-9]{0,3}$ ]] || return 2
-        elif [[ "$arg" == --since=* ]]; then
-          [[ "${arg#--since=}" =~ ^[1-9][0-9]{0,3}[smh]$ ]] || return 2
-        fi
       done ;;
     *) return 2 ;;
   esac
+}
+
+ensure_drill_runtime_secrets() {
+  local target
+  if [[ "$SECRETS_MODE" == production && ( -e "$RUNTIME_ROOT/current" || -L "$RUNTIME_ROOT/current" ) ]]; then
+    target="$(current_runtime_target)" || return 1
+    [[ "$target" =~ ^generations/generation-[0-9a-f]{32}$ ]] || { echo "sms-compose: runtime baseline is invalid" >&2; return 1; }
+    return 0
+  fi
+  prepare_runtime_secrets
 }
 
 run_db_lifecycle_op() {
@@ -577,20 +585,23 @@ run_db_lifecycle_op() {
       [[ $# -eq 2 && "$db" != sms && "$db" =~ ^sms_restore_drill_[a-z0-9_]{6,45}$ ]] || return 2
       [[ "$SECRETS_MODE" == production ]] && { configure_compose_topology || return $?; }
       "${COMPOSE[@]}" exec -T postgres pg_restore -U sms_owner -d "$db" --no-owner --exit-on-error ;;
-    drill-migrate)
+    drill-migrate | drill-crypto-probe)
       [[ $# -eq 2 && "$db" != sms && "$db" =~ ^sms_restore_drill_[a-z0-9_]{6,45}$ ]] || return 2
       [[ "$SECRETS_MODE" == production ]] && { configure_compose_topology || return $?; }
-      prepare_runtime_secrets
+      ensure_drill_runtime_secrets || return $?
       "${COMPOSE[@]}" config --quiet
-      "${COMPOSE[@]}" run --rm -e "DB_NAME=$db" migrate ;;
-    drill-crypto-probe)
-      [[ $# -eq 2 && "$db" != sms && "$db" =~ ^sms_restore_drill_[a-z0-9_]{6,45}$ ]] || return 2
-      [[ "$SECRETS_MODE" == production ]] && { configure_compose_topology || return $?; }
-      prepare_runtime_secrets
-      "${COMPOSE[@]}" config --quiet
-      "${COMPOSE[@]}" run --rm --no-deps -e "DB_NAME=$db" migrate python -m scripts_support.recovery_crypto_probe ;;
+      if [[ "$op" == drill-migrate ]]; then
+        "${COMPOSE[@]}" run --rm --no-deps -e "DB_NAME=$db" migrate
+      else
+        "${COMPOSE[@]}" run --rm --no-deps -e "DB_NAME=$db" migrate python -m scripts_support.recovery_crypto_probe
+      fi ;;
     *) return 2 ;;
   esac
+}
+
+run_web_readyz_probe() {
+  [[ "$SECRETS_MODE" == production ]] && { configure_compose_topology || return $?; }
+  "${COMPOSE[@]}" exec -T web wget -q -O /dev/null http://127.0.0.1:8080/readyz >/dev/null
 }
 
 run_worker_probes() {
@@ -687,30 +698,24 @@ run_locked_operation() {
       [[ $# -eq 0 || ($# -eq 1 && "$1" == --dry-run) ]] || return 2
       [[ "$SECRETS_MODE" == production ]] && validate_production_launch
       run_partition_maintenance "$@" ;;
-    init-admin)
-      validate_init_admin_args "$@"
-      run_init_admin ;;
+    init-admin) validate_init_admin_args "$@"; run_init_admin ;;
     release)
       [[ "$SECRETS_MODE" == production ]] && { validate_production_launch release || return $?; }
       SMS_LIFECYCLE_LOCKED=1 SMS_LIFECYCLE_LOCK_FD="$lock_fd" SMS_RELEASE_INTERNAL_ACTIVE=1 run_release_manager "$@" ;;
     host-lifecycle)
       [[ $# -eq 1 && "$SECRETS_MODE" == production ]] || return 2
       [[ "$PRODUCTION_SMOKE" != 1 ]] && "${CONTROL_PYTHON[@]}" "$HOST_PYTHON_PREFLIGHT" lifecycle
-      SMS_LIFECYCLE_LOCKED=1 SMS_LIFECYCLE_LOCK_FD="$lock_fd" \
-        "${CONTROL_PYTHON[@]}" "$LIFECYCLE_MANAGER" --root "$ROOT" "$1" ;;
-    db-lifecycle)
-      run_db_lifecycle_op "$@" ;;
-    probe-workers)
-      [[ $# -eq 0 ]] || return 2
-      run_worker_probes ;;
+      SMS_LIFECYCLE_LOCKED=1 SMS_LIFECYCLE_LOCK_FD="$lock_fd" "${CONTROL_PYTHON[@]}" "$LIFECYCLE_MANAGER" --root "$ROOT" "$1" ;;
+    db-lifecycle) run_db_lifecycle_op "$@" ;;
+    probe-workers) [[ $# -eq 0 ]] || return 2; run_worker_probes ;;
+    probe-web-readyz) [[ $# -eq 0 ]] || return 2; run_web_readyz_probe ;;
     security-report)
       [[ $# -eq 0 && "$SECRETS_MODE" == production ]] || return 2
       configure_security_report_paths || return $?
       local fixed_output=()
       [[ "$PRODUCTION_SMOKE" != 1 ]] && fixed_output=(--fixed-production-output)
       "${CONTROL_PYTHON[@]}" "$SECURITY_REPORT_COLLECTOR" \
-        --auth-log /var/log/auth.log \
-        --web-log "$SMS_SECURITY_REPORT_NGINX_DIR/access.log" \
+        --auth-log /var/log/auth.log --web-log "$SMS_SECURITY_REPORT_NGINX_DIR/access.log" \
         --output-dir "$SMS_SECURITY_REPORT_CONTROL_DIR/incoming" "${fixed_output[@]}" ;;
     *) echo "sms-compose: private locked operation is invalid" >&2; return 2 ;;
   esac
@@ -718,8 +723,7 @@ run_locked_operation() {
 
 [[ $# -gt 0 ]] || { usage; exit 2; }
 [[ "$1" != -* ]] || { echo "sms-compose: the action must be the first argument" >&2; exit 2; }
-ACTION="$1"
-shift
+ACTION="$1"; shift
 
 case "$SECRETS_MODE" in
   production | development) ;;
@@ -732,51 +736,31 @@ configure_release_root
 
 if [[ "$ACTION" == __locked ]]; then
   [[ $# -ge 1 ]] || exit 2
-  locked_operation="$1"
-  shift
+  locked_operation="$1"; shift
   run_locked_operation "$locked_operation" "$@"
   exit
 fi
 
 case "$ACTION" in
-  up)
-    [[ "$SECRETS_MODE" == production ]] && validate_production_up_args "$@"
-    run_with_lifecycle_lock up "$@" ;;
-  down)
-    validate_down_args "$@"
-    run_with_lifecycle_lock down "$@" ;;
-  rotate)
-    [[ $# -eq 1 && "$1" == backend ]] || { usage; exit 2; }
-    run_with_lifecycle_lock rotate ;;
-  run)
-    [[ $# -eq 2 && "$1" == --rm && "$2" == migrate ]] || { usage; exit 2; }
-    run_with_lifecycle_lock migrate ;;
+  up) [[ "$SECRETS_MODE" == production ]] && validate_production_up_args "$@"; run_with_lifecycle_lock up "$@" ;;
+  down) validate_down_args "$@"; run_with_lifecycle_lock down "$@" ;;
+  rotate) [[ $# -eq 1 && "$1" == backend ]] || { usage; exit 2; }; run_with_lifecycle_lock rotate ;;
+  run) [[ $# -eq 2 && "$1" == --rm && "$2" == migrate ]] || { usage; exit 2; }; run_with_lifecycle_lock migrate ;;
   partition-maintenance)
     [[ $# -le 1 && ( $# -eq 0 || "$1" == --dry-run ) ]] || { usage; exit 2; }
     run_with_lifecycle_lock partition-maintenance "$@" ;;
   init-admin)
     validate_init_admin_args "$@"
-    if [[ "$SECRETS_MODE" == production ]]; then
-      run_with_lifecycle_lock init-admin "$@"
-    else
-      run_init_admin
-    fi ;;
-  release)
-    dispatch_release "$@" || { s=$?; usage; exit "$s"; } ;;
+    if [[ "$SECRETS_MODE" == production ]]; then run_with_lifecycle_lock init-admin "$@"; else run_init_admin; fi ;;
+  release) dispatch_release "$@" || { s=$?; usage; exit "$s"; } ;;
   host-lifecycle)
     [[ "$SECRETS_MODE" == production && $# -eq 1 && "$1" =~ ^(backup|drill|restore-drill|status|backup-status)$ ]] || { usage; exit 2; }
     run_with_lifecycle_lock host-lifecycle "$1" ;;
   db-lifecycle)
-    if [[ "$SECRETS_MODE" == production ]]; then
-      [[ "${SMS_LIFECYCLE_LOCKED:-}" == 1 && "${SMS_LIFECYCLE_LOCK_FD:-}" =~ ^[0-9]+$ ]] || { usage; exit 2; }
-    fi
+    [[ "$SECRETS_MODE" != production || ( "${SMS_LIFECYCLE_LOCKED:-}" == 1 && "${SMS_LIFECYCLE_LOCK_FD:-}" =~ ^[0-9]+$ ) ]] || { usage; exit 2; }
     run_with_lifecycle_lock db-lifecycle "$@" ;;
-  probe-workers)
-    [[ $# -eq 0 ]] || { usage; exit 2; }
-    run_with_lifecycle_lock probe-workers ;;
-  security-report)
-    [[ "$SECRETS_MODE" == production && $# -eq 0 ]] || { usage; exit 2; }
-    run_with_lifecycle_lock security-report ;;
+  probe-workers | probe-web-readyz) [[ $# -eq 0 ]] || { usage; exit 2; }; run_with_lifecycle_lock "$ACTION" ;;
+  security-report) [[ "$SECRETS_MODE" == production && $# -eq 0 ]] || { usage; exit 2; }; run_with_lifecycle_lock security-report ;;
   config | ps | logs)
     if [[ "$SECRETS_MODE" == production ]]; then
       validate_production_diagnostic_args "$ACTION" "$@" || {

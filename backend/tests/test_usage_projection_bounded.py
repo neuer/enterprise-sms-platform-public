@@ -361,3 +361,37 @@ async def test_failed_page_rolls_back_before_releasing_pooled_session_lock() -> 
     assert database.rolled_back
     assert not database.locked
     assert not any(key.startswith("usage:projection:ready:") for key in redis.values)
+
+
+@pytest.mark.asyncio
+async def test_cancel_active_rebuild_tasks_drains_shielded_background_rebuild() -> None:
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    class BlockingRebuildService(UsageLedgerService):
+        async def _has_projection_facts(self, _usage_date: date) -> bool:
+            return True
+
+        async def rebuild(self, *, actor: str = "system:usage-projection") -> int:
+            del actor
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+            return 0
+
+    redis = RecordingRedis()
+    service = BlockingRebuildService(redis, object(), clock=lambda: NOW)  # type: ignore[arg-type]
+    caller = asyncio.create_task(service.ensure_ready(NOW))
+    await asyncio.wait_for(started.wait(), timeout=2)
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+
+    # ensure_ready 使用 shield 保护后台 rebuild；退出前必须由 cancel_active_rebuild_tasks 收敛。
+    assert len(module._ACTIVE_REBUILD_TASKS) == 1
+    await module.cancel_active_rebuild_tasks(timeout_s=2.0)
+    assert cancelled.is_set()
+    assert not module._ACTIVE_REBUILD_TASKS

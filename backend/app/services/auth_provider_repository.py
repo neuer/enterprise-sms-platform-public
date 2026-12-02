@@ -9,6 +9,7 @@ from sqlalchemy import RowMapping, text
 from sqlalchemy.engine import MappingResult
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.core.audit import validate_audit_payload
 from app.core.auth.admin_authorization import AdminAuthorization, lock_admin_authorization
 from app.core.auth.roles import Role
 from app.core.sql_repository import SqlRepositoryBase
@@ -427,7 +428,7 @@ class SqlAuthProviderRepository(SqlRepositoryBase):
         actor: str,
         ip: str,
     ) -> None:
-        payload = {
+        payload: dict[str, object] = {
             "provider_code": code,
             "mappings": [
                 {
@@ -438,6 +439,7 @@ class SqlAuthProviderRepository(SqlRepositoryBase):
                 for item in mappings
             ],
         }
+        validate_audit_payload(payload)
         await connection.execute(
             text(
                 """
@@ -468,12 +470,13 @@ class SqlAuthProviderRepository(SqlRepositoryBase):
         actor: str,
         ip: str,
     ) -> None:
-        payload = {
+        payload: dict[str, object] = {
             "provider_code": code,
             "version": version,
             "action": action,
             "result_code": result_code,
         }
+        validate_audit_payload(payload)
         await connection.execute(
             text(
                 """

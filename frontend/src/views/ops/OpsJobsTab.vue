@@ -11,12 +11,14 @@ import { useConfirmActions } from "../../lib/confirm"
 import { errorText } from "../../lib/error"
 import { formatPercent } from "../../lib/format"
 import { useLatestRead } from "../../composables/useLatestRead"
+import { isSessionAbortError, useSessionOriginGuard } from "../../composables/useSessionGenerationGuard"
 import { jobDescription } from "../../lib/jobDescriptions"
 import { formatDateTime } from "../../lib/time"
 import EmptyState from "../../components/EmptyState.vue"
 import LoadErrorAlert from "../../components/LoadErrorAlert.vue"
 
 const { confirmAuditedAction } = useConfirmActions()
+const captureOrigin = useSessionOriginGuard()
 const props = defineProps<{ active: boolean }>()
 
 const jobs = ref<JobItem[]>([])
@@ -127,7 +129,7 @@ async function load(_tab?: string): Promise<void> {
     const result = await listJobs(signal)
     if (!signal.aborted) jobs.value = result
   } catch (error) {
-    if (!signal.aborted) errorMessage.value = errorText(error, "运维数据加载失败")
+    if (!signal.aborted && !isSessionAbortError(error)) errorMessage.value = errorText(error, "运维数据加载失败")
   } finally {
     if (!signal.aborted) loading.value = false
   }
@@ -138,6 +140,7 @@ async function trigger(item: JobItem, event?: Event): Promise<void> {
   if (confirmingJobName.value || writingJobName.value) return
   const triggerEl = triggerElement(event)
   const origin = defaultSessionDocument.captureOrigin()
+  const isCurrent = captureOrigin()
   confirmingJobName.value = item.job_name
   let confirmed = false
   try {
@@ -156,15 +159,18 @@ async function trigger(item: JobItem, event?: Event): Promise<void> {
     await restoreTriggerFocus(triggerEl, origin, () => pageMounted && props.active)
     return
   }
-  if (!pageMounted || !props.active || !defaultSessionDocument.isOriginCurrent(origin)) return
+  if (!pageMounted || !props.active || !isCurrent()) return
   writingJobName.value = item.job_name
   try {
     await triggerJob(item.job_name)
+    if (!pageMounted || !isCurrent()) return
     ElMessage.success("任务已投递 · 本次操作已记入审计")
     // 触发后重查心跳：让操作者立刻看到 last_status/耗时变化，而不是停留在旧快照。
     await load("jobs")
   } catch (error) {
-    ElMessage.error(errorText(error, "任务触发失败"))
+    if (pageMounted && isCurrent() && !isSessionAbortError(error)) {
+      ElMessage.error(errorText(error, "任务触发失败"))
+    }
   } finally {
     writingJobName.value = null
   }

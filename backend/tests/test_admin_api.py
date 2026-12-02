@@ -89,7 +89,11 @@ class FakeService:
 
 
 class FakeStepUp:
+    def __init__(self) -> None:
+        self.consumed = 0
+
     async def consume(self, token, *, claims, intent, **kwargs):
+        self.consumed += 1
         if token != "synthetic-config-grant":
             raise ApiError(401, "STEP_UP_REQUIRED", "需要二次认证", None)
         return AdminAuthorization.from_claims(claims, intent)
@@ -189,3 +193,51 @@ def test_config_write_without_step_up_cannot_reach_service() -> None:
     assert response.status_code == 401
     assert response.json()["code"] == "STEP_UP_REQUIRED"
     assert service.updates == []
+
+
+def test_config_write_rejects_phone_number_before_consuming_step_up_token() -> None:
+    app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)  # type: ignore[arg-type]
+    app.include_router(admin_api.router)
+    step_up = FakeStepUp()
+    service = FakeService()
+    app.dependency_overrides[get_admin_step_up_service] = lambda: step_up
+    app.dependency_overrides[admin_api.get_admin_service] = lambda: service
+    app.dependency_overrides[get_auth_facade] = lambda: FakeFacade("admin")
+    http = TestClient(app, headers={"X-Admin-Step-Up": "synthetic-config-grant"})
+
+    rejected = http.put(
+        "/api/v1/web/admin/configs",
+        headers={"Authorization": "Bearer test"},
+        json={
+            "items": [
+                {
+                    "key": "alert_mail_to",
+                    "value": "ops-13800138000@example.com",
+                    "expected_updated_at": NOW.isoformat(),
+                }
+            ]
+        },
+    )
+
+    assert rejected.status_code == 400
+    assert rejected.json()["code"] == "INVALID_PARAM"
+    assert step_up.consumed == 0
+    assert service.updates == []
+
+    # 敏感凭据字段仅审计布尔 configured，不因随机数字片段误拒。
+    allowed_secret = http.put(
+        "/api/v1/web/admin/configs",
+        headers={"Authorization": "Bearer test"},
+        json={
+            "items": [
+                {
+                    "key": "alert_wecom_webhook",
+                    "value": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=k13800138000",
+                    "expected_updated_at": NOW.isoformat(),
+                }
+            ]
+        },
+    )
+    assert allowed_secret.status_code == 200
+    assert step_up.consumed == 1

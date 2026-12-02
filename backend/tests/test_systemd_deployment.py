@@ -147,7 +147,6 @@ def test_backup_restore_services_are_fail_closed_retried_and_hardened() -> None:
             "ProtectSystem=strict",
             "ProtectHome=yes",
             "RestrictAddressFamilies=AF_UNIX",
-            "CapabilityBoundingSet=CAP_SETUID CAP_SETGID",
             "DevicePolicy=closed",
             "DeviceAllow=block-sd r",
             "DeviceAllow=block-device-mapper r",
@@ -157,6 +156,15 @@ def test_backup_restore_services_are_fail_closed_retried_and_hardened() -> None:
             "StandardError=journal",
         ):
             assert token in service
+        if path == DRILL_SERVICE:
+            assert (
+                "CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_SETUID CAP_SETGID"
+                in service
+            )
+        else:
+            assert "CapabilityBoundingSet=CAP_SETUID CAP_SETGID" in service
+            assert "CAP_SETUID CAP_SETGID " not in service
+            assert "CAP_DAC_OVERRIDE" not in service
         preflight_mode = "observe" if operation == "backup-status" else "startup"
         assert (
             f"ExecStartPre=/usr/local/sbin/sms-storage-preflight --mode {preflight_mode}" in service
@@ -165,7 +173,6 @@ def test_backup_restore_services_are_fail_closed_retried_and_hardened() -> None:
         assert "/var/lib/sms-platform/backups" not in service
         assert "PrivateDevices=yes" not in service
         assert "CAP_SETUID CAP_SETGID" in service
-        assert "CAP_SETUID CAP_SETGID " not in service
         assert "DeviceAllow=block-sd rw" not in service
         assert "DeviceAllow=block-device-mapper rw" not in service
         assert "DeviceAllow=block-*" not in service
@@ -243,6 +250,12 @@ def test_systemd_unit_coordinates_docker_and_compose_lifecycle() -> None:
         "WantedBy=multi-user.target",
     ):
         assert token in unit
+    dropin = read_asset(
+        ROOT / "deploy" / "systemd" / "sms-platform.service.d" / "10-storage-preflight.conf"
+    )
+    assert "LoadCredential=sms-host-mountinfo:/proc/1/mountinfo" in dropin
+    assert "Environment=SMS_STORAGE_HOST_MOUNTINFO_CREDENTIAL=1" in dropin
+    assert "ExecStartPre=/usr/local/sbin/sms-storage-preflight --mode startup" in dropin
 
 
 def test_persistent_timer_jobs_never_implicitly_restart_stopped_platform() -> None:

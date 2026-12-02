@@ -748,6 +748,18 @@ if [ "$1" = "run" ]; then
         printf '{"SchemaVersion":2,"Metadata":{"ImageID":"wrong"},"Results":[]}\n'
         exit 0
       fi
+      if [ "${PASSING_MISCONFIG:-0}" = "1" ]; then
+        printf '{"SchemaVersion":2,"ArtifactName":"%s","ArtifactType":"container_image",'\
+'"Metadata":{"ImageID":"%s"},"Results":[{"Target":"%s","Class":"config",'\
+'"Misconfigurations":[{"Severity":"HIGH","Status":"PASS"}]}]}\n' "$image" "$id_value" "$image"
+        exit 0
+      fi
+      if [ "${FAILING_MISCONFIG:-0}" = "1" ]; then
+        printf '{"SchemaVersion":2,"ArtifactName":"%s","ArtifactType":"container_image",'\
+'"Metadata":{"ImageID":"%s"},"Results":[{"Target":"%s","Class":"config",'\
+'"Misconfigurations":[{"Severity":"HIGH","Status":"FAIL"}]}]}\n' "$image" "$id_value" "$image"
+        exit 0
+      fi
       printf '{"SchemaVersion":2,"ArtifactName":"%s",'\
 '"ArtifactType":"container_image","Metadata":{"ImageID":"%s"},'\
 '"Results":[{"Target":"%s","Class":"os-pkgs",'\
@@ -1371,4 +1383,67 @@ def test_export_public_snapshot_exports_clean_tree_and_rejects_existing_output(
     assert (out_dir / "PUBLIC-SNAPSHOT.json").is_file()
     assert not (out_dir / "internal_note.txt").exists()
     assert export_public_snapshot.main() == 1
+
+
+def test_mypy_targets_cover_all_scripts_and_release_gate_handles_misconfig_status(
+    tmp_path: Path,
+) -> None:
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import check_backend_static
+
+    expected_scripts = {f"../scripts/{p.name}" for p in (ROOT / "scripts").glob("*.py")}
+    expected_deploy = {
+        f"../deploy/scripts/{p.name}" for p in (ROOT / "deploy" / "scripts").glob("*.py")
+    }
+    target_set = set(check_backend_static.MYPY_TARGETS)
+    assert expected_scripts <= target_set
+    assert expected_deploy <= target_set
+
+    dev_check = (ROOT / "scripts/dev_check_impl.sh").read_text(encoding="utf-8")
+    assert ".cursor/*" in dev_check and ".dockerignore" in dev_check
+
+    fake_bin = _write_fake_gate_tools(tmp_path)
+    sbom_dir = tmp_path / "sboms"
+    sbom_dir.mkdir()
+    report_file = tmp_path / "release-report.json"
+    base_env = {
+        **os.environ,
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "REPO_ROOT": str(ROOT),
+    }
+    pass_res = subprocess.run(
+        [
+            "bash",
+            str(ROOT / "scripts/verify_release.sh"),
+            "--report",
+            str(report_file),
+            "--sbom-dir",
+            str(sbom_dir),
+        ],
+        cwd=ROOT,
+        env={**base_env, "PASSING_MISCONFIG": "1"},
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert pass_res.returncode == 0, pass_res.stderr
+    assert json.loads(report_file.read_text("utf-8"))["passed"] is True
+
+    fail_res = subprocess.run(
+        [
+            "bash",
+            str(ROOT / "scripts/verify_release.sh"),
+            "--report",
+            str(report_file),
+            "--sbom-dir",
+            str(sbom_dir),
+        ],
+        cwd=ROOT,
+        env={**base_env, "FAILING_MISCONFIG": "1"},
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert fail_res.returncode != 0
+    assert "blocking Trivy Misconfigurations finding" in fail_res.stderr
 

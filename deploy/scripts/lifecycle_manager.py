@@ -31,6 +31,7 @@ from restore_drill import (  # noqa: E402
     atomic_write_json,
     fsync_directory,
     read_root_generation_id_file,
+    safe_lifecycle_error_message,
     sha256_file,
     validate_passphrase_file,
     validate_snapshot_bundle,
@@ -361,7 +362,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             code, payload = mgr.status(require_restore=(args.operation == "status"))
     except Exception as exc:
-        err = {"error": str(exc), "status": "failed"}
+        err = {
+            "error": safe_lifecycle_error_message(exc, extra_safe_types=(LifecycleError,)),
+            "error_type": type(exc).__name__,
+            "event": "lifecycle_alert",
+            "operation": args.operation,
+            "status": "failed",
+        }
         print(json.dumps(err, ensure_ascii=False, sort_keys=True))
         return 1
     print(json.dumps(payload, ensure_ascii=False, sort_keys=True))

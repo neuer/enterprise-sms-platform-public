@@ -169,13 +169,26 @@ function submit(): void {
   emit("save", body, form.name.trim(), targetId.value, targetRevision.value)
 }
 
+function beforeClose(done: () => void): void {
+  if (!props.saving) done()
+}
+
 onMounted(() => {
   void loadApprovedSigns()
 })
 </script>
 
 <template>
-  <el-drawer v-model="open" class="apps-drawer apps-editor-drawer" size="min(560px, 92vw)" :teleported="false">
+  <el-drawer
+    v-model="open"
+    class="apps-drawer apps-editor-drawer"
+    size="min(560px, 92vw)"
+    :teleported="false"
+    :close-on-click-modal="!saving"
+    :close-on-press-escape="!saving"
+    :show-close="!saving"
+    :before-close="beforeClose"
+  >
     <template #header>
       <div class="apps-drawer-head">
         <div class="apps-drawer-title">{{ creating ? "新建应用" : "编辑应用" }}</div>
@@ -335,7 +348,7 @@ onMounted(() => {
       <div class="apps-drawer-foot">
         <small class="apps-form-audit">保存即记审计（{{ creating ? "app_create" : "app_update" }}）</small>
         <span class="apps-foot-sp"></span>
-        <el-button @click="open = false">取消</el-button>
+        <el-button :disabled="saving" @click="open = false">取消</el-button>
         <el-button data-testid="save-app" type="primary" :loading="saving" @click="submit">{{
           creating ? "创建应用" : "保存"
         }}</el-button>

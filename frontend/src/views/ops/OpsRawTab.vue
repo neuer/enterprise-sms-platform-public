@@ -20,6 +20,7 @@ import {
 } from "../../api/ops"
 
 import { useConfirmActions } from "../../lib/confirm"
+import { isSessionAbortError, useSessionOriginGuard } from "../../composables/useSessionGenerationGuard"
 import { errorText } from "../../lib/error"
 import { DEFAULT_PAGE_SIZE } from "../../lib/labels"
 import { formatDateTime } from "../../lib/time"
@@ -27,6 +28,7 @@ import EmptyState from "../../components/EmptyState.vue"
 import LoadErrorAlert from "../../components/LoadErrorAlert.vue"
 
 const { confirmAuditedAction } = useConfirmActions()
+const captureOrigin = useSessionOriginGuard()
 const props = defineProps<{ active: boolean }>()
 
 const rawSource = ref<"" | RawLogItem["source"]>("")
@@ -143,6 +145,7 @@ const actionBusyId = ref<number | null>(null)
 async function replay(item: RawLogItem): Promise<void> {
   item = { ...item }
   if (!canReplay(item) || actionBusyId.value !== null) return
+  const isCurrent = captureOrigin()
   actionBusyId.value = item.id
   try {
     if (
@@ -155,6 +158,7 @@ async function replay(item: RawLogItem): Promise<void> {
     )
       return
     const result = await replayRaw(item.id)
+    if (!isCurrent()) return
     if (result.processed) {
       ElMessage.success(`重放完成，处理 ${result.processed_items} 项 · 本次操作已记入审计`)
     } else {
@@ -162,14 +166,16 @@ async function replay(item: RawLogItem): Promise<void> {
     }
     await load("raw")
   } catch (error) {
-    ElMessage.error(errorText(error, "重放失败"))
+    if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "重放失败"))
   } finally {
     actionBusyId.value = null
   }
 }
 
 async function reevaluate(item: RawLogItem): Promise<void> {
+  item = { ...item }
   if (!canReevaluate(item) || actionBusyId.value !== null) return
+  const isCurrent = captureOrigin()
   actionBusyId.value = item.id
   try {
     if (
@@ -182,12 +188,13 @@ async function reevaluate(item: RawLogItem): Promise<void> {
     )
       return
     const result = await reevaluateRaw(item.id)
+    if (!isCurrent()) return
     ElMessage.success(
       `重评估完成：解析面 ${RAW_PARSE_STATE_LABELS[result.parse_state]}，重放资格 ${RAW_ELIGIBILITY_LABELS[result.replay_eligibility]} · 本次操作已记入审计`,
     )
     await load("raw")
   } catch (error) {
-    ElMessage.error(errorText(error, "重评估失败"))
+    if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "重评估失败"))
   } finally {
     actionBusyId.value = null
   }

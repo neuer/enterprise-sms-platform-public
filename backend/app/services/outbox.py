@@ -35,7 +35,12 @@ AND (state<>'pending' OR {OUTBOX_CAPACITY_AGE_SQL}<=now())
 """
 
 OUTBOX_BACKLOG_ALERT_SECONDS = 300
+SAFE_ERROR = re.compile(r"^[A-Za-z][A-Za-z0-9_.]{0,63}$")
 PHONE_IN_TEXT = re.compile(r"(?<!\d)1\d{10}(?!\d)")
+
+
+def _safe_error(value: str, *, default: str = "OutboxError") -> str:
+    return value if SAFE_ERROR.fullmatch(value) else default
 BATCH_REFERENCE = re.compile(r"^[0-9a-f]{32}$")
 UUID_REFERENCE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-"
@@ -443,6 +448,8 @@ class OutboxRepository(Protocol):
         event_id: UUID,
         lease_id: UUID,
         next_attempt_at: datetime,
+        *,
+        reason: str = "MarketWindowDeferred",
     ) -> None: ...
 
     async def fail_execution(
@@ -537,13 +544,18 @@ class OutboxDispatcher:
 
 
 class OutboxDeferred(RuntimeError):
-    """业务日历尚未到期；保留事件和失败预算，稍后重新检查权威策略。"""
+    """业务日历或资源准入尚未到期；保留事件和失败预算，稍后重新检查权威策略。"""
 
-    def __init__(self, next_attempt_at: datetime) -> None:
+    def __init__(
+        self,
+        next_attempt_at: datetime,
+        reason: str = "MarketWindowDeferred",
+    ) -> None:
         if next_attempt_at.tzinfo is None or next_attempt_at.utcoffset() is None:
             raise ValueError("deferred time must include timezone")
         super().__init__("business window deferred")
         self.next_attempt_at = next_attempt_at
+        self.reason = _safe_error(reason)
 
 
 class OutboxExecutor:
@@ -617,7 +629,7 @@ class OutboxExecutor:
         except OutboxDeferred as deferred:
             if lease_lost.is_set():
                 raise OutboxLeaseLost("outbox execution lease was lost") from None
-            if expected_type != "chunk.ready":
+            if expected_type not in {"chunk.ready", "import.ready"}:
                 await self.repository.fail_execution(
                     claim.event_id, claim.lease_id, "InvalidDeferral"
                 )
@@ -626,6 +638,7 @@ class OutboxExecutor:
                 claim.event_id,
                 claim.lease_id,
                 deferred.next_attempt_at,
+                reason=deferred.reason,
             )
             return cast(T, 0)
         except Exception as exc:

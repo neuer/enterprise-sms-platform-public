@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import os
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import SpooledTemporaryFile
 
@@ -12,7 +13,11 @@ from cryptography.exceptions import InvalidTag
 from redis.asyncio import Redis
 
 from app.core.bounded_executor import run_bounded
-from app.core.bulk_admission import bulk_task_admission
+from app.core.bulk_admission import (
+    BulkTaskBusy,
+    async_bulk_task_admission,
+    bulk_task_admission,
+)
 from app.core.jobtrack import tracked_job
 from app.core.worker_runtime import run_worker_async
 from app.services.blacklist import BlacklistRedis, RedisBlacklistCache
@@ -28,6 +33,7 @@ from app.services.imports import (
     ImportTooLarge,
     RemovedPhone,
 )
+from app.services.outbox import OutboxDeferred
 from app.services.runtime_policy import SqlRuntimePolicyLoader
 from app.settings import Settings, get_settings
 from app.tasks import background_task_options, celery_app
@@ -89,11 +95,21 @@ async def _discard_failed_source(
     await repository.clear_source(claim)
 
 
-async def process_import_once(import_id: str) -> int:
+def _defer_import_outbox(reason: str) -> OutboxDeferred:
+    return OutboxDeferred(datetime.now(UTC) + timedelta(seconds=15), reason=reason)
+
+
+async def process_import_once(
+    import_id: str,
+    *,
+    defer_on_contended: bool = False,
+) -> int:
     settings = get_settings()
     repository = SqlImportRepository(settings)
     claim = await repository.claim_parse(import_id)
     if claim is None:
+        if defer_on_contended and not await repository.is_parse_settled(import_id):
+            raise _defer_import_outbox("ImportParseActive")
         return 0
     crypto = CryptoService.from_settings(settings)
     policy = await SqlRuntimePolicyLoader(settings).load()
@@ -148,6 +164,8 @@ async def process_import_once(import_id: str) -> int:
                 if item.phone_hmac in blocked_active
             ]
             if not await repository.append_parse_batch(claim, accepted):
+                if defer_on_contended:
+                    raise _defer_import_outbox("ImportParseActive")
                 return 0
             valid_count += len(accepted)
             blacklisted_count += len(blocked)
@@ -176,21 +194,31 @@ async def process_import_once(import_id: str) -> int:
                     missing_ok=True,
                     timeout_s=5,
                 )
+            if defer_on_contended:
+                raise _defer_import_outbox("ImportParseActive")
             return 0
         await run_bounded(codec.remove, claim.source_file, timeout_s=5)
         await repository.clear_source(claim)
         return valid_count
+    except OutboxDeferred:
+        raise
     except ImportTooLarge:
         if await repository.fail_parse(claim, "IMPORT_TOO_LARGE"):
             await _discard_failed_source(repository, codec, claim)
+        elif defer_on_contended and not await repository.is_parse_settled(import_id):
+            raise _defer_import_outbox("ImportParseActive") from None
         return 0
     except ImportFormatError:
         if await repository.fail_parse(claim, "IMPORT_FORMAT_INVALID"):
             await _discard_failed_source(repository, codec, claim)
+        elif defer_on_contended and not await repository.is_parse_settled(import_id):
+            raise _defer_import_outbox("ImportParseActive") from None
         return 0
     except (InvalidTag, OSError, UnicodeError, ValueError):
         if await repository.fail_parse(claim, "IMPORT_PARSE_FAILED"):
             await _discard_failed_source(repository, codec, claim)
+        elif defer_on_contended and not await repository.is_parse_settled(import_id):
+            raise _defer_import_outbox("ImportParseActive") from None
         return 0
     except BaseException:
         await repository.release_parse(claim)
@@ -234,7 +262,11 @@ async def _process_import_outbox(import_id: str, event_id: str) -> int:
     async def effect(claim: OutboxClaim) -> int:
         if claim.args != (import_id,):
             raise ValueError("import parse outbox args mismatch")
-        return await process_import_once(import_id)
+        try:
+            async with async_bulk_task_admission():
+                return await process_import_once(import_id, defer_on_contended=True)
+        except BulkTaskBusy:
+            raise _defer_import_outbox("BulkAdmissionDeferred") from None
 
     return await OutboxExecutor(SqlOutboxRepository(settings)).run(
         UUID(event_id),
@@ -243,15 +275,19 @@ async def _process_import_outbox(import_id: str, event_id: str) -> int:
     )
 
 
+@bulk_task_admission
+def _process_import_admitted(import_id: str) -> int:
+    return run_worker_async(process_import_once(import_id))
+
+
 @celery_app.task(  # type: ignore[untyped-decorator]
     name="app.tasks.process_import",
     **background_task_options(soft_time_limit=120, time_limit=150),
 )
-@bulk_task_admission
 def process_import(import_id: str, outbox_event_id: str | None = None) -> int:
     if outbox_event_id is not None:
         return run_worker_async(_process_import_outbox(import_id, outbox_event_id))
-    return run_worker_async(process_import_once(import_id))
+    return _process_import_admitted(import_id)
 
 
 @celery_app.task(  # type: ignore[untyped-decorator]

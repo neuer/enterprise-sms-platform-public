@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import stat
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,7 @@ GIB = 1024**3
 DEFAULT_STORAGE_ROOT = Path("/var/lib/sms-platform")
 DEFAULT_ETC_DIR = Path("/etc/sms-platform")
 DEFAULT_DOCKER_ROOT = Path("/var/lib/docker")
+DEFAULT_HOST_MOUNTINFO = Path("/proc/1/mountinfo")
 
 
 @dataclass(frozen=True)
@@ -166,7 +168,11 @@ def _should_skip_vmdk_mount_check(etc_dir: Path) -> bool:
     return isinstance(doc, dict) and doc.get("topology_profile") == "single-disk-standard"
 
 
-def _resolve_mountinfo_path(explicit: Path | None) -> tuple[Path | None, list[str]]:
+def _resolve_mountinfo_path(
+    explicit: Path | None,
+    *,
+    allow_current_owner: bool = False,
+) -> tuple[Path | None, list[str]]:
     if explicit is not None:
         return explicit, []
     if os.environ.get("SMS_STORAGE_HOST_MOUNTINFO_CREDENTIAL") == "1":
@@ -175,7 +181,11 @@ def _resolve_mountinfo_path(explicit: Path | None) -> tuple[Path | None, list[st
             return None, ["mountinfo_credential_missing"]
         return Path(cred_dir) / "sms-host-mountinfo", []
     raw_env = os.environ.get("SMS_STORAGE_MOUNTINFO_PATH", "").strip()
-    return (Path(raw_env), []) if raw_env else (None, [])
+    if raw_env:
+        return Path(raw_env), []
+    if not allow_current_owner and sys.platform.startswith("linux"):
+        return DEFAULT_HOST_MOUNTINFO, []
+    return None, []
 
 
 def _inspect_mount_isolation(
@@ -184,8 +194,11 @@ def _inspect_mount_isolation(
     etc_dir: Path = DEFAULT_ETC_DIR,
     docker_root: Path = DEFAULT_DOCKER_ROOT,
     mountinfo_path: Path | None = None,
+    allow_current_owner: bool = False,
 ) -> list[str]:
-    target_path, cred_errors = _resolve_mountinfo_path(mountinfo_path)
+    target_path, cred_errors = _resolve_mountinfo_path(
+        mountinfo_path, allow_current_owner=allow_current_owner
+    )
     if cred_errors or target_path is None or _should_skip_vmdk_mount_check(etc_dir):
         return cred_errors
     try:
@@ -257,6 +270,7 @@ def run_preflight(
                 etc_dir=etc_dir,
                 docker_root=docker_root,
                 mountinfo_path=mountinfo_path,
+                allow_current_owner=allow_current_owner,
             )
         )
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from time import monotonic
@@ -69,6 +70,7 @@ __all__ = [
 ]
 
 LOGGER = logging.getLogger(__name__)
+_CUSTOM_ID_RE = re.compile(r"^[A-Za-z0-9]{32}$")
 
 
 class SqlReportRepository(_SqlReportApplyMixin, _SqlReportTimeoutMixin):
@@ -178,16 +180,26 @@ class SqlReportRepository(_SqlReportApplyMixin, _SqlReportTimeoutMixin):
         )
 
     async def filter_known_custom_ids(self, custom_ids: list[str]) -> list[str]:
-        if not custom_ids:
+        """过滤并回查合法 32 位 customId，以 char(32)[] 走唯一索引避免全表扫描。"""
+
+        candidates = sorted(
+            {
+                trimmed
+                for item in custom_ids
+                if isinstance(item, str)
+                and _CUSTOM_ID_RE.fullmatch(trimmed := item.strip()) is not None
+            }
+        )
+        if not candidates:
             return []
         engine = self._engine()
         async with engine.connect() as connection:
             result = await connection.execute(
                 text(
-                    "SELECT trim(custom_id) FROM sms_chunk "
-                    "WHERE trim(custom_id)=ANY(CAST(:custom_ids AS text[])) ORDER BY 1"
+                    "SELECT trim(custom_id) AS custom_id FROM sms_chunk "
+                    "WHERE custom_id = ANY(CAST(:custom_ids AS char(32)[])) ORDER BY 1"
                 ),
-                {"custom_ids": custom_ids},
+                {"custom_ids": candidates},
             )
             return [str(value) for value in result.scalars()]
 

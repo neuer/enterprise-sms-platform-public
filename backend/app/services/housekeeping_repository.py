@@ -101,7 +101,7 @@ PLANS = {
     ),
     "outbox": _DeletePlan(
         "outbox_event",
-        (("id", "uuid"),),
+        (("completed_at", "timestamptz"), ("id", "uuid")),
         "p.state='completed' AND p.completed_at IS NOT NULL "
         "AND p.completed_at < CAST(:cutoff AS timestamptz)-make_interval(days=>:job_days)",
     ),

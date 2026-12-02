@@ -25,6 +25,7 @@ import PhoneMask from "../../components/PhoneMask.vue"
 
 import ExportPasswordDialog from "../../components/ExportPasswordDialog.vue"
 import { useExportTask } from "../../composables/useExportTask"
+import { onSessionClearing } from "../../composables/useSessionGenerationGuard"
 
 const props = defineProps<{ active: boolean }>()
 
@@ -108,12 +109,25 @@ async function exportUnmatched(): Promise<void> {
     ),
   )
   if (created) ElMessage.success("对账导出任务已创建 · 本次操作已记入审计")
-  else ElMessage.error(exportError.value)
+  else if (exportError.value) ElMessage.error(exportError.value)
 }
 
 async function downloadUnmatchedExport(): Promise<void> {
   await downloadExportFile("unmatched-reports")
 }
+
+function clearUnmatchedState(): void {
+  unmatchedList.cancel()
+  unmatchedPhone.value = ""
+  unmatchedRange.value = null
+  exportDecrypted.value = false
+  unmatched.value = []
+  unmatchedTotal.value = 0
+  unmatchedPage.value = 1
+  errorMessage.value = ""
+}
+
+onSessionClearing(clearUnmatchedState, { runOnDispose: true })
 watch(
   () => props.active,
   (active) => {

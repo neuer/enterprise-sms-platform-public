@@ -58,6 +58,7 @@ from app.core.runtime_resources import (
     configure_runtime_resources,
 )
 from app.core.runtime_telemetry import create_runtime_monitor
+from app.services.usage_ledger.projection import cancel_active_rebuild_tasks
 from app.settings import Settings, get_settings
 from app.tasks import register_task_modules
 from app.tasks.scheduler import load_and_apply_job_intervals
@@ -139,6 +140,7 @@ def create_lifespan(
             if heartbeat is not None:
                 await heartbeat.stop()
             await drain_login_admissions()
+            await cancel_active_rebuild_tasks()
             await close_runtime_resources()
             close_bounded_executor()
 

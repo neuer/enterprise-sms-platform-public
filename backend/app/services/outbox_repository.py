@@ -27,14 +27,9 @@ from app.services.outbox import (
     OutboxLease,
     OutboxLeaseLost,
     OutboxStats,
+    _safe_error,
     validate_spec,
 )
-
-SAFE_ERROR = re.compile(r"^[A-Za-z][A-Za-z0-9_.]{0,63}$")
-
-
-def _safe_error(value: str) -> str:
-    return value if SAFE_ERROR.fullmatch(value) else "OutboxError"
 
 
 def _retry_audit_payload(
@@ -380,22 +375,34 @@ class SqlOutboxRepository(SqlRepositoryBase):
         )
 
     async def defer_execution(
-        self, event_id: UUID, lease_id: UUID, next_attempt_at: datetime,
+        self,
+        event_id: UUID,
+        lease_id: UUID,
+        next_attempt_at: datetime,
+        *,
+        reason: str = "MarketWindowDeferred",
     ) -> None:
-        """仅推迟尚未外呼的 chunk 事件，使用执行租约 CAS，日历等待不计失败。"""
+        """推迟尚未生效的 chunk/import 事件，使用执行租约 CAS，等待不计失败。"""
 
+        safe_reason = _safe_error(reason)
         await self._lease_update(
             """
             UPDATE outbox_event SET state='pending',
               attempts=GREATEST(0,attempts-1),next_attempt_at=:next_attempt_at,
-              capacity_eligible_at=:next_attempt_at,
-              last_error='MarketWindowDeferred',
+              capacity_eligible_at=CASE
+                WHEN event_type='chunk.ready' AND :reason='MarketWindowDeferred'
+                THEN :next_attempt_at
+                ELSE capacity_eligible_at
+              END,
+              last_error=:reason,
               lease_id=NULL,lease_expires_at=NULL,updated_at=now()
             WHERE id=:event_id AND state='processing' AND lease_id=:lease_id
-              AND lease_expires_at>now() AND event_type='chunk.ready'
+              AND lease_expires_at>now()
+              AND event_type IN ('chunk.ready','import.ready')
             """,
-            event_id=event_id, lease_id=lease_id,
-            params={"next_attempt_at": next_attempt_at},
+            event_id=event_id,
+            lease_id=lease_id,
+            params={"next_attempt_at": next_attempt_at, "reason": safe_reason},
         )
 
     async def fail_execution(
