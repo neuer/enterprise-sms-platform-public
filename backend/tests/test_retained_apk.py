@@ -127,6 +127,24 @@ def test_xml_libraries_retained_for_images_that_ship_them(
     assert versions == [version]
 
 
+@pytest.mark.parametrize("architecture", ["x86_64", "aarch64"])
+@pytest.mark.parametrize("component", ["api", "web", "postgres"])
+@pytest.mark.parametrize("package", ["libcrypto3", "libssl3"])
+def test_openssl_libraries_retained_for_alpine_324_images(
+    architecture: str, component: str, package: str
+) -> None:
+    """API/mailer、Web 与 PostgreSQL 均以 3.5.10-r0 覆盖基础层 OpenSSL（CVE-2026-124709）。"""
+    manifest = json.loads((ASSETS / "manifest.json").read_text())
+    versions = [
+        record["version"]
+        for record in manifest["packages"]
+        if record["component"] == component
+        and record["architecture"] == architecture
+        and record["package"] == package
+    ]
+    assert versions == ["3.5.10-r0"]
+
+
 @pytest.mark.parametrize(
     "path",
     ["deploy/vendor-apk/pool/x86_64/libexpat-2.10.0-r0.apk", "deploy/install-retained-apk.sh"],
