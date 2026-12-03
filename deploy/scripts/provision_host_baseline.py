@@ -32,7 +32,7 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
-from render_trusted_proxy_conf import parse_trusted_proxy_cidrs  # noqa: E402
+from render_trusted_proxy_conf import parse_proxy_host_cidrs  # noqa: E402
 from secret_primitives import (  # noqa: E402
     LockFileNotRegularError,
     acquire_exclusive_lock,
@@ -482,7 +482,7 @@ class HostBaselineProvisioner:
         if not any(part.strip() for part in raw_cidrs_text.split(",")):
             raise HostBaselineError("platform_env_trusted_proxy_missing")
         try:
-            nets = parse_trusted_proxy_cidrs(raw_cidrs_text)
+            nets = parse_proxy_host_cidrs(raw_cidrs_text)
         except ValueError as exc:
             raise HostBaselineError("platform_env_trusted_proxy_invalid") from exc
         required_ip = ipaddress.ip_address("172.31.250.1")

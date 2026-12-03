@@ -39,7 +39,7 @@ def test_raw_key_preserves_exact_material_and_v1_tokens(secret: str) -> None:
     assert ring.keys == {1: secret.encode("utf-8")}
     issuer = JwtService(secret, cast(AsyncKeyValue, object()))
     verifier = JwtService(secret, cast(AsyncKeyValue, object()))
-    token = issuer.issue_password_change(
+    token = issuer.issue_change_challenge(
         account_id=1, identity_id=2, provider_code="local", login_name="test-user"
     )
     assert jwt.get_unverified_header(token)["kid"] == "1"
@@ -108,7 +108,7 @@ def test_library_recursion_is_converted_at_decode_boundary(
     monkeypatch: pytest.MonkeyPatch,
     entry: str,
 ) -> None:
-    token = service.issue_password_change(
+    token = service.issue_change_challenge(
         account_id=1, identity_id=2, provider_code="local", login_name="test-user"
     )
 
@@ -122,7 +122,7 @@ def test_library_recursion_is_converted_at_decode_boundary(
 
 
 def test_valid_token_still_decodes(service: JwtService) -> None:
-    token = service.issue_password_change(
+    token = service.issue_change_challenge(
         account_id=1, identity_id=2, provider_code="local", login_name="test-user"
     )
     assert service._decode(token)["identity_id"] == 2

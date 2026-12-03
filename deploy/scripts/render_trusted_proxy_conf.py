@@ -24,7 +24,7 @@ CONTAINER_LOOPBACK_NETWORKS: tuple[PlaintextOrProxyNetwork, ...] = (
 )
 
 
-def parse_trusted_proxy_cidrs(raw: str) -> list[PlaintextOrProxyNetwork]:
+def parse_proxy_host_cidrs(raw: str) -> list[PlaintextOrProxyNetwork]:
     """解析并校验可信代理精确单主机 CIDR（强制 strict=True 且 IPv4 /32、IPv6 /128）。"""
     networks: list[PlaintextOrProxyNetwork] = []
     for item in (part.strip() for part in raw.split(",")):
@@ -48,9 +48,6 @@ def parse_trusted_proxy_cidrs(raw: str) -> list[PlaintextOrProxyNetwork]:
     return networks
 
 
-_parse_cidrs = parse_trusted_proxy_cidrs
-
-
 def render(mode: str, cidrs: str) -> str:
     if mode not in {"0", "1"}:
         raise ValueError("SMS_EXTERNAL_TLS_MODE 必须是 0 或 1")
@@ -65,7 +62,7 @@ def render(mode: str, cidrs: str) -> str:
             "    default 1;\n"
             "}\n"
         )
-    networks = _parse_cidrs(cidrs)
+    networks = parse_proxy_host_cidrs(cidrs)
     if not networks:
         raise ValueError(
             "SMS_EXTERNAL_TLS_MODE=1 但未配置 SMS_TRUSTED_PROXY_CIDRS，拒绝启动"
