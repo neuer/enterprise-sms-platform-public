@@ -242,7 +242,7 @@ class _JwtCodecMixin:
     def _session_mode_key(session_id: str) -> str:
         return f"auth:jwt:session-mode:{session_id}"
 
-    def issue_password_change(
+    def issue_change_challenge(
         self,
         *,
         account_id: int,
@@ -250,6 +250,7 @@ class _JwtCodecMixin:
         provider_code: str,
         login_name: str,
     ) -> str:
+        """签发本地账号首次改密的一次性 HS256 挑战令牌（非明文口令）。"""
         if account_id < 1 or identity_id < 1 or provider_code != "local":
             raise ValueError("password change token requires a local identity")
         now = self.clock()

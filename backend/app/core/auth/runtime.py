@@ -260,7 +260,7 @@ class AuthFacade:
                 record_access_only=True,
             )
         if user.must_change_password:
-            change_token = self.tokens.issue_password_change(
+            change_token = self.tokens.issue_change_challenge(
                 account_id=user.account_id,
                 identity_id=user.identity_id,
                 provider_code=user.provider_code,

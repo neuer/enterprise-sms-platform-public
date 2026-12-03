@@ -1843,7 +1843,7 @@ async def test_jwt_rejects_old_username_subject_and_password_change_tokens() -> 
     with pytest.raises(InvalidCredentials):
         await service.verify(legacy)
 
-    change_token = service.issue_password_change(
+    change_token = service.issue_change_challenge(
         account_id=8,
         identity_id=18,
         provider_code="local",

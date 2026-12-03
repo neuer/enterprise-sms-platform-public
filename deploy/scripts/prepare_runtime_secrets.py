@@ -42,6 +42,7 @@ from secret_primitives import (  # noqa: E402
     BROKER_ACL_NAME,
     BROKER_DERIVED_SLOTS,
     BROKER_ROLES,
+    BROKER_ROOT_SLOT,
     CANONICAL_SLOTS,
     DB_ROLE_SLOTS,
     DEV_ONLY_SLOTS,
@@ -77,7 +78,7 @@ BROKER_DERIVED_SECRET_NAMES = frozenset(item for item in BROKER_DERIVED_SLOTS)
 BACKEND_SECRET_NAMES = (CANONICAL_SECRET_NAMES | BROKER_DERIVED_SECRET_NAMES) - {
     "db_owner_password",
     REDIS_PEM_SLOT,
-    "redis_broker_password",
+    BROKER_ROOT_SLOT,
 }
 POSTGRES_SECRET_NAMES = frozenset(DATABASE_PASSWORD_NAMES)
 MIGRATE_SECRET_NAMES = frozenset({"db_owner_password", *AUDIT_SLOTS})
@@ -525,7 +526,8 @@ def broker_runtime_material(seed: bytes) -> dict[str, bytes]:
         "+sadd +srem +smembers +publish +subscribe +psubscribe +unsubscribe "
         "+punsubscribe +eval +evalsha +script|load +watch +unwatch"
     )
-    monitor_hash = hashlib.sha256(seed).hexdigest()
+    # Redis 7 ACL 文件格式固定要求 #<sha256_hex>；输入为宿主持有的高熵机器根种子而非人类口令。
+    monitor_hash = hashlib.sha256(seed).hexdigest()  # codeql[py/weak-sensitive-data-hashing]
     lines = [
         "user default off",
         "user sms_broker on #"
@@ -589,7 +591,7 @@ def _materialize_generation(
     redis_tls_public_metadata: bytes | None = None,
     redis_tls_public_metadata_owner: tuple[int, int] = (0, 0),
 ) -> None:
-    values = {**values, **broker_runtime_material(values["redis_broker_password"])}
+    values = {**values, **broker_runtime_material(values[BROKER_ROOT_SLOT])}
     generations_root = runtime_root / "generations"
     _ensure_directory(generations_root, 0o700, "generation root")
     old_target = relative_current_target(runtime_root)

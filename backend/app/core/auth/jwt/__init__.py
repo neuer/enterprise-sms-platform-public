@@ -583,7 +583,7 @@ class JwtService(_JwtCodecMixin):
 
     @staticmethod
     def password_change_digest(token: str) -> str:
-        """只返回改密令牌的不可逆 SHA-256 指纹，供数据库单次状态绑定。"""
+        """只返回已签名短期改密 JWT 的不可逆 SHA-256 指纹，供数据库单次状态绑定。"""
 
         return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
