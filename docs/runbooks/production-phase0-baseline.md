@@ -58,29 +58,25 @@ VPN ─▶ 企业 TLS/入口 ─────────────────
 1. 选择一个不可变候选 commit，等待正式 CI/G2、`verify_ci_commit.py` 核验、四个最终镜像的独立 Trivy、SBOM 与 Release Gate `release-gate.json` attestation 完成。GitHub 短时不可达只能重试，不能把缺失证据解释为通过。
 2. 受控提升链路核验 GitHub Release Gate attestation 与受保护 `main` CI 门禁后，将四个不可变 `image@sha256:RepoDigest` 推送至内部受控 Registry（或受控预加载）并生成精简 5 字段 `manifest.json`（`schema_version`/`release_id`/`git_sha`/`built_at`/`images`）。禁止裸上传、未固定 digest 标签、现场构建或 raw Compose。Compose、迁移和受控脚本的精确 commit 仍通过内网只读 Git 镜像安装；生产不得直连 GitHub。
 3. 预生产使用将要在生产激活的**同一 digest 候选与 `manifest.json`**，完成安装、迁移、认证、企微+公司邮件告警、
-   备份恢复、旧系统切回和最小真实厂商链路演练。
+   备份恢复、旧系统切回与 Mock 厂商链路演练。真实厂商验收只在获批生产配置及窗口中执行。
 4. 全新空主机只执行一次 `release bootstrap --manifest ... --confirm-empty-host` 建立首个
    succeeded 基线；后续使用 `release prepare` → `release activate` → `release status`。所有发布状态变更均在同一个受控生命周期锁（`lifecycle.lock`）内串行执行；含 schema 演进的已成功版本通过构建新 commit、新 `image@sha256:RepoDigest` 走标准 `prepare -> activate` 前推发布，无破坏性 schema 变更时也可对历史已知成功版本执行受控 `release rollback`。所有生产动作都必须经过
    `sudo /usr/local/sbin/sms-compose`；
    Phase 0 不授权 raw Compose，也不改变迁移失败时 schema 不自动回退的约束。
-5. 常规发布可由唯一技术管理员执行；另一名具名的业务负责人或变更审批人
-   以独立身份复核候选、变更窗、备份和回退条件，不要求其持有平台管理员账号，
-   也不得共享管理员凭据。两个 ID 必须对应两名真实人员；无第二人可复核时为
-   上线/恢复治理 No-Go，禁止同人使用两个 ID。身份与审批记录填写到 `[HANDOVER]`。
-6. 每次更新先在预生产使用**将要激活的同一 digest 候选**验收。生产激活失败由 `release_manager.py` 在生命周期锁内自动回退上一已知良好版本并复验就绪探针，或按受控状态机执行前推发布 / `release rollback`；若涉及迁移、`recovery_required` 或 Redis 门禁冲突，保持 No-Go/停服处理。失败后保留版本记录与旧镜像供审计，禁止无范围 prune。
+5. 按[生产发布流程](../../MAINTENANCE.md#生产发布)在变更单记录候选、维护窗口、备份、回退条件与实际复核方式。Phase 0 单人发布可由同一具名管理员执行并自复核；涉及恢复材料发放、一次性恢复机安装及事故切回时，仍须满足对应的独立见证和审批要求。
+6. 每次更新先在预生产使用**将要激活的同一 digest 候选**验收。激活失败时，有现役基线才会尝试恢复原有镜像配置并复验就绪和队列探针。无基线或补偿失败时记为 `failed`；若迁移兼容性不明、激活补偿失败或 Redis 门禁冲突，保持 No-Go/停服处理。失败后保留版本记录与旧镜像供审计，禁止无范围 prune。
 
 ## 生产初始化与隔离
 
 1. 创建全新的生产数据库、数据卷、运行目录和备份目录；不得从公有云测试环境复制 volume、
    dump、用户表、手机号、消息、raw、审计或 Redis 数据。
    首次 bootstrap 前，七个固定 Compose bind 源目录、独立备份目录、`sms-platform`
-   容器/volume 清单和 release 根必须全部为空；正式入口只读确认，不会自动删除或“修复”已有内容。
+   容器/volume 清单和 release 根必须全部为空。发布负责人应逐项读回并留证；`release bootstrap` 只拒绝已有 `current.json` 的主机，不盘点卷或数据内容。
 2. 在生产边界独立生成 26 件 canonical secrets（含三个 Redis ACL 密码）和另行保管的备份口令。新增
    `redis_tls_server_key` 只复制到 `current/redis`，不得进入 backend。只核对名称、版本、属主
    和权限，不把值写入命令参数、`.env`、Git、日志、工单或发布证据。
 3. 仅空系统通过正式入口初始化首个本地管理员，但必须在 production bootstrap、首份生产加密
-   备份及隔离恢复验真全部通过之后。变更复核的第二人是另一名具名的自然人，
-   不是必须新建的第二个平台管理员账号。是否启用 AD 仍需
+   备份及隔离恢复验真全部通过之后。恢复材料的独立见证人无需平台管理员账号。是否启用 AD 仍需
    生产 LDAP 地址、CA、bind secret、组映射和故障行为的独立验收，未确认时不得把 AD 写成
    首发已就绪。
 4. 如需模板或非敏感配置，由业务负责人列白名单后在生产重新录入并审计。任何含 secret、PII
@@ -136,7 +132,7 @@ VMware/宿主外监控补充。生命周期和存储脚本只产出 journal 事�
 
 ### T0 激活
 
-1. 复核 `manifest.json` SHA-256、四个 `image@sha256:RepoDigest`、GitHub Release Gate attestation、CI commit 核验结果、同 digest 预生产恢复证据、Redis No-Go 已闭合和双人审批。
+1. 复核 `manifest.json` SHA-256、四个 `image@sha256:RepoDigest`、GitHub Release Gate attestation、CI commit 核验结果、同 digest 预生产恢复证据、Redis No-Go 已闭合及变更单的具名审批/复核记录。
 2. 全新空主机通过正式入口执行一次 `release bootstrap --confirm-empty-host`，记录 baseline
    release ID、迁移 head 和运行态读回后再启用 systemd；后续更新才执行 prepare/activate/status。
 3. 在初始化管理员、创建生产 API Key 或开放流量之前，手动触发首份生产加密备份，校验 manifest
@@ -147,11 +143,11 @@ VMware/宿主外监控补充。生命周期和存储脚本只产出 journal 事�
    预生产不得安装生产 recovery bundle、备份口令或 generation ID，也不得承担该演练。
    generation ID 只是非敏感标签，不是材料内容的摘要、MAC 或密码学绑定证明。离机 escrow
    必须按 manifest 所记 ID 原子发放不可变整包，由两名真实人员见证来源与一次性恢复机
-   provision；历史 data AES/HMAC、四个 audit keys（按需含 alert pair）只能来自该整包。
+   provision；历史 data AES/HMAC、API Key pepper 和四个 audit keys（按需含 alert pair）只能来自该整包。
    代码/报告的 ID 相等与 probe 成功只能证明当次已安装材料能读取其覆盖样本，不能证明 escrow
    provenance、所有历史行或未来仍可取得材料；该外部证据缺失即 T0 No-Go。
    该时点 `sms_message` 应为 0。schema v2 报告的
-   `crypto_probe_receipts.pre_migration`/`post_migration` 必须各自严格覆盖 16 个固定密文字段，
+   `crypto_probe_receipts.pre_migration`/`post_migration` 必须各自严格覆盖 15 个固定密文字段，
    `counts.encrypted_rows=0`、全部 `coverage.rows=0`、`status=not_applicable_empty`；绑定 pre
    的 `checks.historical_ciphertext_validation` 也必须为 `not_applicable_empty`。这只构成
    初始化前空库门禁，不能证明未来生产历史密文可恢复。
@@ -165,7 +161,7 @@ VMware/宿主外监控补充。生命周期和存储脚本只产出 journal 事�
 年龄、企微/邮件送达和新旧系统路由。证据不含手机号、HMAC、密钥、内部地址或原始日志。
 首批最小 notice 产生至少一条 `sms_message` 后，须在 3 天观察期内再生成一份生产快照，并在新
 的一次性空白隔离恢复机完成同一显式恢复；报告必须同时满足 `table_counts.sms_message>0`，
-两份 receipt 对 17 字段精确闭集的逐字段逐实际版本样本均为 `performed`，且绑定检查为
+两份 receipt 应分别覆盖 15 个字段并对各非空字段逐实际版本抽样，状态均为 `performed`，且绑定检查为
 `performed`。样本证据不得外推为所有历史行、alert 历史密文/keypair 或 `audit_log` MAC；
 该证据未闭合前，不得扩大到更多应用、verify 或 market。
 
@@ -175,7 +171,7 @@ VMware/宿主外监控补充。生命周期和存储脚本只产出 journal 事�
    重试，关闭新入口并停用对应 API Key，确保调用方不会同时投向新旧路由。在生产变更单归档审批时间、
    `outage_start`（不得改写为停服命令执行时刻）与回退决策人。
 2. 先停止 `sms-platform.service` 及 lifecycle timers（`sudo systemctl stop sms-platform.service sms-partition-maintenance.timer sms-backup.timer sms-lifecycle-status.timer`），
-   如需对数据库只读盘点在途状态，再通过受控包装器执行 `sudo /usr/local/sbin/sms-compose up -d postgres redis`，
+   如需对数据库只读盘点在途状态，再通过受控包装器执行 `sudo /usr/local/sbin/sms-compose up -d postgres redis redis-auth redis-control`，
    并通过 `sudo /usr/local/sbin/sms-compose ps -a` 逐项读回确认
    `web/api/worker-realtime/worker-report/worker-bulk/worker-callback/outbox-dispatcher/beat` 均处于停止态，仅保留 PostgreSQL 和三个
    Redis 数据服务。
@@ -206,7 +202,7 @@ VMware/宿主外监控补充。生命周期和存储脚本只产出 journal 事�
 - RPO 缺口没有冻结调用方重试、厂商事实核对和未知结果禁止重发的 gap-fence；
 - 只有 generation ID 相等或 probe receipt，没有离机 escrow 原子不可变整包、保留记录、
   两名真实人员见证来源和一次性恢复机 provision 的外部证据；
-- 存在 unresolved `uncertain`、迁移失败、`recovery_required` 或其他正式发布门禁失败。
+- 存在 unresolved `uncertain`、迁移失败、发布补偿失败或其他正式发布门禁失败。
 
 冷备、备出口和跨机房备份本身暂非首发 No-Go，但缺失状态必须留在变更单残余风险中，且
 不得用“VMware 双机房”“裸光纤”或“旧系统可切回”包装成新平台灾备证据。

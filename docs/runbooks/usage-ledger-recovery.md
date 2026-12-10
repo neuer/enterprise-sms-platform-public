@@ -1,6 +1,6 @@
 # 配额与频控事实账本恢复手册
 
-PostgreSQL 的 `usage_reservation`、配额明细、频控主体/alias/明细和 `usage_projection` 是唯一事实；Redis 只保存带版本的绝对值投影。发送入口遇到 Redis 不可确认、ready marker 缺失且正在重建时返回 HTTP 503 `USAGE_PROJECTION_UNAVAILABLE`。不得临时关闭此失败关闭边界，也不得手工把 Redis 计数设为零。
+PostgreSQL 的 `usage_reservation`、配额明细、频控主体/alias/明细和 `usage_projection` 是唯一事实；Redis 只保存带版本的绝对值投影。发送入口遇到 Redis 不可确认、已有重建进行中或不能建立有效 ready marker 时返回 HTTP 503 `USAGE_PROJECTION_UNAVAILABLE`。不得临时关闭此失败关闭边界，也不得手工把 Redis 计数设为零。
 
 HMAC 轮换或并发若使同一号码出现多个 `usage_frequency_subject`，主体归并必须同时把
 verify/market 窗口的 `usage_projection` 绝对值写入 canonical 键。只改 alias/entry 会留下
@@ -15,7 +15,7 @@ expires_at 已过期的 canonical 墓碑供后续驳回/过期/取消释放命�
 > 修复变更。5 分钟巡检恢复超时预留，确认漂移后按事实表执行版本化绝对覆盖并复核；
 > 不得用容器命令或 Redis 手工改数代替。发送入口自身的 `ensure_ready` 自动重建仍是
 > ready marker 缺失时的正式路径：PostgreSQL 存在有效事实时，它先抢短时重建锁，再按
-> 事实表覆盖；抢锁失败、Redis 不可确认或重建失败时继续返回 503。两条自动路径都不授权
+> 事实表覆盖；数据库确认没有当前有效投影时可直接建立当天 marker。抢锁失败、Redis 不可确认或重建失败时继续返回 503。两条自动路径都不授权
 > 任何人工容器命令。
 
 ## 状态与自动恢复
@@ -26,7 +26,7 @@ expires_at 已过期的 canonical 墓碑供后续驳回/过期/取消释放命�
 - `released`：Outbox 已把当前绝对投影覆盖到 Redis，重复消费不再扣减。
 - `uncertain`：PostgreSQL 已写入事实，但 Redis 投影写入未确认；发送失败关闭，巡检会把超时预留转为释放请求。
 
-`app.tasks.reconcile_usage_projection` 每 5 分钟恢复超过 10 分钟的 `reserved/uncertain` 预留，比较 PostgreSQL 与 Redis 的聚合差异；差异非零时按事实表做版本化绝对覆盖并再量一次。指标为：
+`app.tasks.reconcile_usage_projection` 每 5 分钟恢复超过 10 分钟的 `reserved/uncertain` 预留，比较 PostgreSQL 与 Redis 的聚合差异；差异非零时按事实表做版本化绝对覆盖并再量一次；零漂移时仍检查 ready marker 和遗留重建屏障，并尝试恢复。指标为：
 
 - `sms_usage_projection_drift_dimensions{kind="quota|frequency"}`；
 - `sms_usage_projection_drift_absolute_delta{kind="quota|frequency"}`。
@@ -51,7 +51,7 @@ uv run python -m app.cli usage-ledger-explain --reservation-id <UUID>
 ## Redis flush 或漂移后的安全重建
 
 1. 记录当前两组漂移指标、Outbox backlog/dead 数量和 API 503 比例，不读取或导出号码维度。
-2. 确认 PostgreSQL 正常且 0028 迁移已到 head；不要清空事实表、改写状态或删除 Outbox。
+2. 确认 PostgreSQL 正常，数据库 Alembic head 与当前发布清单一致；不要清空事实表、改写状态或删除 Outbox。
 3. 保持发送失败关闭并停止手工处置。由一个受控发送请求触发 `ensure_ready` 的自动重建；并发
    请求在锁持有或依赖不可确认期间继续 503，不得靠重试风暴催促恢复。Lua 版本比较必须拒绝旧
    快照覆盖更新值，自动重建审计只记录聚合维度数量。
@@ -72,7 +72,7 @@ uv run python -m app.cli usage-projection-rebuild
 
 ## 保留与降级
 
-`usage_ledger_retention_days` 默认 90 天。housekeeping 仅删除超过保留期、窗口已过期且状态为 `released/committed` 的事实，并清理无引用频控主体；活动预留和释放中的事实不会删除。降级 0028 前必须没有未释放事实和 `usage.release` 事件，否则迁移拒绝执行。
+`usage_ledger_retention_days` 默认 90 天。housekeeping 仅删除超过保留期、窗口已过期且状态为 `released/committed` 的事实，并清理无引用频控主体；仍有关联分片分摊、活动预留或正在释放的事实继续保留。当前 Alembic 基线禁用 downgrade，恢复按发布与备份手册操作。
 
 ## Web unknown 人工重发主体
 

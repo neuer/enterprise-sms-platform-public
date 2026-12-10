@@ -1,6 +1,6 @@
 # Resend 安全日报投递伴生容器
 
-> **生产 No-Go：** 当前伴生 mailer 仍是第五个本地 build 镜像，下面的目录默认落在 checkout，
+> **生产 No-Go：** mailer 是独立的第五个镜像，CI 与 Release Gate 已保留其单独扫描和归档；开发配置默认使用 checkout 目录，
 > collector 也尚未纳入受控宿主资产升级，access log 没有 Runtime VMDK 容量门禁和 rotate/reopen
 > 资产。正式发布、绝对 Runtime 路径、轮转和升级合同闭合前，禁止在生产执行本页的 build/up 或
 > enable 命令；本页命令只用于开发/预生产修复验证。
@@ -13,8 +13,7 @@
 > `control/requests`、`control/results`、`config` 为 `10001:10001 0700`，
 > `nginx` 为 `101:101 0750`。禁止盲目递归 `chown/chmod`，数字 UID/GID 不匹配必须
 > 失败关闭。此路径、`/etc/sms-platform/platform.env`、
-> `/etc/sms-platform/secrets`、root-owned commit 批准标记、完整 tracked-tree snapshot、
-> `current` 与 launcher-last bootstrap 均完成并读回前，生产 No-Go 不得关闭。
+> `/etc/sms-platform/secrets`及生产 collector、mailer 激活与日志轮转验收均完成并读回前，生产 No-Go 不得关闭。
 > V1 目标正常发布权威是内部 Git + 私有 Registry + 发布证据；下文
 > `deploy/security-report-*` 和 `/opt/sms-platform/...` 仅保留开发/预生产语境。
 
@@ -61,7 +60,7 @@ docker compose -f deploy/security-report/docker-compose.yml --profile send up -d
 
 mailer 以 UID 10001 非 root 运行，只读根文件系统、无 Linux capabilities、无入站端口。它只读取 UI 同步的 `/run/config/resend.json` 和脱敏 control 请求，通过 `api.resend.com:443/emails` 投递，再把不含正文、地址或 Key 的结果写回 control 目录。
 
-mailer 现在由 CI 与 Release Gate 独立冷构建、扫描并保留同一 image ID 的归档，详见[依赖与证据手册](../../docs/runbooks/container-dependency-retention.md)。它仍不属于核心四镜像 manifest 或 test_update 快速更新集合。以上本地 build 仅用于开发/预生产验证，不继承 CI 扫描证据；交付已扫描制品时必须校验独立报告与归档，使用精确 image ID 和 `up --no-build`。mailer 脚本或模板变更需重新走独立门禁，平台快速更新不会代为部署。
+mailer 现在由 CI 与 Release Gate 独立冷构建、扫描并保留同一 image ID 的归档，详见[依赖与证据手册](../../docs/runbooks/container-dependency-retention.md)。它仍不属于核心四镜像 manifest 或 核心发布回退集合。以上本地 build 仅用于开发/预生产验证，不继承 CI 扫描证据；交付已扫描制品时必须校验独立报告与归档，使用精确 image ID 和 `up --no-build`。mailer 脚本或模板变更需重新走独立门禁，核心发布状态机不会代为部署。
 
 主 Compose API 需要挂载 `./security-report-config` 和 `./security-report-control`；独立 mailer 只读前者、读写后者。日报生成任务仍由 bulk worker 每分钟检查，在上海时间 08:00 后消费前一自然日的脱敏快照；缺少快照时记录 `unavailable`，不会用 0 伪造指标。
 

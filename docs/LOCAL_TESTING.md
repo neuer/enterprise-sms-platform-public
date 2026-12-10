@@ -16,7 +16,7 @@ scripts/local_test.sh up
 scripts/local_test.sh status
 ```
 
-脚本会创建缺失的开发 `.env` 和 26 件 mock secrets，使用 dev profile 构建全栈，等待 API/mock 健康并执行幂等 `seed-dev`。已有 secret 内容不会被覆盖或打印。默认端口为：
+脚本会创建缺失的开发 `.env` 和 26 件 mock secrets，使用 dev profile 构建全栈，等待 API/mock 健康并执行幂等 `seed-dev`。已有有效随机 secret 会复用；历史固定 Mock 登录口令会轮换，脚本不打印 secret。默认端口为：
 
 - Web 登录：<http://localhost:18180/login>
 - API 存活：<http://localhost:18100/livez>
@@ -35,7 +35,7 @@ WEB_PORT=28080 API_PORT=28000 MOCK_VENDOR_PORT=29028 scripts/local_test.sh up
 此端口授权只接受单行环境配置，`ENVIRONMENT` 必须是唯一的等号赋值；冒号、裸键、
 多行值或 shell 环境冲突均拒绝，不按猜测结果开放端口。
 `perf_smoke.py`、`security_acceptance.py` 和 `e2e_api.py` 的默认
-8000 URL 只适用于该开发覆盖；其他环境按对应入口地址及授权流程执行。
+8000 URL 仅适用于显式以 8000 发布 API 的开发覆盖。本脚本默认使用 18100（Mock 19128），运行这些工具时应显式传入本次发布的地址。
 
 入口限额回归可运行 `python scripts/verify_nginx_admission.py`：使用候选 Dockerfile 的
 固定镜像摘要，在无外网、无宿主发布端口的临时容器中验证单来源/共享 NAT、全局、导入
@@ -61,7 +61,7 @@ scripts/local_test.sh up
 | `operator01` | 操作员 | Web 发送、批次、回复与本部门数据 |
 | `viewer01` | 查看员 | 本部门只读查询与报表 |
 
-密码由测试负责人从本机 `deploy/secrets/ldap_bind_password` 的 0600 文件通过受控渠道提供；不要把值复制到聊天、截图、Issue 或命令参数。浏览器打开 Web 登录地址，**确认登录页选中「AD 账号」认证源**（四个 seed 账号均为 AD 身份；若本地与 AD 同时启用，页面初始选中「本地账号」，误用本地认证源会提示认证失败），再输入任一用户名与该轮密码即可。登录使用现有 `/api/v1/web/auth/login` 获取 Bearer access JWT，refresh 由 HttpOnly Cookie 保存；退出会调用服务端吊销接口、清除 refresh Cookie 并清理浏览器会话。切换角色时先点击右上角“退出”，不要手工复用旧 token。
+密码由测试负责人从本机 `deploy/secrets/ldap_bind_password` 的 0600 文件通过受控渠道提供；不要把值复制到聊天、截图、Issue 或命令参数。浏览器打开 Web 登录地址，**在登录会话选择「AD 账号」**。四个 seed 账号均为 AD 身份。回访时若沿用上次的「本地账号」，先切换为「AD 账号」，再输入相应用户名与该轮密码即可。登录使用现有 `/api/v1/web/auth/login` 获取 Bearer access JWT；支持 Web Locks 的浏览器以 HttpOnly Cookie 刷新，无 Web Locks 的浏览器采用 access_only，页面刷新后需重新登录；退出会调用服务端吊销接口、清除 refresh Cookie 并清理浏览器会话。切换角色时先点击右上角“退出”，不要手工复用旧 token。
 
 连续五次输错密码会建立可恢复的账号失败标记并在当次返回 423；从未触发 IP 限流的出口提交正确凭据并完成账号绑定后会自动清除该标记，无需重置数据。同 IP 高频失败仍会独立触发限流；登录失败不需要销毁测试数据，按认证状态定位原因。
 
@@ -74,7 +74,7 @@ scripts/local_test.sh down    # 停止容器，保留数据卷
 
 `scripts/local_test.sh reset` 会删除本地测试卷并重新 seed；仅在操作者明确要求重建该环境数据时使用，不作为首次运行、修复测试或处理登录失败的默认步骤。
 
-`scripts/local_test.sh` 把开发 profile 的 mock-vendor 模板/签名编号和审核状态写在 `.test-update/mock-vendor-catalog`（可用 `SMS_MOCK_CATALOG_DIR` 覆盖），并在启动前把该目录设为可写。未设置该变量时，Compose 使用命名卷 `mock-vendor-catalog`；镜像内目录属主是 10001，避免把宿主目录建成 root 后容器无法写入。普通 `down`/`up`/`restart` 与 PostgreSQL 卷一起保留这些编号，避免重启后从 1 重新分配并与旧绑定冲突。该目录只含版本、序列和 ID/状态，不含模板正文、签名文本、短信、号码或凭据。`/_mock/state` 的 `reset` 只清易失队列；`reset_catalog` 才会清空目录。目录损坏、过大或版本不受支持时，`up`/`status` 会停止绑定验收，不会把序列静默回零。首次迁移到该目录时，若数据库里已有厂商编号而目录为空，同样停止验收。只有在隔离测试环境、并且明确授权成对重建时，才执行 `scripts/local_test.sh reset`（同时删除数据库卷和该目录卷）。不要为了继续验收去改死信、放宽厂商编号唯一约束或删除未知卷。
+`scripts/local_test.sh` 把开发 profile 的 mock-vendor 模板/签名编号和审核状态写在 `.test-update/mock-vendor-catalog`（可用 `SMS_MOCK_CATALOG_DIR` 覆盖），并在启动前把该目录设为可写。直接使用基础 Compose 且未设置该变量时使用命名卷 `mock-vendor-catalog`；镜像内目录属主是 10001，避免把宿主目录建成 root 后容器无法写入。普通 `down`/`up`/`restart` 与 PostgreSQL 卷一起保留这些编号，避免重启后从 1 重新分配并与旧绑定冲突。该目录只含版本、序列和 ID/状态，不含模板正文、签名文本、短信、号码或凭据。`/_mock/state` 的 `reset` 只清易失队列；`reset_catalog` 才会清空目录。目录损坏、过大或版本不受支持时，`up`/`status` 会停止绑定验收，不会把序列静默回零。首次迁移到该目录时，若数据库里已有厂商编号而目录为空，同样停止验收。只有在隔离测试环境、并且明确授权成对重建时，才执行 `scripts/local_test.sh reset`（删除数据库卷并清理仓库 .test-update/ 下的 Mock 目录；自定义到该范围外的宿主目录会保留）。不要为了继续验收去改死信、放宽厂商编号唯一约束或删除未知卷。
 
 查看安全日志时禁止开启 shell trace，也不要输出 `deploy/secrets/` 或 `dev-apikeys.txt` 内容：
 
@@ -89,4 +89,4 @@ docker compose -f deploy/docker-compose.yml logs --since=10m api worker-realtime
 - `.env`、26 件本地测试 secrets、开发 API Key、数据库卷均是本机测试资产，已被 Git
   忽略；已有安全随机值会复用，旧式固定开发凭据会自动轮换；仍不得上传、复制到聊天或
   用于生产。
-- 若要验证真实 LDAP/厂商，请按 `HANDOVER.md` 在隔离预生产执行，不能通过修改本地脚本绕过 mock-only 断言。
+- 真实 LDAP 的验证条件见 [交接手册](../HANDOVER.md)。真实厂商仅允许在经批准的 production 配置下访问，development/test 始终使用厂商 Mock。

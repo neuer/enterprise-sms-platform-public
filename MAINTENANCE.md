@@ -35,7 +35,7 @@ git push -u origin <branch>
 后端依赖使用 `uv --locked`，不允许检查过程改写锁文件。
 
 推送时，`pre-push` Hook 会扫描工作区和即将公开的提交，只报告文件/规则而不回显命中内容。
-owner 分支会自动创建 Draft PR；当前公开仓库没有自动 Ready/合并工作流。
+仓库 owner 推送非 main 分支且该分支没有开放 PR 时，工作流自动创建 Draft PR。Ready 与合并由维护者执行。自动生成的 PR 正文仍含独立评审提示；该工作流只创建草稿，实际评审要求由分支保护和 ruleset 决定。
 精确 push CI 成功且用户已授权合并后，可将 PR 改为 Ready 并请求 squash merge。
 项目流程不再额外要求独立 Code Review 或逐提交的口头评审确认；评审要求以 GitHub
 实际生效的分支保护和 ruleset 为准，已配置的 required reviews 仍须满足。
@@ -52,7 +52,7 @@ SHA。旧 `post_merge_*` 参数与 PR 证据复用入口已退役，人工运行
 
 CI 每次独立运行检查，不读取本地免检回执。门禁/前端契约由完整后端清单执行；
 前端专用变更在 changes 中补跑 Python 契约。CI 控制入口变更覆盖全部相关 job；
-README、CONTRIBUTING 及普通 Markdown 文档只执行规格/不变量检查并返回 `ci-gate`，
+普通分支只改 README、CONTRIBUTING 或分类器认定的普通 Markdown 文档时，`changes` 仍校验规格、不变量、公开仓库边界和发布元数据，再由 `ci-gate` 汇总，
 不能用 workflow 级 paths-ignore 跳过 required check。受保护运行手册、产品契约和未知
 源代码路径仍保留相应校验；main、定时及人工运行一律全检。
 后端单元测试拆为 5 片，隔离 PostgreSQL/Redis 按模块拆为 4 片，在独立 Ubuntu runner
@@ -74,8 +74,8 @@ Python 同一分片同时覆盖 `app`、`scripts`、`deploy/scripts`，后两组
 full G2 复用 `scripts/run_backend_tests.sh full <临时证据目录>` 和相同静态入口，
 不再重复执行关键 marker 子集。普通分区仅保留公开快照缺失文档与本机无 Lua 的明确例外。
 
-CI 按风险运行组件门禁；认证/授权/审计、加密与 PII、发送/厂商、迁移、部署和控制面等
-受保护变更进入 G2 integration。21 项 API 验收按审批、心跳和其余场景分到 3 个独立
+CI 由 `scripts/classify_ci_changes.py` 按路径选择门禁。后端认证/授权/审计、加密与 PII、发送/厂商、迁移和部署运行态等
+受保护变更进入 G2 integration。普通前端安全域运行前端与安全检查，单独命中该分类不会启动 G2。21 项 API 验收按审批、心跳和其余场景分到 3 个独立
 Mock 栈，场景集合互斥且穷尽，真实超时与全部断言不变；本地 full G2 仍串行跑全量。
 发布控制烟测仍按路径选择，与 API 验收在独立 runner 并行，两者均须通过精确 SHA 校验。性能压测不进入 PR、push、
 每日定时或人工 CI/G2 门禁，只在隔离测试环境按 `docs/PERFORMANCE.md` 专项执行并单独归档证据。
@@ -91,7 +91,7 @@ Alembic 的在线执行和离线 SQL 都在迁移事务开始时设置 `lock_tim
 
 当前尚未投产阶段已将历史增量迁移归零为单一基线 `0001_schema_v16`，直接由唯一权威
 `schema.sql` 建库并显式禁用基线自动回滚（`baseline downgrade is intentionally disabled`）。
-发布清单继续保留 `schema_revision` 与当前 Alembic 头的一致性检查，拒绝契约不匹配或跨越未声明迁移边界的自动发布。
+构建时 `scripts/release_metadata.py` 从迁移图提取唯一的 Alembic head，写入候选制品的 `schema_revision`。主机的 `release prepare` 会保存清单提供的该字段，缺省为空。变更单须在激活前单独核对候选、目标库当前版本和允许的迁移边界。
 
 ## 按需测试部署
 
@@ -115,7 +115,7 @@ scripts/test_rebuild.sh --ref origin/main
 
 入口依次完成：解析并核验目标 commit 的 `ci-gate`、在服务器检出该 commit、调用
 `scripts/local_test.sh reset` 重建全栈、写入 GitHub `test` Environment 的 Deployment 记录。
-`--dry-run` 只做本地解析与 CI 核验，不连接服务器。
+`--dry-run` 同样要求有效的 SSH 目标配置，并从 origin 刷新引用、向 GitHub 核验 CI，随后在连接测试服务器前退出。
 
 首次使用时才准备本地连接文件和 GitHub CLI：
 
@@ -125,8 +125,7 @@ chmod 600 .env.test-update
 gh auth status --hostname github.com
 ```
 
-`.env.test-update` 只允许 `SMS_TEST_UPDATE_TARGET` 与 `SMS_TEST_UPDATE_PORT`，被 Git
-忽略且必须为当前用户拥有的普通文件。不得在仓库、命令历史或文档中记录真实主机地址、
+`.env.test-update` 的有效字段为 `SMS_TEST_UPDATE_TARGET` 与 `SMS_TEST_UPDATE_PORT`。解析器忽略旧版联调 origin 字段，拒绝其他未知字段。文件被 Git 忽略且必须为当前用户拥有的非符号链接普通文件。不得在仓库、命令历史或文档中记录真实主机地址、
 账号、密钥或测试数据。鉴权失效时只用 `gh auth login --hostname github.com --web`；
 不得粘贴或长期导出 GitHub token。
 
@@ -134,27 +133,15 @@ PR 合并只表示仓库集成完成，不代表测试服务器已更新。
 
 ## 生产发布
 
-历史 `0080–0116` 离线迁移例外及 `cold_cutover` 入口已退役。现役生产与共享测试按最新维护基线支持，
-不再生成、激活、续跑或回退这些历史升级包；`release status` 继续只读展示既有状态，历史事件日志继续保留。
-保留 Alembic 迁移链、发布证据和运行数据；当前发布失败仍按现役恢复合同处理。
+历史离线迁移包和 `cold_cutover` 入口已退役；既有发布记录可用 `release status` 查询。
 
-1. 最终候选必须是受保护 `main` 的精确 SHA。质量、安全与 G2 在日常合并流程完成；临时
-   Release Gate 只负责制品生成，不再重复这些门禁。
-2. 内部 Registry 建成前，临时 Release Gate 只构建四镜像一次，对每个镜像执行独立 Trivy
-   HIGH/CRITICAL（含 vuln/secret/misconfig）扫描并生成候选 SBOM 与离线 archive；不执行第二次可重复构建，
-   报告明确记录 `reproducibility_proven=false`。
-3. 临时使用**生产离线 Docker image archive 发布包（镜像 OCI-compatible，不是 OCI Image Layout）**：GitHub 在核验目标 SHA 的 `ci-gate` 通过后生成候选并签发 GitHub Actions attestation，由受控流程经预生产验证后上传至生产 staging 目录。禁止人工
-   `docker load`、裸上传、现场构建或绕过 manifest。内部 Registry 建成并通过预生产演练后，退出
-   离线通道，恢复 RepoDigest 提升路径。
-4. `release-gate` 绑定 VERSION、commit、Alembic head、OpenAPI SHA256、SBOM、workflow run、
-   四个 image ID、扫描报告摘要及 attestation；`release prepare` 在导入前严格核对 manifest 与 archive SHA-256。
-5. 首次空主机由独立 `release bootstrap --confirm-empty-host` 完成；普通更新执行
-   `release prepare`、`release activate`、`release status`（异常时走受控 `release rollback`）。
-   每日备份、数据卷、迁移头、四镜像完整性、健康与 Worker 探针、账本检查及失败回退保护不得省略。
+1. 最终候选必须是受保护 `main` 的精确 SHA。发布工作流在 `main` 手动触发或由与 VERSION 一致的 `v*` 标签触发，核验该提交属于 `main` 历史且对应 CI 已通过。Release Gate 只负责制品生成及其安全证据，质量与 G2 复用该提交的 CI 结果。
+2. 工作流分别构建 API、Web、PostgreSQL、Redis，保存四份 Docker image archive、四份 Trivy HIGH/CRITICAL 扫描结果及 SBOM。独立 mailer 另行检查。GitHub Actions 为候选报告 `release-gate.json` 签发 attestation。报告绑定版本、commit、Alembic head、OpenAPI 摘要、workflow run、四个 image ID、扫描报告和 SBOM 摘要。本流程只构建一次，未证明可重复构建（`reproducibility_proven=false` 是对证据边界的说明，报告没有这个布尔字段）。
+3. 进入生产前，由受控提升流程核验上述 attestation、CI 和同一候选的预生产证据，将四个最终 RepoDigest 与扫描过的 image ID 逐一核对，记录清单 SHA-256、备份、迁移兼容性及账本检查结果。宿主入口只接受固定的 `image@sha256:<digest>`。仓库构建的 archive 不能直接交给该入口，主机没有离线包验签或导入子命令。缺少经核验的四个镜像引用或交付证据时停止发布，禁止人工 `docker load`、裸上传或现场构建。
+4. 使用受控入口 `sudo /usr/local/sbin/sms-compose release`。首次空主机执行 `bootstrap --manifest /secure/staging/<release-id>/manifest.json --confirm-empty-host`；普通更新先执行 `prepare --manifest /secure/staging/<release-id>/manifest.json`，再执行 `activate --release-id <release-id>`。主机验证清单为非符号链接普通文件、发布 ID、40 位提交号的格式和四个固定 digest 引用，随后写入版本目录。清单来源、文件权限、目标提交与实际 checkout 的对应关系由交付流程核验。首次执行前也须独立核实主机与数据卷为空，`bootstrap` 仅检查确认参数和现役发布指针。
+5. 激活运行迁移、启动 Compose 服务、检查就绪端点与生产 Worker。若切换失败且已有现役版本，管理器尝试恢复原镜像并重新探测。可用 `status [--release-id <release-id>]` 读取状态，必要时对曾成功的版本执行 `rollback`。这两种镜像回退均不执行数据库降级，涉及数据恢复时按[备份与恢复手册](deploy/backup-restore.md)处理。
 
-离线包上传失败、验签失败、导入失败或发布失败时必须保留 staging、release 状态和已导入镜像
-供审计，禁止无范围 `prune`。执行前记录 manifest SHA-256；Phase 0 只有一名管理员时允许同一
-具名操作者执行并自复核，但必须如实记录为单人变更，不得伪造第二身份。维护窗口不省略。
+上传、验签或激活失败时须保留制品、staging、发布状态和镜像以供审计，禁止无范围 `prune`。Phase 0 只有一名管理员时，允许同一具名操作者执行并自复核，按单人变更如实记录并保留维护窗口。
 
 管理员初始化与正式厂商 Key 安装/轮换都是独立操作，绝不夹带进代码发布。数据库、
 Docker volume 与运行态目录默认永久保留。

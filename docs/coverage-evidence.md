@@ -10,7 +10,7 @@
 分别设门槛；前端已有完整 Vitest 测试，运维脚本已有大量 Python/合同测试。
 本次补齐的是覆盖数据收集、分母和消费者，不把原先未生成覆盖报告描述为没有测试。
 
-使用 Python 3.12、coverage 7.15.0、Node 24、Vitest/coverage-v8 4.1.11。
+该次基线采样使用 Python 3.12、coverage 7.15.0、Node 24、Vitest/coverage-v8 4.1.11。
 前端在既有完整测试上增加明确 `src/**/*.{ts,vue}` 分母；仅排除生成类型和 `.d.ts`。
 运维基线通过完整 unit 分片收集，`source` 为 `scripts` 和 `deploy/scripts` 的绝对路径，
 启用 branch/parallel/patch=subprocess/include_namespace_packages，共 99 个 Python 文件，
@@ -31,6 +31,8 @@
 | initialize_production_storage.py | 单文件持久化目录初始化 | 单文件分支 | 88% / 80% |
 | storage_preflight.py | 单文件只读存储预检 | 单文件分支 | 88% / 80% |
 
+当前运维门禁还单独检查 `bootstrap_authority_secrets.py`（83% / 72%）以及 `secret_primitives.py`、`redis_tls_runtime_contract.py`、`provision_host_baseline.py`（各 85% / 75%）。
+
 这些新增门槛锁住完整实测基线，不宣称存储初始化已充分覆盖，也不缩小其分母。
 高风险入口单独可见，不能通过其他脚本高覆盖将其平均掉。既有 app 语句门槛
 75/80/80/85/80/75/70 保持不变。没有临时豁免或零门槛。
@@ -44,8 +46,8 @@
 | 真实 PostgreSQL/Redis 分片 | `scripts/run_backend_tests.sh postgres <evidence>`，一次性合成库及 pytest | postgres/ 下同类证据 | 同上，不允许 skip |
 | Python 汇总 | `scripts/run_backend_tests.sh merge <evidence>` | 完整 coverage.json、独立 inventory.json | check_coverage_gates.py，保留 app 消费者并新增独立运维分组 |
 
-本地完整专项入口为 `scripts/run_backend_tests.sh full <evidence>`；CI 两分片并行，
-只在均成功且 SHA 一致后合并。收集配置由 `coverage_runtime.py` 生成，不复制测试执行。
+本地完整专项入口为 `scripts/run_backend_tests.sh full <evidence>`；本地 full 依次运行 postgres、unit、merge。CI 将 unit 拆为 5 片、postgres 拆为 4 片，
+传入分片序号和总数；各片证据写入 `<类型>-<序号>-of-<总数>/`，9 片均成功且 SHA 一致后以 `merge <evidence> 5 4` 合并。收集配置由 `coverage_runtime.py` 生成，不复制测试执行。
 每个分片开始先废止旧成功回执；成功结束且源码未变才写出数据 SHA-256。
 合并前验证提交、输入摘要、分片名称与实际覆盖数据摘要，错误或缺失一律失败。
 

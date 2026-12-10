@@ -44,9 +44,9 @@ inventory、ACL/TLS/持久化测试、整 VM 故障演练和正式 release evide
 |---|---|---|
 | `/etc/sms-platform/redis-tls/ca.pem` | `root:root 0644` | 所有 Redis 客户端和服务端只读 CA bundle |
 | `/etc/sms-platform/redis-tls/server.pem` | `root:root 0644` | 三个 Redis 容器共享的服务端证书；不得包含私钥 |
-| `deploy/secrets/redis_tls_server_key` | `root:root 0600` | 与证书配对的无口令 PKCS#8 私钥，只进入 Redis runtime generation |
+| `/etc/sms-platform/secrets/redis_tls_server_key` | `root:root 0600` | 与证书配对的无口令 PKCS#8 私钥，只进入 Redis runtime generation |
 
-正式入口在任何 Compose 变更前运行 `deploy/scripts/redis_tls_preflight.py`，验证文件非链接、
+正式入口在 isolated-standalone 的生产启动预检中运行 `deploy/scripts/redis_tls_preflight.py`，验证文件非链接、
 owner/mode、当前有效且至少剩余 7 天、serverAuth、三个 SAN、CA 链及 key/cert 配对。任一失败
 立即 No-Go，不得通过关闭 hostname check、改用系统默认 CA 或临时启用明文端口绕过。
 

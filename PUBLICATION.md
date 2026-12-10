@@ -19,7 +19,7 @@ URL 或对象带回公开仓库。
 1. 从最新 `main` 创建短生命周期分支。
 2. 首次克隆执行 `scripts/install_git_hooks.sh`（启用 git pre-commit/pre-push）；
    正常开发后运行 `scripts/dev_check.sh --changed`。
-3. 推送分支；版本化 Hook 同时扫描工作区与新增提交，安全内容无需人工解锁。
+3. 推送分支时，版本化 pre-push Hook 校验目标为本公开仓库，并扫描工作区可公开文件和本次推送范围内的提交。
 4. owner 分支自动创建 Draft PR；当前公开仓库没有自动 Ready/合并工作流。精确 push
    CI 成功且用户已授权合并后，可将同一 SHA 的 PR 改为 Ready；不额外要求独立评审
    或逐提交的口头确认，评审要求以 GitHub 实际生效的分支保护和 ruleset 为准。
@@ -31,11 +31,13 @@ URL 或对象带回公开仓库。
    `scripts/test_rebuild.sh --ref origin/main`；它会销毁测试数据后按该 commit 重建纯 Mock
    全栈。只使用系统钥匙串/官方设备登录，不粘贴或长期导出 GitHub token。
 
-## GitHub 设置
+## GitHub 仓库设置要求
+
+以下项目由仓库管理员在 GitHub 核验。仓库中的工作流声明运行权限与检查，实际生效的保护规则以 GitHub 配置为准。
 
 1. 默认分支要求 Pull Request、会话解决、线性历史和唯一 required `ci-gate`；required
    check 必须绑定 GitHub Actions 应用，禁止同名外部状态伪造通过。
-2. Actions 默认权限为只读仓库内容；自动 Draft PR 工作流仅取得 PR 写权限。
+2. Actions 默认权限为只读仓库内容。自动 Draft PR 工作流声明 `contents: read` 和 `pull-requests: write`，仅仓库 owner 推送非 main 分支时执行建单步骤。Release Gate 另行声明签发候选证据所需权限。
    当前公开仓库不提供 owner 自动合并工作流；fork PR 不取得 secrets 或写权限，
    required reviews 与 ruleset 不得被旁路，禁止 `--admin` 绕过。
 3. 启用 secret scanning、push protection、Dependabot alerts 与私密漏洞报告。

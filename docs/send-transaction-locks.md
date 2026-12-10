@@ -46,7 +46,7 @@ CAS 丢失、锁等待超时、连接错误、未知错误分别报告
 终止重试或其他失败产生去重告警。数据库完全不可用时，计数或告警也可能无法保存；
 `send_db_observation_unavailable` 明确标记该缺口，计数不能作为“从未失败”的证明。
 
-`tests/integration/test_send_lock_order_postgres.py` 使用真实仓储、独立 PostgreSQL 连接、
+[锁序集成测试](../backend/tests/integration/test_send_lock_order_postgres.py) 使用真实仓储、独立 PostgreSQL 连接、
 显式事件和服务器 `pg_locks` 检查验证 100 轮锁等待、同批次多分片、跨 app 反向候选顺序、
 事务中止后的数据库重试，以及提交前回滚/提交后确认丢失。错误注入发生在结果事务内部，
 发送网关使用计数替身；测试不调用真实厂商。另行运行 split、inflight、reconcile 和

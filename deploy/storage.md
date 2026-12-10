@@ -12,7 +12,7 @@
 
 ## 固定 VMDK、挂载点和容量门禁
 
-| 角色 | 固定挂载点 | 标称 VMDK | 预检接受的文件系统下限 | 故障域 |
+| 角色 | 固定挂载点 | 标称 VMDK | 宿主验收的文件系统下限 | 故障域 |
 |---|---|---:|---:|---|
 | OS 根 | `/` | 100 GiB OS VMDK | 94 GiB，且不少于根 LV 的 97% | OS VMDK |
 | OS `/boot` | `/boot` | 2 GiB 分区 | 1.8 GiB | OS VMDK |
@@ -33,15 +33,11 @@ OS VMDK 上三个不同层级的设备。根与 `/boot` 只允许 `ext4`，EFI �
 挂载 `/boot`；分区 3 从 sector 6397952 开始、`LVM2_member`，覆盖余下空间且盘尾差不超过
 8 MiB。第三分区只能承载一个 `/dev/mapper/ubuntu--vg-ubuntu--lv` 根 LV，PV/LV 容量差不超过
 8 MiB，根 ext4 唯一挂载 `/`。`/swap.img` 固定为根盘上的 8 GiB、`root:root 0600`、非稀疏
-普通文件，并且是唯一活动 swap。初始化器只验证这些 OS 对象，绝不改写它们。
+普通文件，并且是唯一活动 swap。这些 OS 对象由宿主管理员核验，目录初始化器不会读取 GPT、LVM 或 swap 配置。
 
 表中的 100/250/400/100/200 GiB 是冻结的标称 VMDK 规格，不是格式化后
 `statvfs` 必须逐字节相等的容量。四块数据盘保留 2% 文件系统元数据容差；OS 根、`/boot` 与
-EFI 使用表中按真实 Ubuntu 布局冻结的独立下限。JSON 用 `capacity_kind` 区分 `vmdk` 与
-`partition`，通用标称值是 `nominal_capacity_gib`；兼容字段 `nominal_vmdk_gib` 只在 VMDK
-记录中为数值，在 `/boot` 与 EFI 记录中为 `null`，避免容量看板把同一 OS VMDK 重复相加。
-`filesystem_capacity_gib` 才是 guest 实测值；guest 无法单独证明 vCenter 中的 VMDK 标称规格，
-仍须读回 vCenter 证据。容差不能用于下调 vSphere 中的 VMDK 规格。
+EFI 使用表中按真实 Ubuntu 布局冻结的独立下限。容量、UUID、分区和标称盘规格由管理员结合 guest 与 vCenter 读回。预检 JSON 的 `free_gib` 和 `usage_percent` 分别为 PostgreSQL、Redis、Runtime 三个目录所在文件系统的最小可用 GiB 和最高使用率。
 
 生产 Compose override 保留现有命名卷，但必须用 local driver 的 bind 选项映射到下列
 固定源目录；不得把服务改回 DockerRootDir 内的匿名目录：
@@ -62,8 +58,8 @@ lifecycle systemd service 通过固定 `ReadWritePaths` 使用；不得回退到
 `/var/lib/sms-platform/backups`。
 
 `beatdata` 是唯一不进入上述 bind 表的持久卷：它只保存可重建的 Celery 调度元数据，由固定
-Docker data-root 承载并随 named volume 跨容器重建保留，不进入业务备份。生产 volume 预检
-必须确认它使用 local driver、无 driver options、Compose 项目/卷标签正确，且 mountpoint 精确为
+Docker data-root 承载并随 named volume 跨容器重建保留，不进入业务备份。部署验收须从 Docker 实际卷配置
+确认它使用 local driver、无 driver options、Compose 项目/卷标签正确，且 mountpoint 精确为
 `/var/lib/docker/volumes/sms-platform_beatdata/_data`。Docker VMDK 丢失时允许从空调度库恢复，
 但不得把它当成任务运行事实；恢复判断仍以 PostgreSQL `job_run` 为准。
 
@@ -73,8 +69,7 @@ Docker data-root 承载并随 named volume 跨容器重建保留，不进入业�
 用 bind、手工 volume 创建或 daemon 配置覆盖受控入口生成的 local named volume。
 
 挂载点本身固定为 `root:root`：`/`、`/boot`、`/boot/efi` 是 `0755`，`/var/lib/docker` 全生命周期
-唯一允许 `0710`，其余三个数据挂载点是 `0750`。预检要求上述 owner/mode 精确匹配；
-宽松权限同样失败。当前候选 Docker Engine 29.7.2 会在 daemon 初始化 data-root 时将该目录
+唯一允许 `0710`，其余三个数据挂载点是 `0750`。脚本检查平台根、postgres、redis、runtime 及八个子目录的 owner/mode；OS、boot、EFI 及 Docker 挂载点权限由宿主验收确认。当前候选 Docker Engine 29.7.2 会在 daemon 初始化 data-root 时将该目录
 收敛为 `0710`；该模式比旧 `0711` 去掉了 other 用户的执行权限，是更严格而不是放宽。
 因此初启前后不做分阶段权限切换，也不得为通过预检手工改回 `0711`。这一技术合同
 不代表 29.7.2 已获生产批准；候选版本仍须完成同规格预生产与受限变更证据。
@@ -85,12 +80,12 @@ Docker data-root 承载并随 named volume 跨容器重建保留，不进入业�
 `lsblk -o NAME,SIZE,TYPE,FSTYPE,UUID,MOUNTPOINTS` 双向核对每块 VMDK，记录设备序列号、
 UUID 和用途。不得根据易漂移的 `/dev/sdX` 名称猜测目标，更不得在含数据设备上执行格式化。
 
-由宿主管理员在审批窗口内完成五盘 VMDK 文件系统创建与 `/etc/fstab` 挂载后，使用单文件幂等初始化器 `deploy/scripts/initialize_production_storage.py`（`plan` / `apply` / `verify`）创建八个固定持久化子目录、设置精确 UID/GID 与 `0700` 权限并落盘 `/etc/sms-platform/production-storage-state.json`；不得把磁盘格式化接入 `sms-compose`、测试服务器更新或 systemd 开机任务。
+由宿主管理员在审批窗口内完成五盘 VMDK 文件系统创建与 `/etc/fstab` 挂载后，使用仓库中的幂等初始化器 `deploy/scripts/initialize_production_storage.py`（`plan` / `apply` / `verify`）创建八个固定持久化子目录、设置精确 UID/GID 与 `0700` 权限并落盘 `/etc/sms-platform/production-storage-state.json`；不得把磁盘格式化接入 `sms-compose`、测试服务器更新或 systemd 开机任务。
 
 空生产主机的顺序固定为：
 
 1. 确认 `/var/lib/sms-platform` 不存在或为 `root:root 0750`，持久化创建并验空四个固定挂载点；
-   四块数据盘分别按专用工具封存的 UUID 格式化为整盘 XFS，不允许分区、LVM 或 ext4。
+   由管理员核对四块数据盘的稳定身份，按批准方案格式化为整盘 XFS 并记录 UUID，不允许分区、LVM 或 ext4。
 2. 以 `UUID=` 写入 `/etc/fstab`；禁止 `nofail`、`noauto` 和
    `x-systemd.automount`。以下只是字段模板，尖括号必须替换为已核对 UUID：
 
@@ -107,7 +102,7 @@ UUID 和用途。不得根据易漂移的 `/dev/sdX` 名称猜测目标，更不
 
 3. 逐个挂载并用 `findmnt --target <固定挂载点>` 核对 UUID、文件系统、`rw` 和设备号，并对
    四个 XFS 挂载点逐个用 `xfs_info <固定挂载点>` 核对 `ftype=1`；
-   四个数据挂载点的 fstab 与实际 mount options 都必须同时含 `nodev,nosuid`。预检会解析根
+   四个数据挂载点的 fstab 与实际 mount options 都必须同时含 `nodev,nosuid`。由宿主管理员核对根
    LVM by-id、`/boot`/EFI by-uuid 和四个数据 UUID，并要求各自 block device major:minor 与当前
    mountinfo 一致。`findmnt --verify` 必须零错误；零 warning 直接通过，也允许固定 swapfile
    条目产生唯一的 `non-bind mount source /swap.img is a directory or regular file` warning；
@@ -138,25 +133,9 @@ UUID 和用途。不得根据易漂移的 `/dev/sdX` 名称猜测目标，更不
 
 最后一条必须成功后才能启动 Docker 和平台。`docker.service` drop-in 保证 Docker 不会在
 `/var/lib/docker` VMDK 缺失时退回 OS 盘写数据；平台 drop-in 会在每次 Compose 启动前再
-执行一次检查。该只读预检会按角色强制 `/` 为 ext4、四块数据盘为 XFS，并逐盘通过固定
-`/usr/sbin/xfs_info` 验证 `ftype=1`；同时要求 `findmnt --verify` 零错误且至多只有上述已知 warning、根盘
-dump/pass 为 `0 1`、数据盘为 `0 2`、固定挂载均暴露文件系统根，且受管 UUID/设备不得出现
-第二挂载别名。因为 unit 的 `ProtectSystem=strict` 会建立只读私有 mount namespace，脚本固定
-读取 PID 1 的 `/proc/1/mountinfo` 判断宿主真实的 `rw` 状态，并在读取前验证 root、systemd、
-非容器、VMware 和宿主根边界；不得改回 `/proc/self/mountinfo`。unit 保留
-`DevicePolicy=closed`，只为 PVSCSI 数据盘和 LVM 根卷分别增加 `DeviceAllow=block-sd r`、
-`DeviceAllow=block-device-mapper r`，并只读暴露 `/dev/disk/by-uuid` 与 `/dev/disk/by-id`；
-没有块设备写入或 `mknod` 权限。备份、恢复演练、生命周期巡检和分区维护这些直接或间接
-调用预检的 hardened unit 必须保持同一只读授权；其中分区维护不得再用会隐藏宿主块设备的
-`PrivateDevices=yes`。
+执行一次检查。五盘模式下，脚本从宿主 mountinfo 检查根挂载及四个固定数据挂载点的设备号各异，且四个数据挂载点均为 XFS。systemd unit 通过 `LoadCredential` 提供 PID 1 的 mountinfo。挂载选项、UUID、ftype、文件系统大小、OS 分区及 swap、Docker 实际卷映射须按前述宿主验收逐项读回；脚本不检查这些项目。明确采用单盘布局的环境依初始化回执跳过五盘挂载检查，适用范围见[宿主初始化手册](../docs/runbooks/host-iac-provisioning.md)。
 
-Docker 启动后，生产 override 的七个 local-driver bind mount 会在宿主 mountinfo 中表现为同一
-XFS 设备的附加挂载。预检只允许这七个固定 `_data` target，并逐项核对来源父盘 major:minor、
-`FSROOT`、XFS、`rw,nodev,nosuid`、规范目录和单一实例；近似路径、错误盘、第八个 bind 或重复
-挂载仍立即失败。`/var/lib/docker/volumes` 及七个 volume 父目录只要已经存在，就必须是
-canonical、root 控制且与 `/var/lib/docker` 同一设备；这些控制目录本身不得成为独立 mount，
-防止卷元数据或目标层静默落到 OS 盘、临时文件系统或其它 VMDK。预检失败不得用
-`ExecStartPre=-...`、临时删除依赖或手工执行 Compose 绕过。
+Docker 启动后，核对七个 bind 卷的实际来源、挂载选项及是否存在额外挂载，并归档 Docker data-root 与固定源目录的设备映射。发现偏差时停止启动或发布，保持 systemd 依赖和存储预检有效。
 
 Docker data-root 的当前权限合同固定为 `root:root 0710`。绑定旧提交的 `0711→0710`
 一次性修复已退役；旧事务残留按 [部署手册](README.md#安装受控包装器与-systemd)
@@ -164,11 +143,11 @@ Docker data-root 的当前权限合同固定为 `root:root 0710`。绑定旧提�
 
 ## 70/80/90 阈值
 
-预检按 `df` 的非 root 可用空间口径计算每个文件系统使用率。三个 CLI mode 都只读，不会
+预检按 `df` 的非 root 可用空间口径计算 PostgreSQL、Redis、Runtime 三个目录所在文件系统的使用率，并检查各自可用空间（默认下限 5 GiB）。三个 CLI mode 都只读，不会
 停止进程、清理文件或扩容：
 
-- `--mode observe`：70/80/90 分别输出 warning/critical/emergency JSON 事件，容量事件本身
-  不改变退出码，供外部采集器持续告警。
+- `--mode observe`：70/80/90 分别输出 warning/critical/emergency JSON 事件，百分比告警本身
+  不改变退出码，低于最小可用空间仍失败，供外部采集器持续告警。
 - `--mode release`：`>=80%` 返回非零，是常规发布 No-Go；生产 `sms-compose release` 的
   变更子命令必须显式使用该模式。
 - `--mode startup`：`>=80%` 仍输出 critical 但允许恢复性启动，`>=90%` 返回非零；生产
@@ -182,8 +161,7 @@ Docker data-root 的当前权限合同固定为 `root:root 0710`。绑定旧提�
 `sms-storage-preflight --mode observe`、采集 JSON/journal 并配置阈值告警。若尚未接入采集，
 不得把 systemd 启动时的一次检查声称为持续容量监控。
 
-任何挂载缺失、UUID/fstab 漂移、`nofail`、设备复用、容量低于基线、文件系统/权限错误、
-固定子目录越盘或 Docker 内部卷路径被 fstab/symlink 搬迁，也都立即返回非零。
+五盘模式中，必需挂载缺失、设备号重复、数据盘文件系统类型错误，以及目录或可用空间检查失败都会返回非零。人工发现 UUID/fstab、挂载选项、额外 bind 或标称容量偏差时同样必须阻断上线。
 
 ## 在线扩容
 
@@ -198,13 +176,7 @@ Docker data-root 的当前权限合同固定为 `root:root 0710`。绑定旧提�
 4. OS 按同一身份顺序完成最后分区扩展、`pvresize`、根 LV `lvextend`、根 ext4 `resize2fs`；
    不得新增 PV/LV 或只完成其中一层。数据 XFS 对固定挂载点执行 `xfs_growfs <mountpoint>`。
    所有层都只允许扩容，禁止缩容、移动起点或重建 UUID。
-5. 重新运行 `/usr/local/sbin/sms-storage-preflight --mode observe`，确认容量、UUID 对应的
-   major:minor、owner/mode 和使用率；
-   再运行 `/usr/local/sbin/sms-production-storage-init status`，确认同一设备身份、容量没有缩小，
-   数据 XFS 已扩到新块设备容量的至少 98%，OS 的 LVM 分区距盘尾、LV 距 PV 均不超过 8 MiB，
-   根 ext4 达到 LV 的至少 97%。平台运行期间，status 只接受 production override
-   的七个固定 Docker bind mount；其它附加挂载仍判定为 `drifted`；
-   再观察 PostgreSQL、三个 Redis AOF、Docker 与应用目录的读写和告警。
+5. 重新运行 `/usr/local/sbin/sms-storage-preflight --mode observe` 和 `/usr/bin/python3 /opt/sms-platform/deploy/scripts/initialize_production_storage.py status` 核对使用率、目录、挂载隔离及初始化回执。另用宿主工具核对 UUID 与设备号、容量、XFS/LVM 扩展结果和实际 Docker bind；确认无额外挂载后，再检查 PostgreSQL、三个 Redis 和应用读写。
 
 扩容期间不得卸载或移动 `/var/lib/docker/volumes`，不得以 VMware snapshot 代替数据库
 备份，也不得在未确认文件系统扩展成功时关闭工单。

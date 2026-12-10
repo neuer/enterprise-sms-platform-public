@@ -139,16 +139,16 @@ paths:
       summary: 发送短信（应用接入，免审批，支持幂等）
       description: |
         幂等：同一应用相同 biz_id 在保护期内重复提交，先按请求指纹比较；
-        完全相同请求返回首次批次号且 idempotent=true，不重复发送，也不再消耗
-        号码数/预计分段/日配额；该重放只走独立 replay 限流。不同请求返回
+        指纹相同的请求（号码集合、定时绝对时刻等归一化比较）返回首次批次号且 idempotent=true，不重复发送，也不再消耗
+        号码数/预计分段/日配额；该重放只走独立 replay 限流。指纹冲突返回
         409 IDEMPOTENCY_CONFLICT。不存在的随机 biz_id 仍计入新发送限流，不能
         借 replay 绕过。即时发送保护 24 小时，定时发送为 scheduled_at+7 天；
-        活动批次、uncertain/unknown_terminal 分片或未完成 callback 在过期后
-        仍不可复用。响应带 Idempotency-Expires-At。biz_id 必须是业务事件稳定
-        标识，禁止周期性短序号复用。幂等命中时 status 为该历史批次的当前状态，
+        仅可验证的 completed/rejected/expired/cancelled 批次在分片均 submitted/failed、
+        回调均 done/dead 后才可到期复用；非空 completed 批次还须具备分片事实。
+        响应带 Idempotency-Expires-At。biz_id 必须是业务事件稳定标识，禁止周期性短序号复用。幂等命中时 status 为该历史批次的当前状态，
         因此可能已经进入 sending、completed、completed_unknown、cancelled 或
         balance_blocked。completed_unknown 表示批次已结束自动处理但仍有未知结果，
-        禁止自动重发，调用方应继续使用原 biz_id 查询或等待人工处置。
+        禁止自动重发。调用方按 batch_no 查询，响应丢失时在保护期内用原请求和原 biz_id 重试。
         新发送受 Outbox 积压准入：积压或双队列暂停时返回 503 DEPENDENCY_UNAVAILABLE 与
         Retry-After；降级与 recovery_hold 仅允许少量 verify/notice。capacity_hysteresis
         表示容量滞回，不代表定时倒计时；degraded 滞回或有效 hold 均使用恢复预算，
@@ -158,7 +158,8 @@ paths:
         生产当前只注册智慧信息供应商。超时或连接中断后 chunk 进入 uncertain，禁止自动切换
         任何其他供应商；只有调用前确定性不可用或协议明确拒绝且未受理时才允许安全改路。
         类别策略：verify 不查黑名单走 realtime 队列；notice 走 realtime；market 走 bulk 且受发送时间窗约束，
-        窗外提交自动转次日窗口起点定时（响应 status=scheduled，deferred_reason=market_window）。
+        按上海时间早于窗口起点则顺延至当日起点，达到窗口终点则顺延至次日起点（status=scheduled，deferred_reason=market_window）。
+        营销请求的输入号码数达到 market_approval_threshold 时，应用须预先开启 allow_market_api_bulk，否则返回 403 FORBIDDEN。
       security: [{ ApiKeyAuth: [] }]
       requestBody:
         required: true
@@ -212,7 +213,7 @@ paths:
                   quota_cost: { type: integer, description: 本批次配额消耗 = accepted × est_segments（v1.2） }
                   status: { type: string, enum: [queued, scheduled, sending, completed, completed_unknown, cancelled, balance_blocked, pending_approval, rejected, expired] }
                   deferred_reason: { anyOf: [{ type: string, const: market_window }, { type: 'null' }] }
-                  scheduled_at: { anyOf: [{ type: string, format: date-time }, { type: 'null' }], description: 首次受理与幂等重放均返回上海时区 ISO8601 +08:00，绝对时刻不变 }
+                  scheduled_at: { anyOf: [{ type: string, format: date-time }, { type: 'null' }], description: 首次受理与幂等重放均以上海时区 ISO8601 +08:00 表示实际计划时刻（含营销顺延） }
                   idempotency_expires_at: { anyOf: [{ type: string, format: date-time }, { type: 'null' }], description: 上海时区 ISO8601 +08:00 的幂等保护截止时间 }
           headers:
             Idempotency-Expires-At:
@@ -290,7 +291,7 @@ paths:
       parameters:
         - { name: batch_no, in: path, required: true, schema: { type: string } }
       responses:
-        '200': { description: 已取消，预扣配额已回补 }
+        '200': { description: 已取消，配额释放请求已在同一事务写入，回补异步完成 }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
@@ -298,7 +299,7 @@ paths:
   /api/v1/messages/batches/{batch_no}/reschedule:
     post:
       tags: [messages]
-      summary: 修改定时批次发送时间（仅 scheduled；Web批次改期后重新审批）
+      summary: 修改定时批次发送时间（仅 scheduled；已有审批记录的 Web 批次改期后重新审批）
       security: [{ ApiKeyAuth: [] }, { BearerAuth: [] }]
       parameters:
         - { name: batch_no, in: path, required: true, schema: { type: string } }
@@ -624,7 +625,7 @@ paths:
                   est_segments: { type: integer }
                   quota_cost: { type: integer }
                   deferred_reason: { anyOf: [{ type: string }, { type: 'null' }] }
-                  scheduled_at: { anyOf: [{ type: string, format: date-time }, { type: 'null' }], description: 首次受理与幂等重放均返回上海时区 ISO8601 +08:00，绝对时刻不变 }
+                  scheduled_at: { anyOf: [{ type: string, format: date-time }, { type: 'null' }], description: 首次受理与幂等重放均以上海时区 ISO8601 +08:00 表示实际计划时刻（含营销顺延） }
         '400': { description: INVALID_PARAM, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: FORBIDDEN, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
@@ -2629,7 +2630,7 @@ webhooks:
         关联头：X-Sms-Event-Id 是接收方幂等事件 ID；X-Sms-Correlation-Id 与触发该事件的 HTTP/任务/Outbox 关联 ID 一致。
         签名头：X-Sms-Timestamp（Unix秒）、X-Sms-Signature = HMAC-SHA256(callback_secret, timestamp + "." + rawBody) 的 hex。
         版本头：X-Sms-Signature-Version 固定为事件创建时的协议版本；X-Sms-Secret-Version 是该事件固化密钥的 key version。冻结密钥只在当前回调配置仍匹配时用于重试；轮换密钥、变更 URL 或停用应用会永久撤销尚未终结的旧任务，恢复配置也不能重推。
-        接收方须验签且校验时间戳偏差 ≤ 300s，返回 2xx 视为成功；否则（含 4xx）按 60/300/900/3600/3600s 重试共5次。
+        接收方须验签且校验时间戳偏差 ≤ 300s，返回 2xx 视为成功；投递失败（含 4xx）按配置的五个间隔重试，默认 60/300/900/3600/3600s。
         同一 event_id 的 total、delivered、failed、unknown、unknown_count、manual_resolution_required、status 与 finished_at 在事件创建时冻结。自动重试不回读批次当前计数或 updated_at。迟到回执另建新 event_id。没有可信快照的历史事件停止按原 event_id 重试，管理员只能按当前汇总补发一条新事件。
       requestBody:
         content:

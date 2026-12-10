@@ -9,7 +9,7 @@
 - `LDAP_TIMING_PROFILE_FILE`：目录批准的安全第二阶段合同。未配置时真实 LDAP 认证与连接测试失败关闭；未启用 AD 或 `AUTH_MOCK=1` 的系统不要求提供它。
 - `AUTH_SOURCE_PROFILE_FILE`：来源审批文件。未配置时所有来源使用严格互联网策略；文件损坏、未知格式或网络重叠时失败关闭。正常到期的来源回到严格策略。
 
-正式 Compose 已将专用目录只读挂到 API 的 `/run/auth-policy`；其他服务不挂载。`deploy/sms-compose` 在生产固定宿主目录 `/etc/sms-platform/auth-policy`，校验目录为 root:10001 / 0750、文件为 root:10001 / 0640 且无符号链接。上线前由已批准的部署流程准备目录（禁用 AD 且没有共享来源时可以为空）及 `ldap-timing.json`、`sources.json`，并在受控环境文件中设置对应容器路径。无需也禁止 `COMPOSE_FILE` 或 `SMS_AUTH_POLICY_DIR` 覆盖。开发和隔离测试使用 `deploy/auth-policy`，其中实际 JSON 被 Git 忽略。本轮没有创建或修改宿主生产目录。
+正式 Compose 已将专用目录只读挂到 API 的 `/run/auth-policy`；其他服务不挂载。`deploy/sms-compose` 在生产固定宿主目录 `/etc/sms-platform/auth-policy`，校验目录为 root:10001 / 0750、文件为 root:10001 / 0640 且无符号链接。上线前由已批准的部署流程准备目录（禁用 AD 且没有共享来源时可以为空）及 `ldap-timing.json`、`sources.json`，并在受控环境文件中设置对应容器路径。无需也禁止 `COMPOSE_FILE` 或 `SMS_AUTH_POLICY_DIR` 覆盖。开发和隔离测试使用 `deploy/auth-policy`，其中实际 JSON 被 Git 忽略。
 
 目录文件结构示例（仅保留虚构值；不得直接用于实际目录）：
 
@@ -47,7 +47,7 @@
 管理员通过现有系统参数入口维护 `sys_config.auth_admission_policy` JSON。默认值为：
 
 ```json
-{"version":1,"shared_burst":100,"shared_window":200,"shared_refill_ms":1000,"global_burst":8,"global_refill_ms":250,"global_concurrent":4,"source_concurrent":2}
+{"version":1,"shared_burst":100,"shared_window":200,"shared_refill_ms":1000,"global_burst":8,"global_refill_ms":250,"global_concurrent":4,"source_concurrent":2,"spray_failures":12,"spray_sources":4,"spray_delay_ms":250}
 ```
 
 共享来源上界：burst 200、window 500、refill 不快于 250ms；全局上界：burst 16、refill 不快于 100ms、并发 16；单来源并发最多 8 且不能超过全局。公网仍为 5 次突发、每 15 秒恢复 1 次、300 秒窗口最多 20 次。提高阈值不增加执行器线程：本地登录与重认证保持各自独立的 1 worker/2 pending 池，LDAP 为 4/8；Redis 分别限制跨实例登录 2、重认证 2、目录 8 个在途操作，仍共同消耗全局工作预算。
@@ -66,17 +66,15 @@
 2. 在批准的测试 OU 和入口随机交错采样 `missing / wrong_password / correct / disabled / locked / unavailable`，覆盖 `cold_single / warm_single / cold_multi / warm_multi`。禁止把实际身份、DN、密码、证书或地址写入样本。
 3. 使用离线工具 `python scripts/auth_timing_report.py --input <redacted.json> --output <report.json>`。样本仅接受 `{"version":1,"samples":[{"case":"missing","mode":"cold_single","duration_ms":123.4}, ...]}`。工具报告 P50/P90/P95/P99、标准差、方向无关秩 AUC 与 bootstrap 区间，不自动判定通过；样本功效、AUC 与绝对容差须预先批准，并比较多轮结果。绑定真实候选 SHA、入口和网络条件的脱敏证据由受控 UAT 流程保管。
 4. 验证同一批准出口 50–100 个合法用户、少量错误密码混合、公网攻击、网络切换和 Redis 故障。记录真实 Argon2/LDAP 调用数、内存、并发、误拒与端到端 SLO；不能只用快速 Provider 替身证明容量。
-5. 使用已有维护发布入口；本轮不部署、不执行服务器迁移、不启用真实 sink/来源，不修改真实凭据。回退保持严格策略或关闭受影响 AD，不能静默恢复快速缺失用户失败路径。数据库、卷和审计事实保留。
+5. 通过现行维护发布入口切换；实际目录、来源审批及凭据变更按环境单独执行。回退保持严格策略或关闭受影响 AD，不能静默恢复快速缺失用户失败路径。数据库、卷和审计事实保留。
 
 可观测指标包括 `auth_source_admit_total{profile,outcome}`、`auth_prehash_refund_total{profile,outcome}`、统一 LDAP 失败耗时 sum/count、sink 故障与 deadline 次数。Profile 只有 internet/shared；指标不含用户名、IP、DN、CIDR 或 token 标签。
 
 ## 非 MFA 失败信号与离线密码库
 
-迁移 `0113_auth_spray_policy` 在保留现有容量值的同时加入喷洒阈值并推进策略 revision。
-升级需按既有迁移发布入口协调 API 切换；旧二进制不接受新增字段，不能混跑或只回退旧镜像。
-本次代码交付不执行迁移、服务器更新或密码库安装。
+现行建库基线在 `sys_config.auth_admission_policy` 中初始化容量和喷洒阈值。发布须使用能解析完整策略的 API 版本，不能混跑不兼容的旧二进制。
 
-`auth_admission_policy` 新增 `spray_failures`（默认 12，范围 5–100）、
+`auth_admission_policy` 包含 `spray_failures`（默认 12，范围 5–100）、
 `spray_sources`（默认 4，范围 2–32，对双向不同主体位数生效）、
 `spray_delay_ms`（默认 250，范围 50–1000）。达到阈值后失败响应延迟一个单位，
 失败数达到两倍阈值后延迟两个单位，始终不超过 1000ms。Redis 故障或状态损坏时失败关闭。

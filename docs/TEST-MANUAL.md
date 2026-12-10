@@ -14,7 +14,7 @@
 
 ### 1.1 目的
 
-本手册用于指导业务测试、接口测试和运维测试人员在已部署的远程测试服务器上完成全量验收。它给出统一环境、角色、数据、执行顺序、28 项核心 UAT、专项检查、证据规则、恢复动作和报告模板。
+本手册用于指导业务测试、接口测试和运维测试人员在已部署的远程测试服务器上完成全量验收。它给出统一环境、角色、数据、执行顺序、29 项核心 UAT、专项检查、证据规则、恢复动作和报告模板。
 
 需求结论以 [PRD.md](../PRD.md) 为准，接口以 [openapi.yaml](../openapi.yaml) 为准，厂商
 Mock 以 [vendor-api.md](vendor-api.md) 为准。历史自动验收证据保留在受限归档中，不随公开
@@ -33,7 +33,7 @@ Mock 以 [vendor-api.md](vendor-api.md) 为准。历史自动验收证据保留�
 ### 1.3 测试范围
 
 - 四角色登录、菜单可见性、路由保护和数据权限；
-- 登录页加 17 个登录后页面，共 18 个页面；
+- 登录页加 18 个登录后页面，共 19 个页面；
 - verify、notice、market 三类短信的受理、审批、调度、发送和查询；
 - 模板、签名、应用、黑名单、敏感词、用户、参数、回调、运维和审计；
 - 厂商 Mock 的成功、失败、限速、余额不足、超时、报告、回复和回调；
@@ -53,7 +53,7 @@ scripts/test_rebuild.sh --ref origin/main
 真实短信或实际计费。真实联调功能已下线（D128）。
 
 CI、G2、故障注入、魔法号、Mock Send 计数和本文其余 Mock 用例仍只允许在隔离的
-`AUTH_MOCK=1` / `VENDOR_MOCK=1` 环境执行，禁止直接套用到 controlled 服务器。以下项目
+`AUTH_MOCK=1` / `VENDOR_MOCK=1` 环境执行，禁止在真实服务上执行。以下项目
 仍不在当前远程测试通过范围内：
 
 - 真实 LDAP/AD 组映射、证书链与账号生命周期；
@@ -62,7 +62,7 @@ CI、G2、故障注入、魔法号、Mock Send 计数和本文其余 Mock 用例
 - 24 小时十万条长稳压测、真实主备切换和生产 RTO；
 - 生产 26 件 secrets、正式告警渠道和发布审批。
 
-上述项目必须在隔离预生产或生产演练中另行验收，不得用 Mock 结果代替。
+真实厂商只允许在获批的 production 配置下联调。其他环境专项按交接手册单独验收。
 
 ### 1.5 安全红线
 
@@ -91,7 +91,7 @@ CI、G2、故障注入、魔法号、Mock Send 计数和本文其余 Mock 用例
 
 ### 2.2 测试账号
 
-四个账号共用该轮随机 Mock 密码。密码由运维从服务器 0600 `ldap_bind_password` secret 经受控渠道一次性提供给测试负责人，不得写入本手册、Issue、截图或聊天；每次疑似泄露都必须轮换。
+四个账号均为 seed-dev 的 AD 身份，在登录会话选择「AD 账号」，使用该轮随机 Mock 密码。密码由运维从服务器 0600 `ldap_bind_password` secret 经受控渠道一次性提供给测试负责人，不得写入本手册、Issue、截图或聊天；每次疑似泄露都必须轮换。
 
 | 用户名 | 角色 | 主要范围 |
 |---|---|---|
@@ -124,7 +124,7 @@ curl -fsS http://127.0.0.1:<API回环端口>/readyz
 curl -fsS http://127.0.0.1:<MOCK回环端口>/_mock/state
 ```
 
-回环端口由运维人员从受控部署配置或 `sms-compose ps` 的端口映射确认，不得通过读取或输出 secret 文件推断。普通测试人员只使用 18080 Web 入口。
+回环端口由运维人员从受控部署配置或 `sms-compose ps` 的端口映射确认，不得通过读取或输出 secret 文件推断。普通测试人员只使用本轮分配的 Web 入口（重建脚本默认端口 18080）。
 
 ### 2.5 测试版本登记
 
@@ -138,7 +138,7 @@ curl -fsS http://127.0.0.1:<MOCK回环端口>/_mock/state
 Web 地址：${TEST_BASE_URL}
 执行负责人：
 环境档位：从 status 原样登记（不得包含主机、凭据或号码）
-已知限制：公网 HTTP、开发认证；厂商档位按 status 选择 Mock 或 controlled UAT；告警 log-sink
+已知限制：记录实际访问协议；AD 认证和厂商均为 Mock；告警 log-sink
 ```
 
 若目标 commit、镜像 digest 或数据库迁移版本无法确认，不执行全量 UAT，只执行健康检查并上报环境阻塞。
@@ -154,7 +154,7 @@ Web 地址：${TEST_BASE_URL}
 | C1 | Windows/macOS 桌面 | 1440×900 | Chrome | 全量业务与管理页面 |
 | C2 | Windows 桌面 | 1366×768 | Edge | 核心流程与表格/抽屉 |
 | C3 | macOS/iOS | 桌面或手机 | Safari | 登录、发送、查询、报表 |
-| C4 | 手机或设备模拟 | 390×844 | Chrome/Safari | 18 页面导航、卡片布局和触控 |
+| C4 | 手机或设备模拟 | 390×844 | Chrome/Safari | 19 页面导航、卡片布局和触控 |
 
 浏览器缩放保持 100%。关闭会改写请求、注入脚本或自动翻译页面的扩展。
 
@@ -220,11 +220,11 @@ Web 地址：${TEST_BASE_URL}
 
 出现以下任一情况立即停止当前测试面：
 
-- Mock 档位指向真实厂商，或 controlled 档位在批准入口/号码/预算之外产生真实短信；
+- 非生产环境指向真实厂商或产生真实短信；
 - 日志、数据库、API 或证据出现明文手机号、Key、JWT 或 secret；
 - Send 超时后系统自动重发；
-- 同一 `biz_id` 产生两个实际发送批次；
-- admin 以外角色访问管理/运维页面或 viewer 获得写权限；
+- 同一幂等作用域内，同一 `biz_id` 在有效期内产生两个实际发送批次；
+- 非授权角色访问对应的管理/运维页面，或 viewer 获得业务写权限；
 - 临时参数、Mock 故障、队列或账号状态无法恢复；
 - 健康检查连续 3 次失败或数据库/Redis 不健康；
 - 与其他测试团队发生并发环境污染。
@@ -232,10 +232,10 @@ Web 地址：${TEST_BASE_URL}
 ### 4.4 推荐执行顺序
 
 1. 环境冒烟；
-2. 四角色和 18 页面；
+2. 四角色和 19 页面；
 3. UAT-01、UAT-04、UAT-05～UAT-11、UAT-13～UAT-15、UAT-18～UAT-19、UAT-21～UAT-24、UAT-28；
 4. 独立窗口执行账号失败阈值恢复/IP 限流 UAT-02～UAT-03；
-5. 运维窗口执行 UAT-12、UAT-16～UAT-17、UAT-20、UAT-25～UAT-27；
+5. 运维窗口执行 UAT-12、UAT-16～UAT-17、UAT-20、UAT-25～UAT-27、UAT-29；
 6. 安全、性能、兼容性与恢复专项；
 7. 清理数据、复跑冒烟、汇总报告。
 
@@ -243,7 +243,7 @@ Web 地址：${TEST_BASE_URL}
 
 | 编号 | 检查 | 操作 | 预期 |
 |---|---|---|---|
-| SMK-01 | Web 可达 | 打开登录页 | HTTP 200，显示“青鸾 短信运营控制台”登录界面 |
+| SMK-01 | Web 可达 | 打开登录页 | HTTP 200，显示青鸾登录会话与认证源选项 |
 | SMK-02 | API 存活与就绪 | 依次打开 `/livez`、`/readyz` | 均为 HTTP 200，响应不含 secret、DSN、组件名、堆栈或手机号 |
 | SMK-03 | 未登录保护 | 直接打开 `/dashboard` | 跳转 `/login` |
 | SMK-04 | 正常登录 | `viewer01` 正确登录 | 进入仪表盘，顶栏显示用户和角色 |
@@ -252,8 +252,8 @@ Web 地址：${TEST_BASE_URL}
 | SMK-06 | 错误登录 | 使用错误密码 1 次 | 统一中文错误，不暴露账号是否存在或后端堆栈 |
 | SMK-07 | 静态资源 | 打开开发者工具 Network | JS/CSS/字体均来自当前站点，无运行时外部 CDN |
 | SMK-08 | 安全头 | 检查主页面响应 | 存在 CSP、Permissions-Policy、X-Content-Type-Options、X-Frame-Options、Referrer-Policy |
-| SMK-09 | 运维健康 | 运维执行 `sms-compose ps` | 9 个测试栈容器处于预期运行/健康状态，migrate 正常退出 |
-| SMK-10 | 公网边界 | 从测试终端探测 API/Mock 直连 | 不能公网直连，只能经 18080 同源代理访问 API |
+| SMK-09 | 运维健康 | 运维执行 `sms-compose ps` | 对照本轮 dev profile 核验常驻服务和健康检查，db-role-provision 与 migrate 正常退出 |
+| SMK-10 | 公网边界 | 从测试终端探测 API/Mock 直连 | 不能公网直连，只能经本轮 Web 入口同源访问 API |
 
 冒烟任一 P0/P1 项失败，不继续全量 UAT。
 
@@ -282,20 +282,21 @@ Web 地址：${TEST_BASE_URL}
 | 系统参数 | 隐藏 | 隐藏 | 隐藏 | 可见 |
 | 回调任务 | 隐藏 | 隐藏 | 隐藏 | 可见 |
 | 运维中心 | 隐藏 | 隐藏 | 隐藏 | 可见 |
+| 安全日报 | 隐藏 | 隐藏 | 隐藏 | 可见 |
 | 审计日志 | 隐藏 | 隐藏 | 隐藏 | 可见 |
 
 ### 6.2 逐页检查清单
 
 | 页面 | 核心检查 |
 |---|---|
-| 登录 | 正确/错误登录、锁定提示、回车提交、密码不可明文显示、移动端不溢出 |
+| 登录 | 正确/错误登录、锁定提示、回车提交、密码默认隐藏、主动切换显示与换步隐藏、移动端不溢出 |
 | 仪表盘 | 统计卡、余额趋势、告警、任务健康、空态、刷新与 +08:00 时间 |
 | 统计报表 | 时间/应用/类别筛选、趋势图、成功率口径、分页/导出状态 |
-| 人工发送 | 类别、应用、模板、签名、号码输入/导入、计费预估、营销同意、提交结果 |
+| 人工发送 | 通知/营销类别、模板、签名、号码输入/导入、计费预估、营销同意、提交结果 |
 | 审批中心 | 待办筛选、批次详情抽屉、通过/驳回、自审拒绝、重复审批冲突 |
 | 批次列表 | 状态/应用/时间筛选、分页、详情抽屉、取消/改期/失败重发 |
 | 号码搜索 | HMAC 精确查询、类别/状态筛选、分页、失败回报、mask、授权解密、时间线截断提示、无结果与越权 |
-| 上行回复 | 回复列表、筛选、详情、退订加黑、号码 mask、空态 |
+| 上行回复 | 回复列表、筛选、关联批次跳转、退订加黑、号码 mask、空态 |
 | 模板管理 | 新建、占位符与 var_specs、提交厂商、同步、状态和参数超长 |
 | 签名管理 | 新建、提交厂商、同步状态、更新、空态和错误提示 |
 | 应用管理 | 应用详情、类别权限、配额、频控覆盖、Key 轮换、callback URL 双检 |
@@ -305,6 +306,7 @@ Web 地址：${TEST_BASE_URL}
 | 系统参数 | 类型校验、跨字段校验、保存提示、beat 重启提示、审计和恢复 |
 | 回调任务 | 状态/应用/事件/批次号筛选、dead 总计、详情、手动重推、下次重试时间与错误摘要 |
 | 运维中心 | 告警、任务、raw、uncertain、unmatched、手动触发和审计 |
+| 安全日报 | 上一上海自然日证据状态、配置邮件、脱敏预览及投递状态（详见 10.3） |
 | 审计日志 | 操作人/动作/对象/时间筛选、只读、载荷无手机号列表和 secret |
 
 ### 6.3 通用页面检查
@@ -330,7 +332,7 @@ Web 地址：${TEST_BASE_URL}
 
 - **优先级：** P0
 - **测试角色：** admin01、approver01、operator01、viewer01
-- **前置条件：** 四账号未锁定；使用四个独立隐私窗口。
+- **前置条件：** 四账号未锁定；分别使用四个互不共享 Cookie 和存储的浏览器上下文（或逐个登录并退出）。
 - **测试数据：** 四个账号及统一 Mock 密码。
 - **步骤：**
 
@@ -432,15 +434,15 @@ Web 地址：${TEST_BASE_URL}
 - **优先级：** P1
 - **测试角色：** 接口测试员
 - **前置条件：** 记录当前 verify 分钟频控配置。
-- **测试数据：** 同一 `<测试手机号A>`、两个不同 `biz_id`、两个 verify OTP。
+- **测试数据：** `<测试手机号A>` 和另一个未频控的 B，两个不同 `biz_id`、两个 verify OTP。
 - **步骤：**
 
-1. 提交第一条 verify；
-2. 1 分钟内向同号提交第二条；
+1. 在同一固定分钟窗口内留足时间，先向 A 提交第一条 verify；
+2. 同一窗口内向 A+B 提交第二批；
 3. 查询第二批次受理统计；
-4. 检查 Redis 证据仅含 phone_hmac 键，不读取值中的敏感信息。
+4. 检查账本只计实际受理号码，Redis 频控投影中没有明文号码。
 
-- **预期结果：** 第一条受理；第二条被频控剔除，`removed_freq_limit=1`，若全部剔除则为 422 `ALL_FILTERED`；Redis 键不含明文手机号。
+- **预期结果：** 第一批受理 A；第二批剔除 A、受理 B，`accepted=1` 且 `removed_freq_limit=1`。另测全量剔除时为 422 `ALL_FILTERED`；Redis 键不含明文手机号。
 - **证据：** 两次响应和脱敏 Redis 键模式。
 - **恢复：** 等待分钟窗口自然结束；未修改配置。
 
@@ -486,7 +488,7 @@ Web 地址：${TEST_BASE_URL}
 - **测试数据：** market 内容和 `<测试手机号A>`。
 - **步骤：**
 
-1. 不勾选营销同意并提交；
+1. 先在页面确认未勾选时提交按钮禁用，再通过受控 Web 发送接口提交 consent_confirmed=false；
 2. 勾选同意后再次提交；
 3. admin01 查询相关审计日志。
 
@@ -604,20 +606,20 @@ Web 地址：${TEST_BASE_URL}
 
 - **优先级：** P0
 - **测试角色：** 运维测试员、admin01
-- **前置条件：** 独占故障窗口；记录 Mock latency 和 Send 计数。
-- **测试数据：** `latency_ms=12000`、一个 notice 批次。
+- **前置条件：** 独占故障窗口；记录 Mock 的 send_latency_ms 原值和 Send 计数。
+- **测试数据：** `send_latency_ms=12000`、一个 notice 批次。
 - **步骤：**
 
-1. 运维设置 Mock 延迟 12 秒；
+1. 运维只设置 Mock 的 Send 延迟为 12 秒；
 2. 提交批次，并等待发送 worker 对厂商调用触发 10 秒超时；业务受理 API 本身不应被描述为同步等待厂商；
 3. 确认 chunk 为 `uncertain`，观察一段正常 worker 周期；
 4. 核对没有第二次 Send；
-5. 立即恢复 Mock 延迟为 0，触发或等待 reconcile；
+5. 将 Send 延迟设回 0，触发或等待 poll_report，确认 raw 落地后触发或等待 reconcile；
 6. 查询 raw customId 索引和最终状态。
 
-- **预期结果：** 网络超时仅标记 uncertain，严禁自动重发；raw payload 加密存储；本例 Mock 已成功受理并生成成功报告，因此 reconcile 必须按 customId 修复为 `submitted`，总 Send 次数为 1。只有其他场景的 raw 证据明确证明失败时，通用状态机才允许 reconcile 修复为 failed。
+- **预期结果：** 网络超时仅标记 uncertain，严禁自动重发；raw payload 加密存储；本例 Mock 已成功受理并生成成功报告，因此 reconcile 必须按 customId 修复为 `submitted`，总 Send 次数为 1。失败送达回执可更新消息结果；分片仍按受理证据确认 submitted。长期缺少证据的分片进入 unknown_terminal。
 - **证据：** 延迟基线、uncertain、Send 次数、reconcile 结果和无明文 raw 的检查。
-- **恢复：** 必须先把 latency 恢复 0，再确认 uncertain 清单和队列回到基线。
+- **恢复：** 核对 send_latency_ms 恢复至原值，确认 uncertain 清单和队列回到基线。
 
 ### UAT-18 明确失败的一键重发
 
@@ -658,21 +660,21 @@ Web 地址：${TEST_BASE_URL}
 
 - **优先级：** P0
 - **测试角色：** admin01、运维测试员
-- **前置条件：** 独占窗口；记录回调重试间隔、Mock callback 状态和回调计数。
-- **测试数据：** 测试应用 callback 指向内部 Mock sink；Mock 前 5 次返回 500。
+- **前置条件：** 独占窗口；记录 Mock callback 状态和回调计数。
+- **测试数据：** 测试应用 callback 指向内部 Mock sink；Mock 首次投递和随后 5 次重试均返回 500。
 - **步骤：**
 
-1. 临时把 5 次重试间隔设为 1 秒；
-2. 设置 `callback_failures=5`、状态 500；
+1. 记录 Mock 初始计数，准备一条可单独追踪的测试任务；
+2. 让 Mock 连续 6 次返回 500（自动用例先注入 5 次，再为最后一次重试注入 1 次）；
 3. 产生一个可回调事件；
-4. 等待任务进入 dead 并检查告警；
+4. 按 60/300/900/3600/3600 秒重试，最后一次仍失败后核对 dead 与告警。隔离自动用例仅提前该测试任务的 next_retry_at，再触发调度；
 5. 核对每次请求的时间戳、raw body 和 HMAC 签名；
-6. 测试超过 ±300 秒的签名请求被拒；
+6. 使用受控验签函数检查超过 ±300 秒的签名被拒；
 7. 恢复 Mock 为成功并手动重推。
 
 - **预期结果：** 共 5 次重试后 dead 并告警；签名为时间戳与 raw body 的 HMAC-SHA256；过期请求拒绝；手动重推成功；callback_task 仅存引用与无 PII 元数据。
 - **证据：** 次数、dead、alert_log、脱敏签名验证和重推结果。
-- **恢复：** 恢复重试间隔、Mock callback 状态和保留计数，清理本例回调。
+- **恢复：** 恢复 Mock callback 状态和保留计数，清理本例回调。
 
 ### UAT-21 号码查询、数据范围与解密审计
 
@@ -701,7 +703,7 @@ Web 地址：${TEST_BASE_URL}
 - **步骤：**
 
 1. approver01 创建 `decrypted=true` 异步导出；
-2. 等待完成并下载；
+2. 等待完成，以当前身份重新认证并使用该任务的短期令牌下载；
 3. 在受控终端确认授权文件内容后立即安全删除；
 4. 运维检查服务器落盘文件仍为 AES-GCM 密文，无法检索出 11 位号码；
 5. 查询审计。
@@ -720,11 +722,11 @@ Web 地址：${TEST_BASE_URL}
 
 1. admin01 执行 Key rotate；
 2. 在宽限期内分别用旧 Key 与新 Key提交安全请求；
-3. 把宽限期临时缩短或等待到期；
+3. 等待轮换响应记录的 old_key_expires_at 到期（缩短验收周期需在轮换前调整本轮配置）；
 4. 再用旧 Key 请求；
 5. 查询审计，确认页面不回显完整 Key。
 
-- **预期结果：** 宽限期内双 Key 可用；到期后旧 Key 返回 401 `UNAUTHORIZED`，新 Key 正常；Key 仅创建时一次性安全展示且不入日志/API 响应。
+- **预期结果：** 宽限期内双 Key 可用；到期后旧 Key 返回 401 `UNAUTHORIZED`，新 Key 正常；新 Key 仅在创建或轮换的当次响应展示（no-store）；列表、详情与审计均不回显明文。
 - **证据：** 不含 Key 的轮换状态、三次 HTTP 状态和审计。
 - **恢复：** 确认新 Key 已安全托管；恢复宽限期配置；销毁临时 Key 副本。
 
@@ -759,7 +761,7 @@ Web 地址：${TEST_BASE_URL}
 4. 按号码 HMAC 搜索并创建密文导出；
 5. 检查 raw 先加密落地和 processed 状态。
 
-- **预期结果：** 报告不丢弃，落 unmatched_report 的 enc/hmac/mask 三列；raw payload AES-GCM 加密；可查询和密文导出；JSONB、日志和证据无明文手机号。
+- **预期结果：** 报告不丢弃，落 unmatched_report 的 phone_enc、phone_hmac、phone_mask 和 key_version 四列；raw payload AES-GCM 加密；可查询和密文导出；JSONB、日志和证据无明文手机号。
 - **证据：** unmatched mask、计数、导出任务和存储结构断言。
 - **恢复：** 清理本例 unmatched/Mock 队列或登记为测试数据，恢复基线计数。
 
@@ -817,6 +819,17 @@ Web 地址：${TEST_BASE_URL}
 - **证据：** 脱敏时间线、事件顺序和徽标。
 - **恢复：** 若回复内容为“TD”，移除自动加入的测试黑名单项；否则无。
 
+### UAT-29 应用 IP 白名单
+
+- **优先级：** P0
+- **测试角色：** admin01、接口测试员
+- **前置条件：** 使用隔离的专用测试应用和可确认来源的测试出口。
+- **测试数据：** notice 类别、虚拟测试号和独立 biz_id。
+- **步骤：** 管理员完成二次认证，设置仅允许指定出口的 CIDR；分别从范围外、范围内提交请求，再清空白名单检查开放范围。
+- **预期结果：** 范围外返回 403 `IP_NOT_ALLOWED`，不扣配额且不受理；范围内和清空白名单后的合法请求正常受理。
+- **证据：** 脱敏的拒绝状态、配额核对和获准批次号。
+- **恢复：** 恢复原白名单；若本例新建测试应用，则停用。
+
 ## 8. 专项测试
 
 ### 8.1 API 契约与错误响应
@@ -834,19 +847,21 @@ Web 地址：${TEST_BASE_URL}
 | 非法状态流转 | 409 `STATE_CONFLICT` | 原状态不变 |
 | 敏感词/模板/同意 | 422 对应业务 code | 不下发、不扣错配额 |
 | 配额/限流 | 429 对应业务 code | 错误语义可区分 |
-| 厂商明确错误 | 502 `VENDOR_ERROR` | 只含数值 code 与平台本地映射描述；不得出现厂商原始 msg |
-| 余额阻断 | 503 `BALANCE_BLOCKED` | 双队列安全暂停 |
+| 已受理后厂商明确拒绝 | 发送入口已返回 200 | 依厂商错误策略核对分片、批次和告警；不得向调用方泄露厂商原始 msg |
+| 余额不足导致发送队列暂停，新请求被准入层拒绝 | 503 `DEPENDENCY_UNAVAILABLE` | 核对 detail.reason 与 Retry-After；原批次状态为 balance_blocked |
 
 额外检查：access JWT 只走 `Authorization: Bearer` 请求头；refresh JWT 走受限路径 HttpOnly Cookie，refresh/logout 须同源校验；新增/变更字段必须与 OpenAPI 一致；幂等命中为 200 而非错误。
 
 #### 8.1.1 双标签页 Refresh 与 BFCache
 
-使用两个同源标签页登录同一账号后执行：
+先确认浏览器支持 Web Locks 并选择 refresh 会话。用首次登录的标签页 A 和同源标签页 B 核对以下边界：
 
-1. 同时触发两个需要登录的列表刷新，使两边几乎同时收到 access 401。浏览器应通过 Web Locks 串行 `POST /api/v1/web/auth/refresh`；两个标签页都必须继续停留在已登录壳，不得互相踢下线。因 access 只存在于当前标签页 sessionStorage，第二个标签页在锁释放后仍可各自 refresh 领取本页 access，这不是 family 吊销。
-2. 在标签页 A 发起 refresh 的同时，标签页 B 立即注销。两边最终都必须回到登录页，且不得再用旧 refresh Cookie 恢复会话。
+1. 在 A 让并发请求遇到 access 过期，确认通过 Web Locks 协调刷新并恢复请求；access 和用户快照只保存在页面内存。独立新开的 B 缺少匹配的 tab_id 时，应停留在登录页，不能只凭共享 Cookie 恢复 A 的会话。
+2. 使用共享原会话绑定的标签页副本，在 A 发起 refresh 时由 B 注销原会话。两边最终都必须回到登录页，且不得再用旧 refresh Cookie 恢复会话。
 3. 在已登录页使用浏览器后退进入 BFCache 后，再前进恢复。若该会话已在其他标签页注销，恢复后必须回到登录页，不得显示已登录壳。
-4. TEST-MANUAL #442：标签页 B 已登录且 Refresh 仍在途时，标签页 A 登录另一账号。B 必须回到登录页且不得出现 A 登录前的旧主体；跨标签页信号只允许无凭据时间戳，开发者工具不得看到 Access/Refresh 被写入 Web Storage。若 B 的旧 Refresh 在清理后才返回，B 仍不得写回旧 Access Token。浏览器仍可能把已在途 Refresh 的 `Set-Cookie` 覆盖为旧 Cookie（前端无法拦截）；此时 B 必须保持未登录，不得用旧主体继续操作。
+4. TEST-MANUAL #442：标签页 B 已登录且 Refresh 仍在途时，标签页 A 登录另一账号。B 必须回到登录页且不得出现 A 登录前的旧主体；跨标签页失效信号只携带定向会话标识、事件标识、类型和版本，开发者工具不得看到 Access/Refresh 被写入 Web Storage。若 B 的旧 Refresh 在清理后才返回，B 仍不得写回旧 Access Token。浏览器仍可能把已在途 Refresh 的 `Set-Cookie` 覆盖为旧 Cookie（前端无法拦截）；此时 B 必须保持未登录，不得用旧主体继续操作。
+
+5. 在不支持 Web Locks 的客户端验证 access_only：不会签发 refresh Cookie，页面刷新、access 过期或 BFCache 恢复后需重新登录。
 
 ### 8.2 厂商 Mock 故障矩阵
 
@@ -855,17 +870,17 @@ Web 地址：${TEST_BASE_URL}
 | 注入 | 预期平台处理 |
 |---|---|
 | `next_send_code=429/5002/5003` | 1/2/4/8/16 秒指数退避，最多 5 次 |
-| `next_send_code=1011` | 延迟 30 分钟重试 |
-| `next_send_code=10010` | 延迟 5 分钟重试 |
-| `next_send_code=1006` | vendor_batch_size 折半一次 |
+| `next_send_code=1011` | 延迟 30 分钟重试，累计延迟重试最多 8 次 |
+| `next_send_code=10010` | 延迟 5 分钟重试，累计延迟重试最多 8 次 |
+| `next_send_code=1006` | 多号码原始分片只拆一次；容量不足时保留 split_capacity_blocked，恢复后重试同代拆分 |
 | `next_send_code=999` | 余额熔断、双队列暂停、crit 告警 |
 | `next_send_code=1000/1009/5000/10003/10004` | crit 告警并暂停双队列 |
 | 参数类错误 | chunk failed，不自动重试 |
-| `latency_ms=12000` | uncertain，禁止自动重发 |
+| `send_latency_ms=12000` | uncertain，禁止自动重发 |
 | `requeue_reports=true` | 报告幂等，无重复回调/统计 |
-| `enqueue_report` | unmatched 三列加密处理 |
+| `enqueue_report` | unmatched 的手机号四列保护 |
 | `enqueue_reply` | 回复入库、退订处理和时间线 |
-| `callback_failures=5` | 5 次重试后 dead，手动重推 |
+| `callback_failures=6` | 首次及 5 次重试均失败后 dead，手动重推 |
 
 ### 8.3 安全验收 SEC-01～SEC-07
 
@@ -896,7 +911,7 @@ python3 scripts/security_acceptance.py \
 
 - 七个职责角色均不是 owner/超级用户，且无 DDL 权限；
 - 七角色对 audit_log 的 UPDATE/DELETE/TRUNCATE 被拒，metrics 连 INSERT 也被拒；
-- raw_vendor_log 只有密文 payload 和无手机号 custom_ids；
+- raw_vendor_log 保存加密 payload 和无手机号 custom_ids 索引；
 - callback_task 无 phone/body 持久化；
 - import_phone 使用 enc/hmac/mask/key_version；
 - 剔除清单只有 phone_mask 和原因；
@@ -928,7 +943,7 @@ uv run --project backend python scripts/perf_smoke.py \
 - 停止施压后 480 秒内排空；
 - 阶段一 future scheduled 批次全部经正式取消接口回滚，`cancelled_scheduled_batches` 等于受理数，数据库无本轮 `pf-*` scheduled 遗留；
 - 无重复发送、配额负数、uncertain 自动重投、worker 崩溃或敏感日志；
-- 报告记录 commit、时间、请求数、P50/P95/P99、错误率、排空时间和资源峰值。
+- 报告归档请求数、受理与 verify 两项 P95、排空与清理用时。另附 commit、时间及采集到的分位数、错误率、资源峰值，注明采集来源。
 
 若现网存在其他测试，本例延期，不以共享环境结果作为基线。
 
@@ -955,14 +970,14 @@ uv run --project backend python scripts/perf_smoke.py \
 2. `sudo systemctl restart docker.service`；
 3. 按部署手册演练 `/run` 运行时 secrets 丢失后的自动重建；
 4. 经批准执行整机 reboot 并重连；
-5. 检查 systemd active、失败 unit 为 0、9 个测试容器状态、migrate、beat 单实例和公网 18080；
+5. 检查 systemd active、失败 unit 为 0、dev profile 常驻服务、一次性服务退出码、beat 单实例和本轮配置的 Web 入口；
 6. 只核对运行时 secret 文件名、owner 和 mode，不读取内容、长度或哈希。
 
 失败时禁止 chmod 0644、让全部容器以 root 运行、把 secret 写入 `.env`、绕过包装器或同时启动第二个 beat。
 
 ### 8.8 自动化回归
 
-远程黑盒自动 UAT 只在授权运维窗口执行，脚本默认覆盖 UAT-05～UAT-20、UAT-24～UAT-27 共 20 项，并负责 finally 恢复临时配置：
+远程黑盒自动 UAT 只在授权运维窗口执行，脚本默认覆盖 UAT-05～UAT-20、UAT-24～UAT-27 及 UAT-29，共 21 项，并负责 finally 恢复临时配置：
 
 ```bash
 python3 scripts/e2e_api.py \
@@ -978,7 +993,7 @@ python3 scripts/e2e_api.py \
 API_PORT=18100 MOCK_VENDOR_PORT=19128 WEB_PORT=18180 bash scripts/verify_all.sh
 ```
 
-G2 包含规格/硬规则、Ruff、Mypy、后端 pytest 与覆盖率、迁移双建库、OpenAPI、SEC、20 项自动 UAT、Node 24 前端检查和发布控制恢复。远程人工 UAT 与仓库 G2 二者均通过，才能形成日常功能测试结论；性能结论必须另附隔离测试环境专项压测证据。
+G2 包含规格/硬规则、Ruff、Mypy、后端 pytest 与覆盖率、迁移双建库、OpenAPI、SEC、21 项自动 UAT、Node 24 前端检查，以及 PostgreSQL 角色/重启持久化与 Redis AOF 重启持久化烟测。远程人工 UAT 与仓库 G2 二者均通过，才能形成日常功能测试结论；性能结论必须另附隔离测试环境专项压测证据。
 
 ## 9. 回归与验收标准
 
@@ -999,10 +1014,10 @@ G2 包含规格/硬规则、Ruff、Mypy、后端 pytest 与覆盖率、迁移双
 本轮可判定 PASS 需同时满足：
 
 - P0、P1 用例 100% 通过；
-- 28 项 UAT 全部有执行人、时间、结果和证据；
+- 29 项 UAT 全部有执行人、时间、结果和证据；
 - Critical/Major 未关闭缺陷为 0；
 - SEC-01～SEC-07 全部通过；
-- 四角色和 18 页面矩阵通过，桌面与 390 px 无阻断问题；
+- 四角色和 19 页面矩阵通过，桌面与 390 px 无阻断问题；
 - Mock 故障、配置、账号、队列和任务全部恢复；
 - 日志、审计、导出和存储抽查无 PII/secret 泄露；
 - 自动回归退出码 0，失败用例未被跳过或降级；
@@ -1095,8 +1110,8 @@ G2 包含规格/硬规则、Ruff、Mypy、后端 pytest 与覆盖率、迁移双
 
 二、结果摘要
 - 环境冒烟：
-- 角色与 18 页面：
-- UAT 28 项：
+- 角色与 19 页面：
+- UAT 29 项：
 - API/Mock/安全/性能/兼容性/恢复：
 - 自动回归：
 
@@ -1147,7 +1162,7 @@ G2 包含规格/硬规则、Ruff、Mypy、后端 pytest 与覆盖率、迁移双
 1. 恢复所有临时状态；
 2. 删除明文下载和临时 Key 文件；
 3. 复跑环境冒烟；
-4. 汇总 28 项 UAT、专项和自动回归；
+4. 汇总 29 项 UAT、专项和自动回归；
 5. 记录真实系统尚未覆盖的发布前事项；
 6. 完成测试报告与签署。
 
@@ -1157,7 +1172,7 @@ G2 包含规格/硬规则、Ruff、Mypy、后端 pytest 与覆盖率、迁移双
 - [AGENTS.md](../AGENTS.md)：工程硬规则和 UI 约定；
 - [openapi.yaml](../openapi.yaml)：接口契约；
 - [vendor-api.md](vendor-api.md)：厂商与 Mock 精确契约；
-- [UAT.md](UAT.md)：28 项权威验收编号；
+- [UAT.md](UAT.md)：29 项权威验收编号；
 - [TRACEABILITY.md](TRACEABILITY.md)：需求、实现、接口与 UAT 映射；
 - [ACCEPTANCE.md](ACCEPTANCE.md)：自动门禁和安全验收索引；
 - [LOCAL_TESTING.md](LOCAL_TESTING.md)：本地 Mock 账号与安全边界参考；

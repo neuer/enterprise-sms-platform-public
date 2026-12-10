@@ -1,8 +1,6 @@
 # 发送准入 lane 心跳
 
-Admission 把发送故障域拆开。`/readyz` 只表示 API 进程与数据库分区探针可用，
-不要求全部发送 lane 健康。单 lane 故障时 API 保持 ready，由请求准入返回
-lane-specific `503 DEPENDENCY_UNAVAILABLE`。
+`/readyz` 核对 API 启动配置、运行密钥、数据库迁移与分区、Redis 和认证策略等依赖。发送 lane 心跳单独判定；仅某条 lane 心跳过期时，就绪探针仍可通过，受影响的发送请求返回 `503 DEPENDENCY_UNAVAILABLE`。[就绪检查](../../backend/app/core/health.py)
 
 ## 故障域
 
@@ -37,14 +35,7 @@ queue pause 使用同一映射：`realtime_paused` 只关 realtime，`bulk_pause
 不提前累计逾期处理年龄；到期后
 从该锚点持续计龄。authority busy 和任意故障退避不享受业务等待豁免。
 
-迁移 `0125_outbox_capacity_clock` 新增可空列，NULL 永远保守解释为 created_at，
-不以迁移时刻重置历史年龄。只回填能由 callback_task 的 retry/到期时间和事件
-未执行状态证明的旧回调，及明确的营销窗口延期。其它旧行保持 NULL；旧 writer
-仍能写入，直到切换到新 writer 前可能继续保守误拒绝。迁移需要按受保护更新
-流程执行；有历史积压的大表须先核验回填查询成本与停机窗口，UPDATE 与 DDL
-在同一迁移事务内；每类最多回填 10,000 行，锁等待上限 5 秒、单语句上限
-30 秒，超时回滚并保持失败关闭。超过该批量或证明不足的行仍取 created_at，
-不得清空积压来放行。不能把它宣称为无锁在线变更。应用镜像回退保留列及事实。
+数据库基线允许 `capacity_eligible_at` 为空。历史行缺少该时间时，准入查询使用 `created_at`，避免重置积压年龄。无需执行旧版本的回填 revision，也不得清空积压来放行。[准入查询](../../backend/app/services/send_admission_repository.py)
 
 ## 容量滞回、保持期限和预算
 
@@ -65,8 +56,7 @@ Outbox 数量重算成 OPEN 而忽略保持期。指标不负责刷新或放行�
 处理，不得默认 OPEN。`state=open` 且带 hold 是非法组合，
 数据库 CHECK 会拒绝。已有 hold 或容量滞回不因 15s `valid_until` 过期
 重开 hold；每次仍加载新 facts，hold 到期且 facts 低于退出阈值后进入 OPEN。
-旧 `degraded/recovery_hold + NULL` 保守解释为滞回；迁移 0126 原位规范化原因，
-后续禁止保存无截止时间的 recovery_hold。
+读取到旧的 `degraded/recovery_hold + NULL` 时按滞回处理，并在下次保存时规范化为 `capacity_hysteresis`。数据库 CHECK 要求新写入的 `recovery_hold` 带有截止时间。
 hold 到期前营销仍拒绝。verify/notice 使用
 `recovery_max_recipients`（默认 20，不得高于普通 degraded 上限），
 以及预计计费条/分片上限。超出返回稳定 reason：
@@ -82,10 +72,7 @@ hold 到期前营销仍拒绝。verify/notice 使用
 即使高版本因额度已尽而被拒也推进围栏。无 TTL，避免闲置后旧版本复活；
 不把最高版本作为高基数键。control Redis 不可确认或服务器时间倒退时失败关闭。
 
-本次升级按迁移/控制面受保护流程全停切换所有 API，禁止混跑旧版 epoch 分桶
-writer 与新窗口 writer。旧 Redis epoch 桶按原 TTL 自然过期。应用回退不回退
-schema，不删除新窗口或控制面事实来恢复服务；旧版无期限 recovery_hold 的写入
-会被 CHECK 拒绝并失败关闭，须通过受控恢复流程处理。
+部署和回退必须保留共享窗口及控制面事实，同一环境的 API 应使用兼容的预算协议。
 
 ## 回调应用隔离
 
@@ -108,9 +95,7 @@ dispatcher故障、lane暂停及数据库/Redis不可确认仍按既有故障域
 应用事实缓存最长5秒、每进程最多256个应用条目；缓存未命中加载与等待有界，
 过期或失败不得使用旧允许结果。应用id由服务端已认证上下文传递，API必须为
 正数；普通Web的服务端 `app_id=0` 无回调应用归属，只执行全局保护。
-受控UAT及有应用归属的人工/系统重发执行对应应用门。幂等成功重放仍直接返回
+有应用归属的人工或系统重发执行对应应用门。幂等成功重放仍直接返回
 原批次。回调重试时序、待处理及dead事实、submitted/uncertain处理均保持原合同。
 
-迁移0127仅新增callback_task应用/状态部分索引，不回填或删除事实，不扩大角色
-权限。按迁移/控制面受保护流程切换所有API，旧版混跑可能继续全局软拒绝；
-不得以清空回调或删除保护事实实现恢复。
+数据库基线包含 callback_task 的应用与状态部分索引。不得以清空回调或删除保护事实实现恢复。

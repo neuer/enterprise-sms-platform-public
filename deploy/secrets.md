@@ -5,21 +5,18 @@
 > OS 变更预建为 `root:root 0700`，规范清单中的每个普通单链接文件为
 > `root:root 0600`；非密钥平台环境文件固定为
 > `/etc/sms-platform/platform.env` (`root:root 0600`)。同一采用变更还必须预建
-> `/var/lib/sms-platform/security-report`的审核后所有权/模式，并在 root-owned
-> commit 批准标记已存在的前提下，先就绪完整 tracked-tree snapshot 与
-> `current`，最后原子替换 stable launcher。后文 `deploy/secrets/<name>`、项目根
-> `.env` 及 checkout 内目录只保留历史/开发/兼容语境，不再构成 V1 生产权威。
+> `/var/lib/sms-platform/security-report`的审核后所有权/模式。生产包装器优先使用上述环境文件和权威凭据目录；其中任一缺失时回退到 checkout 的对应位置。安全日报目录单独校验，首次采用前须逐项确认宿主路径已就绪。
 > V1 目标正常发布使用内部 Git + 私有 Registry + 发布证据，单机通过 `/usr/local/sbin/sms-compose` 执行受控发布与轮换。
 
 ## 硬性边界
 
-所有运行凭据只允许以 `deploy/secrets/<name>` 宿主文件作为权威源。生产目录必须是非符号链接目录、mode 精确为 `0700`，并且恰好包含下表 26 个必选非空普通文件、mode 精确为 `0600`。不得出现 `dev-apikeys.txt`、其它额外文件或符号链接。不得把值写入 `.env`、数据库、Compose environment、镜像、日志、API、前端、工单或聊天。
+下表所列运行凭据的生产权威源为 `/etc/sms-platform/secrets/<name>`。生产目录必须是非符号链接目录、mode 精确为 `0700`，并且恰好包含下表 26 个必选非空普通文件、mode 精确为 `0600`。不得出现 `dev-apikeys.txt`、其它额外文件或符号链接。不得把值写入 `.env`、数据库、Compose environment、镜像、日志、API、前端、工单或聊天。
 
-生产根目录 `.env` 必须显式且唯一设置 `ENVIRONMENT=production`、`DEBUG=0`、`AUTH_MOCK=0`、`VENDOR_MOCK=0`，不得通过 shell 或 `.env` 激活任何 `COMPOSE_PROFILES`/`dev` profile。production 的启动与轮换会 fail-closed 校验这些明确的非密钥键。唯一生产 Compose 入口是 `sudo /usr/local/sbin/sms-compose ...`；动作必须是第一个参数，包装器拒绝 `--profile`、额外 `--env-file` 等全局参数作为首参，固定注入项目根 `.env` 与 Compose 文件，禁止绕过包装器直接运行 Compose。production `up` 只允许文档化的安全选项和固定生产服务，拒绝 `mock-vendor`、未知服务、`--scale`、构建、拉取及其他参数；development Mock 路径不受此生产参数白名单限制。
+生产平台环境文件 `/etc/sms-platform/platform.env` 必须显式且唯一设置 `ENVIRONMENT=production`、`DEBUG=0`、`AUTH_MOCK=0`、`VENDOR_MOCK=0`，不得通过 shell 或 `.env` 激活任何 `COMPOSE_PROFILES`/`dev` profile。production 的启动与轮换会 fail-closed 校验这些明确的非密钥键。唯一生产 Compose 入口是 `sudo /usr/local/sbin/sms-compose ...`；动作必须是第一个参数，包装器拒绝 `--profile`、额外 `--env-file` 等全局参数作为首参，显式注入所选平台环境文件与 Compose 文件，禁止绕过包装器直接运行 Compose。production `up` 只允许文档化的安全选项和固定生产服务，拒绝 `mock-vendor`、未知服务、`--scale`、构建、拉取及其他参数；development Mock 路径不受此生产参数白名单限制。
 
 所有 `up/down/run --rm migrate/rotate backend` 通过 `run_with_lifecycle_lock.py` 使用同一个非阻塞 Python `fcntl.flock`。helper 通过 `Popen(..., pass_fds=...)` 让固定私有动作继承锁 FD；wrapper 在任何预处理器/Docker 动作前调用 `verify-held`，先以只读 `fstat` 核对 mode、euid、常规文件与 dev/ino，再以独立 `O_NOFOLLOW` probe 确认 inode 已有锁，最后对传入 FD 本身执行幂等 `LOCK_EX|LOCK_NB`。只有继承的同一 open-file-description 能成功；另一个 holder 持锁时，同 inode 未锁 FD 会失败。单独伪造 marker、无锁 FD 或错误 inode 均无法 dispatch。helper 收到 TERM/INT/HUP 时转发给子进程并继续 wait；遭 SIGKILL 时，继承锁 FD 仍由阻塞中的子进程/后代持有，到最后一个持有者退出才由内核释放。锁覆盖 prepare、启动/停止、残留确认、cleanup 或轮换恢复。`SMS_RUNTIME_ROOT` 必须是无 `..` 的绝对路径，词法规范化去除尾斜杠后派生 `${SMS_RUNTIME_ROOT}.lifecycle.lock`。首次启动/reboot 即使最终锁父目录缺失也会以当前 euid、安全创建为 `0700` 非符号链接目录；锁文件为 `0600` 常规文件并使用 `O_NOFOLLOW`。运行密钥 cleanup 不删除该锁 inode，`config`、`ps`、`logs`、`exec` 入口不取得该锁。
 
-统一发布的 `release prepare` 只验证封闭发布包并记录基线，不准备新 generation，也不取得锁，必须与 systemd/包装器生命周期动作错开。`release activate/resume/rollback` 在调用发布状态机前执行运行密钥 prepare，并与 up/down/rotate/migrate 共用**同一个 lifecycle flock**；release manager 通过 `exec` 成为锁 helper 的直接子进程，因此 TERM/INT/HUP 能写入中断检查点后再释放锁。整个过程中只允许记录 generation 路径和状态；运行密钥仍遵守**不打印值、长度、摘要或哈希**的边界。`release status` 只读，不创建运行密钥副本、不取锁。
+生产 `release prepare/bootstrap/activate/rollback` 和 up/down/rotate/migrate 共用生命周期锁。`prepare` 记录版本清单，迁移与启动时准备运行密钥。`release status` 只读且不取锁。
 
 ## 权威源与运行副本
 
@@ -27,7 +24,7 @@
 
 | 运行目录 | 文件 owner | 精确内容 | Compose 消费者 |
 |---|---:|---|---|
-| `current/backend/` | UID 10001 | 厂商两项、AES/HMAC、主体与 API/realtime/bulk 四个审计 HMAC、企微公私钥对、JWT、LDAP、metrics 抓取 token、七个 `db_<role>_password`、auth/control 密码与六件 broker 职责派生密码 | 由 Compose 按职责最小挂载；企微私钥只挂 callback，自治审计 key 只挂对应生产者域 |
+| `current/backend/` | UID 10001 | 厂商两项、AES/HMAC、API Key pepper、主体与 API/realtime/bulk 四个审计 HMAC、企微公私钥对、JWT、LDAP、metrics 抓取 token、七个 `db_<role>_password`、auth/control 密码与六件 broker 职责派生密码 | 由 Compose 按职责最小挂载；企微私钥只挂 callback，自治审计 key 只挂对应生产者域 |
 | `current/postgres/` | UID 70 | `db_owner_password`、七个 `db_<role>_password` | postgres 只消费 owner；db-role-provision 消费全部 DB 密码 |
 | `current/migrate/` | UID 10001 | `db_owner_password`、`audit_context_key`、三个 `audit_system_<domain>_context_key` | migrate 将四个审计 key 写入 owner-only 验证表 |
 | `current/redis/` | UID 999/GID 1000 | 三个域根凭据、broker 职责 ACL 哈希文件、Redis TLS 服务端私钥 | redis broker、redis-auth、redis-control；TLS 私钥绝不复制到 backend |
@@ -40,8 +37,8 @@ generation 与四个服务目录均只允许 root 遍历。Compose 的 source �
 |---|---|---|---|
 | `vendor_secret_name` | 厂商控制台签发的非空文本；从受控密钥系统下发 | worker-realtime、worker-report、worker-bulk | 与 SecretKey 同窗原子替换，滚动重启使用方，先 GetBalance 验证 |
 | `vendor_secret_key` | 厂商 SecretKey 非空文本；禁止进入厂商报备工单 | worker-realtime、worker-report、worker-bulk | 同上；确认旧直连系统已停用后再吊销旧值 |
-| `data_aes_key` | 32 随机字节的 base64，或 README 规定的 AES keyring JSON | api、worker-realtime、worker-report、worker-bulk、worker-callback | 与 HMAC keyring 版本集合一致；保留仍被 `key_version` 引用的旧版本 |
-| `data_hmac_key` | 独立 32 随机字节的 base64，或 HMAC keyring JSON | api、worker-realtime、worker-report、worker-bulk、worker-callback | 与 AES 同窗更新；先验证历史 HMAC 查询再切 active_version |
+| `data_aes_key` | 32 随机字节的 base64，或 README 规定的 AES keyring JSON | api、worker-realtime、worker-report、worker-bulk、worker-callback、migrate | 与 HMAC keyring 版本集合一致；保留仍被 `key_version` 引用的旧版本 |
+| `data_hmac_key` | 独立 32 随机字节的 base64，或 HMAC keyring JSON | api、worker-realtime、worker-report、worker-bulk、worker-callback、migrate | 与 AES 同窗更新；先验证历史 HMAC 查询再切 active_version |
 | `api_key_pepper_key` | 独立 32 随机字节的 base64，或 pepper keyring JSON；禁止复用 `data_hmac_key` | 仅 api | 与数据 HMAC 独立轮换；先确认仍被 `api_key_hash_version` 引用的版本仍在 keyring，再切 active_version；就绪检查缺失引用版本即失败关闭 |
 | `audit_context_key` | 稳定 human/api_app 主体专用 32 随机字节 base64；不得复用其他 key | 仅 api、migrate | 与自治事件 key 同窗轮换；先运行 migrate 同步 owner-only 验证表，再重建 api，禁止挂载到 worker/beat/outbox |
 | `audit_system_api_context_key` | API 自治事件专用 32 随机字节 base64 | 仅 api、migrate | 只签 `AUDIT_PRODUCER_DOMAIN=api`，不得复用任何审计 key |
@@ -82,14 +79,7 @@ Compose 后端服务按职责最小挂载，精确矩阵如下；公共 anchor �
 
 ## 安全落盘
 
-生产值由安全管理员从密钥系统导出到仓库外 `0600` 暂存路径，再使用 `install` 原子设置目标权限。下列命令只处理路径，不打印值、长度、摘要或哈希：
-
-```bash
-install -d -m 0700 deploy/secrets
-umask 077
-install -m 0600 /secure/staging/vendor_secret_name deploy/secrets/vendor_secret_name
-# 其余 25 项逐一 install；完成后立即安全删除仓库外暂存副本
-```
+生产首次置备使用 [宿主引导器](../docs/runbooks/host-iac-provisioning.md)，生成内部材料并从仓库外暂存目录导入获批外部凭据。源目录必须为 `root:root 0700`，权限检查只输出槽位及状态。
 
 禁止使用 `echo "$SECRET"`、命令行参数、shell history 或剪贴板落盘。两个数据密钥必须独立生成，禁止复用；八个数据库密码必须全部不同。八个数据库密码和三个 Redis ACL 密码都必须是**无换行单行**，并逐字匹配 `[A-Za-z0-9_+/=-]{32,128}`；禁止空格、引号、反斜杠、控制字符和 shell 片段。运行密钥预处理器会对两个职责组分别执行两两不等校验。
 
@@ -99,7 +89,7 @@ install -m 0600 /secure/staging/vendor_secret_name deploy/secrets/vendor_secret_
 `/etc/sms-platform/backup-secrets/sms-backup-passphrase`（父目录 `root:root 0700`、文件
 `root:root 0600`）。另有两个**不含 secret 值**、但同样按 `root:root 0600` 防篡改的单行 ID：
 
-- `/etc/sms-platform/recovery-crypto-generation-id`：绑定 `data_aes_key`、`data_hmac_key`、主体与
+- `/etc/sms-platform/recovery-crypto-generation-id`：用于索引 `data_aes_key`、`data_hmac_key`、`api_key_pepper_key`、主体与
   三个自治审计 keyring，以及需要读取历史告警配置时的 alert X25519 keypair；
 - `/etc/sms-platform/backup-secrets/generation-id`：绑定备份口令代次。
 
@@ -115,12 +105,12 @@ DB/Redis 密码、JWT、LDAP、metrics 与 Redis TLS 使用恢复时当前获批
 以下检查只显示文件名、mode、UID/GID 与可读性，严禁 `cat`、`head`、字节计数、摘要/哈希、`docker inspect` 环境值或开启 shell trace：
 
 ```bash
-find deploy/secrets -maxdepth 1 -type f ! -perm 0600 -print
+sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/bootstrap_authority_secrets.py verify
 sudo /usr/local/sbin/sms-compose config --quiet
 ```
 
-第一条必须无输出，`config --quiet` 必须退出 0。再用 `stat` 点名核对权威源
-`0700/0600` 与 `current` 各目录的 owner/`0400`，不得用会打印内容、长度、摘要或
+两条命令均须退出 0。再用 `stat` 点名核对权威源目录/文件的
+`0700/0600` 与 `current` 下各运行副本文件的 owner/`0400`，不得用会打印内容、长度、摘要或
 哈希的校验方式。生产通用 `sms-compose exec` 已失败关闭，不得为手工查看容器密钥
 挂载而放开；最小挂载矩阵由同 commit 的 Compose 展开/契约测试、运行密钥预处理器
 与正式 release/bootstrap 证据共同验收。

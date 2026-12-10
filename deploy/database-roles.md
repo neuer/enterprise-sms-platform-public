@@ -3,7 +3,7 @@
 ## 边界
 
 `sms_owner` 只供 Alembic、分区维护、备份和恢复使用。运行容器不得挂载 owner
-凭据。历史 `sms_app` 在迁移 `0034_database_role_matrix` 后永久为 `NOLOGIN`，且
+凭据。当前基线将历史 `sms_app` 设为 `NOLOGIN`，且
 没有 schema、table 或 sequence 权限；回滚不会恢复它。
 
 七个运行角色均为 `LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE
@@ -19,7 +19,7 @@ NOREPLICATION`：
 | `sms_scheduler` | beat 与 Outbox dispatcher | job 追踪、Outbox 投递和调度告警 |
 | `sms_metrics` | `/metrics` 聚合 | 列级只读 `SELECT`（以 `schema.sql` GRANT 段为权威；metrics 列级授权在 0037/0038，不是 0035；0104 补 `sms_uncertain_resolution.source_channel/effect_error` 与 `sms_uncertain_child.recovered`；0117 补人工处置完成时间和 Outbox 延期判定所需的事件类型、受控错误码及下次执行时间），无批次号、自定义 ID、手机号、正文或任何写权限 |
 
-运行角色授权以 `schema.sql` 末尾 GRANT 段为权威。历史迁移会把授权演进到该基线；含授权变更的迁移包括 0034/0037/0038/0040/0054/0061 等。`sms_owner` 的
+运行角色授权以 `schema.sql` 末尾 GRANT 段为权威。目前由唯一 Alembic 基线 `0001_schema_v16` 执行，本文其余历史编号仅记录权限演进来源。`sms_owner` 的
 default privileges 明确不向运行角色授权，因此新增表或序列必须在同一迁移中更新
 矩阵并回写 schema.sql GRANT 段；不得使用 `GRANT ... ON ALL TABLES` 或 `ON ALL SEQUENCES` 给运行角色补权限。
 
@@ -77,8 +77,7 @@ Compose 启动顺序固定为：
 1. `postgres` 只挂载 owner secret，init 脚本创建 NOLOGIN 占位角色；
 2. `db-role-provision` 挂载 PostgreSQL UID 副本，通过 `.pgpass` 连接，设置七个独立
    密码和 LOGIN，并撤销数据库的 PUBLIC CONNECT；
-3. `migrate` 挂载 owner secret，并仅额外挂载数据 AES/HMAC keyring；0063 使用它们在
-   同一事务内把历史短信/回复展示正文前滚为上下文密文。迁移容器不得获得厂商、JWT、
+3. `migrate` 挂载 owner secret、数据 AES/HMAC keyring 和四个审计 key；常规入口依次执行 Alembic、配置审计验证 key 和维护分区。恢复演练的密码学探针也复用该服务。迁移容器不得获得厂商、JWT、
    LDAP、Redis 或运行数据库角色凭据；
 4. 各运行服务只挂载其实际需要的角色 secret。
 
@@ -103,9 +102,7 @@ PostgreSQL 16 中验证：
 - owner 新建的未来表没有自动授权；
 - `sms_app` 保持 NOLOGIN 且无权限。
 
-隔离恢复演练重复角色属性、audit 权限和 `sms_accept` 基础只读查询。若 0034
-需要回滚，downgrade 只撤销七角色权限并保持 `sms_app NOLOGIN`，系统 fail closed；
-必须以前滚迁移恢复明确矩阵，禁止临时恢复旧广权限账号。
+隔离恢复演练额外检查七角色的审计修改权限、metrics 审计插入和高权限角色属性。完整授权由上述角色门禁校验。唯一基线禁止 downgrade；授权变更需通过前滚迁移，保持旧广权限账号停用。
 
 内部重发与发送查询共享不含凭据的应用策略投影。`sms_send` 仅具有 `app` 业务列的 SELECT；API Key 摘要、前缀、算法、pepper 版本及轮换信息不可读（迁移 0114）。
 

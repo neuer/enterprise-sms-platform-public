@@ -14,10 +14,10 @@
 
 | 资产 | 必须保持的属性 |
 |---|---|
-| 手机号、消息、回复、raw/unmatched | 明文不持久化；只在授权边界受控解密；按 12 个月/90 天策略清理 |
-| 审计日志 | 无手机号列表、只增不可改，保留 36 个月 |
-| 厂商、JWT、加密/HMAC、DB、Redis、LDAP 等 secrets | 生产独立生成，只经受控文件挂载；不进入测试、Git、Registry、日志或命令行 |
-| 发布制品 | 四镜像与精简 `manifest.json` 绑定精确 Git commit 及不可变 `image@sha256:RepoDigest`；经 GitHub Release Gate attestation 与 CI commit 核验后，预生产和生产使用同一 digest 候选 |
+| 手机号、消息、回复、raw/unmatched | 明文不持久化；只在授权边界受控解密；消息默认保留 12 个月，raw 与 unmatched 默认保留 90 天 |
+| 审计日志 | 无手机号列表、运行角色只增不可改，默认保留 36 个月 |
+| 厂商、JWT、加密/HMAC、DB、Redis、LDAP 等 secrets | 在生产边界独立生成或由相应权威方提供，只经受控文件挂载；不进入测试、Git、Registry、日志或命令行 |
+| 发布制品 | Release Gate 为候选报告签发 attestation；交付方核验来源和 CI，把四个已扫描 image ID 对应到最终 RepoDigest，预生产和生产使用同一候选。主机按清单中的固定引用激活 |
 | PostgreSQL 事实 | RPO≤24h；加密备份保留 35 天并可在隔离环境恢复 |
 | 发送唯一性 | timeout/网络异常保持 uncertain，submitted/uncertain 禁止自动重发或自动换供应商 |
 | 身份与权限 | VPN 不是身份认证替代；Web 仍显式 Provider、RBAC、step-up 和审计 |
@@ -26,8 +26,8 @@
 ## 信任边界与允许流
 
 ```text
-GitHub Release Gate / CI ──release-gate.json attestation + CI commit 核验──▶ 受控桥接 / 私有 Registry
-                                                                              └─image@sha256:RepoDigest──▶ 预生产──▶ 生产
+GitHub Release Gate / CI ──候选报告、attestation 与镜像归档──▶ 受控提升与来源核验
+                                                               └─四个 RepoDigest──▶ 预生产──▶ 生产
 VPN 用户/应用 ─▶ 企业 TLS 入口 ─▶ Web/API ─▶ PostgreSQL │ Redis 三域
                                       │                 │
                                       └─固定主出口──────▶ 新短信服务商
@@ -44,16 +44,16 @@ secret。每个系统只能消费自己服务商的 GetReport/GetReply。
 
 | 场景 | 攻击/失败路径与影响 | Phase 0 控制 | 残余风险与状态 |
 |---|---|---|---|
-| 测试污染生产 | 复制测试 dump/volume/Key/secret，使测试身份、手机号或弱凭据进入生产 | 生产空库；数据库、目录、制品空间、26 件 canonical secrets（含 Redis ACL 密码）、API Key 和备份口令独立生成并双人复核；`redis_tls_server_key` 只进入 `current/redis`，不进 backend | 未取得真实资产与 generation 读回前 No-Go |
-| 制品供应链替换 | GitHub 不稳定时手工构建/裸上传，制品被替换，或 Registry tag 漂移到未经验证镜像 | 四镜像 `image@sha256:RepoDigest` + 精简 5 字段 `manifest.json` + Trivy + SBOM + GitHub Release Gate `release-gate.json` attestation；`verify_ci_commit.py` 核验候选 commit 通过受保护 `main` CI 门禁；`sms-compose` 受控生命周期锁串行化 `release bootstrap/prepare/activate/rollback` 与前推发布；预生产与生产同 digest 候选；生产禁止现场构建（`--no-build`）且禁止未固定 digest 的标签 | 受控私有 Registry/预加载通道、CI commit 核验、同 digest 预生产和真实运行态读回未闭合时 No-Go |
+| 测试污染生产 | 复制测试 dump/volume/Key/secret，使测试身份、手机号或弱凭据进入生产 | 生产空库；数据库、目录、制品空间、26 件 canonical secrets、API Key 和备份口令与测试隔离，内部槽位独立生成，厂商凭据、LDAP Bind 密码和 Redis TLS 私钥由外部权威源提供并复核；`redis_tls_server_key` 只进入 `current/redis`，不进 backend | 未取得真实资产与 generation 读回前 No-Go |
+| 制品供应链替换 | GitHub 不稳定时手工构建/裸上传，制品被替换，或 Registry tag 漂移到未经验证镜像 | Release Gate 核验候选 commit 的 CI 并生成 Trivy、SBOM 和签认报告。交付方核验 attestation、最终 RepoDigest 与候选 image ID 的对应关系、预生产和主机 checkout 后交付清单。`sms-compose` 用生命周期锁串行化发布变更，`release prepare` 验证清单字段和四个固定摘要引用，生产启动使用 `--no-build` | 主机不验签或导入候选归档。仅有离线包、无法核验来源或缺少同候选预生产及运行态读回时 No-Go |
 | VPN 内部横向移动 | 已入 VPN 的非授权主体直达 Web、API、DB、Redis 或管理端口 | VPN 后仍由 TLS 入口、精确网段、Web/API 认证、RBAC、DB/Redis 网络隔离和审计约束 | VPN 自身、ACL 与防火墙规则需 `[HANDOVER]` 读回 |
 | 单生产 VM 故障 | VM/宿主/维护使 Core、PostgreSQL、broker、auth、control 同时不可用；Redis VMDK 故障使三域同时丢失 | 显式 `isolated-standalone`；三实例保持进程、host:port、目录、ACL、密码和 AOF 隔离并强制 TLS；数据库每日加密备份；broker 由 Outbox 恢复，auth fail closed，control 写路径 503 | Core、数据库、三 Redis、宿主及 TLS 服务端私钥的共同故障域仍在；精确最终 SHA 和整 VM 恢复证据未闭合前发布 No-Go |
 | PostgreSQL/主节点丢失 | 单主或本地备份同故障受损，平台数据不可用 | 平台数据 RPO≤24h：每日加密备份、35 天保留、manifest/SHA-256 与隔离恢复验真；短信发送能力 business-RTO≤12h 可由新平台恢复，或先完成发送围栏再受控切回旧系统并做最小验收结束 | 隔离数据库恢复仅验证工程恢复预算，其耗时作为 `platform_recovery_elapsed` 单列，不能冒充从 `outage_start` 计算的 business-RTO；无托管 PG、冷备和跨机房备份，不能声称机房级灾备 |
 | 主出口丢失 | 新平台无法访问厂商，发送/报告停滞 | 固定主出口白名单；停服积压；必要时将首批应用切回旧系统 | 备出口暂非首发门禁；切回不恢复新平台数据或在途状态 |
 | 新旧系统路由错误 | 同一业务重复提交、把未知结果在另一系统补发，或错误关闭新平台轮询 | 首批仅 1–2 个 notice；逐应用 Key；12 小时持久积压；稳定 biz_id；新旧路由互斥；切回前盘点 queued/sending/submitted/uncertain；不同服务商各自轮询 | 调用方路由与人工操作仍可能重复，需预生产停服/切回演练和至少 3 天观察 |
 | 告警静默 | 无统一监控平台，critical 只写日志或外呼无人接收 | 企业微信+公司邮件双渠道、主接收人+替补、真实投递测试和升级记录 | 任一渠道仅 log-sink/Mock/无人接收即 No-Go |
-| 无 KMS 的密钥窃取 | 宿主 root、备份或错误工单读取生产 secret/备份口令 | root-owned 0700/0600 文件、服务最小挂载、双人操作、值不进入证据；生产/测试完全隔离 | 宿主被完全攻陷时文件密钥可被窃取；不得声称 KMS/HSM 保护 |
-| 保留期失效 | PII、raw、审计、导出或备份超期未删，或提前删除破坏审计/恢复 | 12个月/36个月/90天/7天/35天策略；任务记录、对象年龄、归档校验和恢复验证 | 文档与单元测试不证明生产清理已运行；需周期读回 |
+| 无 KMS 的密钥窃取 | 宿主 root、备份或错误工单读取生产 secret/备份口令 | root-owned 0700/0600 文件、服务最小挂载、受控轮换与实际操作者记录、值不进入证据；生产/测试完全隔离 | 宿主被完全攻陷时文件密钥可被窃取；不得声称 KMS/HSM 保护 |
+| 保留期失效 | PII、raw、审计、导出或备份超期未删，或提前删除破坏审计/恢复 | 按实际策略检查任务记录和对象年龄。默认消息 12 个月、审计 36 个月、raw/unmatched 90 天、导出 7 天；Phase 0 备份要求 35 天，并验证归档与恢复 | 文档与单元测试不证明生产清理已运行；需周期读回 |
 | 备份勒索/篡改 | 攻击者同时改主库和同机备份，或替换 manifest | 加密备份、SHA-256 manifest、隔离恢复、最小权限 | 当前无跨机房备份；同园区/同管理域破坏仍可能同时影响源与备份 |
 
 ## 关键滥用与故障场景
@@ -96,7 +96,7 @@ secret。每个系统只能消费自己服务商的 GetReport/GetReply。
 以下任一项存在即不能激活或扩大生产范围：`isolated-standalone` 的精确最终 SHA、TLS/持久化
 Compose、26 件 secret、三域 ACL 或整 VM 故障恢复证据未闭合；
 生产/测试隔离来源不明；备份年龄或隔离恢复证据不满足平台数据 RPO，或业务回退从
-`outage_start` 到旧/新平台最小验收超过 12 小时；受控私有 Registry `image@sha256:RepoDigest`、
+`outage_start` 到旧/新平台最小验收超过 12 小时；四个经受控提升的 `image@sha256:RepoDigest`、
 GitHub Release Gate attestation、CI commit 核验、`manifest.json` 或同候选预生产证据不完整；VPN/TLS/主出口未真实读回；企业微信或公司邮件未真实送达；首批范围、旧系统切回或
 至少 3 天观察未落实；存在 migration/recovery/uncertain 等正式门禁失败。
 

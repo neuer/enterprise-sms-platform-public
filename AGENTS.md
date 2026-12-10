@@ -30,23 +30,23 @@
 
 标注“静态门禁”的规则由 `scripts/check_invariants.py` 自动检查，新增同类规则优先落成测试或约束（D122）。
 
-1. **运行凭据默认只通过 Docker secrets 文件读取**，清单与挂载边界见 [deploy/secrets.md](deploy/secrets.md)；禁止入环境变量明文、日志或普通 API 响应（callback_secret 仅允许 AES-GCM 密文入库）。settings 读取后去除行尾换行，DB DSN 必须用 SQLAlchemy `URL.create` 组装。仅有一项例外：
-   - 安全日报：管理员可在 `/security-daily` 配置 Resend Key 与最多 3 个收件人，Key 明文存专用 `sys_config` 并同步到独立 mailer；不得用于其他凭据，审计只记 configured 状态和数量（[PRD](PRD.md)）。
-2. **手机号永不明文持久化**：逐号码记录必须经 `services/crypto.py` 生成 `phone_enc`/`phone_hmac`/`phone_mask`/`key_version`；精确查询走 phone_hmac；文件、JSONB、缓存与日志同样不得留明文。对外解密只允许“详情按角色查看”与“授权导出”；内部受控解密白名单为 raw 解析/重放、callback 投递、发送下发，以及退订入黑名单（内存解密后经 `protect_phone` 重加密）。严禁把明文再次写入任何持久层（静态门禁：schema 四列）
+1. **运行凭据默认只通过 Docker secrets 文件读取**，清单与挂载边界见 [deploy/secrets.md](deploy/secrets.md)；禁止入环境变量明文、日志或普通 API 响应（callback_secret 仅允许 AES-GCM 密文入库）。settings 读取后去除行尾换行，DB DSN 必须用 SQLAlchemy `URL.create` 组装。告警企业微信 Webhook 由 API 用部署公钥封装为密文配置，仅 callback worker 持投递私钥。明文配置仅有一项例外：
+   - 安全日报：管理员可在 `/security-daily` 配置 Resend Key 与最多 3 个收件人，Key 明文存专用 `sys_config` 并同步到独立 mailer；不得用于其他凭据，审计记录启停、配置状态和收件人数，禁止记录 Key 和地址（[PRD](PRD.md)）。
+2. **手机号永不明文持久化**：逐号码记录必须经 `services/crypto.py` 生成 `phone_enc`/`phone_hmac`/`phone_mask`/`key_version`；精确查询走 phone_hmac；文件、JSONB、缓存与日志同样不得留明文。对外解密只允许“详情按角色查看”与“授权导出”；在线业务的受控解密限于 raw 解析/重放、callback 投递、发送下发（含授权重发和下发前黑名单复核）及退订入黑名单。退订号码经 `protect_phone` 按黑名单用途重加密。历史回复去重审计仅限[手册规定的获批隔离恢复环境](docs/runbooks/vendor-event-dedup-repair.md)，只输出分组和事件标识、掩码与数量。严禁把明文再次写入任何持久层（静态门禁：schema 四列）
 3. 所有厂商 HTTP 必须经选定 adapter（当前 `vendor/zhihui.py`），业务代码不得直接 httpx 调厂商（静态门禁）；统一超时 10s、连接池、结构化日志。仅当调用前确定性不可用，或协议明确拒绝且 `safe_to_failover=true` 时允许切换供应商；`uncertain`/`submitted` 后禁止自动切换
 4. **Send 超时/网络异常 = 结果未知**：chunk 置 `uncertain`，**严禁自动重发或自动换供应商**；由 reconcile 通过 raw_vendor_log.custom_ids 定位并受控解密确认后修复。这是防重复下发的生命线
-5. **GetReport/GetReply 拉走即消费**：先把完整响应 AES-GCM 加密落 `raw_vendor_log.payload_enc`，只另存不含手机号的 custom_ids 索引；提交后再受控解密解析，失败保留 processed=false 可重放；raw 表禁止 JSONB 明文（静态门禁）
-6. 队列可靠性：PostgreSQL 为唯一事实源，Redis 仅投递通道；beat 单实例（抢不到 Redis 锁即退出）；reconcile 每 5min 兜底重投，已 submitted/uncertain 的 chunk 绝不重投
-7. 幂等：`SETNX idem:{scope_kind}:{scope_id}:{biz_id} = batch_no EX 86400`，DB 以 `idempotency_record (scope_kind, scope_id, biz_id)` 唯一约束与 `expires_at` 兜底。`scope_kind='app'` 时 `scope_id = app_id::text` 且 app_id 非空，其它作用域不受该 CHECK 影响。事务先删同键过期记录再建批次与记录，唯一冲突回查未过期原批次；`sms_batch.biz_id` 不得永久唯一
+5. **GetReport/GetReply 拉走即消费**：先把完整响应 AES-GCM 加密落 `raw_vendor_log.payload_enc`，只另存不含手机号的 custom_ids 索引；提交后解析。失败保留 processed=false；仅可重放的完整捕获允许重试，截断、协议无效和无法验证的旧捕获禁止重放，完整但超限的捕获只允许人工处置；raw 表禁止 JSONB 明文（静态门禁）
+6. 队列可靠性：PostgreSQL 为唯一事实源，Redis 仅投递通道；beat 单实例（抢不到 Redis 锁即退出）；reconcile 默认每 5min 兜底重投，已 submitted/uncertain 的 chunk 绝不重投
+7. 幂等：`SETNX idem:{scope_kind}:{scope_id}:{biz_id} = batch_no EX 86400`，DB 以 `idempotency_record (scope_kind, scope_id, biz_id)` 唯一约束与 `expires_at` 兜底。`scope_kind='app'` 时 `scope_id = app_id::text` 且 app_id 非空，其它作用域不受该 CHECK 影响。名义到期前或仍有在途、未知或未决回调时保护原结果；只有核实到期且保护工作已结束，才在批次和原 Claim 锁内退役旧映射、推进 generation。并发复用必须核验请求指纹，无法证明原结果时拒绝新建；`sms_batch.biz_id` 不得永久唯一
 8. 手机号校验统一 `^1\d{10}$`（11 位）
 9. 状态机（非法流转抛 409 STATE_CONFLICT）：
- - batch: pending_approval→(queued|scheduled|rejected|expired)；scheduled→(queued|cancelled)；queued→sending→completed；sending→completed_unknown(uncertain 保守终态)；sending→balance_blocked→queued(人工恢复)
- - chunk: pending→submitting→(submitted|failed|uncertain|split_capacity_blocked|failover_pending)；retrying→submitting；failover_pending→submitting（仅 claim_next_vendor_invoke CAS）；submitting→failover_pending（safe reject 且有合法下一候选）；submitting|failover_pending→failed（无下一候选或策略不允许）；submitting|split_capacity_blocked→failed（仅供应商 1006 原子拆分成功）；split_capacity_blocked 不得回呼厂商，由 reconcile 在有余量后重试同一 split generation；uncertain→submitted(仅 reconcile 证据)或 unknown_terminal(超过 uncertain_max_lifetime_hours)
+ - batch: pending_approval→(queued|scheduled|rejected|expired)；scheduled→(queued|cancelled)，原有审批单的 Web 批次改期时 scheduled→pending_approval；queued→sending→completed；sending→completed_unknown(uncertain 保守终态)；sending→balance_blocked→queued(人工恢复)
+ - chunk: pending→submitting→(submitted|retrying|failed|uncertain|split_capacity_blocked|failover_pending)；retrying→submitting；failover_pending→submitting（仅 claim_next_vendor_invoke CAS）；submitting→failover_pending（safe reject 且有合法下一候选）；submitting|failover_pending→failed（无下一候选或策略不允许）；submitting|split_capacity_blocked→failed（仅供应商 1006 原子拆分成功）；split_capacity_blocked 不得回呼厂商，由 reconcile 在有余量后重试同一 split generation；uncertain→submitted(仅 reconcile 证据)或 unknown_terminal(超过 uncertain_max_lifetime_hours)
  - 禁止自动重发，禁止把旧 uncertain 改回 pending，禁止 uncertain 后自动切换供应商；failover_pending 不得按 submitting 超时转 uncertain
 10. 类别策略（队列路由/时间窗/黑名单开关/审批阈值/QPS 预留）集中在 `services/category.py`，禁止散落 if-else
 11. **配额/频控事实账本**：PostgreSQL `usage_reservation` 与明细表是唯一事实源，状态至少覆盖 reserved/committed/release_requested/released/uncertain，稳定请求、释放事件和投影版本受唯一约束。Redis 只存带版本的绝对值投影，可从事实重建；marker 缺失、重建中或 Redis 不可确认时发送入口 503 失败关闭，禁止把缺失计数当零。驳回/过期/取消/全量剔除/入库失败/幂等复用统一经事务性 Outbox 请求释放，重复消费不得二次回补；号码频控仅计 counted=true 的已接受号码，HMAC 轮换经不可逆 alias 归并（[恢复手册](docs/runbooks/usage-ledger-recovery.md)）
 12. 审批回避：接口层校验 approver != applicant（403），DB CHECK 兜底
-13. 回调安全：URL 保存与出站前双重校验内网 CIDR 白名单；签名 `X-Sms-Signature = hex(HMAC-SHA256(callback_secret, f"{timestamp}.{raw_body}"))` + `X-Sms-Timestamp`；5s 超时；失败（含 4xx）按 60/300/900/3600/3600s 重试 5 次后置 dead 并告警
+13. 回调安全：URL 保存与出站前双重校验内网 CIDR 白名单；签名 `X-Sms-Signature = hex(HMAC-SHA256(callback_secret, f"{timestamp}.{raw_body}"))` + `X-Sms-Timestamp`；超时由 callback_timeout_seconds 控制（默认 5s）；投递失败（含 4xx）按 callback_retry_schedule 重试 5 次（默认 60/300/900/3600/3600s），耗尽后置 dead 并告警
 14. 写操作全部埋审计（`@audited`），审计不得吞异常。七个运行角色均无 audit_log UPDATE/DELETE/TRUNCATE 权限且不得是 owner/超级用户，只读 metrics 也无 INSERT（[数据库角色](deploy/database-roles.md)）；迁移只由 sms_owner/migrate 执行；应用代码对 audit_log 的 UPDATE/DELETE 即缺陷（静态门禁）
 15. 时间一律 TIMESTAMPTZ / ISO8601 +08:00；禁 naive datetime（静态门禁）
 16. API 错误统一 `{code, message, detail}`；禁止裸 500
@@ -60,17 +60,17 @@
 24. **首个本地管理员初始化**：仅空系统允许执行 `init-admin`；默认用户名 `admin`，生成 20 位临时密码并在事务提交后仅向当前 TTY 显示一次，首次登录必须修改密码。只创建内置本地账号，与 AD/LDAP 无关；禁止环境变量名单或其他隐藏提权路径。Codex 可通过 PTY 代执行并转告操作者，但密码不得进入命令参数、日志、审计或持久化明文
 25. **契约回填**：任何接口新增/字段变更，同一 commit 内回填 openapi.yaml；实现与契约 diff 为零
 26. **认证与浏览器会话**（完整合同见 [PRD 用户与角色](PRD.md#auth-contract)）：access JWT 走 `Authorization: Bearer`，access、用户快照及高风险短期令牌仅存易失内存；refresh 仅走受限 HttpOnly Cookie。按 Web Locks 能力选择 refresh/access_only，保留 tab binding、单次轮换与重放检测；会话撤销与权威状态故障失败关闭，AD 完整认证期限不得由 refresh 延长
-27. **verify OTP 打码**：verify 类 content 入库/日志/回调前经 services/masking.py 等长星号替换 4–8 位连续数字（verify_otp_mask=true 时）；**计费与实际下发使用打码前原文**
+27. **verify OTP 打码**：verify_otp_mask=true 时，展示正文经 services/masking.py 将 4–8 位连续数字等长替换为星号；日志和回调不得含 OTP 明文。展示正文和专供 worker 下发的原文分别按用途加密存储，计费与实际下发使用打码前原文
 28. **成功率口径**：`delivered/(delivered+failed)`，unknown/other 不入分母；唯一实现 services/stats.py，前端不得自行计算（静态门禁）
 29. **任务必被追踪**：每个 Celery beat 任务必须以 `@tracked_job("job_name", expect_interval_s=N)` 包装；心跳巡检运行在 api 进程内，禁止实现为 beat 任务（静态门禁：按启动调度表核对）
-30. **异常检测双条件**：突增告警必须同时满足倍数阈值与绝对量下限（services 端断言）；verify 类异常一律 crit 且文案含处置建议
+30. **异常检测双条件**：有非零七日历史量时同时检查倍数阈值与绝对量下限；七日总量为零时按五倍绝对量下限兜底（services/anomaly.py）；verify 类异常一律 crit 且文案含处置建议
 31. **账号 Provider**：显式选择 local/AD，失败不得回退；本地账号与 ldap_real（ldap3）共用规范化身份、失败阈值/IP 限流/JWT 层。`AUTH_MOCK=1` 只替换 AD 校验并走 seed-dev 身份，生产必须为 0。Provider 预留未来 IAM 扩展，本期不实现 IAM
 32. **告警 log-sink**：渠道配置为空 ⇒ 只落 alert_log+日志；告警测试断言 alert_log 行，任何测试不得请求企微/SMTP
 33. **令牌桶**：单桶容量 vendor_qps、每秒整补；Redis Lua 原子取令牌，lane∈{realtime,bulk}；bulk 仅当剩余令牌 > reserved_realtime_qps 时可取；唯一实现 core/ratelimit.py
 34. **beat 调度读取时机**：间隔在 beat 启动时读 sys_config，修改需重启 beat（界面提示）；禁止动态热更调度
 35. **迁移基准**：首个迁移以 `schema.sql` 为唯一输入；此后**手写** Alembic 迁移并同步回写 `schema.sql`，`models/` 不承载声明式 SQLAlchemy metadata，禁止以 autogenerate 为权威；`scripts_support/check_migration.py` 与迁移基线测试比对两种建法，差异即失败；运行角色不得具备 DDL 权限，未来表不得默认授权
 36. **前端资源自包含**：字体经 npm 包或系统栈回退，构建产物不得引用运行时外部 CDN（静态门禁）
-37. **敏感中间产物**：callback_task 只存消息引用与无 PII 元数据；import 号码逐条落 import_phone 四列；剔除清单只含 phone_mask+原因；decrypted 导出文件仍须 AES-GCM 密文落盘、下载时流式解密
+37. **敏感中间产物**：callback_task 只存消息引用与无 PII 元数据；import 号码逐条落 import_phone 四列；剔除清单只含 phone_mask、原行号和原因；decrypted 导出文件仍须 AES-GCM 密文落盘、下载时流式解密
 38. **真实联调已下线（D128）**：`/configs`「真实联调」页、`POST /api/v1/messages/uat-send`、测试号码与每日预算等全部移除；development/test 必须 `VENDOR_MOCK=1`，真实厂商只在 production 配置下可达。不得恢复非生产直连真实厂商的开关、入口、挂载或契约（静态门禁）
 39. **开发与测试部署解耦**：完成功能与定向测试后推送短生命周期分支；测试服务器只跑 Mock、不保存正式厂商凭据；只在需要共享验收时，按 [MAINTENANCE 按需测试部署](MAINTENANCE.md#按需测试部署) 对合并后的精确 `origin/main` 铲掉重建，以 `state=rebuilt` 与表面验收为成功判据；生产发布不走该入口
 40. **显式运行时与认证边界**：必须设置 `ENVIRONMENT=development|test|production`，与 DEBUG/Mock 组合不一致时启动失败；生产关闭 Swagger、ReDoc 与 OpenAPI。API client 与 Web user 路由分别显式声明 API Key/Bearer dependency，禁止按路径或 Header 猜测；遗漏 dependency 由契约测试阻断。QPS、导入大小/行数、超时与锁定时间必须有上界及跨字段约束
