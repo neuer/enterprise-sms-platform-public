@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TextIO
 
 import pytest
 
@@ -63,10 +65,44 @@ def test_dirty_source_cannot_produce_sha_bound_evidence(monkeypatch: pytest.Monk
         gate.source_sha()
 
 
+@pytest.mark.parametrize(
+    "attempts",
+    [
+        [(125, ""), (0, "clean")],
+        [(125, ""), (1, "findings")],
+        [(125, ""), (125, ""), (125, "")],
+        [(125, "partial")],
+        [(1, "findings")],
+        [(1, "")],
+        [(2, "")],
+    ],
+)
+def test_only_empty_docker_start_failures_are_retried(
+    attempts: list[tuple[int, str]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pending = iter(attempts)
+    sleeps: list[int] = []
+    report = tmp_path / "report.json"
+
+    def fake_run(
+        args: tuple[str, ...], *, cwd: Path, stdout: TextIO, stderr: int, check: bool
+    ) -> subprocess.CompletedProcess[bytes]:
+        assert cwd == ROOT and stderr == subprocess.PIPE and not check
+        code, output = next(pending)
+        stdout.write(output)
+        return subprocess.CompletedProcess(args, code)
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    monkeypatch.setattr(gate.time, "sleep", sleeps.append)
+    assert gate.run_scanner(("docker", "run"), report) == attempts[-1][0]
+    assert report.read_text() == attempts[-1][1]
+    assert list(pending) == []
+    assert len(sleeps) == len(attempts) - 1
+
+
 def test_scan_image_enables_vuln_secret_and_misconfig_scanners(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import subprocess
     from types import SimpleNamespace
 
     captured_args: list[tuple[str, ...]] = []

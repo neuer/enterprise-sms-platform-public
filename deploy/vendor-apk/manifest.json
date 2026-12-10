@@ -616,6 +616,18 @@
     {
       "component": "api",
       "architecture": "x86_64",
+      "filename": "sqlite-libs-3.54.1-r0.apk",
+      "sha256": "af2609a06b57442f410b6e49d8037243d6fd4a5d9810449ba29f7f00383217a9",
+      "package": "sqlite-libs",
+      "version": "3.54.1-r0",
+      "license": "blessing",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-10"
+    },
+    {
+      "component": "api",
+      "architecture": "x86_64",
       "filename": "ssl_client-1.37.0-r32.apk",
       "sha256": "4e3079af6bfb7ff406283fca446100744543defdbae4baa61b1787028e4d7739",
       "package": "ssl_client",
@@ -684,6 +696,18 @@
       "repository": "v3.24/main",
       "origin": "dl-cdn.alpinelinux.org/alpine",
       "retrieved": "2026-12-02"
+    },
+    {
+      "component": "api",
+      "architecture": "aarch64",
+      "filename": "sqlite-libs-3.54.1-r0.apk",
+      "sha256": "eca7a0df6fcb81a895c2700bc862ee24ba96610f894eee9ba1ca2601473e07e9",
+      "package": "sqlite-libs",
+      "version": "3.54.1-r0",
+      "license": "blessing",
+      "repository": "v3.24/main",
+      "origin": "dl-cdn.alpinelinux.org/alpine",
+      "retrieved": "2026-12-10"
     },
     {
       "component": "api",
