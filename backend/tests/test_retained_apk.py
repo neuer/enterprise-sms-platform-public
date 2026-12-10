@@ -95,6 +95,19 @@ def test_web_retains_fixed_expat_for_each_architecture(architecture: str) -> Non
 
 
 @pytest.mark.parametrize("architecture", ["x86_64", "aarch64"])
+def test_python_runtime_images_retain_fixed_sqlite(architecture: str) -> None:
+    """API 与 mailer 共用的签名包清单须包含 SQLite 安全更新。"""
+    manifest = json.loads((ASSETS / "manifest.json").read_text())
+    assert any(
+        record["component"] == "api"
+        and record["architecture"] == architecture
+        and record["package"] == "sqlite-libs"
+        and record["version"] == "3.54.1-r0"
+        for record in manifest["packages"]
+    )
+
+
+@pytest.mark.parametrize("architecture", ["x86_64", "aarch64"])
 @pytest.mark.parametrize("component", ["api", "postgres"])
 def test_krb5_libs_retained_for_images_that_ship_it(architecture: str, component: str) -> None:
     """api 与 postgres 基础层自带的 krb5-libs 1.22.2-r1 有未修复缺陷，需 1.22.3-r0 覆盖。"""

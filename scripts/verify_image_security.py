@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -74,6 +75,20 @@ def scan_summary(raw: object, code: int, image_id: str, database: object) -> dic
     return result
 
 
+def run_scanner(args: tuple[str, ...], report: Path) -> int:
+    """只重试未产出报告的 Docker 125 启动失败，扫描结果按首次有效执行判定。"""
+    delays = iter((3, 10))
+    while True:
+        with report.open("w") as stream:
+            result = subprocess.run(
+                args, cwd=ROOT, stdout=stream, stderr=subprocess.PIPE, check=False
+            )
+        delay = next(delays, None)
+        if result.returncode != 125 or report.stat().st_size or delay is None:
+            return result.returncode
+        time.sleep(delay)
+
+
 def scan_image(name: str, image: str, sha: str, scratch: Path, output: Path) -> dict[str, Any]:
     """保存并扫描同一 ID，报告只允许聚合字段，SBOM 使用既有规范化器。"""
     image_id, platform = inspect_image(image, sha)
@@ -92,38 +107,34 @@ def scan_image(name: str, image: str, sha: str, scratch: Path, output: Path) -> 
         TRIVY_IMAGE,
     )
     raw = scratch / f"{name}.json"
-    with raw.open("w") as stream:
-        result = subprocess.run(
-            (
-                *common,
-                "image",
-                "--cache-backend",
-                "memory",
-                "--cache-dir",
-                "/evidence/cache",
-                "--input",
-                f"/evidence/{name}.tar",
-                "--scanners",
-                "vuln,secret,misconfig",
-                "--severity",
-                "HIGH,CRITICAL",
-                "--exit-code",
-                "1",
-                "--no-progress",
-                "--format",
-                "json",
-            ),
-            cwd=ROOT,
-            stdout=stream,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
+    scan_exit = run_scanner(
+        (
+            *common,
+            "image",
+            "--cache-backend",
+            "memory",
+            "--cache-dir",
+            "/evidence/cache",
+            "--input",
+            f"/evidence/{name}.tar",
+            "--scanners",
+            "vuln,secret,misconfig",
+            "--severity",
+            "HIGH,CRITICAL",
+            "--exit-code",
+            "1",
+            "--no-progress",
+            "--format",
+            "json",
+        ),
+        raw,
+    )
     database = _database_metadata(scratch / "cache/db/metadata.json")
     try:
         raw_report = json.loads(raw.read_text())
     except (ValueError, OSError):
         raw_report = None
-    summary = scan_summary(raw_report, result.returncode, image_id, database)
+    summary = scan_summary(raw_report, scan_exit, image_id, database)
     evidence = {
         "name": name,
         "image_id": image_id,
