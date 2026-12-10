@@ -1,17 +1,17 @@
 # 厂商事件乱序与历史重复修复
 
-适用范围：`0030_vendor_event_facts` 升级后的报告投影核验，以及升级前已经写入的重复 `sms_reply` 业务投影。新事件由 `report_event.event_key` / `reply_event.event_key` 主键去重，不应再走人工修复。
+当前基线对新事件使用 `report_event.event_key` / `reply_event.event_key` 主键去重。以下核验针对历史恢复数据中 `raw_id IS NULL` 的回复事实，以及这些事实可能留下的重复 `sms_reply` 投影。新建空库没有要执行的旧版回填迁移。
 
 ## 1. 只读检测
 
-先确认数据库已完成 0030，并使用仍保留全部历史版本的 AES/HMAC keyring：
+核对数据库版本与发布清单，在批准的隔离恢复环境中使用仍保留全部历史版本的 AES/HMAC keyring：
 
 ```bash
 cd backend
 uv run python -m app.cli vendor-event-duplicate-audit
 ```
 
-输出只包含 `group_key`、保留/重复事件键、mask 和数量，不包含手机号、密文或 HMAC。`group_count=0` 时停止，不执行后续 SQL。缺少任一历史 key version、任一密文无法认证或命令异常时必须失败关闭，禁止按 mask 猜测归并。
+输出只包含 `group_key`、保留/重复事件键、mask 和数量，不包含手机号、密文或 HMAC。此命令扫描历史 `reply_event` 事实，不检查投影是否仍存在。`group_count=0` 时停止；有候选时只处理仍有重复键的投影。缺少任一历史 key version、任一密文无法认证或命令异常时必须失败关闭，禁止按 mask 猜测归并。
 
 报告核验使用不可变事实和投影结果：
 
@@ -71,6 +71,9 @@ BEGIN
   IF actual_count <> <expected_duplicate_count> THEN
     RAISE EXCEPTION 'reply projection repair count mismatch: %', actual_count;
   END IF;
+  IF EXISTS (SELECT 1 FROM repair_reply_projection WHERE event_key='<keep_event_key>') THEN
+    RAISE EXCEPTION 'canonical reply must be retained';
+  END IF;
   IF NOT EXISTS (
     SELECT 1 FROM sms_reply
     WHERE event_key='<keep_event_key>'::char(64)
@@ -80,8 +83,8 @@ BEGIN
 END $$;
 
 -- 注意：audit_log 受 trg_audit_require_live_principal 保护。
--- 执行下方写入前，须在当前 sms_owner 维护事务内先按 schema.sql 审计主体签名约定设置对应的
--- set_config('sms.audit_*', ..., true) 上下文（或通过受控 Python 维护入口 bind_connection_audit_subject 绑定），
+-- 执行下方写入前，须在当前 sms_owner 维护事务内按 schema.sql 审计约定
+-- 绑定本次 system 主体、动作和 correlation_id；运行时对应函数为 bind_connection_system_audit。
 -- 否则裸 INSERT INTO audit_log 会被触发器拒绝回滚。
 WITH removed AS (
   DELETE FROM sms_reply r
@@ -96,7 +99,6 @@ SELECT
   'vendor-event-repair','system','reply_projection_deduplicate',
   'reply_event','<group_key>',
   jsonb_build_object(
-    'keep_event_key','<keep_event_key>',
     'removed_projection_count',count(*)
   )
 FROM removed;
@@ -104,13 +106,18 @@ FROM removed;
 COMMIT;
 ```
 
-该事务只删除重复 `sms_reply` 投影。本修复不删除 `reply_event`、`raw_vendor_log` 或原始密文；`reply_event` 继续作为不可变审计事实，raw 数据仍按既定 90 天生命周期保留。任何断言失败都必须 `ROLLBACK`，不得改成无条件删除。
+该事务只删除重复 `sms_reply` 投影。本修复不删除 `reply_event`、`raw_vendor_log` 或原始密文；`reply_event` 继续作为不可变审计事实，raw 由 housekeeping 按 `raw_log_retention_days`（默认 90 天）及处理状态、租约、重放审计和 uncertain 引用共同判定是否可清理。任何断言失败都必须 `ROLLBACK`，不得改成无条件删除。
 
 ## 4. 修复后验证
 
-重新运行只读审计命令，目标是 `group_count=0`。随后确认：
+用本组审计输出的事件键复核投影：保留键仍有一行，已审核删除的重复键返回零行。审计命令仍可列出同一组，因为不可变的历史 `reply_event` 继续保留。再次执行前必须先核对当前投影，避免把已完成的组再次计作修复。
 
 ```sql
+SELECT event_key, count(*)
+FROM sms_reply
+WHERE event_key IN ('<keep_event_key>','<duplicate_event_key_1>','<duplicate_event_key_2>')
+GROUP BY event_key;
+
 SELECT count(*) FROM reply_event;
 SELECT count(*) FROM raw_vendor_log WHERE source='reply';
 SELECT action,count(*)

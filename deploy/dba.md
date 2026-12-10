@@ -53,25 +53,11 @@ Docker secret 只在首次 initdb 用于设置角色密码；替换权威源文�
 `db_send_password`、`db_callback_password`、`db_export_password`、
 `db_scheduler_password`、`db_metrics_password` 中的一个；禁止共享新值。
 
-1. 在维护窗更新目标权威 secret 文件，并保持目录 0700、文件 0600；不得把密码作为
+1. 在维护窗前准备经审批的待用材料，保持目录 0700、文件 0600；不得把密码作为
    环境变量、命令行参数、SQL 文本或 shell substitution。
-2. 运行受控 secret generation 准备流程，再单独运行 `db-role-provision`；该服务通过
-   `.pgpass` 和 psql 变量在容器内设置七个密码，不输出值。
-3. 只重建需要该角色的运行服务；owner 轮换则重建 postgres 后执行一次 migrate。
-4. 轮换后重新执行 `scripts/verify_database_roles.sh` 和连接健康检查；仅记录时间、
-   文件名、mode、UID/GID 与结果，不记录值、长度、摘要或哈希。
-
-对应的重建命令只传服务名，不传凭据：
-
-```bash
-# 运行角色：secret generation 准备成功后
-sudo /usr/local/sbin/sms-compose up --no-deps --force-recreate db-role-provision
-sudo /usr/local/sbin/sms-compose up -d --no-deps --force-recreate <受影响服务>
-
-# db_owner_password：步骤 1、2 成功后
-sudo /usr/local/sbin/sms-compose up -d --no-deps --force-recreate postgres
-sudo /usr/local/sbin/sms-compose run --rm migrate
-```
+2. `db-role-provision` 使用 owner 凭据连接并设置七个运行角色的密码；它是 Compose 中 `migrate` 的依赖。生产包装器不允许将该服务直接作为 `up` 或 `run` 目标，当前没有独立的生产轮换命令可以保证只重建 provision 和受影响客户端。
+3. 已初始化的 PostgreSQL 不会因更换 `db_owner_password` 文件或重建容器而修改数据库中的 owner 密码。受控 SQL 侧变更、凭据切换与失败恢复方案尚未就绪时，暂停轮换，保留当前有效凭据。先按变更单在同版本隔离环境验证完整顺序，避免单独替换文件导致连接中断。
+4. 获批轮换完成后重新执行角色矩阵与连接健康核验，只记录时间、文件名、mode、UID/GID 与结果。
 
 禁止把密码放进 `ALTER ROLE ... PASSWORD '...'` 命令行、shell 历史或工单正文。生产 Compose 操作唯一允许使用 `sudo /usr/local/sbin/sms-compose ...`，不得绕过包装器。
 包装器对 `run` 只接受参数完全匹配的 `run --rm migrate`；任何其他服务、附加参数或缺少 `--rm` 都会在 Docker/Python 调用前退出 2。

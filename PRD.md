@@ -3,7 +3,8 @@
 | 项 | 内容 |
 |---|---|
 | 文档版本 | v1.6.51 |
-| 日期 | 2026-08-28 |
+| 需求版本日期 | 2026-08-28 |
+| 实现核对日期 | 2026-12-10 |
 | 状态 | 已评审定稿 |
 | 上游依赖 | 智慧信息-企信版短信网关（vendor.example.invalid，接口文档 V2.1.2） |
 | 开发方式 | 维护期按 MAINTENANCE.md / AGENTS.md 协作，契约由 openapi.yaml / schema.sql 约束 |
@@ -65,7 +66,7 @@
 - 语音发送、国际短信
 - 个性化变量群发（Web 端每行不同内容）——二期；本期 API 单发天然支持个性化
 - 上行回复的自动化业务处理（仅采集、展示、查询、退订加黑）
-- 多厂商网关路由（架构预留适配层）
+- 接入第二家真实短信服务商。当前生产注册表仅启用智慧信息；分片路由已记录厂商尝试，仅允许在调用前确定不可用、或协议明确拒绝且策略允许时选择下一候选。已调用且结果不明、已受理的分片禁止自动切换。
 - IAM Provider 对接（认证源接口与数据模型已预留，**仅预留扩展能力，本期不实现**）
 - 双活/K8s 高可用；Phase 0 为单主恢复方案，冷备建设保留但暂不作为首发硬门禁
 
@@ -73,7 +74,7 @@
 
 | 名词 | 定义 |
 |---|---|
-| 应用（App） | 平台的 API 接入方，每个应用一对 API Key，归属某部门 |
+| 应用（App） | 平台的 API 接入方，每个应用归属一个部门，创建时签发一把 API Key，轮换宽限期内新旧 Key 均可使用 |
 | 消息类别 | verify 验证码 / notice 通知 / market 营销 |
 | 批次（Batch） / 分片（Chunk） / 消息（Message） | 一次请求 / 一次厂商 Send 调用 / 单个手机号明细 |
 | **计费条（Segment）** | 运营商计费单位：最终内容（含签名与退订语）≤70 字计 1 条，超过按 67 字/条向上取整。**配额、预扣、余额预估、报表均按计费条核算** |
@@ -106,7 +107,7 @@
 - 账号部门管理输入去除首尾空白后最多 128 字符；operator/viewer/approver 必须为非空，admin 允许空部门以保留空系统初始化。创建、角色切换及启用在持久化前复核最终角色与部门；不合法的历史账号仍可查看和禁用，但不能认证或取得数据范围。授权快照必须已规范化，读路径不静默修复历史部门；正常审批人的全量查询权限不变。
 - 本地密码为 12–128 位，大小写字母、数字、特殊字符至少三类，不能包含用户名，且新密码不得与当前密码或临时密码相同；管理员创建/重置后均标记为临时密码，用户**首次登录必须修改密码**。首次改密令牌只以哈希写入 PostgreSQL，并与主体、认证源、用途和签发时安全版本绑定；高成本校验前必须以短事务取得带 UUID fencing 的 `processing` 租约，只有有效租约可在同一最终事务完成令牌消费、密码更新、`must_change_password` 清除、`security_version` 递增及审计。已消费、过期、上下文失效或被未过期租约占用的令牌不得进入 Argon2；数据库结果不可确认时保持租约至到期并 fail closed。交互式登录 Argon2 必须使用独立有界池，重新认证、首次/日常改密及管理员密码创建/重置不得占用登录池。密码与用户名规则在登录、改密和用户管理界面提交前可见。
 - 本地密码正确验证后，较低且可逐项比较的 Argon2 参数可透明升级至当前策略；更强或不可比参数保持不变，外部身份不参与。新摘要只在 `auth_hash` 有界池计算，线程不得写数据库；可选维护的超时或背压跳过升级，后续权威状态校验照常执行。仓储短事务在管理员状态锁下复核账号、身份、Provider、旧摘要、安全版本、凭据版本及临时期限，冲突拒绝当前认证，数据库或审计失败返回受控 503。升级与无凭据内容的审计同事务提交；仅更新摘要及其维护时间，不推进安全/凭据版本，不改变已有会话、首次改密状态、密码修改时间或临时期限。
-- Web 会话由前端请求层统一注入 `Authorization: Bearer` Header 承载 **access JWT**：access 与用户快照仅保存在当前页面易失内存，禁止写入 Pinia 持久化、Web Storage、IndexedDB、URL 或日志；历史 `sessionStorage`/`localStorage` 凭据只允许同步迁移一次并立即清除。官方前端以 `navigator.locks.request` 能力检测提交 `session_mode`，不用 UA。Web Locks 可用时 **refresh JWT** 以受限路径的 HttpOnly Cookie 承载（生产必须 Secure，SameSite=Lax），保持 tab binding、单次轮换、grace 与重放检测，且 refresh 请求体不得接受令牌；refresh/logout 必须校验规范化同源 Origin/Referer。Web Locks 不可用时为 Access-Only：只签发短期 Access，不签发 Refresh、不创建 Family、不要求 `tab_id`、不写 Refresh Cookie，401 不得 refresh/replay；登录须吊销请求携带的旧 Family 并删除旧 Cookie，撤销失败关闭。Access-Only 不能经 `/auth/refresh` 或补交 `tab_id` 升级，必须在支持 Web Locks 的客户端重新登录；页面刷新、Access 到期和 BFCache 恢复均要求重新登录。注销、401、会话超时和强制下线后必须按来源会话清理内存状态，并用不含凭据的浏览器存储事件同步其他标签页；refresh Cookie 的设置和清除仅由显式登录、Refresh、Logout 入口按各自合同处理，普通 Bearer 业务及改密错误不得删除新登录的 Cookie。首次改密、导出 step-up 等高风险短期令牌只允许存在于发起操作的组件局部易失内存，不得进入 Pinia、浏览器存储、URL、日志或 DOM 持久节点；组件销毁或到期立即清空。生产入口的 HTTP 只能跳转到同一受控 HTTPS origin，最终响应必须满足 TLS 1.2+、HSTS、收紧后的 CSP 与证书到期监控门禁。
+- Web 会话由前端请求层统一注入 `Authorization: Bearer` Header 承载 **access JWT**：access 与用户快照仅保存在当前页面易失内存，禁止写入 Pinia 持久化、Web Storage、IndexedDB、URL 或日志；历史 `sessionStorage`/`localStorage` 凭据只允许同步迁移一次并立即清除。官方前端以 `navigator.locks.request` 能力检测提交 `session_mode`，不用 UA。Web Locks 可用时 **refresh JWT** 以受限路径的 HttpOnly Cookie 承载（生产必须 Secure，SameSite=Lax），保持 tab binding、单次轮换、grace 与重放检测，且 refresh 请求体不得接受令牌；refresh/logout 必须校验规范化同源 Origin/Referer。Web Locks 不可用时为 Access-Only：只签发短期 Access，不签发 Refresh、不创建 Family、不要求 `tab_id`、不写 Refresh Cookie，401 不得 refresh/replay；登录须吊销请求携带的旧 Family 并删除旧 Cookie，撤销失败关闭。Access-Only 不能经 `/auth/refresh` 或补交 `tab_id` 升级，必须在支持 Web Locks 的客户端重新登录；Access-Only 模式下页面刷新、Access 到期或从浏览器往返缓存恢复均要求重新登录。refresh 模式从往返缓存恢复时重新验证会话，按发起恢复时的会话实例处理迟到结果。注销、401、会话超时和强制下线后必须按来源会话清理内存状态，并用不含凭据的浏览器存储事件同步其他标签页；refresh Cookie 的设置和清除仅由显式登录、Refresh、Logout 入口按各自合同处理，普通 Bearer 业务及改密错误不得删除新登录的 Cookie。首次改密、导出 step-up 等高风险短期令牌只允许存在于发起操作的组件局部易失内存，不得进入 Pinia、浏览器存储、URL、日志或 DOM 持久节点；组件销毁或到期立即清空。生产入口的 HTTP 只能跳转到同一受控 HTTPS origin，最终响应必须满足 TLS 1.2+、HSTS、收紧后的 CSP 与证书到期监控门禁。
 - Refresh Cookie 名称由服务端运行环境选择：生产仅接受 `__Secure-sms_refresh_token`，开发/测试使用 `sms_refresh_token`；均不设置 Domain，Path 固定 `/api/v1/web/auth`，HttpOnly、SameSite=Lax。生产写入与删除均携带 Secure，生产刷新拒绝 HTTP。升级后旧名不能刷新，须重新登录；只有成功重新验证口令的登录流程可将旧值用于撤销原 Family，随后删除旧名并签发新名。两个名称并存或任一名称重复（含多个 Cookie Header、不同 Path/Domain 汇入同一请求）均不选择凭据：登录/刷新返回受控 401 并清理约定作用域的两个名称；主动注销仍通过 Bearer 撤销当前会话，不使用歧义 Cookie。其他 Path/Domain 的外部 Cookie 不可由本作用域任意删除，残留重复值持续失败关闭。回退到旧版本会要求重新登录，不把新名前缀凭据当作旧名接收。
 - 临时密码具有独立数据库期限：`local_temporary_password_ttl_hours` 默认 24 小时、可配置 1–168 小时，只影响新建、重置及 CLI 初始化时签发的凭据，不追溯延长既有期限。密码验证后及首次改密令牌签发时按数据库权威时间检查，截止时刻起统一认证失败。已签发的首次改密短令牌在自身期限内可完成一次改密，重置或安全版本变化仍使其失效；改密成功清空临时期限定段，普通密码不受此期限影响。历史未改密且缺少期限的账号仅在迁移执行时获得一次 24 小时宽限；不在启动或登录时重建宽限。
 - 首个管理员由空系统执行 `sms-compose init-admin --show-temporary-password` 创建，与 AD 完全无关；命令生成 20 位临时密码并在当前 TTY 一次显示，可由 Codex 通过 PTY 代为执行并转告操作者。
@@ -130,7 +131,8 @@ Web(Vue3) ──JWT────▶  │  认证/RBAC │ 发送流水线 │ 管
               ▼              ▼              ▼  PostgreSQL(唯一事实源,字段级加密)
         Celery worker   Celery worker   Celery beat(单实例)
         队列: realtime   队列: bulk      轮询/调度/对账/清理/聚合
-              └──────┬────────┘   Celery worker 队列: callback
+              └──────┬────────┘   worker-report: realtime-report（GetReport）
+                     │           worker-callback: callback（回调与告警投递）
                      │ 网关适配层(唯一持有厂商密钥, Docker secrets)
                      ▼
             智慧信息-企信版 (vendor.example.invalid)
@@ -139,7 +141,7 @@ Web(Vue3) ──JWT────▶  │  认证/RBAC │ 发送流水线 │ 管
    └──后续冷备节点/备出口（Phase 0 暂非首发硬门禁，建成后执行恢复与切换演练）
 ```
 
-- **发送流水线**（同步阶段）：参数校验 → 类别策略装载 → 模板渲染 → 营销合规处理（退订语/同意校验）→ **计费条计算与配额预估** → 幂等检查 → 去重 → 黑名单过滤 → **号码级频控剔除** → 敏感词检查 → 时间窗判定 → 配额预扣（按计费条）→ 审批判定 → 批次与 `batch.ready` Outbox 事件原子入库
+- **发送流水线**：带业务键的请求先查幂等结果、核对指纹，新请求取得幂等处理权并经过发送准入。随后校验类别和定时参数，渲染正文、处理营销同意与退订语、按含签名的最终长度计费，检查在途上限与敏感词，再去重并过滤黑名单。按通过频控的号码预留配额、判定时间窗和审批。批次事务按状态创建审批或保存定时信息，只有可立即投递的批次同时写入 `batch.ready` Outbox 事件。
 - **可靠性**：PostgreSQL 唯一事实源；独立 Outbox dispatcher 使用 `FOR UPDATE SKIP LOCKED`、唯一 event ID、租约/fencing、指数退避和 dead-letter；Celery task ID 固定为 event ID，消费者按事件 ID 领取执行租约。数据库提交成功即为确定受理，broker 首次失败不回滚或伪装成未受理；beat 单实例和 reconcile 只保留审计/兜底；冷备节点见 NFR-02
 
 ## 5. 功能需求
@@ -152,11 +154,11 @@ Web(Vue3) ──JWT────▶  │  认证/RBAC │ 发送流水线 │ 管
 | 策略项 | verify 验证码 | notice 通知 | market 营销 |
 |---|---|---|---|
 | 队列 | realtime（高优先） | realtime | bulk |
-| 发送时间窗 | 不限 | 不限 | 默认 08:00–21:00，窗外自动转次日窗口起点定时并告知 |
+| 发送时间窗 | 不限 | 不限 | 上海时间默认 [08:00, 21:00)，开窗前顺延至当天 08:00，闭窗后顺延至次日 08:00 |
 | 黑名单 | 不拦截 | 默认拦截，应用可关 | 强制拦截 |
 | **号码级频控（v1.2）** | 同号码 **1条/分钟、10条/天**（全局跨应用） | 默认不限 | 同号码同应用 **1条/天** |
 | 审批（仅 Web） | 不适用（仅 API） | ≥ approval_threshold（默认100） | ≥ market_approval_threshold（默认50） |
-| 营销合规 | — | — | 内容强制含退订语（缺失自动追加"回T退订"，可配关闭）；Web 提交须勾选"已获用户同意"并记审计 |
+| 营销合规 | — | — | 合规要求含退订语，默认按需在末尾追加“回T退订”；关闭自动追加时需调用方提供（见 NFR-04）；Web 提交须勾选"已获用户同意"并记审计 |
 | 敏感词/去重/配额/审计 | 全类别一致执行 | 同左 | 同左 |
 | 厂商 QPS | realtime 预留 reserved_realtime_qps（默认2） | 同左 | 仅用剩余额度 |
 
@@ -173,26 +175,26 @@ Web(Vue3) ──JWT────▶  │  认证/RBAC │ 发送流水线 │ 管
 
 #### FR-01 API 发送
 - `POST /api/v1/messages/send`，X-Api-Key
-- 入参：category（必填）、mobiles（≤10000）、content 或 template_id+template_params、sign_name、scheduled_at、biz_id（幂等键）
+- 必填 `category`、`mobiles`（1–10000 个号码）、`biz_id`（1–32 字符的非手机号业务键）。正文 `content` 与平台 `template_id` 二选一，使用模板时按变量提供 `template_params`。可选 `sign_name`、`scheduled_at`。
 - **模板变量（v1.2）**：模板含 `{1}..{n}` 占位；调用方传 `template_params` 字符串数组（本期全批次同参）；**平台完成渲染**后下发，并校验参数个数与渲染结果长度（≤500 字），从源头规避厂商 10002 模板不匹配
-- 幂等：同作用域同 biz_id 24h 内返回原批次，`idempotent: true`。省略 `sign_name` 的请求指纹只记录“未填写”，不随应用当前默认签名变化；显式签名仍绑定客户端原值。格式 1 的历史记录只在能用原批次冻结签名复算原 HMAC 时重放，无法证明时返回 409 并要求查询原批次，禁止换键补发。Redis 键 `idem:{scope_kind}:{scope_id}:{biz_id}` TTL=86400，DB `idempotency_record` 以 `(scope_kind, scope_id, biz_id)` 为唯一键并保存 expires_at；`scope_kind='app'` 时 `scope_id` 绑定 `app_id`。名义到期后若批次、分片或回调仍有在途、unknown 或不可解释状态，继续返回原结果并禁止清理；仅有可信到期证明且全部保护工作结束，才在批次与原 Claim 锁内原子退役映射、推进 generation 后允许 biz_id 再次使用。清理先发生与请求先发生遵守同一判定；历史映射丢失且无法证明时返回 409 IDEMPOTENCY_CONFLICT，不自动新建发送；事实源或协调依赖不可用返回 503
-- 免审批；受类别策略、配额（计费条）、限流、频控约束
+- 幂等：同作用域、同 biz_id 且请求指纹一致时返回原批次。普通受理的名义到期时间是受理后 24 小时，定时受理是最终 scheduled_at 后 7 天，成功重放返回 `idempotent: true`。省略 `sign_name` 的请求指纹只记录“未填写”，不随应用当前默认签名变化；显式签名仍绑定客户端原值。格式 1 的历史记录只在能用原批次冻结签名复算原 HMAC 时重放，无法证明时返回 409 并要求查询原批次，禁止换键补发。Redis 键 `idem:{scope_kind}:{scope_id}:{biz_id}` TTL=86400，DB `idempotency_record` 以 `(scope_kind, scope_id, biz_id)` 为唯一键并保存 expires_at；`scope_kind='app'` 时 `scope_id` 绑定 `app_id`。名义到期后若批次、分片或回调仍有在途、unknown 或不可解释状态，继续返回原结果并禁止清理；仅有可信到期证明且全部保护工作结束，才在批次与原 Claim 锁内原子退役映射、推进 generation 后允许 biz_id 再次使用。清理先发生与请求先发生遵守同一判定；历史映射丢失且无法证明时返回 409 IDEMPOTENCY_CONFLICT，不自动新建发送；事实源或协调依赖不可用返回 503
+- API 发送免人工审批。market 的原始号码数达到 market_approval_threshold（默认 50）时须预先启用应用 allow_market_api_bulk，否则返回 403 FORBIDDEN；受理后仍受配额、限流、频控与时间窗约束
 
 #### FR-02 Web 人工发送
 - 号码来源：手工粘贴 或 import_task 引用（上传 xlsx/csv：**单文件≤10MB、≤5万号码**（可配），openpyxl 只读流式解析防炸弹；有效号码逐条落 import_phone 的 enc/hmac/mask/key_version；预检出有效/无效/重复/黑名单四类；剔除清单仅含掩码号码、原行号与原因，24h 有效）
 - 类别选择（notice/market）、模板渲染预览、定时、**计费条与配额消耗预览**
 - **market 强制勾选"已获用户同意发送营销信息"**，勾选行为与操作人记入审计
-- **测试发送（v1.2）**：勾选后仅允许 ≤5 个号码，豁免营销时间窗与审批（阈值内本就免审），黑名单/敏感词/频控/配额照常执行；批次标记 is_test，报表可过滤
+- **测试发送（v1.2）**：勾选后号码数上限由 test_send_max 控制（默认 5），仅支持立即发送，豁免营销时间窗与审批，黑名单/敏感词/频控/配额照常执行；批次标记 is_test，报表可过滤
 
 #### FR-03 定时发送
-- 平台自行调度；scheduled 批次 beat 每分钟扫描投递；到点前可取消/改期（改期重审）；营销窗外自动转定时（is_test 豁免）
+- 平台自行调度；scheduled 批次默认每分钟扫描投递；到点前可取消/改期，原有审批单的 Web 批次改期须重审；营销窗外自动转定时（is_test 豁免）
 
 #### FR-04 发送审批
-- Web 渠道按类别阈值触发；审批申请人与审批人同时固化不可变 `account_id`/`identity_id`，回避判断只比较 `account_id`（不能审本人提交，接口 403 + DB CHECK），登录名只作事件时展示；历史申请主体无法证明时禁止审批。通过入队/驳回回补配额（计费条）；24h 过期自动关闭并通知；动作记审计 + 企业微信通知。审批单带正整数 `generation`，创建为 1，改期重审在同一事务递增并清空旧审批人。决策必须提交已展示的 `expected_generation`；缺失或不匹配为 409，零决策副作用。改期、审批和过期先锁批次再锁审批。
+- Web 渠道按类别阈值触发；审批申请人与审批人同时固化不可变 `account_id`/`identity_id`，回避判断只比较 `account_id`（不能审本人提交，接口 403 + DB CHECK），登录名只作事件时展示；历史申请主体无法证明时禁止审批。通过后按定时和营销窗口进入 queued 或 scheduled；驳回释放预留计费条。待审批通知与审批单同事务写入 alert_log；审批操作记审计，默认 24h 过期后由过期扫描任务关闭并经告警服务通知。审批单带正整数 `generation`，创建为 1，改期重审在同一事务递增并清空旧审批人。决策必须提交已展示的 `expected_generation`；缺失或不匹配为 409，零决策副作用。改期、审批和过期先锁批次再锁审批。
 
 #### FR-05 批次分片、厂商调用与可靠性
 - 按 vendor_batch_size（默认500）分片；全局令牌桶（realtime 预留）
-- 错误码：5002/5003/429 退避（≤5次）；999/99 → balance_blocked 双队列暂停 + 告警，**管理员"队列恢复"一键操作（v1.2 补接口）**；1006 折半重试一次；1011 延迟30min；参数类不重试
+- 错误码：5002/5003/429 退避（≤5次）；Send 业务错误码 999 → balance_blocked 双队列暂停 + 告警，**管理员"队列恢复"一键操作（v1.2 补接口）**；1006 折半重试一次；1011 延迟 30min、10010 延迟 5min，此类延迟重试最多 8 次；参数类不重试
 - 1006 拆分沿用受理时的容量作用域：无应用的普通 Web 批次不依赖应用预留，绑定应用的批次仍受其在途上限保护；拆分子片身份必须持久化，子片重新消费不能再次拆分。单号码或已拆分子片再收到 1006 时按明确拒绝终结，不滞留 submitting，不自动转为结果未知或重复下发。
 - **Send 超时 = 结果未知**：chunk 置 uncertain，禁自动重发；reconcile 在 raw_vendor_log 按 customId 比对修复，24h 未决转人工告警；超过 `uncertain_max_lifetime_hours`（默认 72h）仍无证据时，消息置 `unknown`、分片置 `unknown_terminal`、批次在无活跃消息时置 `completed_unknown` 并产生一次幂等最终 Callback；迟到可信回执按单调规则更新明细但不抹除原 Callback；双人确认后才可分类或新建批次重发
 - 对账任务每 5min 兜底重投（submitted/uncertain 不重投）；Redis 故障可恢复
@@ -205,30 +207,30 @@ Web(Vue3) ──JWT────▶  │  认证/RBAC │ 发送流水线 │ 管
 ### 5.3 状态报告、回复与结果回调
 
 #### FR-06 状态报告轮询与原始报文落地
-- GetReport 每 60s；**先把完整响应 AES-GCM 加密落 raw_vendor_log.payload_enc，并保存不含手机号的 custom_ids 索引元数据，提交后再受控解密解析**（拉走即消费兜底）；幂等回写，48h 超时置 unknown；批次终态触发回调；raw 密文保留 90 天可重放
+- worker-report 专用队列 realtime-report 运行 GetReport（默认每 60s）；**先把完整响应 AES-GCM 加密落 raw_vendor_log.payload_enc，并保存不含手机号的 custom_ids 索引元数据，提交后再受控解密解析**（拉走即消费兜底）；幂等回写；realtime 队列上的独立任务 expire_report_timeouts 默认每 60s 扫描，超过 report_timeout_hours（默认 48h）的在途回执按规则置 unknown；批次终态触发回调；raw 密文默认保留 90 天，重放另按捕获和解析状态判定：截断、协议无效及无法确认完整性的旧捕获禁止重放，完整但超大小上限的捕获只允许人工处置
 - 人工重评估同时验证包络与当前逐条解析规则，仅在内存执行，不投影业务；仍有坏条目时保留 `protocol_invalid/manual` 和安全错误摘要。人工重放响应的 `processed_items` 是扫描条目数，`processed` 才表示数据库确认整份报文处理完成；部分解析须提示未全部处理并刷新列表，不得按扫描数宣称成功。
-- **unmatched 报告（v1.4）**：解析时 customId 匹配不到平台分片的记录**不丢弃**，落 unmatched_report 表（号码三列加密），运维中心可查可导出，用于核对新平台服务商凭据下的未知 customId、异常外部调用或恢复缺口；旧系统使用另一服务商，其报告不得进入本平台轮询或据此对账；保留 90 天
+- **unmatched 报告（v1.4）**：解析时 customId 匹配不到平台分片的记录**不丢弃**，落 unmatched_report 表（phone_enc、phone_hmac、phone_mask 与 key_version），运维中心可查可导出，用于核对新平台服务商凭据下的未知 customId、异常外部调用或恢复缺口；旧系统使用另一服务商，其报告不得进入本平台轮询或据此对账；保留 90 天
 - 无主报告查询与对账导出的时间条件统一按厂商 `report_time` 过滤，起止均包含边界；等价时区表示同一时刻。入库时间 `created_at` 仅用于入库顺序与保留周期，不代替报告时间。历史无报告时间记录在未指定范围时保留，指定范围时不命中。
 
 #### FR-07 上行回复采集
-- GetReply 每 5min，同样先落地；回复查询、退订关键字一键加黑
+- realtime 队列运行 GetReply（默认每 5min），同样先落地。退订关键字匹配的回复会标记为待处理，operator 或 admin 可在回复查询页执行一键加黑。
 
 #### FR-07a 结果回调
 - 应用配置 callback_url（内网 CIDR 白名单，防 SSRF）+ callback_secret（**支持轮换端点，v1.2**）
 - 事件：batch.finished（终态汇总）；message.report（应用开关，分钟聚合 ≤500 条）。callback_task 只保存批次/消息引用和无 PII 元数据，worker 投递时临时解密手机号构造 body，任务表与日志不得保存明文 body
 - **批次终态快照（v1.6.49）**：`batch.finished` 与 `callback_batch_event` 在同一事务写入。汇总含批次号、业务号、类别、状态、计数、是否需要人工处理和冻结时间，不含手机号、正文或回调 body。自动重试、接管和手动重推都只发送这份快照，不回读 `sms_batch` 的当前计数或 `updated_at`。同一报告重放不新建事件，也不更新已有快照。迟到回执使用新的 `event_id` 和新快照。从未投出的 pending 任务可以在迁移时按当时批次冻结；已经尝试投递或已经终结的历史事件只标记为不可用，不把当前计数写成旧事件正文，并停止按原 `event_id` 重试。管理员可在回调页按当前汇总补发一条新事件；永久撤销的旧任务即使缺少快照或恢复配置也不能补发，撤销原因优先展示；其它重复补发返回已创建的事件。终态清理只能连同已终结且不再被补发引用的任务删除快照
-- 生产 callback URL 只允许 HTTPS，可选加载受控 CA 与 mTLS 客户端证书/私钥文件；HTTP 只允许显式 development/test Mock。出站前重新解析 DNS 并固定已批准 IP，同时保留原 Host/SNI，禁止重定向；固定 IP 请求禁用 keep-alive，避免共享 IP 上跨逻辑主机复用旧 TLS 会话；连接并发、单地址连接预算、总超时、响应头与正文均有硬上限。应用停用、关闭明细回调、修改 callback URL 或轮换 callback secret 时，必须在同一事务把尚未终结的旧回调隔离为不可重试；投递与人工重试还必须复验当前应用状态、URL、Secret 密文和明细开关完全匹配，配置撤销后不得继续解密或投递 PII
+- 生产 callback URL 只允许 HTTPS，可选加载受控 CA 与 mTLS 客户端证书/私钥文件；HTTP 只允许显式 development/test Mock。出站前重新解析 DNS 并固定已批准 IP，同时保留原 Host/SNI，禁止重定向；固定 IP 请求禁用 keep-alive，避免共享 IP 上跨逻辑主机复用旧 TLS 会话；连接并发、单地址连接预算、响应头与正文均有硬上限，总超时由 callback_timeout_seconds 控制（默认 5s，最大 10s）。应用停用、关闭明细回调、修改 callback URL 或轮换 callback secret 时，必须在同一事务把尚未终结的旧回调隔离为不可重试；投递与人工重试还必须复验当前应用状态、URL、Secret 密文和明细开关完全匹配，配置撤销后不得继续解密或投递 PII
 - 签名：X-Sms-Timestamp + X-Sms-Signature = HMAC-SHA256(secret, timestamp+"."+body)，时间戳偏差 ≤300s；event_id、callback secret 密文/密钥版本和签名协议版本在 callback_task 创建时固化，但固化值仅在当前应用配置仍完全匹配时有效
-- 失败回调（含 4xx，不只 5xx）按 60/300/900/3600/3600s 重试 5 次 → dead 告警，可手动重推；独立 callback worker
+- 失败回调（含 4xx）按 callback_retry_schedule 重试 5 次，默认间隔为 60/300/900/3600/3600s。耗尽后置 dead 并告警，独立 callback worker 执行投递。管理员仅能重推仍符合当前配置且具备可信载荷的 dead 任务，配置撤销后不可重推
 
 ### 5.4 内容与号码管控
 
 #### FR-08 去重：批内自动去重，计入统计
-#### FR-09 黑名单：HMAC 存储；按类别策略生效；单个/批量/退订加黑
+#### FR-09 黑名单：号码按 enc/hmac/mask/key_version 保存，按 HMAC 匹配；按类别策略生效；单个/批量/退订加黑
 - 下发授权时再次复核。market 强制，notice 按应用 `blacklist_check`，verify 豁免；没有应用的 Web notice 默认检查。命中且分片尚未 submitted/uncertain 的号码不调用厂商，消息记为 other，并写入不含手机号的剔除事实。配额和频控只释放这些号码的计费条，重复处理不二次释放。已提交或结果未知的分片不回滚、不退款。
 #### FR-10 敏感词：Aho-Corasick；block（默认）/audit 策略
 #### FR-11 配额与限流
-- 配额（**计费条**）：应用日配额、部门日配额（0=不限）；PostgreSQL 事实账本对稳定请求串行预留，批次同事务提交，驳回/过期/取消/全量剔除/入库失败/幂等复用经 Outbox 请求唯一释放
+- 配额（**计费条**）：应用日配额、部门日配额。0 表示不限；生产应用的零日配额必须有尚未到期的 unlimited_quota_exempt_until，过期后应用新发送返回 403；PostgreSQL 事实账本对稳定请求串行预留，批次同事务提交，驳回/过期/取消/全量剔除/入库失败/幂等复用经 Outbox 请求唯一释放
 - Redis 仅是带版本的绝对计数投影，必须可从 PostgreSQL 重建；投影缺失、重建中或 Redis 不可确认时返回 503 `USAGE_PROJECTION_UNAVAILABLE`，禁止把缺失当零
 - 限流：应用每分钟受理次数（默认60）；全局厂商 QPS
 #### FR-11a 号码级频控（v1.2 新增）
@@ -244,16 +246,16 @@ Web(Vue3) ──JWT────▶  │  认证/RBAC │ 发送流水线 │ 管
 
 ### 5.6 告警与监控
 
-#### FR-14 余额巡检：每 10min 快照；低于阈值（默认10000 计费条）告警（4h 去重）；99/999 即时告警
+#### FR-14 余额巡检：每 10min 快照；低于阈值（默认10000 计费条）告警（4h 去重）；Send 返回 999 时即时告警并暂停发送；GetReport 的 reportStatus=99 属于号码级余额不足回执，按失败报告处理
 #### FR-15 异常告警：失败率超阈、厂商连续失败、鉴权/IP 校验错误、uncertain 超 24h、回调 dead；生产通知渠道固定为企业微信 + 公司邮件。只有两个渠道的真实投递、接收人和升级路径均有 `[HANDOVER]` 证据才可称告警闭环，`log-sink` 或文档/Mock 测试不构成生产告警验收
 
 #### FR-25 发送量异常检测（v1.5 新增）
-- beat 每 anomaly_scan_minutes（默认60）按 **应用×类别** 比对：当日累计量 vs 近 7 日同时段基线均值
+- beat 每 anomaly_scan_minutes（默认60）按已启用应用及其允许类别，比对上海当日累计计费条数与前 7 个完整自然日的日均计费条数（总和除以 7）
 - 触发（两者同时满足才告警，避免小基数误报）：当日量 > 基线 × anomaly_multiplier（默认3）**且** 当日量 ≥ anomaly_min_total（默认500）
 - verify 类升级为 **crit**（密钥盗刷/验证码轰炸嫌疑），告警文案附"建议：核查该应用调用来源，必要时停用 API Key 或轮换"
-- 新接入应用前 7 日无基线：仅按 anomaly_min_total 的 5 倍做绝对值兜底
+- 前 7 日计费条总和为 0 时，当日累计量达到 anomaly_min_total 的 5 倍即告警；已有非零历史量时，即使不足 7 个有记录的日期也按上述双条件判定
 - 去重键 anomaly:{app_id}:{category}:{date}，同日同源只告一次；开关 anomaly_enabled（默认开）
-- 数据来源：当日 PostgreSQL 用量事实投影 + stat_daily 基线，Redis 仅用于读取加速，零新增 PII 采集
+- 数据来源：当日量从 Redis control 的按应用、类别、日期用量投影读取，历史量来自 PostgreSQL 的 stat_daily（test_scope=all）。扫描把缺失的当日计数当作 0，因此投影缺失可能漏报；发送准入仍必须按 FR-11 失败关闭。
 
 #### FR-27 后台任务健康（v1.5 新增）
 - 所有 beat 任务经 @tracked_job 包装，落 job_run 表：任务名、起止、耗时、处理条数、结果、错误摘要；保留 job_history_days（默认30）天
@@ -265,7 +267,7 @@ Web(Vue3) ──JWT────▶  │  认证/RBAC │ 发送流水线 │ 管
 
 #### FR-16 查询（v1.2 补齐 Web 端点）
 - 批次列表 `GET /web/batches`：时间/类别/状态/渠道/应用/部门/是否测试 多条件
-- **跨批次号码搜索** `POST /web/messages`：手机号放请求体（HMAC 精确，禁止 query string），可加时间范围检索该号码全部收发记录（排障常用）
+- **跨批次号码搜索** `POST /web/messages`：手机号放请求体（HMAC 精确，禁止 query string），可加时间范围筛选下行消息；合并上行回复使用 FR-26 的时间线端点
 - 批次详情与明细：列表 phone_mask，详情按角色解密（记审计）
 - 展示状态：`status` 仍是原始消息状态。`display_status` 对从未下发且批次已取消、驳回或过期的 pending 消息分别显示 cancelled、rejected、expired；sent、delivered、failed、unknown、other 保持原值；其余异常组合为 needs_review。批次构成按展示状态计数，终止未下发不计入待处理，也不改成 failed。导出在原始 status 之后增加 batch_status 与 display_status。`display_status` 筛选与行投影使用同一规则；原 `status` 过滤仍按原始状态。
 - 数据权限：operator/viewer 本部门；导出 CSV ≤10万行异步，decrypted 需高权限并审计；所有导出文件均 AES-GCM 密文落盘，下载端鉴权后流式解密，磁盘与临时目录不得出现明文手机号
@@ -291,7 +293,7 @@ Web(Vue3) ──JWT────▶  │  认证/RBAC │ 发送流水线 │ 管
 #### FR-18 应用与密钥
 - CRUD：allowed_categories、默认签名、日配额（计费条）、限流、blacklist_check、freq_override、回调配置
 - API Key：一次性明文；**双 Key 轮换**（宽限期默认72h，可提前作废）；callback_secret 轮换
-- 来源 IP 白名单（v1.6.43）：应用级 `allowed_ips` 配置规范化 CIDR（单 IP 自动归一化为 /32 或 /128，上限 50 条，空=不限）；仅作用于 X-Api-Key 认证路径（发送、批次查询），修改立即生效；来源不在白名单返回 `403 IP_NOT_ALLOWED`，Web 用户 JWT 路径不受影响
+- 来源 IP 白名单（v1.6.43）：应用级 `allowed_ips` 配置规范化 CIDR（单 IP 自动归一化为 /32 或 /128，上限 50 条。开发/测试允许空名单；生产空名单仅在 ip_allowlist_exempt_until 有效期内允许，过期后拒绝）；仅作用于 X-Api-Key 认证路径（发送、批次查询），修改立即生效；来源不在白名单返回 `403 IP_NOT_ALLOWED`，Web 用户 JWT 路径不受影响。生产配置空名单或零日配额均需填写豁免原因，各自的豁免期限最长 90 天
 #### FR-18a 用户管理（v1.2 补）
 - 统一账号台账显示认证源、账号/身份状态、本地凭据状态、AD 同步状态、当前角色与来源组；全部写操作以稳定 `account_id` 定位
 - 本地账号仅由管理员创建，设置临时密码；支持启停、重置临时密码、角色调整和强制下线，不提供注册、重命名、硬删除
@@ -309,27 +311,30 @@ Web(Vue3) ──JWT────▶  │  认证/RBAC │ 发送流水线 │ 管
 #### FR-19a 真实联调控制台与受控 API UAT（已下线，D128）
 - 2026-11 起整体移除：`/configs`「真实联调」页签及其管理接口、`POST /api/v1/messages/uat-send`、加密测试号码登记、上海自然日 100 计费条预算、控制状态守卫与对应对账任务均不再存在
 - development/test 环境必须 `VENDOR_MOCK=1`，启动时强制校验；真实厂商只在 production 配置下可达，测试环境不保存正式厂商凭据
-- 历史库表 `vendor_test_*` 由独立迁移删除；在此之前应用代码不再读写这些表
+- 当前 schema.sql 建库基线不包含历史 vendor_test_* 表，应用不读写这些表
 #### FR-19b 安全日报配置与投递（v1.6.40）
 - admin 的 `/security-daily` 页面提供启停、Resend Key 和最多 3 个收件人配置；Key 留空表示保持原值，页面只显示“已配置/未配置”，不回显 Key
-- Resend Key 允许明文写入专用 `sys_config.security_daily_resend_api_key`，收件人写入 `security_daily_recipient`；该例外不得用于其他平台凭据。配置变更写审计但审计只包含 configured 状态、启停状态和收件人数；配置保存后由 API 原子同步 `resend.json` 给独立 mailer
+- Resend Key 允许明文写入专用 `sys_config.security_daily_resend_api_key`，收件人写入 `security_daily_recipient`；该例外不得用于其他平台凭据。配置变更写审计但审计仅记录启停、Key 配置状态、收件人数及发布版本、发布状态和操作引用；数据库事务写入待发布版本后，API 再原子替换 mailer 的 `resend.json` 并记录发布状态；数据库和文件使用同一配置版本防止投递给旧收件人
 - 独立 mailer 仍固定使用 `reports.neuer.cn` 发件域名和 `api.resend.com`，平台 API/worker/beat 不直接访问 Resend；日报正文只允许已脱敏结构化 payload，发送、重试、预览和 `unavailable` 语义保持不变
 - 主机侧 `security-report-collector` 在 08:00 前把前一上海自然日的日志聚合为脱敏结构化快照；缺少全部证据源时必须保持 `generation_status=unavailable`，不得用示例或零值替代。部分来源缺失但仍有真实来源时可生成 `attention` 报告，并在 `coverage` 明确列出缺口。
 #### FR-20 审计日志
 - 覆盖全部写操作与敏感读（解密查看/导出/报文重放/回调重推/队列恢复/角色覆盖）
-- **防 PII（v1.2）**：审计记录只存号码数量与批次引用，**禁止存手机号列表明文**
+- **防 PII（v1.2）**：审计中以号码数量和批次引用代替号码列表，禁止写入明文或密文号码列表
 - **稳定主体（v1.6.2）**：人类事件写 `actor_account_id` 与当次 `actor_identity_id`，API 应用事件写 `actor_app_id`；`actor`/角色/部门均为事件时展示快照。审计查询支持按 `account_id` 串联改名前后事件；无法证明的历史事件显式为 `legacy_unknown`，禁止按当前用户名猜绑定。
 - 审批、导出、导入与 Web 批次的所有权和职责分离只使用不可变主体 ID；新账号复用旧登录名不得继承旧资源。
 - 只增不改（DB 权限回收）；仅 admin 可查
 
 ### 5.9 数据安全与生命周期
 
-#### FR-22 手机号字段级加密：逐号码持久化使用 enc/hmac/mask + key_version；应用层 AES-256-GCM；密钥 Docker secrets；文件/JSONB/Redis/日志同样禁明文。对外解密仅详情/授权导出；内部 raw 解析/重放与 callback 投递只允许内存中受控解密且不得再次持久化。新密文使用版本化 envelope/AAD，至少绑定 domain、table、column、不可变 object ID 与 key_version；phone、短信正文、callback secret、raw payload、export frame 使用不同 domain。迁移期允许受控双读旧通用 AAD，后台逐批重加密且不持久化中间明文，确认旧格式计数归零后才可关闭兼容读取
+#### FR-22 手机号字段级加密：逐号码持久化使用 enc/hmac/mask + key_version；应用层 AES-256-GCM；密钥 Docker secrets；文件/JSONB/Redis/日志同样禁明文。对外解密仅详情/授权导出；内部 raw 解析/重放、callback 投递、发送（含导入与授权重发）、下发前黑名单复核及退订入黑名单只允许内存中受控解密；退订号码经 protect_phone 按黑名单用途重新加密后入库。历史回复的只读去重审计按 [修复手册](docs/runbooks/vendor-event-dedup-repair.md) 在内存中归组，仅输出分组和事件标识、掩码与数量。新密文使用版本化 envelope/AAD，至少绑定 domain、table、column、不可变 object ID 与 key_version；phone、短信正文、callback secret、raw payload、export frame 使用不同 domain。数据库业务读取默认拒绝旧通用 AAD，常规导出下载与导入解析分别拒绝 SMSX1 和 SMSI1。隔离恢复探针可显式兼容抽样读取，仓库仅提供受控解密原语，未提供生产批量重加密命令或自动迁移任务；需转换的历史数据按 [历史数据处置](docs/context-encryption-migration.md) 验证，全程禁止持久化中间明文。
 #### FR-22a verify 内容 OTP 打码（v1.4 新增）
 - 开关 sys_config.verify_otp_mask（默认开）：verify 类批次 content **入库前**将其中 4–8 位连续数字做**等长星号替换**（`验证码是541254` → `验证码是******`），OTP 明文不落库、不进日志、不进回调
-- 等长替换保证长度不变 → 计费条计算不受影响（计费仍在打码前的渲染内容上进行，两者结果一致）
+- 展示用正文以独立密文 display_content_enc 保存；worker 下发所需原文以 send_content_enc 独立加密，计费按打码前的含签名最终长度计算
 - 仅影响存储与展示；实际下发厂商的是打码前原文
-#### FR-21 生命周期：业务消息、回复及号码明细 12 个月（月分区）；审计 36 个月（仅 sms_owner 按 DBA 变更单先加密归档校验再清理，应用代码无删除权）；raw 密文与 unmatched 报告 90 天；import/import_phone 24h；导出密文 7 天；数据库加密备份 35 天；批次汇总与报表长期。策略文本不证明自动清理、归档或备份任务已在生产执行，必须以实际任务记录、对象年龄和隔离恢复证据验收
+
+#### FR-21 生命周期
+
+- 以下为业务保留策略，消息、审计、raw、unmatched、导入及导出的时长列示 schema.sql 中 sys_config 的默认值。业务消息、回复及号码明细 12 个月（月分区）；审计 36 个月（仅 sms_owner 按 DBA 变更单先加密归档校验再清理，应用代码无删除权）；raw 密文与 unmatched 报告 90 天；import/import_phone 24h；导出密文 7 天；数据库加密备份 35 天；批次汇总与报表长期。策略文本不证明自动清理、归档或备份任务已在生产执行，必须以实际任务记录、对象年龄和隔离恢复证据验收
 
 - worker 租约与发送数据库故障观测明细按 `runtime_event_retention_days`（默认 30，1–365）保留；
   housekeeping 按既有短事务预算压缩过期行，并在同一事务保留固定维度历史累计值。
@@ -344,7 +349,7 @@ Web(Vue3) ──JWT────▶  │  认证/RBAC │ 发送流水线 │ 管
 | NFR-01 | 性能：日均 1万~10万条；API 受理 P95<2000ms（万级批次<3s，含加密与计费计算）；verify 端到端 P95<2s |
 | NFR-02 | 可用性（Phase 0 单主 + 旧系统回退）：一台 12 vCPU/48 GiB 生产 VM 运行 Core、PostgreSQL 与三个 Redis 域的 Compose；**短信发送能力业务 RTO ≤ 12h、平台数据 RPO ≤ 24h**。`outage_start` 取最早的业务不可用证据或受控关闭新入口时刻，发现、决策、冻结和在途分类都计入；首批应用在新平台恢复，或完成“冻结上游与新平台发送面、稳定水位、分类 uncertain/submitted、路由互斥、切到旧系统并做最小发送验收”任一路径后，业务 RTO 才停止。旧系统切回不恢复新平台数据库，不能抵扣 RPO；新平台恢复耗时作为 `platform_recovery_elapsed` 另记。每日加密数据库备份保留 35 天，生产快照只在从预生产资源池按需创建的一次性、空白、隔离恢复机上验证；共享应用预生产不安装生产恢复材料、不承担生产快照恢复演练。冷备节点与备出口暂非首发硬门禁；其未建设意味着主节点、主出口或同园区故障时只能切回旧系统并另行恢复新平台，禁止宣称主备切换或机房级灾备已经具备。目标态仍是 broker/auth/control 三个独立高可用 Redis 故障域；Phase 0 已选同一生产 VM 内三个 `isolated-standalone` 实例，三者必须保持 host:port、数据目录、ACL 身份和密码隔离并强制 TLS 传输，但同时与 Core/PostgreSQL 共享 VM、宿主、维护窗口，Redis 三域共享 Redis VMDK 与 TLS 服务端私钥，是明确接受的共同故障域。生产必须显式设置 `REDIS_HA_MODE=isolated-standalone` 并由正式入口叠加 TLS/持久化合同；真实托管高可用才可设置 `managed`，禁止把单机伪报为 managed。精确最终 SHA 的配置校验、Compose 展开、26 件 secret、三域 ACL/TLS、业务回退演练和正式 release evidence 任一未通过即发布 No-Go。 |
 | NFR-03 | 安全：生产运行凭据与三个 Redis ACL 密码仅 Docker secrets；DB owner 与 auth/accept/send/callback/export/scheduler/metrics 七职责分离，运行角色非 owner/超级用户、无 DDL 且 audit 不可修改/删除；API Key 哈希+双Key；JWT jti 吊销+强制下线；HTTPS；登录锁定+IP限流；回调 HMAC+CIDR 白名单 |
-| NFR-04 | 合规：PIPL 加密/脱敏/解密审计；等保三级审计只增 36 个月；**营销合规：退订语强制、用户同意留痕、退订即时加黑（12321 投诉可举证）** |
+| NFR-04 | 合规：PIPL 加密/脱敏/解密审计；等保三级审计只增 36 个月；**营销合规要求退订语、用户同意留痕和退订即时加黑**。当前 Web 强制确认同意；关闭自动追加时，流水线未强制拒绝缺退订语的正文。退订回复当前需人工一键加黑，即时处置仍需上线验收。 |
 | NFR-05 | 可观测：JSON 日志（手机号强制掩码）、`/livez`（进程存活）、`/readyz`（接流条件）、受 CIDR+Bearer 双重保护的 Prometheus/运维指标（双队列/速率/厂商错误/uncertain/回调失败/频控剔除数/Outbox积压、失败次数、最老事件年龄、dead-letter、用量投影漂移维度数与绝对差）；漂移日志、告警与解释输出不得包含手机号或 HMAC |
 | NFR-06 | 兼容：Chrome/Edge 最新版；Python 3.12、PostgreSQL 16、Redis 7 |
 | NFR-07 | 运行时边界：必须显式声明 `ENVIRONMENT=development|test|production`，模式与 DEBUG/Mock 组合不一致即启动失败；生产关闭 Swagger/ReDoc/OpenAPI；API client 与 Web user 路由必须声明认证 dependency 并由契约测试覆盖；QPS、导入大小/行数、超时与锁定时间必须有上界及跨字段校验 |
@@ -355,7 +360,7 @@ Web(Vue3) ──JWT────▶  │  认证/RBAC │ 发送流水线 │ 管
 拒绝该应用新发送，返回503 DEPENDENCY_UNAVAILABLE；包括未分发与未来重试的事实，
 最长5秒更新观察。两项均回落到上限以下后继续原全局/lane/成本准入。
 这些是固定安全保护上限，应用上限必须低于平台硬上限。
-普通Web服务端无应用上下文只受全局保护；有应用归属的API、UAT和授权重发不得绕过。
+普通 Web 发送没有应用上下文时只受全局保护；有应用归属的 API 发送和授权重发同时受应用上限约束。
 幂等成功重放返回原批次，不生成新发送。
 
 全局完整活跃Outbox达到2000或尚未解决的 callback dead 达到200时仍关闭所有新发送；
@@ -379,7 +384,7 @@ callback.ready不再贡献全局软降级数量，callback dead不再触发全�
 | 余额 | GetBalance | 定时巡检（单位：计费条） |
 | 模板/签名 | Bind*/Get*State | 厂商人工审核；平台侧渲染校验前置 |
 | 频控 | 5002/5003/429 | 退避+令牌桶（realtime 预留） |
-| 余额不足 | 99/999 | 双队列暂停+一键恢复 |
+| 余额不足 | Send 返回码 999；GetReport 的 reportStatus=99 | 前者暂停双发送队列并告警，后者按号码失败回执处理 |
 | 超时 | — | uncertain，禁自动重发 |
 
 完整错误码映射见 `docs/vendor-api.md` 第 4 节（唯一依据）。
@@ -440,21 +445,21 @@ callback.ready不再贡献全局软降级数量，callback dead不再触发全�
 - [ ] 回退演练：任选一个首批应用完成停新平台 Key→切回旧系统→验证旧服务商→再迁回
 - [ ] 精确最终 SHA 已显式支持 `isolated-standalone`，其 TLS overlay、26 件 secret、三域端点/ACL/AOF、整 VM 故障恢复和 release evidence 全部通过；或已改用三个独立高可用端点。禁止把单机标记为 `managed`，任一证据缺失即 No-Go
 
-## 附录A：前端页面清单（v1.2，Claude Code 建站基准）
+## 附录A：前端页面与访问范围
 
 | # | 路由 | 页面 | 关键功能 | 可见角色 |
 |---|---|---|---|---|
-| 1 | /login | 登录 | 显式选择本地/AD 认证源且不回退、锁定/封禁提示、首次改密跳转 | 全部 |
-| 1a | /change-password | 首次改密 | 仅接受短期 change token；展示密码规则，成功后返回登录页 | 临时本地账号 |
+| 1 | /login | 登录 | 显式选择本地/AD 认证源、锁定/封禁提示、首次改密 | 全部 |
+| 1a | /change-password | 兼容跳转 | 跳转 /login。首次改密在登录页内完成，短期 change token 仅存组件内存 | 全部；改密限收到临时令牌的本地账号 |
 | 2 | /dashboard | 仪表盘 | 分类别今日量与计费条、成功率、余额曲线、待审批、告警、uncertain、**任务健康格（v1.5）** | 全部 |
-| 3 | /send | 人工发送 | 类别选择、粘贴/导入、模板渲染预览、计费条与配额预览、定时、测试发送、market 同意勾选 | operator+ |
-| 4 | /batches | 批次列表 | 多条件过滤（含 is_test）、状态跟踪 | viewer+（本部门） |
-| 5 | /batches/:no | 批次详情 | 统计、明细（mask）、失败重发、取消、详情解密（按角色） | viewer+（本部门） |
+| 3 | /send | 人工发送 | 类别选择、粘贴/导入、模板渲染预览、计费条与配额预览、定时、测试发送、market 同意勾选 | operator、admin |
+| 4 | /batches | 批次列表 | 多条件过滤（含 is_test）、状态跟踪 | 所有已登录角色；operator/viewer 限本部门 |
+| 5 | /batches?batch_no=… | 批次详情抽屉 | 统计、明细（mask）、失败重发、取消、详情解密（按角色） | 同批次列表 |
 | 6 | /messages | 号码搜索 | 跨批次检索；**列表/时间线双视图，下行+回复合并事件流，号码状态徽标（v1.5）** | viewer+ |
 | 7 | /approvals | 审批中心 | 待办/已办、通过/驳回（本人单隐藏操作） | approver, admin |
-| 8 | /templates | 模板管理 | CRUD、{n} 占位、厂商状态同步 | operator+ |
-| 9 | /signs | 签名管理 | 列表（operator 可见）、申请与同步（admin） | operator+/admin |
-| 10 | /replies | 回复查询 | 列表、退订一键加黑 | viewer+ |
+| 8 | /templates | 模板管理 | 列表和详情；operator、admin 可维护并同步模板 | operator、approver、admin |
+| 9 | /signs | 签名管理 | 列表和详情；admin 可申请、关联及同步签名 | operator、approver、admin |
+| 10 | /replies | 回复查询 | 列表；operator、admin 可对可见回复一键加黑 | 所有已登录角色 |
 | 11 | /blacklist | 黑名单 | 列表（mask）、添加/导入 | admin |
 | 12 | /sensitive-words | 敏感词 | 列表、批量导入、策略切换 | admin |
 | 13 | /apps | 应用管理 | CRUD、Key 轮换/作废、回调配置与密钥轮换、频控覆盖 | admin |
@@ -470,11 +475,11 @@ callback.ready不再贡献全局软降级数量，callback dead不再触发全�
 
 ## 平台错误码
 
-接口响应结构与各路径定义见 `openapi.yaml`；平台错误语义如下。厂商数值码仍以 `docs/vendor-api.md` 为准。
+接口响应结构与各路径定义见 `openapi.yaml`。下表列出平台响应码，厂商数值码及回执状态见 `docs/vendor-api.md`。
 
 | code | HTTP | 场景 |
 |---|---|---|
-| INVALID_PARAM | 400 | 参数校验失败 |
+| INVALID_PARAM | 400 / 405 / 422 | 一般参数校验失败返回 400，方法不允许返回 405，管理员二次认证意图的业务参数校验可返回 422 |
 | UNAUTHORIZED | 401 | Key/JWT 无效或已吊销 |
 | AUTH_REAUTH_REQUIRED | 401 | AD 完整重新认证绝对截止已到，Access/Refresh 均须重新登录 |
 | STEP_UP_REQUIRED | 401 | 高风险操作缺少有效二次认证 |
@@ -502,7 +507,6 @@ callback.ready不再贡献全局软降级数量，callback dead不再触发全�
 | RATE_LIMITED | 429 | 请求频率超限 / 登录IP封禁 |
 | PAYLOAD_TOO_LARGE | 413 | 请求体超过 Nginx/ASGI 对齐的字节上限 |
 | INTERNAL_ERROR | 500 | 结构化内部错误（禁止裸 500） |
-| VENDOR_ERROR | 502 | 厂商适配透传/测试控制台（附厂商数值 code）；不是通用业务 API 的默认 502 |
 | AUTH_SESSION_UNAVAILABLE | 503 | 数据库权威会话投影或 Redis 吊销/轮换状态不可用 |
 | AUTH_PROVIDER_UNAVAILABLE | 503 | 所选认证源暂时不可用 |
 | DEPENDENCY_UNAVAILABLE | 503 | 必要依赖不可用 |
@@ -510,6 +514,5 @@ callback.ready不再贡献全局软降级数量，callback dead不再触发全�
 | SECURITY_DAILY_UNAVAILABLE | 503 | 安全日报控制面或数据源不可用 |
 | USAGE_PROJECTION_UNAVAILABLE | 503 | 配额/频控事实投影缺失、重建中或 Redis 不可确认 |
 | REPORT_FILTER_NOT_READY | 503 | 报表按测试或普通筛选时，范围内有日期尚未完成分层补算 |
-| BALANCE_BLOCKED | 503 | 批次/队列状态与熔断结果（余额不足暂停）；不是普通发送 HTTP 响应 |
 
 注：幂等命中不是错误，返回 200 + `idempotent: true`；营销窗外转定时不是错误，返回 200 + `deferred_reason`。

@@ -73,7 +73,7 @@ VPN ─▶ 企业 TLS 终结器 ────────────────
 | 发行版 | Ubuntu Server 24.04.4 LTS，Noble，最小化、无 GUI | `/etc/os-release` 的 `ID=ubuntu`、`VERSION_ID=24.04`；记录安装介质点版本 |
 | 架构 | amd64 / x86_64 | `uname -m` 必须为 `x86_64` |
 | 内核轨道 | Ubuntu GA `linux-generic` 6.8，持续安装同轨安全补丁；首发不用 HWE/edge | 记录 `uname -r` 和 `linux-image` 包；轨道变化须重新做 VMware/存储/恢复演练 |
-| Python | `/usr/bin/python3` 精确 Python 3.12 | `host_python_preflight.py lifecycle` 和统一宿主预检均退出 0 |
+| Python | `/usr/bin/python3` 精确 Python 3.12 | `host_python_preflight.py lifecycle` 退出 0，宿主基线另行验收 |
 | init | systemd 255 系列 | unit 校验及 timer 由 systemd 承载；精确补丁版本进入包锁 |
 | VMware 工具 | Ubuntu 仓库的 `open-vm-tools`，不装 GUI tools | `systemctl is-active open-vm-tools` 与包版本读回 |
 | 时区与时钟 | 宿主与应用均使用 `Asia/Shanghai`；只使用公司 NTP | `timedatectl` 显示同步且时区为 `Asia/Shanghai` |
@@ -150,11 +150,10 @@ Engine/Compose/containerd 完整版本、日志上限、cgroup、ulimit 和 `doc
 
 安装前必须逐字段复核上述文件，并用
 `dockerd --validate --config-file=/etc/docker/daemon.json` 验证 Docker 能接受该配置；启动后宿主
-预检 `runtime` 必须读到 DockerRootDir=`/var/lib/docker`、classic `overlay2`、cgroup v2/systemd
+运维须通过 Docker 运行态读回 DockerRootDir=`/var/lib/docker`、classic `overlay2`、cgroup v2/systemd
 和 `json-file`。Docker 没有通过该只读接口稳定暴露 address pool、iptables 与 default ulimit 的
 全部配置事实，因此三者仍须保留 daemon 文件逐字段复核、`dockerd --validate` 证据，并在预生产
-用批准镜像以固定格式只读 `inspect`/容器内 `ulimit -n` 证明 `nofile=65536`；不能把 runtime
-退出 0 外推为这三项已验收。Docker 内部 JSON 日志只由上述 `max-size/max-file` 轮转，禁止宿主
+用批准镜像以固定格式只读 `inspect`/容器内 `ulimit -n` 证明 `nofile=65536`；须将这三项核验记录单独归档。Docker 内部 JSON 日志只由上述 `max-size/max-file` 轮转，禁止宿主
 logrotate 移动或截断。安全日报独立 access log 必须在首发前另有日轮转、保留 `.1/.1.gz` 和
 Nginx reopen 演练；未完成时 RF-18 不得批准。
 
@@ -236,7 +235,7 @@ readback 与另一名自然人复核。
 
 ### 5.1 冻结布局
 
-| 角色 | VMDK | 文件系统 | 挂载点 | 挂载点 owner/mode | 预检容量下限 |
+| 角色 | VMDK | 文件系统 | 挂载点 | 挂载点 owner/mode | 宿主验收容量下限 |
 |---|---:|---|---|---|---:|
 | OS 根 | 100 GiB OS VMDK | LVM 上 ext4 | `/` | `root:root 0755` | 94 GiB 且不少于根 LV 的 97% |
 | OS `/boot` | 同一 OS VMDK | 2 GiB ext4 | `/boot` | `root:root 0755` | 1.8 GiB |
@@ -253,12 +252,11 @@ OS 盘保留已置备的 Ubuntu 24.04 GPT/LVM 结构：512 B 逻辑扇区；分�
 根 ext4 唯一挂载 `/`。三个 PARTUUID、PV UUID、根 UUID 和固定起点纳入身份校验。
 
 `/swap.img` 固定为根 ext4 上 `root:root 0600`、单链接、非稀疏且已分配的 8 GiB 普通文件，
-并且是唯一活动 swap；fstab 精确为 `/swap.img none swap sw 0 0`。初始化工具只读验证全部 OS
-对象，绝不分区、格式化、扩容或修复它们。后续 OS 扩容只能保持三个 PARTUUID/起点不变，依次
+并且是唯一活动 swap；fstab 精确为 `/swap.img none swap sw 0 0`。由宿主管理员核验这些 OS 对象；目录初始化工具只处理应用存储布局。后续 OS 扩容只能保持三个 PARTUUID/起点不变，依次
 扩大最后分区、同一 PV、同一根 LV 和同一 ext4；不得新增 PV/LV 或只完成其中一层。
 
 四块数据 VMDK 固定采用“一盘一个 XFS、无 LVM、无额外分区”的简单布局。公司标准若强制
-LVM 或 ext4，当前工具会失败关闭；必须先变更本决策、实现和预生产证据，不得在生产临时决定。
+LVM 或 ext4，五盘方案需重新评审；脚本检查 XFS 与不同设备号，底层盘结构仍须人工复核。必须先变更本决策、实现和预生产证据，不得在生产临时决定。
 
 ### 5.2 破坏性步骤的人工边界
 
@@ -278,7 +276,7 @@ LVM 或 ext4，当前工具会失败关闭；必须先变更本决策、实现�
    `-n ftype=1`。具体设备路径只能从当次受限变更单复制，本文不提供可直接运行的设备名。
 4. 用新文件系统 UUID 写入 `/etc/fstab`。四个数据挂载点固定使用 `defaults,nodev,nosuid`，禁止
    `nofail`、`noauto`、`x-systemd.automount` 和内部 Docker `_data` 的 bind/mount 条目。
-5. 置备工具只对四个固定挂载点逐个 mount；禁止用 `mount -a` 触碰 fstab 中无关文件系统。
+5. 管理员只对四个固定挂载点逐个 mount；禁止用 `mount -a` 触碰 fstab 中无关文件系统。
    挂载后逐盘用 `findmnt --target`、`lsblk -f`、`df -B1` 和设备 major:minor 读回；四个 XFS
    挂载点都用 `xfs_info <固定挂载点>` 确认 `ftype=1`。
 6. 只有挂载验真后才创建第 5.3 节八个子目录，并把 `/var/lib/docker` 固定为
@@ -391,18 +389,16 @@ TCP 2375/2376 在所有接口不可达。防火墙验收必须从批准 VPN/TLS 
 
 1. CI/G2 在日常合并流程完成；GitHub Release Gate 不重复运行全量单测，而是先通过 `verify_ci_commit.py` 核验候选 commit 已通过受保护 `main` 的 CI 门禁，再单次构建扫描四个核心镜像与独立 mailer 镜像，生成独立 Trivy、候选 SBOM 与 `release-gate.json` 不可变 attestation。`REL` 在受控桥接节点下载并核验 attestation 后将镜像提升至内部私有 Registry，并生成精简 5 字段 `manifest.json`（`schema_version`/`release_id`/`git_sha`/`built_at`/`images`）。
 2. `REL` 建设内网只读 Git 镜像；生产 `/opt/sms-platform` 的 `origin` 只能指向该镜像。
-3. 生产发布清单 `manifest.json` 必须精确声明 `api`、`web`、`postgres`、`redis` 四个 `image@sha256:<64-hex>` digest，由 `release_manager.py` 在受控生命周期锁内严格校验。禁止浮动标签、现场构建和 raw Compose。
+3. 生产发布清单 `manifest.json` 必须精确声明 `api`、`web`、`postgres`、`redis` 四个 `image@sha256:<64-hex>` digest，由 `release_manager.py` 在锁内校验四个引用的名称和格式；签发证据、实际镜像身份及提交匹配由发布方核验。禁止浮动标签、现场构建和 raw Compose。
 4. 预生产使用将要生产激活的同一 digest 候选与 `manifest.json`，完成发布、迁移、适用 UAT、容量冒烟、备份/恢复、
-   企微+邮件、最小真实厂商链路和旧系统切回演练。
+   企微+邮件、Mock 厂商链路和旧系统切回演练；真实厂商验收只在获批生产配置下执行。
 5. 全新生产主机只执行一次 `release bootstrap --confirm-empty-host`。后续正常更新执行
-   `release prepare` → `release activate` → `release status`；激活期间若就绪探针失败，由 `release_manager.py` 在生命周期锁内自动回退至上一已知良好版本。含 schema 演进的已成功版本通过构建新 commit、新 `image@sha256:RepoDigest` 走标准 `prepare -> activate` 前推发布；无破坏性 schema 变更时也可对历史已知成功版本执行受控 `release rollback`。所有生产 Compose 动作只通过
+   `release prepare` → `release activate` → `release status`；激活期间若就绪探针失败，由 `release_manager.py` 在有现役基线时尝试恢复其镜像配置并复验就绪和四个队列；无基线或补偿失败时记为 `failed`。含 schema 演进的已成功版本通过构建新 commit、新 `image@sha256:RepoDigest` 走标准 `prepare -> activate` 前推发布；无破坏性 schema 变更时也可对历史已知成功版本执行受控 `release rollback`。所有生产 Compose 动作只通过
    `sudo /usr/local/sbin/sms-compose`，完整状态机以部署手册为准。
 
 内网 Git 镜像不可省略。CI 成功不代表制品已提升至内部 Registry，预生产成功也不代表同一候选已激活到生产；各类证据必须分别归档。发布或回退失败保留 release 状态与旧镜像供审计，禁止无范围 prune。
 
-宿主资产安装器是一次性、拒绝覆盖的 bootstrap 工具；常规 application release 只推进 Git 和
-容器状态，不会同步升级复制到 `/etc`、`/usr/local` 的宿主资产。任何候选只要修改安装器 inventory
-中的 wrapper、preflight、systemd unit/drop-in 或配置样例，ENG-03 未闭合前就必须阻断；不能让
+宿主资产按 Gate 2 从核验过的 checkout 安装；常规 release 更新镜像配置与运行状态，不推进 Git 或同步升级复制到 `/etc`、`/usr/local` 的宿主资产。任何候选只要修改已安装的 wrapper、preflight、systemd unit/drop-in 或配置样例，ENG-03 未闭合前就必须阻断；不能让
 Git fast-forward 先改变 wrapper symlink 目标，再继续使用旧的 root-owned unit/脚本。
 
 ### 7.1 生产 `.env` 的生成边界
@@ -420,12 +416,10 @@ Git fast-forward 先改变 wrapper symlink 目标，再继续使用旧的 root-o
   `COMPOSE_PROFILES` 为空、`JWT_ACCEPT_LEGACY=false`、`LDAP_ALLOWED_HOSTS` 为空；
 - 精确 `TRUSTED_HOSTS`、`WEB_HTTP_BASE_URL/WEB_BASE_URL`、`WEB_BIND_IP`、
   `SMS_EXTERNAL_TLS_MODE`、逐主机 `SMS_TRUSTED_PROXY_CIDRS`；
-- 固定 `SMS_INGRESS_SUBNET=172.31.250.0/24`、`SMS_API_INGRESS_IPV4=172.31.250.2`、
-  `SMS_WEB_INGRESS_IPV4=172.31.250.3`、`METRICS_ALLOWED_CIDRS=172.31.250.1/32`；
+- 设置 `METRICS_ALLOWED_CIDRS=172.31.250.1/32`。入口子网及 API/Web IP 固定取 Compose 默认值（172.31.250.0/24、.2、.3）；生产包装器拒绝在环境文件或 shell 中设置 `SMS_INGRESS_SUBNET`、`SMS_API_INGRESS_IPV4`、`SMS_WEB_INGRESS_IPV4`；
 - 公司 SMTP allowlist、callback 精确 CIDR/端口上限、readiness/metrics/worker RSS/raw-spill
   有界参数、日志级别；
-- 运行 secret、vendor-test/socket 空边界以及安全日报 config/control/access-log 的宿主绝对路径。
-  安全日报路径在 ENG-01 闭合前没有可批准值，不能回退到源码目录默认值。
+- 运行 secret 使用宿主权威目录。安全日报 config/control/nginx 目录由包装器在固定宿主根下派生，不写入平台环境文件。
 
 生成后必须人工确认没有 password/key/token，运行 `sms-compose config --quiet` 并由 release
 evidence 绑定非镜像 env 摘要；仅 Compose 能展开不代表网络、TLS、目录、secret 或容量已经验证。
@@ -435,13 +429,13 @@ evidence 绑定非镜像 env 摘要；仅 Compose 能展开不代表网络、TLS
 ### 8.1 Redis PKI
 
 内部 PKI 必须签发 `serverAuth` 证书，SAN 精确包含 `redis`、`redis-auth`、`redis-control`。
-宿主 CA 与服务端证书为 `root:root 0644`；无口令 PKCS#8 私钥是第 26 件 canonical secret，
+宿主 CA 与服务端证书为 `root:root 0644`；无口令 PKCS#8 私钥是 26 件 canonical secret 之一，
 `root:root 0600`，只进入三个 Redis 容器。上线时证书至少剩余 7 天，但资源冻结应设置 30/14/7 天
 告警并预留停全栈轮换窗口。
 
 ### 8.2 运行 secret 与恢复材料
 
-生产 `deploy/secrets` 必须是 `root:root 0700` 非链接目录，恰好包含 26 个 `root:root 0600`
+生产 `/etc/sms-platform/secrets` 必须是 `root:root 0700` 非链接目录，恰好包含 26 个 `root:root 0600`
 非空普通文件：
 
 ```text
@@ -476,7 +470,7 @@ VMDK 仍可读”等故障，不能覆盖整 VM、全部 VMDK 或 datastore 丢�
 
 ### 8.3 监控与告警
 
-- 生产 VM 宿主部署 Prometheus 或等价 collector，使用独立 token 抓取二十组（共 20 项）指标；
+- 生产 VM 宿主部署 Prometheus 或等价 collector，使用独立 token 抓取指标，并核对部署手册列出的二十组（共 20 项）验收子集；
 - VMware/宿主外监控必须能发现整 VM 不可达，同机 collector 不能替代；
 - 宿主 journal、存储阈值、备份/RPO、任务心跳、PostgreSQL、三 Redis 域、TLS 到期、固定出口和
   业务异常均有责任人和升级路径；
@@ -485,10 +479,7 @@ VMDK 仍可读”等故障，不能覆盖整 VM、全部 VMDK 或 datastore 丢�
   页面配置 Resend Key 和最多 3 个公司邮箱收件人，两条邮件链都必须各自真实验收；
 - `log-sink`、Mock、单元测试或只有一个收件渠道均不是生产告警闭环。
 
-当前 `deploy/security-report/docker-compose.yml` 仍要求第五个本地 build 镜像并在独立手册中使用
-裸 Compose；config/control/access log 默认还位于源码或 OS 盘，collector unit 也写入 `/opt`，且
-仓库没有 access-log rotate/reopen 资产。这与四镜像 digest、生产禁止现场构建、Runtime VMDK 和
-受控发布合同冲突。ENG-01 闭合前不得启用 mailer/collector，也不得把安全日报写成已验收；由于
+独立 mailer 可使用经扫描的镜像归档及精确 image ID；它尚未纳入核心四镜像的生产激活。主栈固定使用 `/var/lib/sms-platform/security-report` 下的 config、control 和 nginx 目录，生产 collector unit 调用受控包装器。access log 的 Runtime VMDK 容量、轮转/reopen 及宿主升级验收仍缺证据，与生产受控发布合同冲突。ENG-01 闭合前不得启用 mailer/collector，也不得把安全日报写成已验收；由于
 安全日报是当前 PRD 要求，生产 T0 同样被阻断，除非通过正式产品变更明确批准例外。
 
 ## 9. 责任矩阵
@@ -519,7 +510,7 @@ VMDK 仍可读”等故障，不能覆盖整 VM、全部 VMDK 或 datastore 丢�
 | 制品提升、私有 Registry、Git 镜像 | REL | REL | SEC、PLAT | REV |
 | VPN、TLS、DNS、防火墙 | NET、SEC | NET | PLAT、APP | REV |
 | 固定出口与厂商白名单 | NET | NET | PLAT、APP | REV |
-| Redis PKI、25 secrets、escrow | SEC | SEC | PLAT、DBA | REV |
+| Redis PKI、26 secrets、escrow | SEC | SEC | PLAT、DBA | REV |
 | PostgreSQL、备份容量、隔离恢复 | DBA | DBA | VMW、SEC、PLAT | REV |
 | metrics、VM 外心跳、企微和邮件 | MON | MON | PLAT、NET、SEC | REV、BUS |
 | 候选发布和生产 bootstrap | PLAT、REL | PLAT | DBA、SEC、MON | REV、BUS |
@@ -536,11 +527,11 @@ VMDK 仍可读”等故障，不能覆盖整 VM、全部 VMDK 或 datastore 丢�
 
 | ID | 当前缺口 | 关闭条件 | R/A |
 |---|---|---|---|
-| ENG-01 | 安全日报使用第五个本地构建、裸 Compose、源码/OS 路径且无 access-log rotate/reopen | 纳入受控 digest 发布（或复用四镜像之一）；config/control/access log 固定到 Runtime VMDK并受存储预检；补轮转/reopen、容量与升级验收 | REL/PLAT |
+| ENG-01 | 第五个 mailer 有独立扫描归档，尚缺统一的生产激活、宿主日志轮转与容量证据 | 纳入受控 digest 发布（或复用四镜像之一）；config/control/access log 固定到 Runtime VMDK并受存储预检；补轮转/reopen、容量与升级验收 | REL/PLAT |
 | ENG-02 | 生产镜像不能靠浮动标签、裸上传或现场构建进入 | 私有 Registry 固定 `image@sha256:RepoDigest`、Release Gate attestation、CI commit 核验、精简 5 字段 `manifest.json` 及受控生命周期锁发布/回退均有测试，并以同一 digest 候选通过预生产 | REL/REL |
 | ENG-03 | 宿主资产仅可首装，常规更新会推进 symlink checkout 却不升级 root-owned 资产 | 新增受控 host-asset plan/apply/status/rollback 或发布前精确漂移围栏；所有受保护资产、commit、原子切换和失败恢复有测试 | REL/PLAT |
 | ENG-04 | 只有危险的开发 `.env.example`，没有生产生成/闭集校验 | 从 RF 实值生成无 secret 的 0600 文件，拒绝开发默认、未知/重复项、相互矛盾设置和未闭合安全日报路径；release 绑定 | REL/PLAT |
-| ENG-05 | 没有只读的 canonical 25 secrets 精确 inventory | 验证根目录 owner/mode/非链接、恰好 25 个名称、每项 root-owned 0600 非空普通非链接文件及格式；固定输出不读取/泄漏值 | SEC/SEC |
+| ENG-05 | 已提供 `bootstrap_authority_secrets.py verify`，待获批主机实测 | 验证根目录 owner/mode/非链接、恰好 26 个名称、每项 root-owned 0600 非空普通非链接文件及格式；脚本内部校验材料，输出只含状态与数量等非密钥信息 | SEC/SEC |
 | ENG-06 | 公司宿主安全基线与独立补丁状态机尚未给出 | 第 3.3 节闭集取得基线 ID/版本、自动化资产、只读 readback、维护/紧急 SLA、预生产与回退证据 | VMW/PLAT |
 
 ENG-02 需在定向测试、预生产同 digest 候选演练和生产运行态读回均
@@ -570,11 +561,10 @@ inventory 的 application-only release 可进入后续评估。固定旧提交�
    disposable VMware/PVSCSI 演练证据。
    演练还必须使用仓库原始 hardened unit 验证 PID 1 宿主 mountinfo、只读 `block-sd` 与
    `block-device-mapper` 设备授权、`/dev/disk/by-uuid` 与 `/dev/disk/by-id` 只读可见、
-   `findmnt --verify` 零错误且至多出现固定 `/swap.img` 的一个已知 warning，以及七个固定 Docker
-   bind 正常通过/任意额外 bind 失败关闭。
+   `findmnt --verify` 零错误且至多出现固定 `/swap.img` 的一个已知 warning，以及七个固定 Docker bind 的宿主实际映射。额外 bind 和 fstab 选项须由运维按存储手册独立验收。
 5. 从同一 APT snapshot 安装 Docker 精确版本并保存完整包锁，三个容器 unit 继续
    stopped/masked。网络负责人填写并复核 Docker address pool；安装第 3.2 节 daemon 基线并运行
-   `dockerd --validate`。再由 operator 执行只读宿主 base preflight 和存储 preflight；任一失败
+   `dockerd --validate`。再由 operator 核对宿主基线并执行下列目录和存储预检；任一失败
    不得启动 Docker 或进入 Gate 2。
 
 ```bash
@@ -606,9 +596,8 @@ runtime 失败时停止 Docker 并调查存储/daemon 配置；不得继续推�
 ### Gate 3：网络、制品和机密材料
 
 1. 完成 VPN/TLS/防火墙、固定出口、内网 Git、Redis PKI、双渠道告警，以及受控发布桥接与内部私有 Registry `image@sha256:RepoDigest` 同步链路。
-2. 在生产边界独立安装 26 件 secret、备份口令、两个 generation ID。ENG-05 闭合后执行其只读
-   inventory；再执行
-   `sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/redis_tls_preflight.py`。两者均不得打印
+2. 在生产边界独立安装 26 件 secret、备份口令、两个 generation ID。执行 `sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/bootstrap_authority_secrets.py verify`，再执行
+   `sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/redis_tls_preflight.py --secrets-dir /etc/sms-platform/secrets`。两者均不得打印
    secret 值、长度、摘要或派生信息；ENG-05 未闭合不得用 `find` 无输出代替通过。
 3. ENG-04 闭合后生成并校验第 7.1 节生产 `.env`；不含凭据。ENG-02 闭合后核验 Release Gate attestation 与 CI commit，将固定 digest 镜像同步至内部受控 Registry 并就位 `0600` 精简 5 字段 `manifest.json`。
    任一步失败不得进入 Gate 4。
@@ -616,11 +605,11 @@ runtime 失败时停止 Docker 并调查存储/daemon 配置；不得继续推�
 ### Gate 4：预生产同 digest 候选演练
 
 完成发布/迁移、适用 UAT、容量冒烟、存储缺盘失败、三 Redis ACL/TLS/AOF、备份/隔离恢复、
-企微+邮件、最小真实厂商链路、12 小时上游积压和旧系统切回。失败必须先修复并生成新候选证据。
+企微+邮件、Mock 厂商链路、12 小时上游积压和旧系统切回。失败必须先修复并生成新候选证据。
 
 ### Gate 5：生产首次引导
 
-1. 双人复核 `manifest.json` SHA-256、四个 `image@sha256:RepoDigest`、Release Gate attestation、CI commit 核验结果、同 digest 预生产证据、空主机、挂载、secret、固定出口和 No-Go。
+1. 按[生产发布流程](../../MAINTENANCE.md#生产发布)记录具名复核方式，核对 `manifest.json` SHA-256、四个 `image@sha256:RepoDigest`、Release Gate attestation、CI commit 核验结果、同 digest 预生产证据、空主机、挂载、secret、固定出口和 No-Go。
 2. 只通过 `sms-compose release bootstrap --manifest ... --confirm-empty-host` 建立首个基线。
 3. 成功后启用平台、分区、备份和 lifecycle-status timer；生产不启用 restore-drill timer。
 4. 仅在 ENG-01 闭合后安装并验证 security-report mailer/collector；collector 固定使用宿主
@@ -653,7 +642,7 @@ raw Compose、通用 `exec`、手工 SQL 恢复、管理员初始化或真实发
 | RF-12 | 防火墙与容器网段 | 入/出站矩阵、DOCKER-USER、可分配至少四个 `/24` 的非重叠 address pool、2375/2376 拒绝、真实读回 | NET/NET | `unassigned` | 待填 | 待填 |
 | RF-13 | 厂商出口 | 固定公网 IPv4、书面工单、QPS、号码上限、GetBalance | NET/NET | `unassigned` | 待填 | 待填 |
 | RF-14 | Redis PKI | CA、SAN、EKU、到期、轮换人 | SEC/SEC | `unassigned` | 待填 | 待填 |
-| RF-15 | 25 secrets | generation、inventory、owner/mode、发放记录 | SEC/SEC | `unassigned` | 待填 | 待填 |
+| RF-15 | 26 secrets | generation、inventory、owner/mode、发放记录 | SEC/SEC | `unassigned` | 待填 | 待填 |
 | RF-16 | 恢复材料 | 两 ID、不可变 escrow、双人见证、35 天保留 | SEC/DBA | `unassigned` | 待填 | 待填 |
 | RF-17 | 备份容量 | 单份实测、70 generation 投影、扩容结论 | DBA/DBA | `unassigned` | 待填 | 待填 |
 | RF-18 | 监控与日志容量 | metrics、VM 外心跳、journal、Docker JSON 轮转、ENG-01 后的 access log 轮转/reopen、值班升级 | MON/MON | `unassigned` | 待填 | 待填 |

@@ -1,7 +1,7 @@
 # 测试环境专项性能压测手册
 
-完整负载压测不进入日常 CI、定时 CI、人工 CI 或 G2 门禁。日常 CI 只跑确定性复杂度门禁
-（SQL 次数、准入公平性、报告字段与故障恢复单测/集成回归），不进入 G2。万级容量与专项压测
+完整负载压测不进入 G2，也不在日常、定时或人工 CI 中执行。日常 CI 只跑确定性复杂度门禁
+（SQL 次数、准入公平性、报告字段与故障恢复单测/集成回归）；完整 G2 的后端测试也收集这些用例。万级容量与专项压测
 只在隔离测试环境由测试负责人专项执行，结果单独归档，不得用普通 `ci-gate` 绿色状态代替性能证据。
 
 ## 分层门禁
@@ -18,7 +18,7 @@
 
 候选容量场景至少覆盖 `recipients_1` / `recipients_100` / `recipients_1000` /
 `recipients_10000`、`frequency_new_subjects`、`frequency_hmac_alias_merge` 与
-`fairness_mixed_apps`。报告字段必须含 RPS、accepted recipients/s、segments/s、
+`fairness_mixed_apps`。用 measurement.request_count 和采样窗口计算 RPS；报告给出 accepted recipients/s、segments/s、
 P50/P95/P99、`sql_count`、锁等待、`pool_occupancy`、`wal_bytes`、`redis_ops`、
 `worker_rss_bytes`、`outbox_oldest_age` 和收敛时间，且禁止手机号或正文。
 
@@ -51,18 +51,18 @@ uv run --project backend python scripts/perf_capacity.py \
 `scripts/perf_smoke.py` 是测试环境的单文件有界三阶段压测：
 - **阶段 1**：以 30 RPS 持续 60 秒（verify:notice:market=2:3:5），API 受理要求 `P95<2000ms`。
 - **阶段 2**：同时施加 verify 1 RPS 和 bulk 3 RPS 持续 60 秒，verify 从实际请求开始（含 API 受理）到观察到 mock Send 要求 `P95<2s`。
-- **阶段 3**：停止施压后要求 PostgreSQL active 批次与 realtime/bulk/callback 队列在 `480s` 内清零。
+- **阶段 3**：停止施压后要求 PostgreSQL queued/sending 批次与 realtime、realtime-report、bulk、callback 四个队列在 `480s` 内清零。
 
-发生器按默认 30 RPS / 60 秒提交计划，最多 64 个在途请求；在途已满或实际开始迟到超过 0.25 秒时停止增加负载，收尾已提交请求并判定本轮无效。结果包含 `load_measurements`、runtime 进程身份（`runtime_memory_semantics=process_high_water_mark`）以及阶段 1 future scheduled 批次的正式取消计数 `cancelled_scheduled_batches`（任何取消失败均以 `PERF-04` fail-closed）。
+发生器按默认 30 RPS / 60 秒提交计划，最多 64 个在途请求；在途已满或实际开始迟到超过 0.25 秒时停止增加负载，收尾已提交请求并判定本轮无效。成功 JSON 输出各阶段请求数、受理与 verify 的 P95（秒）、排空与清理耗时，以及阶段 1 定时批次的正式取消计数 `cancelled_scheduled_batches`。任何取消失败均以 `PERF-04` 结束本轮；进程内存等资源指标由隔离环境另行采样。
 
 ```bash
 uv run --project backend python scripts/perf_smoke.py \
-  --base http://localhost:8000 \
-  --mock-base http://localhost:9028 \
+  --base "http://localhost:${API_PORT:-18100}" \
+  --mock-base "http://localhost:${MOCK_VENDOR_PORT:-19128}" \
   --keys deploy/secrets/dev-apikeys.txt
 ```
 
-执行脚本前必须确认独占的干净 Mock 测试环境、完成 `seed-dev`，且 `sys_config` 为 `vendor_qps=5`、`reserved_realtime_qps=2`。结果只归档无 PII 聚合测量、请求数、P95、排空秒数、scheduled 取消数量、Git commit 与 Compose 镜像 digest，不归档请求 body、手机号、JWT 或 API Key。
+示例采用 local_test.sh 的默认回环端口，覆盖端口时传入实际值。执行脚本前必须确认独占的干净 Mock 测试环境、完成 `seed-dev`，且 `sys_config` 为 `vendor_qps=5`、`reserved_realtime_qps=2`。结果只归档无 PII 聚合测量、请求数、P95、排空秒数、scheduled 取消数量、Git commit 与 Compose 镜像 digest，不归档请求 body、手机号、JWT 或 API Key。
 
 ## `[HANDOVER]` 全日 Locust 10 万条
 
@@ -75,7 +75,7 @@ cd backend
 PERF_KEYS_FILE=../deploy/secrets/dev-apikeys.txt \
   uv run --with 'locust>=2.32,<3' locust \
   -f ../scripts/locustfile.py \
-  --host http://localhost:8000 \
+  --host "http://localhost:${API_PORT:-18100}" \
   --headless -u 1 -r 1 --run-time 25h \
   --csv ../var/perf/sms-100k
 ```

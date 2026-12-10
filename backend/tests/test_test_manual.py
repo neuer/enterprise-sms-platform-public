@@ -25,6 +25,7 @@ PAGE_TITLES = (
     "系统参数",
     "回调任务",
     "运维中心",
+    "安全日报",
     "审计日志",
 )
 
@@ -51,14 +52,19 @@ def test_remote_test_manual_is_complete() -> None:
         "## 10. 测试报告模板",
     ):
         assert section in text
+    role_matrix = text.split("### 6.1 角色菜单矩阵", 1)[1].split("### 6.2", 1)[0]
     for page_title in PAGE_TITLES:
-        assert page_title in text
+        assert f"| {page_title} |" in role_matrix
 
 
 def test_every_uat_case_has_execution_and_recovery_details() -> None:
     text = _manual_text()
-    for case_no in range(1, 29):
-        marker = f"### UAT-{case_no:02d} "
+    registry = (ROOT / "docs" / "UAT.md").read_text(encoding="utf-8")
+    expected = re.findall(r"^\| (\d{2}) \|", registry, re.MULTILINE)
+    headings = re.findall(r"^### UAT-(\d{2}) ", text, re.MULTILINE)
+    assert expected and sorted(headings) == sorted(expected)
+    for case_no in expected:
+        marker = f"### UAT-{case_no} "
         assert text.count(marker) == 1
         case = text.split(marker, maxsplit=1)[1].split("\n### ", maxsplit=1)[0]
         for field in (
@@ -71,7 +77,7 @@ def test_every_uat_case_has_execution_and_recovery_details() -> None:
             "证据",
             "恢复",
         ):
-            assert f"**{field}：**" in case, f"UAT-{case_no:02d} 缺少 {field}"
+            assert f"**{field}：**" in case, f"UAT-{case_no} 缺少 {field}"
 
 
 def test_remote_test_manual_does_not_embed_credentials_or_phone_numbers() -> None:

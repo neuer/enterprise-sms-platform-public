@@ -2,6 +2,12 @@
 
 > 只记录 PRD 未直接给出、但为消除实现歧义必须固定的决策。PRD 变更仍须回写 PRD；BLOCKED 使用 `BLOCKED-Dnn` 编号并补充三次修复证据。
 
+本文按决策发生时的版本保留背景与证据。查当前实现时，以下几组决策需要结合后续变更阅读。
+
+- D026–D029 的真实联调和旧测试更新入口已按 D126–D129 退役。共享测试使用 Mock，按精确提交重建，现行命令见[维护流程](../MAINTENANCE.md)。
+- D076 的浏览器存储及无 Web Locks 回退设计已变更。现行 access 令牌仅驻留易失内存，缺少 Web Locks 时采用 access-only 模式，详见 [PRD 认证合同](../PRD.md#auth-contract)。
+- D041「发布镜像只扫描一次并自动生成生产清单」中的清单生成器、D094/D096 的离线签名导入和 D115 的旧写者切换流程属于历史实现。候选制品由 [Release Gate](../.github/workflows/release-gate.yml) 生成，主机发布管理器按四个固定 RepoDigest 执行。历史条目中的增量迁移编号也只用于溯源；现役迁移基线和生产准入见[维护流程](../MAINTENANCE.md)。
+
 ## D001 分层门禁
 
 - 状态：已由 D057 取代；以下仅保留建设期决策历史。
@@ -54,6 +60,7 @@
 
 ## D009 异常检测使用类别配额计数与完整日保守基线
 
+- 现行判定：前七个完整自然日有任何历史用量时，以七日总量除以 7 作为日均值，同时检查倍数和绝对量。仅当七日总量为零时才采用五倍绝对下限。以下保留原决策，详见[判定函数](../backend/app/services/anomaly.py)。
 - 决策：现有配额 Lua 同事务维护 `quota:volume:app:{app_id}:{category}:{date}` 计费条计数，所有回补同步递减；异常基线取 `stat_daily.total_segments` 最近 7 个完整自然日均值。少于 7 日视为无基线，使用 `anomaly_min_total×5` 兜底；anomaly 告警使用 24 小时窗口和含日期 dedup_key。
 - 原因：PRD 指定应用×类别 Redis 配额计数，但原键只有应用总量；`stat_daily` 又没有小时维度，无法还原历史同一时刻。完整日均值比按时间比例估算更保守，优先满足双条件防误报，同时不扫描业务明细表或新增原始采集链路。
 - 影响：`services/quota.py`、所有预扣/回补协议、`services/anomaly*.py`、tracked beat、T4.3 的 app×category `total_segments` 聚合。
@@ -1745,12 +1752,11 @@
   解冻再评估。超限的工作区样式（`shared.css`、`public-shell.css` 及页面分片）受
   `docs/ui-design.md` 样式分层与 `css-layer-contract` 约束（每页一个分片、共享组只在
   `shared.css`），保留为登记例外，不为缩短文件改动层级契约。
-- 保留：`HANDOVER.md` 第 1 节仍是生产移交清单的权威来源，并被测试更新合同和
+- 当时保留的引用（现行签收见[生产 Phase 0 手册](runbooks/production-phase0-baseline.md)）：`HANDOVER.md` 第 1 节曾是生产移交清单的权威来源，并被测试更新合同和
   vendor-control-agent 只读路径引用，首发前不移动；`scripts/admin_write_client.py`
   与 `scripts/check_operations_coverage.py` 分别被 E2E/压测脚本和覆盖率门禁按模块名
   导入，不是孤立脚本。
-- 待定：许可证口径（README“开源”表述与 `LICENSE` 保留全部权利）暂不处理，对外宣称
-  开源前必须先决定。
+- 当时待定的许可证口径已解决；仓库自有源码和文档现按 [Apache License 2.0](../LICENSE) 发布。
 
 ## D123 显式 Any 棘轮与基础设施类型
 

@@ -4,7 +4,7 @@
 
 本手册适用于主节点日常全量备份、发布前回退点和隔离恢复演练。仅 DBA 可使用 `sms_owner` 执行；七个运行角色均不得备份、恢复或创建数据库。数据库内手机号虽已加密，备份仍属于高敏资产，必须二次加密、0600 保存、限权传输并按审批周期销毁。
 
-备份口令不是平台运行 secrets 清单的一部分，必须由备份/KMS 系统单独托管。Phase 0 固定从
+备份口令不是平台运行 secrets 清单的一部分，由备份保管流程独立托管。Phase 0 固定从
 持久路径 `/etc/sms-platform/backup-secrets/sms-backup-passphrase` 读取：父目录 `root:root 0700`、
 文件 `root:root 0600`、普通文件且不得是链接。禁止使用重启后消失的 `/run` 路径，也禁止把
 口令值放进环境变量、命令参数、`.env`、工单或 shell history。
@@ -43,23 +43,17 @@ Phase 0 的生产快照隔离恢复只允许在从预生产资源池按需创建
 执行；共享应用预生产只承担候选发布与业务预验收，不得安装生产 recovery bundle、生产备份
 口令或生产 generation ID，也不得承担生产快照恢复演练。恢复前必须确认三只 lifecycle timer
 均已停止/禁用，并按 snapshot manifest 的两个非敏感 generation ID 从离机 escrow 取回
-recovery-crypto bundle 与 backup passphrase；canonical 25-secret、口令、两个固定 ID 文件、marker
+recovery-crypto bundle 与 backup passphrase；canonical 26-secret、口令、两个固定 ID 文件、marker
 及受控 runtime generation 的精确安装/读回步骤见 [failover.md](failover.md)。恢复完成并归档证据
 后按批准的 VMware 流程整体退役该主机，不通过手工挑删文件把它改回共享预生产。
 
-生产完整性校验成功只形成 `scope=production_backup` 的备份/RPO 证据，不形成
-`available=true`。隔离恢复主机对同一 snapshot ID/manifest digest 完成流式解密恢复、Alembic、
-关键表/列、七角色权限、旧角色停用和只读业务查询后，才形成
-`scope=preproduction_restore` 的恢复证据。两份证据必须在变更单中配对；不得根据 `current`
-符号链接、“文件存在”或生产 `backup-status` 单独推断可恢复。
+生产 `backup-status` 核对最新账本快照的文件完整性和 RPO。备份成功时账本为 `integrity_verified=true`、`restore_verified=false`、`available=false`。在隔离恢复机用显式快照执行演练，由操作者在变更单按 snapshot ID、manifest SHA-256 和数据库密文 SHA-256 配对两端证据；异机生成的恢复报告不会自动写回生产账本。
 
 隔离恢复的 `max_restore_seconds` 是数据库恢复工程上限，不等同于从 `outage_start` 计算的业务
 RTO。业务 RTO 必须同时包含发现、决策、围栏和旧/新平台最小验收，并按
 [failover.md](failover.md) 单独记录。任一 service 失败立即产生告警。
 
-账本和报告均以 0600 原子替换，不保存备份路径、口令、密文内容或业务数据。默认保留 35
-天且至少保留两份；清理只接受固定 snapshot ID、只删除保留边界外且不是 `current` 的目录，
-并在账本记录边界、删除数与保留数。安装与启用命令见 [README.md](README.md)。
+账本和报告以 0600 原子替换。每次新备份成功时，按快照 ID 排序至少保留最新两份，只清理账本中已通过完整性校验、超过配置保留天数的旧快照，成功输出列出本次清理的 ID。安装与启用命令见 [README.md](README.md)。
 每天两份意味着稳定窗口最多约 70 个 snapshot generation；上线前必须用预生产实测密文大小
 投影 35 天占用，确保 Runtime VMDK 低于 70% 告警线。预计越线时先在线扩容，不得缩短 35 天
 保留、删除未过期恢复点或把备份搬到 OS/Docker/PostgreSQL VMDK。
@@ -90,33 +84,21 @@ sudo systemctl show --property=Result --property=ExecMainStatus \
 两个 service 任一启动失败、`Result` 非 `success` 或 `ExecMainStatus` 非 `0` 即停止。
 `lifecycle_manager.py backup` 在锁内把 `pg_dump` 标准输出直接送入
 PBKDF2 + AES-256-CBC，不写明文 dump、临时 SQL 或未加密 tar；它原子生成
-`0600` snapshot manifest/哈希/账本，并记录不含 PII 的计数、Alembic 与密码学代次。
-不得用手工管道代替，也不得把密文哈希或 service 退出 0 单独解释为可恢复。
+0600 的 manifest、校验清单和账本。manifest 记录备份时间、Git commit、数据库名、两个密码学代次及三份载荷的文件名、大小与 SHA-256。业务表计数及迁移后的 Alembic revision 由隔离恢复报告提供。
 
-进程退出码 0 只表示该次 backup/status 命令在用户态走完了检查与返回。Power-Loss Durable
-是另一条合同：Dump、Archive、Snapshot rename、`current` 切换和 Lifecycle
-State 替换都必须先 `fsync` 文件与父目录，再越过对应提交屏障
-（`staging → payload_durable → snapshot_published → current_switched →
-ledger_committed`）。只有命令成功返回且这些屏障都完成后，重挂载才保证仍能找到
-完整可验证 Snapshot 以及与 `current` 一致的账本。未完成屏障的中断必须把未登记
-Snapshot 隔离到 `orphans/`（保留 24 小时）或回退 `current`，不得把 page cache 里
-的成功当成掉电后仍可恢复。生产等价故障注入与 ReleaseStore 相同：以文件
-`fsync`、父目录 `fsync` 和 `os.replace` 为提交屏障；测试在这些屏障上模拟进程
-消失，不把 page cache 里的成功当成 ext4/XFS 掉电后仍可恢复。
+实现直接写入最终快照目录，验证快照包后原子替换 `current`，再更新生命周期账本。文件及目录的部分步骤执行 fsync，但三个动作之间没有跨文件事务，也没有自动隔离孤立快照或修复指针的流程。中断后保留现场，核对最新账本、快照和指针的一致性；完成独立恢复验证前不得依赖该快照恢复生产。
 
 ## 密文与可恢复性校验
 
 仅计算出哈希不代表可恢复。首份生产备份、重大迁移和恢复窗口都必须把密文快照送到独立
 一次性空白隔离恢复机并恢复到隔离库。安装完整 canonical 26-secret、
 backup passphrase、两个固定 ID 与 marker 后，按 [failover.md](failover.md) 先执行受控
-`release bootstrap --confirm-empty-host` 建立基线，再通过 `sms-compose down` 与 `sms-compose up -d postgres redis`
+`release bootstrap --confirm-empty-host` 建立基线，再通过 `sms-compose down` 与 `sms-compose up -d postgres redis redis-auth redis-control`
 在消费面关闭时只保留 PostgreSQL 和三个 Redis 数据服务。禁止保持全栈消费面在线、手工调用密钥 prepare 或修改 `/run`。
 
-这里的 runtime target 绑定只防止容器混用 runtime generation，不证明 canonical 材料的
-escrow 来源。snapshot 中的两个 generation ID 只是非敏感标签，不是密钥/口令材料的摘要、
-MAC 或密码学绑定；`crypto_generation_binding=matched_host_generation_ids` 也只表示 manifest
-与主机 ID 字符串相等。上线 No-Go 要求离机 escrow 按 ID 原子发放不可变 bundle、两名真实
-人员见证来源与整包 provision，且一次性恢复机所需的历史 data AES/HMAC、四个 audit keys
+runtime generation 与容器挂载的匹配须另行核对。snapshot 中的两个 generation ID 只是非敏感标签，不是密钥/口令材料的摘要、
+MAC 或密码学绑定；恢复脚本核对 manifest 与主机 ID 字符串相等。上线 No-Go 要求离机 escrow 按 ID 原子发放不可变 bundle、两名真实
+人员见证来源与整包 provision，且一次性恢复机所需的历史 data AES/HMAC、API Key pepper、四个 audit keys
 （按需含 alert pair）只能来自该 bundle。探针成功只能证明当次已安装材料能解密其覆盖样本，
 不能证明 escrow provenance、所有历史行或未来仍可取得材料。
 
@@ -136,20 +118,16 @@ sudo /usr/bin/env \
 尖括号只替换为已与生产 `backup-status` 证据逐项匹配的固定文件名；禁止
 `current`、glob 或“最新文件”。脚本自行完成哈希校验、流式解密/恢复、限时清理
 和原子报告；操作者不得展开为 `dropdb`/`createdb`/`pg_restore` 或通用
-`sms-compose exec` 管道。脚本失败后将该快照标为不可用并保留无敏感错误类型；
+`sms-compose exec` 管道。显式演练失败时返回非零并输出脱敏错误，操作者须将快照标为尚未通过恢复验证；
 不手工清理来伪造成功。
 
 ## 隔离恢复验收
 
-不手工执行 SQL 验收。官方报告必须与生产侧同一 snapshot ID、
-snapshot manifest SHA-256 与 database SHA-256 匹配，并显示：Alembic 从快照 head
-迁移到当前 head；关键表/列与无 PII 计数；七角色安全属性；`audit_log`
-只增不可修改/删除；旧 `sms_app` 为 NOLOGIN 且无授权；`sms_accept` 固定只读
-业务查询通过；数据库恢复耗时不超过工程上限。
+报告必须与生产侧同一 snapshot ID、manifest SHA-256 和数据库密文 SHA-256 匹配。脚本在临时库中运行迁移，记录迁移后的 Alembic revision、`sms_batch`、`sms_message`、`audit_log` 三个表的计数与恢复耗时。SQL 检查七个运行角色的审计更新、删除、截断权限，metrics 的审计插入权限，以及角色的超级用户、建库、建角色属性。DBA 另按[角色矩阵](database-roles.md)核对完整授权（含旧账号停用）与指定候选的迁移头。快照 manifest 不记录迁移头，演练脚本也不执行 `sms_accept` 身份的业务查询；这些验收项需要独立证据。
 
-密码学探针在 manifest Alembic 核对后、任何 migrate/密钥表回填前首先以只读
+密码学探针在流式恢复完成后、任何 migrate/密钥表回填前首先以只读
 事务执行，迁移后再执行一次。恢复报告固定为 schema v2，并携带
-`crypto_probe_receipts.pre_migration`/`post_migration`；每份 receipt 只接受
+`crypto_probe_receipts.pre_migration`/`post_migration`；数据库探针生成的每份 receipt 包含
 `schema_version`、`status`、`counts`、`coverage` 四个顶层字段。它把 snapshot 中
 `audit_context_signing_key` 的主体、API、realtime、bulk 共四个审计 key 与 recovery
 bundle 精确比对，扫描 public schema 的全部 `*_key_version` 引用并要求每个引用代次
@@ -195,4 +173,4 @@ release state 拼接生产恢复。故障时按 [failover.md](failover.md) 先�
 
 ## 保留与销毁
 
-备份文件、SHA-256 台账、恢复报告和访问记录按公司备份策略保存；关键日可提高频率。销毁须同时删除主/备对象存储副本和 KMS 授权，记录对象版本与审批人。严禁把 `.dump.enc`、`.sha256` 或任何解密中间物提交 Git。
+备份文件、SHA-256 台账、恢复报告和访问记录按公司备份策略保存；关键日可提高频率。销毁按实际介质及离机副本留存情况审批，记录所涉快照、保管介质与审批人。严禁把 `.dump.enc`、`.sha256` 或任何解密中间物提交 Git。

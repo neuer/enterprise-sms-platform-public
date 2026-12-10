@@ -1,10 +1,9 @@
 # 生产部署索引
 
-历史 `0080–0116` 离线迁移例外与 `cold_cutover` 入口已退役；历史状态仍可只读查询，
-不再执行旧升级包。现役发布范围以 [维护入口](../MAINTENANCE.md#生产发布) 为准。
+历史 `0080–0116` 离线迁移例外与 `cold_cutover` 入口已退役。`release status` 读取本机现有版本状态。现役发布范围以 [维护入口](../MAINTENANCE.md#生产发布) 为准。
 
 > **V1 正式路径说明（优先于本文后续历史兼容示例）：**
-> V1 正常发布路径收口为 GitHub Release Gate 构建扫描并生成 `release-gate.json` attestation，生产主机统一校验精确 commit 与四个 `image@sha256:RepoDigest`，由 `/var/lib/sms-platform/releases` 单机状态目录与 `current.json` 指针维护激活版本。首次采用前必须通过**独立 OS 变更**预建 `/etc/sms-platform/platform.env`（`root:root 0600`）、`/etc/sms-platform/secrets`（`root:root 0700`，规范子项 `0600`）与 `/var/lib/sms-platform/security-report` 的审核后所有权/模式；单机生产控制统一由 `/opt/sms-platform/deploy/sms-compose` 与 `/usr/local/sbin/sms-compose` 软链承载。
+> V1 正常发布路径收口为 GitHub Release Gate 构建扫描并生成 `release-gate.json` attestation，发布负责人核验精确 commit 与四个 `image@sha256:RepoDigest` 的候选证据，由 `/var/lib/sms-platform/releases` 单机状态目录与 `current.json` 指针维护激活版本。首次采用前必须通过**独立 OS 变更**预建 `/etc/sms-platform/platform.env`（`root:root 0600`）、`/etc/sms-platform/secrets`（`root:root 0700`，规范子项 `0600`）与 `/var/lib/sms-platform/security-report` 的审核后所有权/模式；单机生产控制统一由 `/opt/sms-platform/deploy/sms-compose` 与 `/usr/local/sbin/sms-compose` 软链承载。
 
 API 容器固定运行两个 Uvicorn worker，以保留测试环境专项性能基线所需的并发余量。两个 worker 都在 API lifespan 内启动任务心跳服务，但 PostgreSQL 会话级 advisory lock 只允许一个进程执行巡检；领导进程退出或数据库连接中断后锁自动释放，存活进程在下一轮接管。不得把该巡检迁移为 beat 任务，也不得通过降低性能阈值替代容量基线。
 
@@ -13,7 +12,7 @@ Celery beat 的 PersistentScheduler 状态只保存可重建的调度元数据�
 生产 Runtime VMDK bind 或业务备份；不得改回 `/tmp`，否则容器重建会重置长周期任务的
 `last_run_at` 并使每日任务反复延期。PostgreSQL 仍是任务运行事实源。
 
-`deploy/docker-compose.yml` 是服务名和队列名的基础契约；生产必须由受控入口同时叠加 `docker-compose.production-storage.yml` 和 `docker-compose.production-restart.yml`，`isolated-standalone` 还必须叠加 `docker-compose.redis-tls.yml`。这些文件共同定义 volume、26 件运行 secrets 与生产 `restart: "no"` 合同，禁止操作者自行选择、删减或改序。生产变更通常先在同版本预生产或隔离环境执行；内部 Registry 尚未建成期间，满足下文“临时离线无迁移整包快速更新”条件且操作者明确接受风险时，预生产不作为硬前置。不要在生产主机直接试改 Compose。生产唯一入口为 `sudo /usr/local/sbin/sms-compose ...`：它始终显式读取项目根 `.env`；所有会改变运行态的生产动作先准备运行密钥并执行存储、volume、Redis TLS 与 Compose 失败关闭预检，只读诊断不会暗中创建或修复资源。
+`deploy/docker-compose.yml` 是服务名和队列名的基础契约；生产必须由受控入口同时叠加 `docker-compose.production-storage.yml` 和 `docker-compose.production-restart.yml`，`isolated-standalone` 还必须叠加 `docker-compose.redis-tls.yml`。这些文件分别定义卷、凭据挂载和生产容器重启策略。生产部署须预建 `/etc/sms-platform/platform.env` 与 `/etc/sms-platform/secrets`；缺少对应文件或目录时，包装器会分别回退到 checkout 的 `.env` 或 `deploy/secrets`，运维须在启动前核对所用路径。通过 `sudo /usr/local/sbin/sms-compose` 执行生产操作，同候选预生产、镜像身份和备份证据见下文。
 
 ## 权威手册
 
@@ -33,8 +32,7 @@ Celery beat 的 PersistentScheduler 状态只保存可重建的调度元数据�
 - [failover.md](failover.md)：Phase 0 单主恢复、旧系统切回边界与 RTO≤12h/RPO≤24h 手册。
 - `seed.example.sql`：真实 LDAP 模式 role_mapping 示例；生产禁止执行 `seed-dev`。
 
-上线切换业务顺序以 **PRD.md 第 10 章**为准，需人工签收事项以
-**HANDOVER.md 第 1 节**为准。两者与本目录文档冲突时以 PRD 为准并记录变更单。
+上线切换业务顺序见 [PRD 第 10 章](../PRD.md#10-上线切换与并行期方案v14-新增)。首发前按 [Phase 0 手册](../docs/runbooks/production-phase0-baseline.md) 收集证据并在生产变更单签收，日常发布按[维护流程](../MAINTENANCE.md#生产发布)执行。
 
 ## VPN 入口与端口边界
 
@@ -68,8 +66,7 @@ secrets 可读取和解析、数据库迁移为镜像唯一 head、关键运行�
 Compose 的 API 健康检查每 10 秒执行一次 `/readyz`，单次上限 3 秒，启动宽限 30 秒，连续
 6 次失败才标记 unhealthy；`/livez` 不应作为负载均衡接流条件。依赖短暂失败期间 livez
 应继续为 200，readyz 为 503；依赖恢复且迁移、配置与分区再次满足后，readyz 自动恢复为
-200，无需重启 API。滚动发布必须先等待新实例 readyz，再移出旧实例；若 livez 失败则由
-容器生命周期重启，若仅 readyz 失败则保持实例隔离并调查依赖，不得以放宽超时或跳过检查
+200，无需重启 API。滚动发布必须先等待新实例 readyz，再移出旧实例；若 livez 失败，由运维依运行状态决定是否通过受控生命周期流程重启，若仅 readyz 失败则保持实例隔离并调查依赖，不得以放宽超时或跳过检查
 强行接流。`/healthz` 仅为旧监控兼容别名，禁止新增部署继续使用。
 
 所有长期运行容器固定显式非 root UID、`read_only` 根文件系统、`cap_drop: ALL`、
@@ -109,9 +106,9 @@ python3 scripts/verify_web_transport.py \
 
 生产 `VENDOR_BASE_URL` 必须使用 HTTPS；应用的厂商客户端和企微客户端均不继承宿主 `HTTP_PROXY`/`HTTPS_PROXY`，防止携带凭据或业务内容的请求被环境代理改道。DEBUG Mock 环境仍可使用 Compose 内部 HTTP 厂商地址。环境模式、认证路由、验证责任与回滚边界见 [runtime-security.md](runtime-security.md)。
 
-企微告警只接受 `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...` 官方机器人地址。SMTP relay 的精确允许列表由根 `.env` 的非敏感变量 `ALERT_SMTP_ALLOWED_HOSTS` 提供，例如 `smtp,mail-relay.internal`；管理员页面中的 `alert_smtp_host` 只能选择该集合内主机，不能扩大部署出站范围。保存配置和实际发送会分别复验；历史非法值只保留 `alert_log` 与安全日志，不发起网络连接。修改允许列表必须走部署变更并重启后端服务，不得把密码、token 或 webhook 写入 `.env`。
+企微告警只接受 `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...` 官方机器人地址。SMTP relay 的精确允许列表由生产平台环境文件的非敏感变量 `ALERT_SMTP_ALLOWED_HOSTS` 提供，例如 `smtp,mail-relay.internal`；管理员页面中的 `alert_smtp_host` 只能选择该集合内主机，不能扩大部署出站范围。保存配置和实际发送会分别复验；历史非法值只保留 `alert_log` 与安全日志，不发起网络连接。修改允许列表必须走部署变更并重启后端服务，不得把密码、token 或 webhook 写入 `.env`。
 
-Callback 同样实行双层边界：根 `.env` 的 `CALLBACK_EGRESS_ALLOWED_CIDRS` 与 `CALLBACK_EGRESS_ALLOWED_PORTS` 是部署者不可变最大集合，管理员 `callback_allow_cidrs` 只能配置其子网。生产 CIDR 为空时拒绝全部 callback，端口缺省仅 443；保存 URL 与实际投递都会复验网段和端口。扩大部署上限必须走受控部署并重启 API 与 callback worker，不能通过系统配置页完成。
+Callback 同样实行双层边界：生产平台环境文件的 `CALLBACK_EGRESS_ALLOWED_CIDRS` 与 `CALLBACK_EGRESS_ALLOWED_PORTS` 是部署者不可变最大集合，管理员 `callback_allow_cidrs` 只能配置其子网。生产 CIDR 为空时拒绝全部 callback，端口缺省仅 443；保存 URL 与实际投递都会复验网段和端口。扩大部署上限必须走受控部署并重启 API 与 callback worker，不能通过系统配置页完成。
 
 ## 安装受控包装器与 systemd
 
@@ -207,7 +204,7 @@ test "$(sudo stat -c '%U:%G:%a' /etc/sms-platform/backup-secrets/generation-id)"
 标签（字符集 `[A-Za-z0-9._-]`，首字符必须是字母或数字，可有一个结尾换行），**不是**密钥/
 口令材料的摘要、MAC 或密码学绑定证明；代码只比较 manifest 与主机上的标签，无法证明材料
 来自该 ID 对应的 escrow bundle。离机 escrow 必须以 ID 管理原子、不可变的 recovery-crypto
-bundle（data AES/HMAC、四个审计 keyring，按需含 alert pair）和 backup passphrase，双人见证
+bundle（data AES/HMAC、API Key pepper、四个审计 keyring，按需含 alert pair）和 backup passphrase，双人见证
 整包发放与一次性恢复机 provision；只要 35 天保留期内仍有 snapshot 引用，就必须保留相应
 材料。报告中的标签匹配与实际探针成功只能证明当次已安装材料能读取已覆盖的样本，不能证明
 escrow provenance、未抽样历史行或未来仍可取得材料。
@@ -222,7 +219,7 @@ escrow provenance、未抽样历史行或未来仍可取得材料。
 精确 `run --rm migrate`、`partition-maintenance [--dry-run]`、一次性 `init-admin`，以及
 不会创建、启动或改变容器生命周期的 `config`、`ps [-a|--all]`、`logs [--no-color|--timestamps|--tail=<1..9999>|--since=<1..9999>[smh]] [service...]` 只读诊断入口（拒绝 `logs -f`）；生产通用 `exec`
 不属于只读诊断能力，不得用于数据库恢复、SQL、Redis 或容器内变更。其他生命周期和未知动作
-全部退出 2。包装器拒绝 `--profile`、第二个 `--env-file` 等 Compose 全局参数作为首参，内部固定 `--env-file <项目根>/.env`。production 的 `up`、`rotate`、`run --rm migrate`、`partition-maintenance`、`init-admin` 会只读校验根 `.env` 的 `ENVIRONMENT=production`、`DEBUG=0`、`AUTH_MOCK=0`、`VENDOR_MOCK=0`，并拒绝 shell 或 `.env` 中任何非空 `COMPOSE_PROFILES`。缺失、重复、不安全设置或 Compose 展开失败都会在启动前阻断。
+全部退出 2。包装器拒绝 `--profile`、第二个 `--env-file` 等 Compose 全局参数作为首参，内部通过 `--env-file` 指定所选平台环境文件。production 的 `up`、`rotate`、`run --rm migrate`、`partition-maintenance`、`init-admin` 会校验生产平台环境文件中的 `ENVIRONMENT=production`、`DEBUG=0`、`AUTH_MOCK=0`、`VENDOR_MOCK=0`，并拒绝 shell 或 `.env` 中任何非空 `COMPOSE_PROFILES`。缺失、重复、不安全设置或 Compose 展开失败都会在启动前阻断。
 
 ## 共享测试环境
 
@@ -272,7 +269,7 @@ AD 默认禁用，初始化本地管理员并完成首次改密后，由管理�
 
 ## 四镜像统一发布
 
-统一发布以 API、Web、PostgreSQL、Redis 四个镜像和一个 Git commit 为不可拆分候选。发布暂存目录中的 `manifest.json` 必须为 mode `0600` 的普通非符号链接 JSON 文件，采用精简 5 字段 schema：`schema_version`、`release_id`、40 位小写十六进制 `git_sha`、`built_at`，以及精确声明 `api`、`web`、`postgres`、`redis` 四个 `image@sha256:<64-hex>` 摘要的 `images` 映射。脏 Git、未通过受保护 `main` CI 门禁的 commit、未固定 `@sha256:` digest 或字段缺失均在容器变更前失败关闭。
+统一发布以 API、Web、PostgreSQL、Redis 四个镜像和一个 Git commit 为不可拆分候选。发布暂存目录中的 `manifest.json` 必须为 mode `0600` 的普通非符号链接 JSON 文件，采用精简 5 字段 schema：`schema_version`、`release_id`、40 位小写十六进制 `git_sha`、`built_at`，以及精确声明 `api`、`web`、`postgres`、`redis` 四个 `image@sha256:<64-hex>` 摘要的 `images` 映射。制品准备方负责核验清单权限、候选源码、CI、attestation、实际镜像和 schema 兼容性。`release_manager.py` 只检查清单为普通非链接文件、release ID 和 Git SHA 格式，以及四个固定名称的 digest 引用格式；它不核验清单权限、`schema_version`、`built_at` 或上述外部证据。
 
 ### 公开候选与私有仓库认证边界
 
@@ -345,11 +342,9 @@ SMS_DOCKER_ACCESS=authenticated \
 
 环境变量只放非密钥镜像引用。门禁成功后将精简 5 字段（`schema_version`、`release_id`、`git_sha`、`built_at`、`images` 四个固定 `image@sha256:...` digest）写入 `0600` 的 `manifest.json`，供单机 `release_manager.py` 校验消费。G2 阶段 9 通过 `verify_data_images.sh` 执行 PostgreSQL 角色/重启持久化与 Redis AOF 重启持久化烟测，不替代 Trivy 扫描。
 
-### development archive、production preloaded digest 与临时离线无迁移整包快速更新
+### 镜像归档与生产 RepoDigest
 
-- `development archive`：用于隔离 Mock 环境本地调试，不得作为生产镜像来源。
-- `production preloaded digest`：四个 ref 必须是受控仓库 `image@sha256:RepoDigest`，镜像在目标主机预先拉取并由 `release_manager.py` 严格校验 `sha256:` digest。
-- 临时离线无迁移整包快速更新：版本间离线迁移一律拒绝，`cold_cutover` 入口已退役；若无 `data_images` 或 `backup_restore_change` 变更，在变更单记录同等风险审批说明的前提下，不尝试 destructive downgrade、不关闭每日备份、不删除或重建数据卷；单人运维阶段由同一具名操作者执行并自复核。任一阶段失败保留版本记录与旧镜像供审计，不自动 prune。
+Release Gate 归档候选四镜像。生产交付需以受控 Registry 或已批准的预加载流程就位同一镜像，核对候选 image ID 与生产 RepoDigest 的对应关系。当前 `release prepare` 只登记 digest 清单，不验签、导入 archive 或计算其 SHA-256。缺少受控交付与核验步骤时，保留候选制品并暂停发布。
 
 ### 本机状态机命令
 
@@ -359,7 +354,8 @@ SMS_DOCKER_ACCESS=authenticated \
 sudo /usr/local/sbin/sms-compose release prepare --manifest /secure/staging/release-20260715/manifest.json
 sudo /usr/local/sbin/sms-compose release status --release-id release-20260715
 sudo /usr/local/sbin/sms-compose release activate --release-id release-20260715
-sudo /usr/local/sbin/sms-compose release rollback --release-id release-20260715
+sudo /usr/local/sbin/sms-compose release rollback
+# 或用 --release-id 指定另一个曾成功的版本
 ```
 
 全新空生产主机禁止用普通 `up` 直接启动，先用下述 `release bootstrap` 完成基线封存：
@@ -370,33 +366,25 @@ sudo /usr/local/sbin/sms-compose release bootstrap \
   --confirm-empty-host
 ```
 
-全新主机先用上述 `release bootstrap --confirm-empty-host` 建立 `current.json`（状态 `succeeded`），随后才执行 `sudo systemctl enable --now sms-platform.service`。常规更新依次执行 `release prepare` → `release activate` → `release status`：激活过程在同一个 lifecycle flock 内更新镜像 digest、执行 `migrate` 与 `up -d --remove-orphans` 并轮询 `/readyz` 探针，探针失败自动回退上一已知良好版本（`previous.json`）。生产 succeeded release 的常规回退只能构建新 commit、新 digest 前向发布，或通过受控 `release rollback` 回退无破坏性 schema 变更的上一版本；不得在生产中通过恢复旧 Compose 手工拼装回退。
+全新主机先用上述 `release bootstrap --confirm-empty-host` 建立 `current.json`（状态 `succeeded`），随后才执行 `sudo systemctl enable --now sms-platform.service`。常规更新依次执行 `release prepare` → `release activate` → `release status`：激活过程在同一个 lifecycle flock 内更新镜像 digest、执行 `migrate` 与 `up -d --remove-orphans` 并轮询 `/readyz` 探针，API 就绪或四个 worker 队列探针失败时，有现役版本则恢复激活前的镜像配置、重新启动并复验。首次引导失败记为 `failed`，成功切换后才更新 `previous.json`。生产 succeeded release 的常规回退只能构建新 commit、新 digest 前向发布，或通过受控 `release rollback` 回退无破坏性 schema 变更的上一版本；不得在生产中通过恢复旧 Compose 手工拼装回退。
 
 systemd 不直接执行 release；release activate/rollback 与 systemd unit 共用同一个 lifecycle flock，发布或回退期间不得并发执行 systemctl restart，也不得并发执行 systemctl stop。`RemainAfterExit=yes` 的 unit 只负责开机 `up` 与关机 `down`；生产容器固定为 `restart: "no"`，宿主机重启后由 `sms-platform.service` 经过 `start-gate` 启动。
 
 ### 维护窗口与固定激活顺序
 
-单实例 Compose 不承诺零停机。API、PostgreSQL 或 Redis 变更必须取得独占**维护窗口**，参考阶段顺序为：`quiesce_backend` → `wait_beat_lease`（**31 秒**租约窗口） → `recreate_postgres` → `recreate_redis` → `run_migrate` → `recreate_backend` → `recreate_web` → `final_runtime`。若迁移或补偿出现歧义（如 `residual_changes` / `recovery_required` 风险），必须停止手工 SQL/Compose 操作并由 DBA 与发布负责人裁决。统一发布明确排除 **跨大版本**在线升级与 **破坏性迁移**。
+单实例 Compose 发布须安排维护窗口。激活先更新镜像引用，再执行 `run --rm migrate`、`up -d --remove-orphans`、Web 就绪及四个队列探针。需要排空消费或等待租约的变更，须在窗口内单独完成这些前置动作。自动回退恢复容器镜像与环境配置，不能撤销已提交的数据库迁移。迁移不兼容或补偿失败时保持停服，由 DBA 和发布负责人处置。统一发布排除跨大版本在线升级与破坏性迁移。
 
 ### 首次引导、校验与浏览器验收
 
-`首次引导`时，从公司内部只读 Git 镜像检出精确 commit（`git status --porcelain` 必须为空），核对 `SMS_SECRETS_MODE=production` 与 `systemctl is-active --quiet sms-platform.service`；在**工具沙箱**受限环境中涉及外部网络或目标机的操作均须经人工显式授权。每次发布与回退完成后都必须执行**浏览器登录验收**，验证登录、首页加载、角色显示与退出。
+`首次引导`时，从公司内部只读 Git 镜像检出精确 commit（`git status --porcelain` 必须为空），核对 `SMS_SECRETS_MODE=production`，引导前保持平台 unit 未启动，成功后再启用并检查 active 状态；在**工具沙箱**受限环境中涉及外部网络或目标机的操作均须经人工显式授权。每次发布与回退完成后都必须执行**浏览器登录验收**，验证登录、首页加载、角色显示与退出。
 
 每次生产执行必须有生产变更单，记录 `release_id`、40 位 `git_sha`、`manifest.json` SHA-256、
 四个 `image@sha256:RepoDigest`、GitHub Release Gate `release-gate.json` attestation 与 Trivy/SBOM 证据、
 实际提供的数据/备份恢复证据、维护窗口、执行人、复核方式、回退决策人、开始/结束时间和终态；不记录任何 secret 或手机号。
 
-“临时离线无迁移整包快速更新”只适用于提交差异不涉及 PostgreSQL/Redis 镜像定义或固定基础镜像、初始化脚本、
-Compose 存储/拓扑、`schema.sql` 或 Alembic 的纯应用变更。无迁移全量更新维持显式风险例外，可省略
-`data_images`、`backup_restore_change` 和同候选预生产；任何已提供证据的 SHA-256、size 和内容绑定
-仍全部执行。该例外不关闭每日备份，不删除或重建数据卷，也不放宽 Release Gate attestation、CI commit 核验、
-四个 `@sha256:` digest 固定、就绪探针和失败自动回退补偿。激活失败补偿保留已向前的
-schema，不尝试 destructive downgrade。
-未满足上述零结构差异条件时必须附完整数据镜像与备份恢复证据；默认仍失败关闭。
-Phase 0 只有一名管理员时允许同一具名操作者执行并自复核，但必须如实记录为单人变更，禁止伪造
-第二身份。
+涉及 PostgreSQL/Redis 镜像、持久化、Compose 拓扑或 schema 的变更须附相应数据镜像与备份恢复证据。预生产、维护窗口和风险例外依获批生产变更单执行。状态机不根据代码差异授予豁免。单人变更须如实记录执行与自复核身份。
 
-`/var/lib/sms-platform/releases` 的发布包、状态、事件、原始 env，以及当前与上一成功版本镜像至少保留到观察期结束和变更单关闭。工具**不自动 prune** 发布目录、旧镜像、数据卷或运行密钥 generation。清理必须是单独审批动作，先证明没有容器/回退点引用；不得执行无范围的 `docker image prune`、删除数据库卷或删除 `recovery_required` 证据。
+发布目录在 `versions/<release_id>/` 保存规范化的清单和当前状态，用 `current.json` 与 `previous.json` 保存成功版本指针。原始清单、签发与校验证据、操作日志和旧镜像由发布负责人按变更单归档，至少保留到观察期结束和变更单关闭。清理另行审批。
 
 ## 生产上线顺序
 
@@ -408,11 +396,11 @@ Phase 0 只有一名管理员时允许同一具名操作者执行并自复核，
 bash scripts/verify_release.sh
 ```
 
-该门禁独立于 G2：日常 Mock G2 保持确定性且不依赖外网；发布门禁基于 digest 固定的官方 Alpine 基线，真实构建 API、Web、PostgreSQL、Redis 四个最终交付镜像，再使用 digest 固定的 Trivy 0.70.0 扫描实际部署产物。扫描参数固定为 `HIGH/CRITICAL`、`--exit-code 1`，漏洞库更新、Docker、构建、扫描或发现漏洞任一失败都会原样阻断发布，禁止降低阈值或忽略 unfixed 漏洞。公开文档只保留门禁结论，不记录内部候选 SHA、工作流运行号或镜像标识；最近一次已归档验证结果为 API 0、Web 0、PostgreSQL 0、Redis 0，即四个镜像均为 `0 HIGH / 0 CRITICAL`。
+该门禁独立于 G2；CI 为指定的 G2 分片另行扫描其候选镜像；发布门禁基于 digest 固定的官方 Alpine 基线，真实构建 API、Web、PostgreSQL、Redis 四个最终交付镜像，再使用 digest 固定的 Trivy 0.70.0 扫描实际部署产物。扫描参数固定为 `HIGH/CRITICAL`、`--exit-code 1`，漏洞库更新、Docker、构建、扫描或发现漏洞任一失败都会原样阻断发布，禁止降低阈值或忽略 unfixed 漏洞。公开文档只保留门禁结论，不记录内部候选 SHA、工作流运行号或镜像标识；每个候选的结果以绑定其 SHA 和镜像 ID 的报告为准。
 
 脚本要求 Git 工作树（含暂存区与未跟踪文件）干净，打印候选 commit，并使用 Docker volume `trivycache` 复用漏洞库缓存；它不读取生产 secrets。归档材料必须包含候选 commit、完整扫描报告、Trivy 镜像 digest、最终 API/Web/PostgreSQL/Redis 镜像 digest 与执行时间。首次运行或缓存失效会联网下载漏洞库，失败时不得把旧报告冒充本次证据。
 
-四个生产镜像引用由 `.env` 的 `SMS_API_IMAGE`、`SMS_WEB_IMAGE`、`SMS_POSTGRES_IMAGE`、
+四个生产镜像引用由 `/etc/sms-platform/platform.env` 的 `SMS_API_IMAGE`、`SMS_WEB_IMAGE`、`SMS_POSTGRES_IMAGE`、
 `SMS_REDIS_IMAGE` 提供；本地默认标签只用于构建。生产路径必须是受控仓库固定摘要的
 `image@sha256:RepoDigest`，由 `release_manager.py` 严格校验后原子写入环境文件，
 不得手改成本地 tag。生成制品前还要对同一候选的数据镜像执行：
@@ -427,15 +415,15 @@ bash scripts/verify_data_images.sh
 
 1. 冻结发布版本，记录 Git commit、镜像 digest、变更单、执行人和回退决策人。
 2. 按 `secrets.md` 从受控密钥系统落盘恰好 26 件权威源，确认目录 `0700`、文件 `0600`；主体 `audit_context_key` 与 API/realtime/bulk 三个自治审计 key 必须是四个两两独立的 32 字节 base64 key，`api_key_pepper_key` 必须独立于 `data_hmac_key`，企微公私钥必须是匹配的 X25519 对，`redis_tls_server_key` 必须与内部 PKI 的三 SAN 服务端证书配对。不得从聊天、工单或 shell 历史复制值。
-3. 从 `.env.example` 创建根目录 `.env` 并设置 `root:root 0600`；生产必须为 `ENVIRONMENT=production`、`DEBUG=0`、`AUTH_MOCK=0`、`VENDOR_MOCK=0`、`REDIS_HA_MODE=isolated-standalone` 和固定 `METRICS_ALLOWED_CIDRS=172.31.250.1/32`，且不得设置非空 `COMPOSE_PROFILES` 或启用 `dev` profile。Phase 0 先安装可读的系统 CA 文件但保持 `LDAP_ALLOWED_HOSTS` 为空、AD Provider 禁用；AD 地址、CA、bind secret、连接测试和角色映射齐备后再走独立变更。JWT 密钥可使用版本化 keyring；新签发令牌固定带 `kid/iss/aud`，`JWT_ACCEPT_LEGACY` 只用于非生产的旧无 `kid` 令牌观察窗口，**生产必须为 false，禁止观察窗口**。LDAP 服务、DN、过滤器、属性和超时均在系统配置页维护，不得回填为环境变量；任何不在 `LDAP_ALLOWED_HOSTS` 中的目标在读取或使用 Bind Secret 前失败关闭。可信代理地址由 Compose 固定网络契约管理。内部 Nginx 默认丢弃客户端代理头并覆盖为 `$remote_addr`（`X-Real-IP`/`X-Forwarded-For`），`X-Forwarded-Proto` 仅在 `$sms_trusted_proxy=1`（连接来自精确受信 TLS 终结器）时接受 `http|https`。direct 模式强制 `WEB_BIND_IP` 为回环。外部 TLS 终结拓扑必须设置 `SMS_EXTERNAL_TLS_MODE=1`，并在 `SMS_TRUSTED_PROXY_CIDRS` 中逐个枚举 TLS 终结器（IPv4 `/32`、IPv6 `/128`；禁止 `0.0.0.0/0`、整个云 VPC、客户端可达网段或任何多主机网段）；这些精确地址同时控制 Nginx 明文 listener allowlist，非受信来源在进入页面或 API 前返回 444。`sms-compose up` 启动前由 `deploy/scripts/render_trusted_proxy_conf.py` 渲染 `/usr/local/share/sms-platform/trusted-proxies.conf`（Git 工作树之外，目录 0755、文件 0644），配置缺失、非法或非主机前缀时失败关闭。直连模式（`SMS_EXTERNAL_TLS_MODE=0`）保持代理头信任标志为 0，任何客户端代理头都不会被接受。若调整代理地址，必须在同一提交同步修改 Web 静态 IP（`SMS_WEB_INGRESS_IPV4`）、API 的 `--forwarded-allow-ips`（引用同一变量）和部署契约测试。API 直连来源的 X-Forwarded-For 不会被信任。`.env` 不得包含任何密码、Key 或 token。
+3. 按获批生产参数预建 `/etc/sms-platform/platform.env`，设为 `root:root 0600`；仓库 `deploy/.env.example` 含开发默认值；生产必须为 `ENVIRONMENT=production`、`DEBUG=0`、`AUTH_MOCK=0`、`VENDOR_MOCK=0`、`REDIS_HA_MODE=isolated-standalone` 和固定 `METRICS_ALLOWED_CIDRS=172.31.250.1/32`，且不得设置非空 `COMPOSE_PROFILES` 或启用 `dev` profile。Phase 0 先安装可读的系统 CA 文件但保持 `LDAP_ALLOWED_HOSTS` 为空、AD Provider 禁用；AD 地址、CA、bind secret、连接测试和角色映射齐备后再走独立变更。JWT 密钥可使用版本化 keyring；新签发令牌固定带 `kid/iss/aud`，`JWT_ACCEPT_LEGACY` 只用于非生产的旧无 `kid` 令牌观察窗口，**生产必须为 false，禁止观察窗口**。LDAP 服务、DN、过滤器、属性和超时均在系统配置页维护，不得回填为环境变量；任何不在 `LDAP_ALLOWED_HOSTS` 中的目标在读取或使用 Bind Secret 前失败关闭。可信代理地址由 Compose 固定网络契约管理。内部 Nginx 默认丢弃客户端代理头并覆盖为 `$remote_addr`（`X-Real-IP`/`X-Forwarded-For`），`X-Forwarded-Proto` 仅在 `$sms_trusted_proxy=1`（连接来自精确受信 TLS 终结器）时接受 `http|https`。direct 模式强制 `WEB_BIND_IP` 为回环。外部 TLS 终结拓扑必须设置 `SMS_EXTERNAL_TLS_MODE=1`，并在 `SMS_TRUSTED_PROXY_CIDRS` 中逐个枚举 TLS 终结器（IPv4 `/32`、IPv6 `/128`；禁止 `0.0.0.0/0`、整个云 VPC、客户端可达网段或任何多主机网段）；这些精确地址同时控制 Nginx 明文 listener allowlist，非受信来源在进入页面或 API 前返回 444。`sms-compose up` 启动前由 `deploy/scripts/render_trusted_proxy_conf.py` 渲染 `/usr/local/share/sms-platform/trusted-proxies.conf`（Git 工作树之外，目录 0755、文件 0644），配置缺失、非法或非主机前缀时失败关闭。直连模式（`SMS_EXTERNAL_TLS_MODE=0`）保持代理头信任标志为 0，任何客户端代理头都不会被接受。若调整代理地址，必须在同一提交同步修改 Web 静态 IP（`SMS_WEB_INGRESS_IPV4`）、API 的 `--forwarded-allow-ips`（引用同一变量）和部署契约测试。API 直连来源的 X-Forwarded-For 不会被信任。`.env` 不得包含任何密码、Key 或 token。
 4. 按 `vendor-egress.md` 完成固定主出口 IP 报备，取得 QPS、单次号码上限和生效时间的书面回执。备出口待后续建设并在启用前另行报备、验证，不阻断 Phase 0 首发。
 5. 在预生产使用候选 digest 和预生产自有数据完成加密备份/隔离恢复；此时生产库仍必须为空，
    不得在 bootstrap 前声称存在“当前生产备份”。
 6. 执行 `sudo /usr/local/sbin/sms-compose config --quiet`，再核对 `sms_owner` secret 不会挂载到 api/worker/outbox-dispatcher/beat。
    PostgreSQL 的 `log_error_verbosity=terse`、`log_min_error_statement=panic`、`log_parameter_max_length_on_error=0` 是 PII 日志边界，禁止覆盖；错误类型仍保留，但失败 SQL、绑定参数与 DETAIL 不写容器日志。
    API 必须使用 uvicorn `--no-access-log`；Nginx 只使用 `pii_safe` 格式（`$uri`，不得记录 query string，禁止改回 `$request`/`$request_uri`）。这是手机号不得进入访问日志的硬约束。
-7. 全新主机先用上述 `release bootstrap --confirm-empty-host` 建立首个 succeeded 基线。成功并完成状态读回后，执行 `sudo systemctl enable --now sms-platform.service`；该次受控、幂等的 `up` 让 `Type=oneshot`/`RemainAfterExit` unit 正式进入 active，确保后续关机和重启受 systemd 管理，不能只 `enable` 而不启动。再执行 `sudo systemctl enable --now sms-partition-maintenance.timer sms-backup.timer sms-lifecycle-status.timer`，最后检查平台和这三个 timer；**生产不得启用 `sms-restore-drill.timer`**。migrate 会把主体 `audit_context_key` 与 API/realtime/bulk 三个自治审计 key（共四个）同步进仅 owner 可读的验证表。确认 postgres、migrate、api、三个 worker、Outbox dispatcher、beat、web 的健康与运行密钥 owner；生产不得启用 `dev` profile。升级到 v1.6.50 会清空旧企微 webhook 密文，必须在新 X25519 密钥对生效后由管理员重新配置并测试，禁止尝试回读或迁移旧明文。
-   API 发布端口固定只绑定宿主 `127.0.0.1`，外部业务流量必须经 Web/Nginx 入口；不得把 API 端口改为全网监听。
+7. 全新主机先用上述 `release bootstrap --confirm-empty-host` 建立首个 succeeded 基线。成功并完成状态读回后，执行 `sudo systemctl enable --now sms-platform.service`；该次受控、幂等的 `up` 让 `Type=oneshot`/`RemainAfterExit` unit 正式进入 active，确保后续关机和重启受 systemd 管理，不能只 `enable` 而不启动。再执行 `sudo systemctl enable --now sms-partition-maintenance.timer sms-backup.timer sms-lifecycle-status.timer`，最后检查平台和这三个 timer；**生产不得启用 `sms-restore-drill.timer`**。migrate 会把主体 `audit_context_key` 与 API/realtime/bulk 三个自治审计 key（共四个）同步进仅 owner 可读的验证表。确认 postgres、migrate、api、四个 worker、Outbox dispatcher、beat、web 的健康与运行密钥 owner；生产不得启用 `dev` profile。更换企微 X25519 密钥对后，由管理员重新配置并测试。
+   生产 Compose 不发布 API 宿主端口，外部业务流量经 Web/Nginx 入口。
 8. bootstrap 后立即手动启动 `sms-backup.service`，确认 `backup-status` 通过；把首份生产密文
    快照经批准的离线通道送到具备独立 PostgreSQL/VMDK 和 preproduction marker 的恢复主机，
    按 `failover.md` 先停止该主机的平台与 lifecycle timers，再安装完整 26 件 canonical
@@ -444,7 +432,7 @@ bash scripts/verify_data_images.sh
    bundle，其余使用当前获批运行凭据；同时安装
    backup passphrase、两个固定 generation ID 和内容精确为
    `preproduction-restore-host-v1\n` 的 marker。先通过包装器执行受控
-   `release bootstrap --confirm-empty-host` 建立基线，随即执行 `sms-compose down` 与 `sms-compose up -d postgres redis` 仅保留数据服务，
+   `release bootstrap --confirm-empty-host` 建立基线，随即执行 `sms-compose down` 与 `sms-compose up -d postgres redis redis-auth redis-control` 仅保留数据服务，
    再以显式 snapshot/manifest 调用官方 `restore_drill.py` 并配对报告；不得保持消费服务在线、通用 `exec`、手工 prepare 或修改 `/run`，也不得
    复制/手改生产 lifecycle state，也不得让预生产账本猜选候选。Phase 0 只允许使用从预生产
    资源池按需创建的一次性空白隔离恢复机；共享应用预生产不得安装生产密码学材料或承担该演练。
@@ -484,7 +472,7 @@ bash scripts/verify_data_images.sh
 预处理器或 unit 来做代码回退。生产 succeeded release 的回退只能构建新 commit、新 digest 走标准
 `release prepare` 与 `release activate` 前推发布，或对无破坏性 schema 变更的上一已知成功版本执行受控 `release rollback`；
 发布工具自身也必须随新候选评审，禁止停 unit 后手工替换旧工具绕过 release state。
-`recovery_required` 仅允许在保持维护窗口时，由 DBA、发布负责人和安全复核人根据归档 state/event、
+补偿失败时须保持维护窗口，由 DBA、发布负责人和安全复核人根据归档的状态、操作日志、
 容器和 migration 只读证据批准专项恢复方案，不得伪装成常规回退。
 
 `rotate backend` 在共享 lifecycle flock 内执行整个 current-target→prepare→三 Redis 与全部客户端
@@ -505,7 +493,7 @@ Phase 0 的 Prometheus/agent 位于生产 VM 宿主，只从固定 ingress 地�
 宿主内采集不能证明整 VM 存活，必须另有 VMware/宿主外心跳告警。生命周期、存储预检和
 Docker unit 的固定 `journal` 事件只提供信号，外部采集/告警链负责送达企业微信与公司邮件；
 两个渠道的真实接收回执才构成闭环。开发测试阶段不执行生产监控/故障切换验收；进入生产
-准备后再按本节留存证据。部署后确认以下二十组（共 20 项）family 均存在：
+准备后再按本节留存证据。部署验收从平台公开的指标中选取以下二十组（共 20 项）family，须逐项确认存在：
 
 - `sms_queue_depth`
 - `sms_send_rate_per_second`
@@ -567,12 +555,10 @@ secret 文件，不得输出至终端、日志或工单。按既有 secret 安�
 
 标准生产 26 件 secret 契约不因 callback 默认 HTTPS 改变。私有 CA 或 mTLS 属于可选的独立部署
 变更：只有在安全评审同步扩展凭据清单和 Compose 只读挂载、且私钥仅对
-`worker-callback` 可见后，才可在 `.env` 配置
+`worker-callback` 可见后，才可在生产 `platform.env` 配置
 `CALLBACK_CA_CERTS_FILE`、`CALLBACK_MTLS_CERT_FILE` 与
 `CALLBACK_MTLS_KEY_FILE` 的挂载路径。证书或私钥内容不得进入 `.env`、镜像、Git、日志或
 工单；证书与私钥必须成对配置，任一文件不可读时进程启动失败。未完成该部署变更时保持
 mTLS 配置为空，仅使用系统 CA 验证 HTTPS。
 
-历史通用 AAD/SMSX1 的双读与逐批重加密步骤见
-`docs/context-encryption-migration.md`。新写入一律使用上下文绑定 v2/SMSX2；禁止为迁移
-生成明文中间文件或提前移除仍被历史记录引用的 key version。
+数据库业务入口默认拒绝通用 AAD，常规导出和导入只读取上下文绑定的 SMSX2、SMSI2。保留仍被引用的 key version；旧格式的隔离恢复、重新导出或重新上传及存量转换限制见[上下文绑定密文与历史数据恢复](../docs/context-encryption-migration.md)。

@@ -1,11 +1,11 @@
 # docs/vendor-api.md — 智慧信息-企信版 网关精确对接规格
 
-> 依据《智慧信息-企信版 接口文档 V2.1.2》整理。`vendor/zhihui.py` 与 `vendor/mock_server.py` 的**唯一实现依据**，CLAUDE.md 附录A 仅为速查。
+> 依据《智慧信息-企信版 接口文档 V2.1.2》整理。`vendor/zhihui.py` 与 `vendor/mock_server.py` 的**唯一实现依据**，平台侧摘要见 [PRD 第 7 节](../PRD.md#7-厂商接口对接约定摘要)。
 > 语音中心（/Voice/*）本期不对接。
 
 ## 0. 通用约定
 
-- Base URL：`https://vendor.example.invalid`（生产）；mock：`http://mock-vendor:9028`
+- Base URL 由 `VENDOR_BASE_URL` 指定。生产使用平台登记的 HTTPS origin（`https://vendor.example.invalid` 为占位示例）；开发与测试的 Compose Mock 地址为 `http://mock-vendor:9028`
 - 全部接口 **POST**，`Content-Type: application/json; charset=UTF-8`
 - 鉴权：每个请求 Body 携带 `secretName` / `secretKey`
 - 当前厂商额度口径：同一账户每秒最多 200 次调用；单次 Send 最多提交 100000 个手机号码。厂商未进一步说明统计窗口、最小调用间隔、并发上限及八个接口是否合并计数，平台按账户总上限保守处理
@@ -43,7 +43,7 @@ code=0 成功；非 0 见第 4 节错误码。msg 可能为 null/""/"string"。
  "templateId":"","extCode":"","signName":"","timing":"","customId":""}
 ```
 
-响应：`data` = String，**短信批次唯一标识 taskId**。
+响应：`data` = String，**厂商为本次 Send 返回的 taskId**。适配器去除两端空白，接受 1–64 位字母、数字、下划线及连字符，并拒绝用手机号作独立标识。平台批次拆为多个分片时，每次 Send 分别获得 taskId。
 
 ```json
 { "code": 0, "msg": null, "data": "123456" }
@@ -133,7 +133,8 @@ code=0 成功；非 0 见第 4 节错误码。msg 可能为 null/""/"string"。
    ```json
    {"next_send_code":5002,"times":1}     // 下1次Send返回该错误码
    {"clear_send_error":true}               // 清除尚未消费的Send错误注入
-   {"latency_ms":12000}                  // 注入延迟(触发客户端10s超时→uncertain)
+   {"send_latency_ms":12000}             // 仅 Send 增加延迟；测试客户端超时而厂商仍可完成受理
+   {"latency_ms":100}                    // 全部厂商接口的公共延迟，Send 另加 send_latency_ms
    {"balance":5000}                      // 设置GetBalance返回值
    {"requeue_reports":true}             // 重新入队已消费报告(测幂等)
    {"enqueue_report":{"taskId":"legacy-1","customId":"legacy-x","phone":"13800000000","reportStatus":1}} // 注入无主报告
@@ -141,10 +142,10 @@ code=0 成功；非 0 见第 4 节错误码。msg 可能为 null/""/"string"。
    {"callback_failures":5,"callback_status":500} // mock callback sink 前5次返回500，之后200
    {"clear_callbacks":true}             // 清空已接收callback记录
    {"retain_callback_count":3}          // 仅保留callback前3项，用于测试后精确恢复
-   {"reset":true}
+   {"reset":true}                        // 清空易失故障注入和队列，保留模板/签名目录
    ```
-5. `GET /_mock/state` 返回当前配置（含 callback_failures/status）、未消费队列长度、Send 调用记录（含实际下发内容，仅测试进程内存保存）、BindTemplate 内容列表和 callback 接收计数（断言用）
-6. dev-only callback sink：`POST /_mock/callback` 接收平台 webhook，保存 raw body 与签名头到内存；按 callback_failures/status 确定性失败。`GET /_mock/callbacks` 返回已接收事件，`DELETE /_mock/callbacks` 清空。测试应用 callback_url 固定为 `http://mock-vendor:9028/_mock/callback`
+5. `GET /_mock/state` 返回当前配置（含 callback_failures/status）、未消费队列长度、Send 调用记录（含实际下发内容，仅测试进程内存保存）、进程内 BindTemplate 内容列表、目录编号/计数和 callback 接收计数（断言用）。目录启用持久化时仅保存编号等元数据；重置目录须与 Mock 测试库配对执行
+6. dev-only callback sink：`POST /_mock/callback` 接收平台 webhook，保存 raw body 与签名头到内存；按 callback_failures/status 确定性失败。`GET /_mock/callbacks` 返回已接收事件，`DELETE /_mock/callbacks` 清空。仓库端到端用例使用的 callback_url 为 `http://mock-vendor:9028/_mock/callback`
 7. `enqueue_report/enqueue_reply` 仅接受 `^1\d{10}$` 测试号；状态端点响应手机号始终 mask，只有 mock 进程内 Send 断言接口可按测试权限核对 OTP 原文
 
 ## 4. 错误代码表（完整，vendor/codes.py 依据）
@@ -153,28 +154,28 @@ code=0 成功；非 0 见第 4 节错误码。msg 可能为 null/""/"string"。
 |---|---|---|
 | 0 | 成功 | — |
 | 9 | 失败 | chunk failed，不重试 |
-| 429 | 请求过多 | 指数退避重试 |
+| 429 | 请求过多 | 同一供应商按 1/2/4/8/16 秒退避，最多重试 5 次 |
 | 999 | 余额不足 | balance_blocked + 告警 + 双队列暂停（注：**99 仅出现在 reportStatus**，错误码是 999） |
 | 1000 | 账号/密码错误 | crit 告警，暂停队列 |
 | 1001 | 手机号码错误 | chunk failed，不重试 |
 | 1002 | 内容格式错误 | chunk failed，不重试 |
-| 1003 | 模板id错误 | chunk failed，同步模板状态 |
+| 1003 | 模板id错误 | chunk failed，策略指定核对模板状态 |
 | 1004 | 定时时间格式错误 | 不适用（平台不用厂商定时） |
 | 1005 | 自定义id不可超过36位 | 编码缺陷，crit 告警 |
-| 1006 | 号码数已达上限 | 折半 vendor_batch_size 重试一次 |
+| 1006 | 号码数已达上限 | 多号码父分片只允许原子拆分一次，成功后由两个子分片下发；应用容量不足时进入 `split_capacity_blocked` 等待恢复拆分，期间不再次请求厂商 |
 | 1007 | 定时必须大于10分钟 | 不适用 |
 | 1008 | 未支持的套餐 | crit 告警（商务侧） |
 | 1009 | 账户未启用 | crit 告警，暂停队列 |
 | 1010 | IP校验未通过 | crit 告警（当前启用出口必须书面报备；未来备出口启用前独立验证） |
-| 1011 | 未在服务时间范围 | 延迟重试(30min) |
+| 1011 | 未在服务时间范围 | 延迟 30 分钟重试，累计重试达到 8 次后结束 |
 | 1012 | 内容字数已达上限 | chunk failed，不重试 |
 | 5000 | 缺省参数未配置 | crit 告警，暂停双队列（配置错误） |
 | 5001 | 其他错误 | chunk failed，记录待排查 |
 | 5002 | 调用频率过快(间隔) | 指数退避重试(≤5次) |
 | 5003 | 调用频次过快(每秒) | 指数退避重试(≤5次) |
-| 10000 | 扩展号错误 | chunk failed（平台不传 extCode，出现即缺陷） |
-| 10001 | 短信签名错误 | chunk failed，同步签名状态 |
-| 10002 | 短信模板不匹配 | chunk failed，提示核对模板/参数长度 |
+| 10000 | 扩展号错误 | chunk failed 并触发 crit 告警；当前发送使用空 extCode |
+| 10001 | 短信签名错误 | chunk failed，策略指定核对签名状态 |
+| 10002 | 短信模板不匹配 | chunk failed，策略指定核对模板状态及参数长度 |
 | 10003 | 短信密钥账号不存在 | crit 告警，暂停队列 |
 | 10004 | 未激活短信业务 | crit 告警，暂停双队列 |
 | 10005 | 内容存在全局关键字 | chunk failed，提示修改内容 |
@@ -182,16 +183,18 @@ code=0 成功；非 0 见第 4 节错误码。msg 可能为 null/""/"string"。
 | 10007 | 短信内容中存在签名 | chunk failed（平台应提前校验避免） |
 | 10008 | 未开通短信模板 | crit 告警（商务侧） |
 | 10009 | 连接方式错误 | crit 告警 |
-| 10010 | 当前操作已被锁定 | 延迟重试(5min) |
-| 10011 | 模板数量已达上限 | 申请接口返回用户 |
-| 10012 | 存在相同的模板 | 申请接口返回用户 |
-| 10013 | 存在相同的签名 | 申请接口返回用户 |
-| 10014 | 签名数量已达上限 | 申请接口返回用户 |
+| 10010 | 当前操作已被锁定 | 延迟 5 分钟重试，累计重试达到 8 次后结束 |
+| 10011 | 模板数量已达上限 | 异步绑定失败，由对应绑定任务记录 |
+| 10012 | 存在相同的模板 | 异步绑定失败，由对应绑定任务记录 |
+| 10013 | 存在相同的签名 | 异步绑定失败，由对应绑定任务记录 |
+| 10014 | 签名数量已达上限 | 异步绑定失败，由对应绑定任务记录 |
 | (HTTP超时/网络异常) | 结果未知 | **chunk=uncertain，禁自动重发或自动换供应商，reconcile 比对修复** |
+
+模板/签名相关错误的处置策略在 `codes.py` 用 `sync_resource`（1003、10001、10002）和 `return_to_caller`（10011–10014）标记。目前 Send 错误处理器未根据 `sync_resource` 触发即时同步；已有编号的资源按第 1.8 节周期同步，也可由有权用户发起同步。模板和签名的创建请求先在本地提交，随后由 Outbox 执行绑定，绑定错误不会随原创建响应同步返回。
 
 ### 4.1 多供应商 `safe_to_failover`
 
-仅当厂商以协议错误明确拒绝且合同保证未受理时，才允许为同一 chunk 选择另一已注册供应商。
+首次调用前确定候选不可用时，路由可选择其他合格的已注册供应商。已经发起 Send 后，仅当厂商以协议错误明确拒绝且合同保证未受理、路由策略也允许时，才允许为同一 chunk 选择另一供应商。
 当前标记为可切换的代码：`999/1000/1001/1002/1003/1005/1008/1009/1010/1012/5000/10000/10001/10002/10003/10004/10005/10007/10008`。
 `429/5002/5003` 只允许同一供应商退避；HTTP 超时、协议损坏、`5001` 和其他未知码一律 `uncertain` 或 failed，不得 failover。
 第二生产供应商上线前，生产注册表仍只有 `zhihui`。

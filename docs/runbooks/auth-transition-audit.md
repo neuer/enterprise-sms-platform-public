@@ -4,7 +4,7 @@
 
 1. 后续拒绝由 Redis 状态快速返回 `503 AUTH_SESSION_UNAVAILABLE` 或已 ACK 后的
    `423 ACCOUNT_LOCKED` / `429 RATE_LIMITED`，不得每个请求重打数据库。
-2. 审计写租约过期后由下一请求 fencing 接管；退避为 1/2/5/10/30 秒。
+2. 审计写租约过期后，后续请求或后台对账器可凭新租约接管；失败退避为 1/2/5/10/30 秒。
 3. 先确认 API 实际使用 `sms_auth`，不要把 `sms_accept` 加入认证动作白名单。
 4. 指标只看固定枚举标签的 `auth_transition_*`，禁止用用户名、IP 或 transition UUID
    检索日志或指标。
@@ -29,9 +29,9 @@ Due 成员没有完整信封时：
 
 1. 不得 `HSET` 重建，不得写 `auth_account_locked` / `auth_ip_banned`；
 2. 原子 `ZREM` Due/Open，Hash 标 `orphaned`（若还在）；
-3. 写 Redis `auth:audit:dead-letter:<id>` 与 PostgreSQL
+3. Lua 在同一次 Redis 操作写 `auth:audit:dead-letter:<id>`；对账器另行尝试写入 PostgreSQL
    `auth_transition_dead_letter`（只含 transition HMAC、reason、field_class、
-   发现时间、构建版本）；
+   发现时间、构建版本）。两处写入独立，数据库故障时须检查死信持久化错误；
 4. 打 `auth_transition_orphan_total` / `auth_transition_dead_letter_total`，
    并按 `auth_transition` crit 告警。
 

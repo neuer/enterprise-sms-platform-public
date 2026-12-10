@@ -26,7 +26,7 @@ The result is intended to be a practical example of how infrastructure and secur
 | Control area | Implemented approach |
 | --- | --- |
 | Personal-data protection | Phone numbers are persisted as an AES-256-GCM ciphertext, an HMAC-SHA256 lookup value, a masked display value, and a key version. Plaintext phone numbers are prohibited in databases, files, queues, caches, logs, metrics, and audit payloads. |
-| Sensitive-content handling | OTP values are masked at persistence and presentation boundaries. Vendor report and reply payloads with consume-on-read semantics are encrypted before parsing so failed processing remains replayable without plaintext storage. |
+| Sensitive-content handling | With the default verification-message policy, the stored display text masks standalone 4–8 digit OTPs. Billing and delivery use the original content. The platform encrypts consume-on-read report and reply payloads before parsing. Recovery checks capture integrity and replay eligibility before retrying a failed parse. |
 | Secret containment | Runtime credentials are file-backed secrets by default. API, workers, migration jobs, database roles, and Redis broker/auth/control domains receive only the credentials required for their responsibilities. |
 | Injection and untrusted-input defenses | FastAPI/Pydantic request validation, SQLAlchemy-bound persistence, constrained template rendering, upload limits, sensitive-word controls, and spreadsheet-formula neutralization reduce injection exposure. Callback, LDAP, and vendor egress paths apply explicit target policy, redirect restrictions, response limits, and DNS/private-address checks. |
 | Reliable, non-duplicating delivery | PostgreSQL is the system of record. Transactional Outbox events, stable idempotency keys, leases, and fencing tokens coordinate asynchronous work. A provider timeout or network failure becomes `uncertain` and is never automatically resent. |
@@ -51,9 +51,13 @@ flowchart LR
     Broker --> Realtime["Celery realtime worker"]
     Broker --> Bulk["Celery bulk worker"]
     Broker --> Callback["Celery callback worker"]
-    Beat["Single-instance scheduler"] --> PG
+    Broker --> Report["Celery report worker<br/>realtime-report"]
+    Beat["Single-instance scheduler"] --> Broker
+    PG -->|Startup schedule| Beat
     Realtime --> Adapter["SMS vendor adapter"]
     Bulk --> Adapter
+    Report --> Adapter
+    Report <--> PG
     Adapter --> Provider["Current SMS provider"]
     Callback --> Applications["Application webhooks"]
     Realtime <--> PG
@@ -64,13 +68,13 @@ flowchart LR
 | Layer | Technology and responsibility |
 | --- | --- |
 | Backend | Python 3.12, FastAPI, Pydantic, SQLAlchemy 2.x async, asyncpg, Alembic |
-| Asynchronous processing | Celery 5, Redis broker, PostgreSQL Transactional Outbox, dedicated realtime/bulk/callback workers, single-instance scheduler |
+| Asynchronous processing | Celery 5, Redis broker, PostgreSQL Transactional Outbox, dedicated realtime, bulk, report-polling, and callback workers, single-instance scheduler |
 | Data | PostgreSQL 16 as the authoritative state and usage ledger; Redis 7 for isolated broker, authentication, and reconstructable control projections |
 | Frontend | Vue 3, Vite, TypeScript, Pinia, Element Plus, ECharts |
-| Identity | Local credentials with Argon2, configurable AD/LDAP via ldap3, scoped API keys, JWT session controls |
+| Identity | Local credentials with Argon2id, configurable AD/LDAP via ldap3, scoped API keys, JWT session controls |
 | Cryptography | AES-GCM authenticated encryption, HMAC-SHA256 indexes and signatures, versioned key handling |
 | Deployment | Docker Compose, Nginx, non-root containers, file-backed secrets, cold-standby runbooks |
-| Verification | pytest, pytest-asyncio, Hypothesis, coverage gates, Vitest, mypy, Pyright, Ruff, Bandit, Trivy |
+| Verification | pytest, pytest-asyncio, Hypothesis, coverage gates, Vitest, mypy, vue-tsc, Ruff, Bandit, Trivy |
 
 The current release integrates one SMS provider behind a single adapter boundary. A safe routing contract now persists vendor identity and attempts, and forbids automatic failover after `uncertain` or `submitted`. A second production provider is still not onboarded.
 
@@ -81,9 +85,9 @@ The roadmap distinguishes existing foundations from the next engineering milesto
 | Milestone | Current baseline | Planned outcome |
 | --- | --- | --- |
 | **Asynchronous message queues integration.** | Baseline implemented with PostgreSQL Outbox, Redis broker, Celery workers, queue isolation, retries, leases, and fencing. | Continue failure-recovery validation, back-pressure controls, observability, and high-availability deployment guidance. |
-| **Multi-vendor failover routing.** | Routing decisions and vendor attempts are persisted; failover is allowed only before invoke or after a contractually rejected request. `uncertain` never switches providers. | Onboard a second production adapter with isolated credentials, QPS, balance and receipt domains; keep dual-control resend as the only manual vendor change after unknown results. |
+| **Multi-vendor failover routing.** | Routing decisions and vendor attempts are persisted; failover is allowed only on a deterministic pre-invoke failure or an explicit rejection marked safe to fail over. `uncertain` never switches providers. | Onboard a second production adapter with isolated credentials, QPS, balance and receipt domains; keep dual-control resend as the only manual vendor change after unknown results. |
 | **Automated vulnerability reviews & comprehensive unit testing.** | CI already runs risk-based tests, coverage checks, SAST, dependency, secret, license, and configuration scans. | Expand recurring vulnerability review, adversarial test coverage, property/concurrency/fault-injection suites, and regression evidence for security-critical paths. |
-| **Infrastructure-as-code (IaC) deployment documentation.** | Docker Compose contracts, controlled update tooling, backup/restore guidance, and cold-standby runbooks are available. | Document reproducible host provisioning, secret bootstrap, network policy, external TLS, monitoring, backup verification, and disaster-recovery workflows as auditable IaC. |
+| **Infrastructure-as-code (IaC) deployment documentation.** | Host provisioning, secret bootstrap and storage initialization tools ship alongside Docker Compose, the release manager, backup tools and recovery runbooks. See the [host provisioning guide](docs/runbooks/host-iac-provisioning.md). | Validate each installation’s TLS and network policy, backup recovery, and disaster recovery against its approved topology. |
 
 Roadmap items describe intent, not release commitments. Security invariants and compatibility requirements take precedence over delivery dates.
 
@@ -97,7 +101,7 @@ Contributions should improve reusable engineering knowledge as well as code: cle
 
 ## Local Mock Environment
 
-The supported local workflow requires Python 3.12, Node.js 24, Docker Engine, Docker Compose v2, OpenSSL, and `uv`:
+To start the local stack, use Docker Engine with Compose v2 and Buildx, Python 3, OpenSSL, curl, and the standard host shell utilities. The containers supply the application runtimes. Local development checks also use Python 3.12, `uv`, and Node.js 24.
 
 ```bash
 scripts/local_test.sh prepare
@@ -105,7 +109,7 @@ scripts/local_test.sh up
 scripts/local_test.sh status
 ```
 
-The script permits only development settings with mock authentication and a mock SMS provider. It generates random local credentials into Git-ignored files with restrictive permissions and does not print them to the terminal. See [docs/LOCAL_TESTING.md](docs/LOCAL_TESTING.md) for the full procedure.
+The script permits only development settings with the mock AD provider and a mock SMS provider. It generates random local credentials into Git-ignored files with restrictive permissions and does not print them to the terminal. See [docs/LOCAL_TESTING.md](docs/LOCAL_TESTING.md) for the full procedure.
 
 ## Verification
 

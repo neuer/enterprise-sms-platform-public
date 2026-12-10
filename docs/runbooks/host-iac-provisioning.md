@@ -30,7 +30,7 @@
 # 只读盘点缺失项
 sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/bootstrap_authority_secrets.py plan
 
-# 幂等生成 22 件内部凭据 + 恢复/备份代次文件（已有文件一律跳过，绝不覆盖）
+# 幂等生成 22 件内部凭据、备份口令与两个代次文件（已有文件一律跳过，绝不覆盖）
 # 纯本地账号环境可显式附加 --local-auth-only 生成高熵 LDAP 占位凭据
 sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/bootstrap_authority_secrets.py \
   init-internal --local-auth-only
@@ -38,7 +38,7 @@ sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/bootstrap_authority_secre
 
 ### 2.2 导入 4 件外部凭据并擦除暂存源
 
-将外部凭据以 `root:root 0600` 放入 `root:root 0700` 的暂存目录（仅允许 `vendor_secret_name`、`vendor_secret_key`、`ldap_bind_password`、`redis_tls_server_key`）：
+根据已启用的认证方式分批导入所需槽位。若已生成本地账号专用 LDAP 占位，保留占位时只导入其余三项；启用 AD 时再显式替换该槽。将外部凭据以 `root:root 0600` 放入 `root:root 0700` 的暂存目录（仅允许 `vendor_secret_name`、`vendor_secret_key`、`ldap_bind_password`、`redis_tls_server_key`）：
 
 ```bash
 sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/bootstrap_authority_secrets.py \
@@ -58,7 +58,7 @@ sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/bootstrap_authority_secre
 
 ## 3. 生产持久化目录初始化
 
-在挂载核对完成后，使用 `initialize_production_storage.py` 校验最小可用空间，并按与 `deploy/docker-compose.production-storage.yml` 完全一致的路径、属主（`70:70`、`999:1000`、`10001:10001`、`0:0`）和 `0700` 权限幂等创建全部子目录与 `/etc/sms-platform/production-storage-state.json` 回执：
+挂载核对完成后，`initialize_production_storage.py` 检查可用空间，并以 `root:root 0750` 设置平台根与 postgres、redis、runtime 三个分组目录。八个数据子目录均为 `0700`，其中七个对应 Compose bind，另一个为宿主备份目录；具体属主见[存储手册](../../deploy/storage.md)。初始化回执写入 `/etc/sms-platform/production-storage-state.json`。
 
 ```bash
 # 默认五盘生产拓扑（单盘标准目录预生产/签收环境附加 --topology-profile single-disk-standard）

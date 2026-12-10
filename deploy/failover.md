@@ -61,10 +61,10 @@
 
 1. 主、备节点安装 Docker Compose v2、Python 3.12、OpenSSL、rsync、SSH 和 PostgreSQL 16 客户端；创建无登录特权的 `smsdr` 同步账户，快照根目录权限 0700。
 2. 通过经审批的离线/密钥交付通道，按 snapshot manifest 的非敏感 generation ID 取回对应
-   recovery-crypto bundle：数据 AES/HMAC keyring、四个审计 keyring，以及需要读取历史告警配置
+   recovery-crypto bundle：数据 AES/HMAC keyring、API Key pepper 与四个审计 keyring，以及需要读取历史告警配置
    时的 alert keypair；另按独立 ID 取回 backup passphrase。厂商、DB/Redis 密码、JWT、LDAP、
    metrics 和 Redis TLS 使用恢复时**当前获批**的运行 generation，禁止为恢复复活已吊销的整套
-   旧 25-secret generation；旧 JWT 会话视为失效，外部凭据重新验收。执行人可为唯一技术管理员；
+   旧的 26 件权威凭据；旧 JWT 会话视为失效，外部凭据重新验收。执行人可为唯一技术管理员；
    第二名具名的业务负责人或变更审批人以独立身份复核 ID、文件名、属主与 `0600`
    权限，不要求其持有平台管理员账号，也不得共享凭据。两个 ID 必须对应两名真实
    人员；无第二人可复核即恢复 No-Go，禁止同人使用两个 ID。复核不读取值、长度、
@@ -110,8 +110,7 @@ release/lifecycle/runtime 状态，证据归档后整 VM 退役。共享应用�
 目录为 root:root `0700` 普通非链接目录；目录内**精确五个** root:root `0600` 普通非链接文件，
 即 `manifest.json`、`SHA256SUMS`，以及 manifest `files` 中 `database`、
 `repository_archive`、`environment` 三个互不重名的 payload，不得有额外文件。manifest 必须
-声明 `database=sms`、`secrets_included=false`、40 位小写十六进制 Git commit、UTC 且不在
-未来的 `created_at`，并记录两个 generation ID；三份 payload 的实际 size/SHA-256 必须逐字
+声明 `database=sms`、`secrets_included=false`、40 位小写十六进制 Git commit、带时区的 `created_at`（生产写 UTC，校验允许最多 5 分钟正向时钟偏差），并记录两个 generation ID；三份 payload 的实际 size/SHA-256 必须逐字
 匹配 manifest，`SHA256SUMS` 必须无重复且精确覆盖三份 payload 与 manifest。官方入口会对
 全部三份 payload 做全文件哈希，而不只检查 database；任一不符即停止，不得补写清单绕过。
 
@@ -133,22 +132,22 @@ sudo systemctl disable --now \
 ```
 
 按 snapshot manifest 的 `recovery_crypto_generation_id` 从离机 escrow 取回并放入
-`/secure/staging/canonical/` 的固定材料是 `data_aes_key`、`data_hmac_key`、
+`/secure/staging/canonical/` 的固定材料是 `data_aes_key`、`data_hmac_key`、`api_key_pepper_key`、
 `audit_context_key`、`audit_system_api_context_key`、
 `audit_system_realtime_context_key`、`audit_system_bulk_context_key`；只在确需读取历史
 告警配置时，同一 bundle 还必须提供 `alert_credential_public_key` 与
 `alert_credential_private_key`。其余材料（包括不需读历史告警时的 alert pair）使用恢复
 时**当前获批**的运行凭据。最终必须一次性安装 [secrets.md](secrets.md) 的完整
-26 件 canonical 清单，不得只换 ID、只安装六/八件恢复密钥或复活已吊销的整套旧凭据：
+26 件 canonical 清单，不得只换 ID、只安装七/九件恢复密钥或复活已吊销的整套旧凭据：
 
 generation ID 只是非敏感标签，不是 bundle 内容的摘要、MAC 或密码学绑定；代码与报告只能
 比较 manifest/主机 ID 字符串，无法证明 escrow provenance。Phase 0 上线 No-Go 要求 escrow
 以该 ID 原子发放不可变整包、两名真实人员见证来源和整包 provision，且一次性恢复机的上述
-六项（按需八项）历史密码学材料只能来自该 bundle。后续实际 probe 成功只能证明当次已安装
+七项（按需九项）历史密码学材料只能来自该 bundle。恢复探针不验证 API Key pepper 能否复核历史 API Key 摘要。后续实际 probe 成功只能证明当次已安装
 材料能读取闭集样本，不能证明未抽样历史行或未来仍可从 escrow 取得材料。
 
 ```bash
-sudo install -d -o root -g root -m 0700 /opt/sms-platform/deploy/secrets
+sudo install -d -o root -g root -m 0700 /etc/sms-platform/secrets
 for secret_name in \
   vendor_secret_name vendor_secret_key data_aes_key data_hmac_key \
   api_key_pepper_key \
@@ -162,7 +161,7 @@ for secret_name in \
   redis_tls_server_key; do
   sudo install -o root -g root -m 0600 \
     "/secure/staging/canonical/${secret_name}" \
-    "/opt/sms-platform/deploy/secrets/${secret_name}"
+    "/etc/sms-platform/secrets/${secret_name}"
 done
 
 sudo install -d -o root -g root -m 0700 /etc/sms-platform/backup-secrets
@@ -215,7 +214,7 @@ sudo /usr/local/sbin/sms-compose release bootstrap \
   --manifest /secure/staging/recovery-release/manifest.json \
   --confirm-empty-host
 sudo /usr/local/sbin/sms-compose down
-sudo /usr/local/sbin/sms-compose up -d postgres redis
+sudo /usr/local/sbin/sms-compose up -d postgres redis redis-auth redis-control
 
 sudo /usr/bin/env \
   BACKUP_PASSPHRASE_FILE=/etc/sms-platform/backup-secrets/sms-backup-passphrase \
@@ -232,7 +231,7 @@ sudo /usr/bin/env \
 `sms-compose exec`。隔离演练脚本通过受控 `db-lifecycle` 动作在 `finally` 清理临时库；报告归档后按批准
 的 VMware 流程整 VM 退役，不手工挑删证据/密钥来把它改回共享预生产。
 
-密码学探针在 manifest Alembic 核对后、migrate/密钥表回填前先执行，迁移后再
+密码学探针在快照载荷校验及恢复完成后、migrate/密钥表回填前先执行，迁移后再
 执行一次。schema v2 报告必须包含
 `crypto_probe_receipts.pre_migration`/`post_migration` 两份固定格式 receipt；四个审计
 key 与 recovery bundle 精确比对，全部 public `*_key_version` 引用必须存在于 data

@@ -68,8 +68,8 @@
 - 授权必须基于服务端权威的账号、身份、Provider、角色、部门、应用归属和安全版本；前端状态、JWT 内的陈旧快照或请求参数不得成为最终授权事实源。
 - 所有资源读取和变更必须在解析最终资源身份后校验角色、部门、所有权和操作权限；认证成功不能替代授权。
 - 新签发的 Refresh Token 只能位于受限路径的 `HttpOnly` Cookie 中，生产环境必须使用 `__Secure-sms_refresh_token` 与 `Secure`，开发/测试使用旧非前缀名称；读写删除复用同一策略，生产旧名不可刷新，重复或新旧并存拒绝且不得降级回退。刷新和注销必须执行规范化的同源校验；refresh 请求体不得接受令牌。新代码不得把 Access Token、首次改密令牌或 step-up 令牌写入 `localStorage`、`sessionStorage`、IndexedDB、URL、日志或持久 DOM 状态；历史 Web Storage 只读迁移路径必须在读取后立即清理。AD refresh family 必须使用最初完整密码认证时间实施绝对重新登录时限，refresh 不得滑动延长。
-- Refresh 单次轮换保留 5 秒、不可递归延长的 grace：Lua 状态机为首次轮换 `{1}`、grace 内同一旧 binding 重试 `{2}`、family 缺失 `{0}`、窗口外或跨代 replay `{-1}`。`{1}/{2}` 不得吊销刚生成的 family；`{-1}/{0}` 必须 fail closed。grace 记录不得保存 token 明文，replacement 只能按前序 token 确定性重建。浏览器可用 Web Locks 做跨标签页单飞，但不得用 storage/`BroadcastChannel` 传递凭据；BFCache 恢复必须向服务端重新验证，失败即清除全部标签页。
-- Refresh 接口的任何 401 都必须返回 `no-store` 并删除 refresh Cookie；浏览器同时清空当前页 access 与用户快照，只广播不含凭据的失效信号。
+- Refresh 单次轮换保留 5 秒、不可递归延长的 grace：Lua 状态机为首次轮换 `{1}`、grace 内同一旧 binding 重试 `{2}`、family 缺失 `{0}`、窗口外或跨代 replay `{-1}`，权威状态类型、期限或撤销操作异常 `{-2}`。`{1}/{2}` 不得吊销刚生成的 family；`{-1}/{0}/{-2}` 均须 fail closed。grace 记录不得保存 token 明文，replacement 只能按前序 token 确定性重建。浏览器可用 Web Locks 做跨标签页单飞，但不得用 storage/`BroadcastChannel` 传递凭据；从 BFCache 恢复时，refresh 模式须重新验证，access_only 模式要求重新登录。失效清理须校验来源会话实例和本地代际，其他标签页只处理指向其当前实例的失效信号。
+- Refresh 接口的任何 401 都必须返回 `no-store` 并删除 refresh Cookie；浏览器对仍属于失败请求的会话清空 access 与用户快照，只广播指向该会话实例且不含凭据的失效信号。
 - 账号、身份、角色、Provider、密码或强制下线状态改变后，旧会话必须按安全版本和服务端状态失效；认证依赖不可用时必须失败关闭。
 - 管理员高风险写入必须消费绑定稳定主体、access jti、可信 IP、用途、目标、规范化非凭据参数及预期版本的单次授权，并在落库边界重新计算意图、复核权威状态。应用创建、配置、启停、密钥轮换与旧钥撤销、全局配置及安全日报配置均纳入此边界；确认弹窗不能替代密码重认证。消费后失败不恢复令牌。
 - accept/export 通过受限 SECURITY DEFINER 函数在业务事务内取得主体共享锁，授权锁、目标版本检查、业务写入和审计共同提交或回滚；独立 auth 连接不能代替此事务边界。函数固定 search_path、撤销 PUBLIC 执行权，不授予业务角色身份表读写权限。导出 auth 最终复核连接必须先于业务事务退出，失败时回滚审计。凭据只绑定目标及保留／替换／清空意图，不保存明文、密文或摘要作为授权参数；文件发布遵守数据库提交后的既有版本化控制通道，不能将数据库与文件视为一个原子事务。
@@ -88,8 +88,8 @@
 ### 3. 个人信息与敏感内容
 
 - 手机号不得以明文持久化到数据库、JSONB、文件、缓存、队列、日志、指标、审计或错误响应。逐号码持久化必须保持 `phone_enc`、`phone_hmac`、`phone_mask` 和 `key_version` 的绑定关系。
-- 手机号明文仅可在真实厂商调用、授权详情查看、授权导出、回调投递、原始载荷解析或迁移等明确边界内短暂存在于有界内存中；不得再次写回任一持久层。
-- 验证码等敏感内容必须在持久化、日志、审计、回调和展示边界按产品合同打码；计费和真实发送可在受控内存中使用发送原文。
+- 手机号明文仅可在受控发送、授权详情查看、授权导出、回调投递、原始载荷解析/重放、退订入黑名单或批准的迁移等明确边界内短暂存在于有界内存中；不得再次写回任一持久层。
+- 启用 verify OTP 打码时，展示正文先掩码，再以绑定批次的密文写入 `sms_batch.display_content_enc`；实际发送正文只以独立上下文加密写入 `send_content_enc`，由授权流程在内存中解密。计费使用打码前的最终正文，日志、审计和回调须遵守各自的敏感数据边界。
 - 厂商 GetReport/GetReply 等“拉取即消费”响应必须先完整加密落库，再进行业务解析；完整捕获的解析失败必须保留可重放的密文事实。截断捕获必须标记为不可自动重放，完整但超过自动解析上限的捕获仅允许人工重放。
 - 导入和导出中间文件必须使用带对象身份、顺序和终止完整性语义的认证加密格式，路径、大小和权限必须受控；手机号或其他敏感明文不得写入临时磁盘。
 - CSV/XLSX 等导出必须防止电子表格公式注入，并保持普通文本、日期和数值语义。
@@ -132,13 +132,14 @@
 
 - 本公开仓库不得引入私有历史、私有 Git 对象、真实 `.env`、运行 Secret、客户数据、日志、导入/导出文件、内部地址或其他受限证据。
 - GitHub Actions 默认使用只读权限；fork 工作流不得取得环境 Secret 或写权限。任何工作流、发布或自动合并逻辑不得绕过 required checks、required reviews、受保护分支或精确提交绑定。
-- 发布候选、镜像和制品必须可追溯到满足实际 GitHub 合并条件并通过门禁的受保护 `main` 提交；标签、构建输入或产物替换不得破坏该绑定。
-- 至少下列安全域属于安全敏感边界；评审要求以实际生效的 GitHub 分支保护和 ruleset 为准，项目不额外要求独立评审或逐提交的口头确认；分类来源是 `deploy/scripts/protected_path_policy.py`，域内新文件默认 FULL：
+- 发布候选、镜像和制品必须可追溯到满足实际 GitHub 合并条件并通过门禁的受保护 `main` 提交；Release Gate 核验来源并为候选报告签发 attestation。生产交付方须验证该证明与候选镜像身份、实际 checkout 和最终四个 RepoDigest 的对应关系。主机 `release prepare` 检查提交号及镜像引用的格式，来源与制品身份核验须在交付阶段完成。
+- 至少下列安全域属于安全敏感边界；评审要求以实际生效的 GitHub 分支保护和 ruleset 为准，项目不额外要求独立评审或逐提交的口头确认；CODEOWNERS 路径由 `deploy/scripts/protected_path_policy.py` 定义。CI 按 `scripts/classify_ci_changes.py` 分类：后端关键域默认进入后端、G2 和安全检查，前端安全域默认进入前端和安全检查；特定厂商或控制路径可升级为全检：
   - `backend/app/`
   - `frontend/src/App.vue`
   - `frontend/src/stores/`
   - `frontend/src/router/`
   - `frontend/src/api/`
+  - `frontend/src/composables/`
   - `frontend/src/views/`
   - `frontend/src/components/`
   - `frontend/src/*.ts`
