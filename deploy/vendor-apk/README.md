@@ -14,6 +14,7 @@ Python/PostgreSQL 基础层固定到 Alpine 3.24.3，Redis 7 基础层固定到 
 Redis 新基础层已包含 libcrypto3/libssl3 3.3.7-r2，另以 1.37.0-r15 覆盖 busybox/busybox-binsh/ssl_client（修复 CVE-2026-140044）。
 后端锁文件及 pyasn1 >=0.6.5 的依赖下限同时修复 ASN.1 解码拒绝服务问题。
 独立 mailer 与 API 使用同一 Python 基础层，共用 api 目录的保留包。
+两者都以 sqlite-libs 3.54.1-r0 覆盖基础层的 3.53.4-r0，修复 CVE-2026-119373、CVE-2026-119374 和 CVE-2026-119379。
 API 与 PostgreSQL 基础层自带的 krb5-libs 由 1.22.3-r0 覆盖；API（含共享基础层的 mailer）、
 Web 与 PostgreSQL 均保留 libcrypto3/libssl3 3.5.10-r0（修复 CVE-2026-124709）及 busybox/busybox-binsh/ssl_client 1.37.0-r32（修复 CVE-2026-140044）。
 Web 与 PostgreSQL 另保留 libxslt 1.1.43-r4 和 libxml2 2.13.9-r5，后者修复基础层 2.13.9-r2 的已知漏洞。
