@@ -2,7 +2,7 @@
 
 > 只记录 PRD 未直接给出、但为消除实现歧义必须固定的决策。PRD 变更仍须回写 PRD；BLOCKED 使用 `BLOCKED-Dnn` 编号并补充三次修复证据。
 
-本文按决策发生时的版本保留背景与证据。查当前实现时，以下几组决策需要结合后续变更阅读。
+决策编号沿用原记录。现行操作以各条所引手册为准，建设期的命令、测量值和排障记录可查[历史版本](https://github.com/neuer/enterprise-sms-platform-public/blob/062253aafd6e84825f1479e44a53fc24c2ca6366/docs/DECISIONS.md)。
 
 - D026–D029 的真实联调和旧测试更新入口已按 D126–D129 退役。共享测试使用 Mock，按精确提交重建，现行命令见[维护流程](../MAINTENANCE.md)。
 - D076 的浏览器存储及无 Web Locks 回退设计已变更。现行 access 令牌仅驻留易失内存，缺少 Web Locks 时采用 access-only 模式，详见 [PRD 认证合同](../PRD.md#auth-contract)。
@@ -10,10 +10,7 @@
 
 ## D001 分层门禁
 
-- 状态：已由 D057 取代；以下仅保留建设期决策历史。
-- 决策：G1 使用 `verify_milestone.sh Mx`，G2 才使用完整 `verify_all.sh`。
-- 原因：中间里程碑不可能验证尚未实现的 M4 E2E/性能资产。
-- 影响：AUTOPILOT、TASKS、PROGRESS、门禁脚本。
+建设期按里程碑执行 G1/G2。项目转入维护期后，D057 以定向开发检查、提交前门禁和按变更运行的 CI 取代了里程碑脚本。[维护流程](../MAINTENANCE.md#日常开发)
 
 ## D002 数据库 owner/app 分离
 
@@ -168,27 +165,19 @@
 
 ## D026 开发测试环境以正式 Key 做受控小流量真实联调
 
-- 决策：开发认证继续使用 Mock，但厂商发送切到固定 HTTPS origin；正式凭据与唯一测试号码只经 TTY 进入 root 私有文件。API 持久化前和 worker 下发前双重校验 HMAC allowlist，PostgreSQL 按上海自然日原子封顶 100 个计费条，uncertain 当日持续占用。activation 只用 GetBalance 预检，任何失败保持暂停，不清库、不删 volume、不自动 restore、不回退 Mock。普通快速更新拒绝厂商、计费、发送和控制面 high-risk 变更。
-- 原因：测试环境仍在快速迭代，完整功能正式 Key 会把开发错误变成真实发送、报告误消费或超额成本；双重 recipient guard、数据库额度和 fail-closed 运维控制能把真实影响限制在已登记号码和固定预算内，同时保留快速修复低风险代码的能力。
-- 影响：settings、发送 pipeline/worker、live-test 账本、Compose、host wrapper、加密 checkpoint、快速更新分类、CI/G2 专项门禁和运维手册。CI/G2 永远使用 Mock/FakeCarrier；远端 activation/UAT 仍需操作者再次明确授权。
+原方案曾允许测试环境用正式凭据向登记号码发送短信，并设每日预算。D126、D128 将开发和测试统一为厂商 Mock，正式厂商凭据只在生产使用。[本地测试](LOCAL_TESTING.md)
 
 ## D027 正式运营商受控联调收敛到系统配置页面
 
-- 决策：单机测试环境的正常联调操作统一进入 `/configs`「真实联调」页。正式厂商 Key 只在 admin 页面组件的浏览器易失内存短暂存在，以 WebCrypto 混合加密封装后由普通 API 原样转发给 root `vendor-control-agent`；API 不持有解密能力、root、sudo 或 Docker Socket。测试号码改以 PostgreSQL 加密四元组为唯一事实源，真实 UAT 只能从控制台按 `recipient_id` 单号码发起；live-test 下普通发送入口返回 `VENDOR_TEST_CONSOLE_ONLY`。高风险操作使用当前 Provider 二次认证与 5 分钟单用途令牌。完整设计证据保存在受限归档；公开快照以本条决策、PRD 和现行代码契约为准。
-- 原因：TTY 可以守住 secret 文件边界，但无法满足所有日常操作页面化、可恢复进度和最小权限协作；把 root 能力收敛为严格 Unix Socket 协议，同时让浏览器只发送端到端密文，可在不提升 API 权限的前提下完成安全交付。
-- 影响：AGENTS/PRD 安全契约、系统配置页、Provider 二次认证、测试号码 schema、浏览器 WebCrypto、控制 API、systemd agent、worker fail-closed 状态、OpenAPI、Mock-only CI/G2 与远端演练。凭据轮换用 root 私有 previous/new/phase 事务覆盖 active 切换、运行时重建和新旧两次 GetBalance 验证；失败的独立 critical 层不得被既有 manual pause 遮蔽，崩溃恢复成功前禁止 resume。marker 缺失时只有根 `.env` 再次通过严格纯 Mock 验证才可替换首次激活前凭据。测试号码另存不可解密的全版本 HMAC 索引投影，缺版本时 UAT fail-closed，并由管理员在页面重录同一号码刷新。每日 100 个计费条、uncertain 占额和 GetBalance-only 预检继续有效。
+D127 退役了测试主机的凭据控制面，D128 随后下线真实联调页面。现行环境与凭据边界见 [AGENTS 规则 38](../AGENTS.md)。
 
 ## D028 high-risk 开发更新使用完整门禁和受控自举
 
-- 决策：D026 中“普通快速更新直接拒绝 high-risk”由本决策取代。唯一入口仍是 `scripts/test_update.sh --ref origin/<branch>`；high-risk 必须先在隔离 Compose project 完整执行 CI/G2 与真实联调专项门禁，再进入 backend-safe 的暂停、密文 checkpoint、expand-only、不可变镜像和远端 verified 状态机。首次更新 test-update 控制面自身前，先独立安装同 commit、root-owned、manifest 锁定的 host-control bootstrap；driver 只在正常 manager 尚未声明 high-risk capability 时使用该固定 wrapper。禁止 raw Git、rsync、手工 Compose 或风险降级。
-- 原因：仅拒绝 high-risk 会让安全控制面无法通过开发阶段唯一更新入口自举；在本地与服务器维护两份分类又会漂移。共享 Python 分类合同、完整门禁提升和一次性可信 bootstrap 可在不接触数据、不跳过生命周期锁的前提下闭环控制面自升级。
-- 影响：快速更新 driver/manager/contract、root-owned secure-access 资产、一次性安装器、CI/G2 时长和运维手册。未知/破坏性路径继续 fail closed；管理员初始化、正式 Key、测试号码和真实激活仍是独立流程。
+原方案通过完整门禁和主机自举来更新含真实联调配置的测试环境。D125、D126 退役了自举与快速更新链，现按精确 CI 通过的提交重建纯 Mock 环境。[共享测试重建](../MAINTENANCE.md#按需测试部署)
 
 ## D029 真实联调增加窄化的应用 API UAT 入口
 
-- 决策：保留普通 `/api/v1/messages/send` 与 Web 发送的 `VENDOR_TEST_CONSOLE_ONLY` 边界，只增加 `POST /api/v1/messages/uat-send`。它必须使用有效 `X-Api-Key`，请求仅允许 `notice`、一个手机号、直接内容或已审核模板（`template_id`+`template_params`）、可选签名和必填 1–32 位 `biz_id`，拒绝定时、验证码、营销和额外字段。API 先消费应用限流并校验通知权限，再要求 live-test 与 agent 新鲜受控，随后用全版本 HMAC 从 PostgreSQL 定位 active recipient，且数据库所有保留版本 digest 必须与当次输入完全一致；明文不进入 SQL、日志或持久层，只把已有加密四元组交给相同 pipeline。worker 加载分片时与号码维护共享同一 advisory xact lock 并再次检查 active recipient，queued/sending 测试批次在终态前阻止号码停用或删除；控制状态损坏或过期通过 Redis 原子命令写入两个独立 agent-stale critical pause 键，写入未确认即保持 503。继续执行每日 100 个计费条、uncertain 占额、应用限流和 24h 幂等。
-- 原因：开发测试需要验证真实的 `X-Api-Key → API → pipeline → queue → carrier` 应用接入链路，但直接放开普通发送会扩大类别、批量、定时和模板表面。独立窄入口可以复用生产链路，同时把真实影响固定在已登记号码和单条通知。
-- 影响：AGENTS/PRD/OpenAPI、messages API、测试号码 HMAC 查询、审计覆盖、真实联调手册和 high-risk 快速更新门禁。创建入口和发布本身不发送短信；每次真实 API UAT 仍须操作者明确确认。
+D128 下线了通过应用 API 触发单号码真实 UAT 的入口，D129 随后删除专用表。应用接入按现行发送契约在 Mock 环境验证。[接口契约](../openapi.yaml) · [本地测试](LOCAL_TESTING.md)
 
 ## D030 安全日报通过 UI 配置并由独立 Resend 伴生容器投递
 
@@ -256,15 +245,11 @@
 
 ## D037 快速更新持续验证受控基线到唯一迁移头
 
-- 决策：CI 必须从受控测试环境已记录的兼容基线 `0021_approval_legacy_default` 持续静态验证到仓库唯一迁移头，而不是只检查最新单个迁移。快速更新只接受可静态证明的字面量 SQL；数据回填允许 `UPDATE/INSERT`，触发器或约束替换必须在同一迁移成对出现，动态 SQL、删除数据、收缩列和重命名仍 fail closed。`0025` 在首次进入受控环境前改为保留 `auth_version` 与 `security_version` 双列，并以有序触发器事务级同步；旧、新 writer 在滚动窗口内均可安全工作。
-- 原因：受控环境停在 0021 时，原门禁直到远端 prepare 才逐个遇到 0023 的动态 SQL和 0025 的列重命名，导致完整 G2 已绿但发布仍在 `migration_check` 阶段失败关闭。只验证某个历史终点也会在新增迁移后静默漏检。双列同步把 contract 延后到全部旧 writer 已退场且有独立迁移/发布证据之后。
-- 影响：快速更新迁移检查器、0025/0026、schema v1.6.27-hotfix、迁移双建库合同和真实 PostgreSQL 安全会话测试。受控更新仍保留数据库、volume 和运行态目录；检查失败不得 stamp、手工改库或绕过唯一入口。将来增加迁移时，唯一头测试会自动把新 revision 纳入 0021→head 的完整兼容列车。
+旧快速更新链逐项检查历史迁移区间，随 D126 退役。当前首个 Alembic 迁移使用建库基线，后续手写迁移并核对两种建库结果。[数据库迁移期限](../MAINTENANCE.md#数据库迁移期限)
 
 ## D038 host-control 资产集合同时约束路径分类与精确提交绑定
 
-- 决策：快速更新合同以单一 `HOST_CONTROL_PATHS` 集合把全部 root-owned host-control 源资产归为 high-risk；shell driver 的固定资产数组必须由测试逐项与该集合一致。public cutover 可继续把已验真的发布元数据剥离为非运行态，但任何未在例外集中的 host-control 资产必须先通过 high-risk 分类，随后由 capability 的 `source_commit` 与目标 commit 字节级比较；发生变化时只接受已安装的同目标 commit 快照。
-- 原因：迁移检查器已按精确目标提交安装，但 `check_test_update_migration.py` 和 `run_with_lifecycle_lock.py` 未纳入路径分类，导致 cutover 在到达已有的精确 host-control 校验前被通用 `deploy/` 禁区拒绝。分别维护 Bash 资产表和 Python 风险表会在新增控制面文件时再次漂移。
-- 影响：普通 `deploy/` 未知路径仍 fail closed，不新增上传源码、手工 Compose 或风险降级入口。host-control-only 变更也会执行 high-risk 门禁；切换运行 checkout 前仍必须先从服务器取得并安装已审核目标 Git object，安全入口保持 inactive。
+旧测试更新按主机控制资产分类并逐字节核对目标提交。D125–D127 退役了相关切换入口和测试主机控制面。当前测试部署先核验目标 commit 的 CI。[共享测试重建](../MAINTENANCE.md#按需测试部署)
 
 ## D039 API 固定双进程并以数据库会话租约选举心跳巡检实例
 
@@ -274,31 +259,11 @@
 
 ## D040 日常维护复用 CI 证据并把恢复成本限制在实际风险
 
-- 决策：日常入口改为 `MAINTENANCE.md`。测试发布只接受同仓库、已推送且 `ci-gate` 成功的
-  不可变 commit，只构建受影响镜像，不重复组件测试或 G2。CI 与测试发布共用受保护路径
-  分类。无迁移更新不创建数据库 checkpoint；普通后端无迁移只等待 submitting/retrying，
-  high-risk 或迁移才额外等待 uncertain。有迁移仍要求 expand-only 和密文 checkpoint。
-  无迁移切换/验收失败自动恢复旧 commit 与应用镜像并记录 `rolled_back`；schema 永不自动
-  回退。`main` 以 `ci-gate` 为唯一 required check。
-- 原因：原流程在 PR、test_update 和生产 promotion 多次执行相同测试/扫描，并让所有后端
-  改动承担整库 checkpoint、uncertain 清零和人工修复成本，反馈时间与真实风险不匹配。
-  commit 级 CI 证据、不可变 image ID 和运行态健康检查已经能证明未改变的事实，无需重复
-  计算；数据库迁移、PII/密钥和真实发送边界仍需保留严格保护。
-- 影响：测试更新 driver/合同/状态机、CI 分类、AGENTS/CLAUDE/BOOTSTRAP/AUTOPILOT 与运行
-  手册。管理员初始化、正式 Key、测试号码、数据库和 volume 仍完全独立且默认保留。
+旧测试更新按风险选择检查点和增量构建，以便保留测试数据。D126 将共享测试改为按需重建。`ci-gate` 仍须绑定即将部署的精确提交。[共享测试重建](../MAINTENANCE.md#按需测试部署)
 
 ## D041 发布镜像只扫描一次并自动生成生产清单
 
-- 决策：候选四镜像内容执行一次 digest 固定 Trivy HIGH/CRITICAL 扫描；promotion 回拉最终
-  RepoDigest 后必须逐项证明 image ID 与候选一致，随后复用候选扫描摘要，不对同一内容二次
-  扫描。production `manifest.json` 由 `scripts/create_release_manifest.py` 从最终证据自动
-  生成并经原 exact-field 合同自校验。数据镜像门禁只在 PostgreSQL/Redis changed 时运行，
-  PostgreSQL changed 才要求备份变更与恢复报告。
-- 原因：RepoDigest 与 image ID 的内容地址绑定使二次扫描不增加独立信息，手工抄写四镜像
-  ref/ID 反而引入漂移和操作错误。把门禁绑定到同一内容、把清单机械字段自动化可缩短生产
-  准备，同时不降低漏洞、备份、迁移和运行态验证。
-- 影响：`verify_release.sh`、发布证据 writer、生成器、发布文档与合同测试。registry 身份
-  验证失败、image ID 不同、候选报告被修改或缺失时仍 fail closed。
+旧清单生成器已经退役。Release Gate 为候选镜像出具扫描结果、SBOM 与 attestation。提升时逐项核验最终 RepoDigest 对应的 image ID，生产受控入口接收四个固定镜像引用。[生产发布](../MAINTENANCE.md#生产发布)
 
 ## D042 数据库连接按进程和组件复用有界池
 
@@ -437,42 +402,15 @@
 
 ### BLOCKED-D019 T4.7 G0 被审批额度与网络沙箱阻断
 
-- 解决状态：2026-07-12 执行权限恢复后原命令通过；Docker 29.4.0、npm registry、Node 20 容器依赖重建、生产依赖零漏洞、构建/类型/25 项前端测试及迁移双建库一致性均已验证，D019 已解除。
-
-- 任务：M4/T4.7 生命周期、分区滚动与全仓回归门禁。
-- 现象与完整错误：T4.7 的 20 项定向测试、真实 owner 分区维护、运行态 DML 清理及全量后端 407 项测试均通过（services coverage 83.51%）；提交前的迁移一致性命令被自动审批以 `You've hit your usage limit` 拒绝，Node 20 容器前端门禁随后因 Docker socket `permission denied` 无法启动，本机依赖重建又因 registry DNS `ENOTFOUND` 无法完成。
-- 尝试 1（假设/动作/结果）：假设已批准的迁移检查可直接复验；原样申请受控执行 `uv run python scripts_support/check_migration.py`，审批系统因额度耗尽拒绝，并明确禁止绕过。
-- 尝试 2（假设/动作/结果）：假设前端锁文件可由既有 Node 20 镜像独立验证；原样执行容器 G0，Docker API 权限被拒；转用现有本机依赖时确认其来自 Linux 容器，缺少 macOS ARM Rolldown 原生绑定，不能作为绿色证据。
-- 尝试 3（假设/动作/结果）：经用户授权按 lockfile 重建依赖；首次暴露 npm 用户日志目录不可写，改用允许写入的 `/tmp` 缓存后取得明确根因：registry 请求持续 `getaddrinfo ENOTFOUND`，按环境故障上限停止重试。
-- 是否位于 G2 关键路径：是；迁移一致性与干净 Node 20 前端构建/测试均由 `verify_all.sh` 强制执行。
-- 影响面：T4.7 实现和后端证据已保留，但不得勾选完成、不得提交为功能完成，也不得越过串行协议进入 T4.8；ECharts 6.1.0 已在 package.json/package-lock.json 锁定，不是缺失项。
-- 最小安全降级（如适用）：无。跳过双建库比对、改用 Node 22/残缺 node_modules 或降低 G0/G2 均会削弱权威门禁。
-- 建议人工动作：恢复工作区审批额度及 Docker socket/registry 网络访问；随后在隔离工作树原样执行 `cd backend && UV_CACHE_DIR=/tmp/sms-platform-uv-cache uv run python scripts_support/check_migration.py`，再执行根目录 Node 20 容器前端完整门禁。两者全绿后将 T4.7 改为 `[x]`、解除 D019 并继续 T4.8。
+建设期的迁移与前端检查曾受执行权限和依赖网络阻塞。权限恢复后原门禁通过，D019 已关闭。
 
 ### BLOCKED-D01 Alembic 单次执行整份 schema 与 asyncpg 不兼容
 
-- 任务：M0/T0.4 schema、Alembic 基线与 DBA 权限验收。
-- 现象与完整错误：SQLAlchemy 文本路径会把注释中的 JSON 冒号识别为绑定参数；原样 DDL 到达 asyncpg 后报 `cannot insert multiple commands into a prepared statement`。
-- 尝试 1（假设/动作/结果）：假设 `op.execute(str)` 可执行全文；实际在发送数据库前报 `A value is required for bind parameter '2'`。
-- 尝试 2（假设/动作/结果）：假设 SQLAlchemy `DDL` 可绕过绑定；它对 schema 中的百分号做模板替换，报 `unsupported format character`。
-- 尝试 3（假设/动作/结果）：自定义原样 DDL 编译器，成功保持全文字符不变；asyncpg prepared statement 明确拒绝多条命令。
-- 是否位于 G2 关键路径：是；数据库必须可从空库可靠建立。
-- 影响面：无法同时满足“asyncpg”与“整文件只调用一次 op.execute”两个约束；审批系统额度不足还阻止了本会话通过 stdin 导入 `deploy/seed.example.sql`，静态 seed 文件未修改。
-- 最小安全降级（如适用）：继续使用 asyncpg；首迁移从唯一 `schema.sql` 读取全文，以识别字符串、标识符、嵌套注释和 dollar quote 的内置解析器按顶层分号无损切分，在 Alembic 同一事务内逐条 `op.execute`。测试断言所有切片重新拼接与原文件逐字相等。全新 PostgreSQL 16 空库迁移成功，`sms_app` 非超级用户/无建库建角色权限，audit INSERT 成功且 UPDATE/DELETE 均被拒绝。
-- 建议人工动作：若必须坚持单次 `op.execute`，批准 migrate 专用同步 PostgreSQL 驱动并重新评审锁定栈；工作区审批额度恢复后重跑 BOOTSTRAP 第 3 节 seed 导入命令。
+asyncpg 的 prepared statement 每次只能执行一条 SQL。首个 Alembic 迁移按顶层分号无损拆分规范 schema，在同一事务逐条执行，双建库测试核对结构。[基线迁移](../backend/migrations/versions/0001_schema_v16.py) · [迁移基线测试](../backend/tests/test_migration_baseline.py)
 
 ### BLOCKED-D02 迁移一致性临时容器被工作区审批额度阻断
 
-- 解决状态：2026-07-11 审批额度恢复后原命令通过，双空库表/列/索引/约束集合一致；seed-dev 容器集成与 0600 密钥文件验收通过，D02 已解除。
-
-- 任务：M0/T0.6 机判资产与 seed-dev。
-- 现象与完整错误：`uv run python scripts_support/check_migration.py` 需要创建临时 PostgreSQL 16 容器；沙箱内报 Docker API permission denied，按权限升级重试后审批系统返回 `workspace is out of credits`。
-- 尝试 1（环境重试/结果）：在默认沙箱运行完整检查器，Docker socket 被拒绝；诊断增强后确认不是检查器 SQL 或容器参数错误。
-- 尝试 2（环境重试/结果）：按沙箱规则申请受控升级执行同一命令，自动审批因工作区额度耗尽拒绝。
-- 是否位于 G2 关键路径：是；`verify_all.sh` 必须比较 schema.sql 与 Alembic 的表/列/索引/约束集合。
-- 影响面：检查器与 seed-dev 单元行为已实现且 6 项定向测试通过，但双空库真实比对尚无绿色证据；不得将 T0.6 或 M0 标为完成。
-- 最小安全降级（如适用）：无。跳过迁移一致性会削弱 G2，改用其他 Docker 调用路径会绕过明确的审批拒绝，均被 AUTOPILOT 与执行政策禁止。
-- 建议人工动作：为工作区补充审批额度；恢复后只需执行 `cd backend && uv run python scripts_support/check_migration.py`，通过后把 T0.6 改回未完成状态，继续 seed-dev 容器集成验收。
+空库迁移一致性验证曾受本机容器权限阻塞。权限恢复后已完成双建库比对，现行检查入口是[迁移一致性脚本](../backend/scripts_support/check_migration.py)。
 
 ### BLOCKED-Dnn 标题
 
@@ -488,14 +426,7 @@
 
 ## ENV-D03 M1 G1 无法访问 Docker 执行环境
 
-- 解决状态：2026-07-11 权限恢复后使用空闲宿主端口完整重跑通过；Compose、安全权限、迁移、契约、81.33% 覆盖率与 seed-dev 均绿色，D03 已解除。
-
-- 任务：M1 `bash scripts/verify_milestone.sh M1` 权威门禁。
-- 现象：门禁的规格检查、Ruff、Mypy 与 140 项后端测试全部通过；进入 Docker 前端门禁时，本机 Docker socket 返回 permission denied。
-- 环境重试 1：在默认沙箱原样运行权威门禁，Docker API 拒绝访问。
-- 环境重试 2：申请受控提权原样运行同一门禁，审批系统返回 `workspace is out of credits`，并明确禁止绕过或间接执行。
-- 影响面：T1.10 已完成并经 G0 验收，但 M1 不得打 `m1` tag，也不得越过 G1 进入 M2。
-- 恢复动作：工作区 owner 补充提权审批额度后，在隔离工作树原样执行 `UV_CACHE_DIR=/tmp/sms-platform-uv-cache VENDOR_MOCK=1 AUTH_MOCK=1 bash scripts/verify_milestone.sh M1`；全绿后更新 PROGRESS、打 tag `m1` 并进入 T2.1。
+建设期因 Docker 不可用而暂停的 M1 门禁，已在执行权限恢复后通过。该里程碑入口已随 D057 退役。[维护流程](../MAINTENANCE.md#日常开发)
 
 ## D050 Redis 故障域采用三个独立托管端点
 
@@ -513,55 +444,19 @@
 
 ## D051 公有快照首次切换使用可恢复的职责拓扑 bootstrap
 
-- 决策：无历史公有快照首次跨越旧单 Redis/`sms_app` 边界时，只有操作者明确确认后才允许已安装、目标 commit 绑定的 root-owned bootstrap 在服务器本机生成缺失的 11 个独立凭据。它备份旧权威 secrets 与根 `.env`，保留旧 runtime generation、PostgreSQL、全部 Docker volume 和运行态目录；先在旧 broker 旁启动 auth/control，正式 broker 与七职责角色只在快速更新 checkpoint 后切换。
-- 失败语义：准备中任一步失败都停止新 Redis 域并恢复旧权威 secrets、旧 runtime target 与旧 Redis image 标签；新生成的失败现场和旧凭据备份均保留，禁止清库、删卷或自动初始化其他数据。apply 失败继续沿用迁移后的 fail-closed 规则，不做 schema 逆迁移。
-- 原因：公有快照目标 Compose 已要求三域 Redis 与七个独立数据库角色，而旧测试机没有这些凭据和服务；只把路径加入 high-risk 分类会在 pause 前失去 control Redis，只先改 secrets 又会形成不可恢复的半切换。
-- 影响：host-control 固定资产、快速更新 manager、公开快照 runbook 和服务器一次性操作。管理员、正式厂商 Key、测试号码与真实联调激活仍不属于此 bootstrap。
+一次性自举曾用于旧测试机从单 Redis 和共享数据库账号切换到职责隔离的部署。D125 退役跨历史切换入口，D126 改为纯 Mock 重建。[共享测试重建](../MAINTENANCE.md#按需测试部署)
 
 ## D052 测试更新不再等待托管 CI
 
-- 决策：公开主仓库继续运行 `ci-gate` 和按风险分类的 CI/G2，作为异步质量证据；`main`
-  不配置 required check。开发者完成必要定向测试并推送不可变 commit 后，唯一快速更新
-  入口不查询 GitHub Checks API、不等待 CI，也不在本地重复组件测试或 G2，直接执行镜像、
-  expand-only 迁移和运行态验证。
-- 原因：测试阶段需要尽快暴露真实服务器问题；把托管队列和完整 G2 同时设为合并、driver
-  的串行前置，会重复等待并拖慢联调。目标 commit、同仓库身份、镜像摘要、数据库 checkpoint、
-  host-control 快照、fail-closed 状态机和最终 `state=verified` 仍提供部署边界。
-- 影响：本决策取代 D034、D040 中“`ci-gate` 是 required check 且 test_update 必须验证
-  绿色结果”的部分；生产 Release Gate、最终 SHA 的完整质量/安全/G2 与四镜像扫描不变。
+原方案允许在托管 CI 完成前更新测试机。D053 收紧了高风险更新，D126 退役快速更新链。当前共享测试只重建精确 `ci-gate` 已成功的提交。[共享测试重建](../MAINTENANCE.md#按需测试部署)
 
 ## D053 风险分级测试门禁与同树提升
 
-- 决策：D052 的“所有测试更新均不验证托管 CI”由本决策取代。普通 `web-only` 和
-  `backend-safe` 无迁移更新仍允许 CI 并行运行；high-risk、迁移或 host-control 更新在
-  `apply` 前必须验证目标 commit 上由 GitHub Actions 应用产生的精确 `ci-gate=success`。
-  `main` 继续以 `ci-gate` 为唯一 required check。PR 分支在测试环境完成 verified 与表面
-  验收后 squash merge；若新 main 与已验证分支 tree 完全一致，则以 `promote` 只替换
-  Git commit 身份，不重建相同镜像、不重跑迁移。
-- 原因：低风险联调需要短反馈环，高风险边界不能把异步证据当作可选；squash 只改变提交
-  身份时重复构建和部署不增加安全事实。精确 commit、GitHub Actions app 身份与 tree
-  等价验证可同时消除同名状态伪造和无效重复工作。
-- 影响：新增统一 `plan` / `build` / `apply` / `status` / `promote` 入口、GitHub `test`
-  Environment Deployment 记录和本地严格解析的 `.env.test-update`。CI 在高风险 PR 中
-  运行 integration 模式，并按路径加入性能/release-control（其中性能部分后由 D059
-  取代）；人工、定时和生产候选仍保留完整 11 阶段。管理员初始化、正式 Key、测试号码、
-  数据库与 volume 继续完全独立。
+原方案先验收分支，再把同一棵树提升为主干版本。D126 退役了增量更新和同树提升；共享验收默认使用合并后的精确主干提交。[共享测试重建](../MAINTENANCE.md#按需测试部署)
 
 ## D054 公开工作区禁止跨历史 Git 对象切换
 
-- 决策：本决策取代 D051 中“通过日常快速更新完成公有快照首次切换”的入口设计。当前公开
-  工作区不得添加私有归档 remote、fetch 私有 commit、创建私有 ref 或生成/上传私有 Git
-  pack；`scripts/test_update.sh` 明确拒绝旧的 `--public-snapshot-cutover` 参数。服务器端
-  已安装的兼容资产只为保留既有运行态恢复能力，不构成新的可执行授权。
-- 迁移边界：无共同历史的测试服务器基线必须另立变更单，在不属于公开工作区的隔离临时
-  证据仓库和受控维护窗口中完成。评审必须覆盖逐文件公开快照验真、PostgreSQL/volume
-  保留与回退、25 件 secrets、三域 Redis、七职责数据库角色和证据清理；最终服务器
-  HEAD/origin 直接绑定公开 commit，任何私有 URL、ref、commit 或对象不得回流公开工作区。
-- 原因：即使最小 pack 不含完整提交历史，把私有来源 commit/tree 对象导入公开工作区仍会
-  扩大误推送、对象残留和后续开发误用风险，也与 `PUBLICATION.md` 的无私有对象边界冲突。
-- 影响：当前旧测试服务器基线不在公开对象库时，日常 `plan/apply` 按设计失败关闭；完成
-  单独基线迁移前不得用 raw Git、Compose、临时 ref 或旧参数绕过。正常同历史更新和
-  `promote`、数据库/volume 保留、真实联调控制面均不变。
+公开工作区禁止引入私有仓库的对象、引用或远端地址，以免误推送或遗留私有历史。D125 已退役原测试机跨历史切换入口，公开仓库的隔离要求继续适用。[公开仓库边界](../PUBLICATION.md#安全边界)
 
 ## D055 青鸾成为根路径唯一前端
 
@@ -580,118 +475,23 @@
 
 ## D056 Owner PR 在精确 push CI 成功后自动合并（历史方案）
 
-> 当前公开仓库不提供此自动合并工作流；以下保留历史设计，现行流程以
-> MAINTENANCE.md 为准：自动 Draft、用户授权、精确 CI 与实际 GitHub 合并条件、人工 Ready/合并。
-
-- 决策：owner 的同仓非 `main` 分支继续自动创建 Draft PR；对应 `.github/workflows/ci.yml`
-  push run 成功后，独立 `workflow_run` 校验 workflow 路径、事件、actor、head repository、
-  branch 和 head SHA，再把唯一匹配的开放 PR 改为 Ready 并请求 squash auto-merge。
-- 安全边界：自动化不使用 `--admin`，不自行伪造 check，也不处理 fork、人工、定时、失败、
-  cancelled、`main` 或 SHA 已漂移的 run。required `ci-gate`、会话解决、分支保护和冲突仍由
-  GitHub 决定是否真正合并；任何匹配歧义或字段不一致均失败关闭。
-- 交付语义：自动合并只表示仓库集成完成，不表示测试服务器 `state=verified`。默认对合并
-  后的精确 `origin/main` 执行 `plan` / `apply` / `status`；若分支已提前验证且 tree 相同，
-  仍可使用 `promote`。本决策取代 D053 中“必须先完成分支环境验收再合并”的默认顺序，
-  但不放宽 high-risk、迁移或控制面更新在 `apply` 前的精确 `ci-gate` 要求。
-- 效率约束：自动合并消除人工转 Ready 和点击合并；只有 squash merge tree 与 PR head
-  tree 完全一致，且原 head 的精确 `ci-gate` 仍为 GitHub Actions success 时，才把该证据
-  复用于 merge SHA，避免重复 G2。开发默认从最新 `main` 创建非堆叠分支，避免父 PR
-  squash 后对子 PR 重放。
-- 落后处理：自动合并前先读取 PR 的 `mergeStateStatus`；`BEHIND` 时明确失败关闭并提示
-  把 base main 合入 PR 分支后重新推送（`GITHUB_TOKEN` 产生的分支更新不会触发 push CI，
-  自动化无法在内部自证新 head）；`DIRTY` 时同样明确失败并保留 PR 供人工处理，避免
-  `--auto` 在严格分支保护下无限排队直到 12 分钟超时。
+历史方案会在 owner 分支 CI 通过后自动请求合并。现行工作流只自动创建草稿；维护者在精确提交通过 CI 且获得合并授权后转为 Ready，按分支保护执行 squash merge。[维护流程](../MAINTENANCE.md#日常开发)
 
 ## D057 维护期开发与测试部署解耦
 
-- 决策：`MAINTENANCE.md` 是唯一日常流程入口；建设期任务清单和分阶段门禁入口退出后
-  已从工作树删除，历史通过 Git 查阅。编码循环运行定向测试，提交前才运行
-  `scripts/dev_check.sh --changed`，普通维护工作不再默认绑定测试服务器。
-- 元数据分类：`test_update_contract.py` 把 `.github/**` 与受信任的操作文档视为无运行时
-  变更，因此包含工作流/文档提交的 main 不再阻塞后续快速更新的差异分类；`.github/` 的
-  CI 门禁仍由 `classify_ci_changes.py` 按 G2 全量执行，未放宽受保护变更约束。
-- 测试部署：只有需要共享环境验收时，才默认对合并后的精确 `origin/main` 执行
-  `scripts/test_update.sh apply --ref origin/main`。`apply` 已验证最终 `state=verified`；
-  `plan` 和独立 `status` 分别降为可选预览与后续诊断。分支部署仅作为明确例外。
-- 门禁边界：受保护变更的精确 `ci-gate`、G2、迁移 checkpoint、失败关闭、应用镜像回退、
-  生产 Release Gate、Trivy/SBOM/镜像身份和所有数据安全规则均不变；只移除重复执行与历史
-  文案耦合。
+开发时运行定向测试，提交前运行 `scripts/dev_check.sh --changed`；有共享验收需求时再部署。D126 用精确主干提交的 Mock 重建取代了早期的增量更新步骤。[维护流程](../MAINTENANCE.md#日常开发) · [共享测试重建](../MAINTENANCE.md#按需测试部署)
 
 ## D058 合并提交主动验真并精确清理短期分支（历史方案）
 
-> 当前公开仓库没有执行以下自动派发与清理流程的工作流；CI 中的受信任证据复用与
-> dispatch 校验入口仍保留，但不代表自动化已启用。现行验真流程见 MAINTENANCE.md。
-
-- 问题：使用仓库 `GITHUB_TOKEN` 完成 squash merge 时，GitHub 不会再由该 token 产生的
-  普通 `push` 事件启动新 workflow；仓库的自动删分支设置也未在实测中删除 owner 分支。
-  因而 PR head 已有绿色证据，但 merge SHA 缺少 `ci-gate`，远端短期分支仍需人工清理。
-- 决策：owner PR 合并后先重新校验 PR number、base、head SHA、同仓身份和 merge SHA，
-  再创建只含 merge SHA 与 workflow run ID 的一次性 tag，通过允许由 `GITHUB_TOKEN`
-  触发的 `workflow_dispatch` 启动现有 CI。内部三个输入必须全有或全无，tag、事件
-  `GITHUB_SHA`、merge commit、PR head 和原 head `ci-gate` 逐项绑定；普通人工 dispatch
-  不带内部输入，仍执行完整 CI。
-- 复用与降级：merge tree 与 PR head tree 相同且原精确 `ci-gate` 成功时，只运行稳定规格
-  检查并在 merge SHA 生成新的 `ci-gate`，不重复组件测试或 G2；证据缺失、API 暂时不可用
-  或 tree 不同则在 merge SHA 完整运行，绝不把“无法验证”当作成功。一次性 tag 在 dispatch
-  后以精确 lease 删除。
-- 分支清理：PR 确认已合并并成功派发主干验真后，查询远端 head ref；已由 GitHub 删除视为
-  幂等成功，否则只有该 ref 仍精确等于原 CI head SHA 时才以 `--force-with-lease` 删除。
-  若分支并发前移则删除失败并保留新提交。每个分支的自动化互斥，跨分支合并依靠唯一 PR、
-  head/merge SHA、tree 与临时 tag 独立绑定，不使用 PAT、`--admin` 或无条件 REST DELETE。
+旧方案用临时 tag 派发主干验真并复用 PR 检查结果。现行流程对合并 SHA 独立执行 CI，缺失时手动派发完整检查；清理分支前核对远端 ref，保留合并后新增的提交。[维护流程](../MAINTENANCE.md#日常开发)
 
 ## D059 性能冒烟退出 PR 阻塞链
 
-- 决策：本决策取代 D053 中“高风险 PR 按路径加入性能门禁”的部分。PR 仍执行组件门禁、
-  G2 integration 和按路径选择的发布控制烟测，但不再运行性能冒烟；元数据不可靠时其余
-  门禁仍按完整档失败关闭。
-  每日定时、人工完整运行、需要失败关闭为完整档的 `main` 更新与生产候选继续执行默认
-  时长、默认负载和原阈值的完整性能门禁。
-- 原因：Hosted runner 最近五次性能阶段稳定消耗约 4 分 17 秒，而受理与 verify P95
-  长期保有较大阈值余量；将其作为每个受保护 PR 的同步阻塞证据，反馈成本高于即时收益。
-  性能门禁曾发现单 API 进程容量问题，且仍是 NFR-01 唯一自动整栈量化证据，因此只降低
-  执行频率，不删除脚本、不缩短采样、不放宽阈值。
-- 影响：PR 反馈缩短约 4 分钟；性能回归的发现窗口扩大到下一次成功的每日、人工或生产
-  候选门禁。`perf_smoke.py`、`docs/PERFORMANCE.md`、NFR-01 追踪、本地按需完整复验和
-  Release Gate 均保留。
+性能冒烟最初只退出 PR 的阻塞检查。D097 将负载压测移出全部日常 CI/G2，只在隔离环境专项执行并按提交与镜像归档。[专项性能验收](PERFORMANCE.md)
 
 ## D060 无共同历史的测试服务器以一次性 public bundle 建立公开基线
 
-- 决策：D054 所要求的独立跨历史变更采用一次性、目标 commit 绑定的 public bundle
-  激活流程。隔离 checkout 必须只含规范公开仓库 `main` 的完整可达对象，目标 commit
-  必须已有 GitHub Actions 精确 `ci-gate=success`；bundle 只发布
-  `refs/heads/main`，不得含 prerequisite、额外 ref、不可达对象、私有 URL、私有 commit
-  或私有对象。本地 driver 固定为 `prepare → build → finalize`：build 从稳定 bundle
-  的原始 blob 逐路径物化私有规范 context，在每张镜像构建前后复验路径/mode/内容，并
-  以固定 Docker argv 自行 build/inspect/save；finalize 不接收手工 image ID，而从同一
-  冻结身份一次生成 manifest/request。API/Web 必须同时构建 `linux/amd64` 不可变镜像，
-  并逐一绑定 image ID、archive SHA-256、`org.opencontainers.image.version`、
-  `org.opencontainers.image.revision=target` 与
-  `com.sms-platform.schema-revision=0039_manual_job_outbox`。服务器当前迁移头必须与
-  目标相同，本流程不运行 Alembic、不创建 checkpoint，也不允许 expand 或 contract 迁移。
-- 保留与切换：root-owned host-control 先用同一 public bundle 的临时 public ref 安装，
-  随后固定
-  `baseline-prepare/apply/verify/status/finalize/cleanup` 状态机复用 high-risk 暂停、
-  不安全分片检查和既有服务验收。服务器 operator 身份固定为 UID/GID `1000:1000`，
-  不从当前主机动态放宽；active root 固定为 `0:1000 2770`，`backend`/`deploy` 固定为
-  `1000:1000 2770`。核心只把 `/opt/sms-platform` 作为目录交换边界，以 rename 保留并
-  迁移旧 `.env`、`deploy/secrets`、`backend/.venv` 三项 allowlist；
-  PostgreSQL、全部 Docker volume、三域 Redis、七职责数据库角色、运行态目录、正式厂商
-  Key、加密测试号码、当日账本与审计事实均保持原位且不得重建、轮换、清除或摘要化。
-  根目录使用同文件系统原子 exchange；API/Web、`vendor-control-agent` unit 或 verify
-  任一步失败时，按旧 root、旧 unit、旧镜像/服务恢复。回退不跨 schema，不回 Mock，
-  不清库、不删卷；回退不完整则保持两条发送 lane fail closed。
-- 终态与证据：只有目标 root/origin/tree、API/Web 标签与服务、迁移头、账本、Redis/角色/
-  volume 保留及正式联调安全投影逐项通过，test-update 状态才可成为 `verified`；随后
-  `baseline-finalize` 只把不可变 journal 确认为 verified，继续保留旧 recovery root，
-  同时保留旧镜像回退标签，不把“finalize”解释为删除恢复能力。只有随后表面验收全部通过，
-  才运行 `baseline-cleanup`，以可重入 tombstone 删除旧 root，严格删除并复核旧镜像
-  回退标签，并删除 incoming 中本次
-  `public-baseline.bundle`、`api.tar`、`web.tar`；必须保留 manifest/request、标准
-  test-update store 和 core journal。数据库、volume、secrets、正式 Key/号码、审计与
-  当前运行镜像也不得作为 cleanup 对象。临时 public ref 以精确旧值删除，本地隔离构建
-  材料只在确认本次临时目录后清理。完整执行合同见
-  `docs/runbooks/public-baseline-activation.md`；该入口完成一次后退役，日常部署恢复
-  `scripts/test_update.sh apply --ref origin/main`。
+旧测试服务器曾用一次性公开 bundle 跨越无共同历史的基线。该流程完成后失去合法输入，D125 退役其入口，公开工作区继续隔离私有 Git 对象。[公开仓库边界](../PUBLICATION.md#安全边界) · [共享测试重建](../MAINTENANCE.md#按需测试部署)
 
 ## D061 安全日报由主机采集器提供脱敏证据快照
 
@@ -722,42 +522,11 @@
 
 ## D063 同历史测试基线重对齐使用独立严格入口
 
-- 决策：日常 `classify-nul` 与 `apply` 的禁止路径保持不变；只为“服务器 commit 是目标
-  `origin/main` 的祖先、存在真实 expand 迁移前移”的旧测试基线提供一次性
-  `rebaseline`。它只额外接受两个固定运行控制脚本和枚举的非运行态文件；两脚本如有变化
-  必须完整成对出现，两者均未变化时不要求制造伪差异，并强制 API/Web 双镜像与 high-risk 路径。性能门禁脚本及其权威说明
-  `docs/PERFORMANCE.md` 只在该一次性入口按非运行态证据枚举，日常 `apply` 仍拒绝二者。
-- 证据：目标合并 commit 必须有 GitHub Actions 产生的精确 `ci-gate=success`。该 gate 只有
-  在同树 PR head 的 `backend`、`frontend`、`security`、`g2` 成功证据均完成绑定后才会成功，
-  因此合并 SHA 上按设计 skipped 的重复 jobs 不要求再次执行。
-  host-control 资产发生变化时，必须先按同一目标 commit 重装 root-owned 不可变快照。
-- 双端验证：driver 必须把 `apply` 或 `rebaseline` 写入最后上传的不可变请求；服务器不信任
-  本地分类结果，而是重新确认 `origin/main`、同历史祖先、API/Web、expand 迁移且无 cutover
-  证据，再以独立的严格 rebaseline 分类器复验完整差异。旧请求缺少该字段时只按 `apply`
-  处理，不能隐式获得一次性重基线权限。
-- 运行边界：服务器既有状态机继续负责两条 lane 暂停、submitting/retrying/uncertain 拦截、
-  AES-GCM 数据库 checkpoint、expand-only 迁移、应用镜像回退、verify 与 operator Git
-  读路径复核。跨历史、无迁移、分支 ref、未知禁止路径或任一证据缺失均失败关闭；不清库、
-  不删卷、不重建或轮换 secrets，不修改正式 Key、加密测试号码和真实联调控制状态。
-- 原因：历史积累差异不能通过扩大日常白名单消解；把已知基线修复单独建模，既能完成测试
-  环境追平，又让未来普通更新继续对运行凭据和发布控制改动保持拒绝默认。
+重对齐入口仅适用于指定的旧迁移区间。迁移头越过这些区间后，D125 退役了该入口及其恢复命令。[共享测试重建](../MAINTENANCE.md#按需测试部署)
 
 ## D064 主机快照从服务端临时 Git 仓库绑定目标 object
 
-- 决策：一次性主机快照安装不得向活动 `/opt/sms-platform/.git` fetch，也不得临时给其
-  group 写权限或改用 root Git。operator 从该 checkout 只读取得既有 `origin`，在服务器
-  `mktemp` 目录初始化临时 bare 仓库并只 fetch 审核过的目标分支；目标 ref 必须解析为外部
-  已绑定完整 CI 证据的 40 位 SHA，归档也只能从该临时仓库生成。
-- 验真：root 安装器继续以 staged 文件逐字节对照目标 Git object；安装期间仅通过固定临时
-  仓库的 objects 目录提供 `GIT_ALTERNATE_OBJECT_DIRECTORIES`，不把对象、ref 或 remote
-  写回活动 checkout。安装完成或失败退出都删除临时 Git 仓库；上传的锁定 cloudflared
-  二进制只在完整安装和 status 验证成功后删除。
-- 可靠性：快速更新 manager 对同一个固定 source refspec 最多执行 3 次 fetch，失败间隔
-  固定为 1/2 秒；每次 argv 完全相同，不改变 origin、ref 或 commit。全部失败时仍在发送
-  暂停、checkpoint、迁移和应用切换前阻断，不能降级为客户端源码上传或手工 Git。
-- 原因：受控更新会有意把活动 Git 元数据恢复为 operator group 只读，原安装命令却要求同一
-  operator 在其中 fetch，合同互相矛盾。隔离服务端取证仓库既保留“源码不是客户端上传”的
-  信任边界，也不扩大日常更新用户对活动 Git 元数据的权限。
+原方案从服务器端临时 Git 仓库验证测试主机控制资产，以保护活动 checkout 的 Git 元数据。D126、D127 退役了增量更新与该控制面；当前测试机按目标 commit 重建。[共享测试重建](../MAINTENANCE.md#按需测试部署)
 
 ## D065 性能客户端以有界 keep-alive 连接池和隔离状态测量 API 受理
 
@@ -778,46 +547,15 @@
 
 ## D066 Hosted G2 的 API 受理 P95 上限调整为 350ms
 
-- 决策：本决策只取代 D065 与 NFR-01 中 API 受理 P95 `<300ms` 的阈值部分，将权威 G2、
-  手工性能验收和全日 10 万条验收统一调整为 `<350ms`。30 RPS、持续 60 秒、2:3:5 类别
-  权重、两个 API worker、有界 keep-alive 连接池、HTTP 零失败、verify P95 `<2s` 和排空
-  `480s` 均保持不变；等于 350ms 仍失败关闭。
-- 证据：`add68bc232d58e309c8e50c64acc21248be0735f` 的最终 main 全量 CI 仅 PERF-01 失败，
-  观测为 P50 43ms、P90 173ms、P95 300ms，严格 `<300ms` 在边界相等时拒绝；同树 PR G2
-  已成功。该失败未伴随 HTTP 错误、功能门禁失败或其他性能口径变化。
-- 影响：API 受理预算放宽 50ms（约 16.7%），为 Hosted runner 的尾延迟保留有限余量；
-  PRD、脚本、契约测试和两份性能手册在同一提交中同步，后续不得通过环境变量继续扩大。
+350 ms 是早期 hosted G2 的严格受理 P95 上限。D067 将其调为 450 ms，D069 确立了现行普通受理上限。[专项性能验收](PERFORMANCE.md)
 
 ## D067 Hosted G2 的 API 受理 P95 上限调整为 450ms
 
-- 决策：本决策取代 D066 的 350ms API 受理门槛，将 NFR-01、权威 G2、手工性能验收和
-  全日 10 万条验收统一为严格 `<450ms`。30 RPS、持续 60 秒、2:3:5 类别权重、HTTP
-  零失败、verify P95 `<2s`、排空 `480s`、两个 API worker 和有界连接池均保持不变。
-- 证据：采用 D066 的 `149d925ff721b8b61630c69c7fa33866fbfd1176` 最终 main 全量
-  CI 仍仅 PERF-01 失败，观测 P50 50ms、P90 284ms、P95 389ms、P99 603ms；backend、
-  frontend、security 及其余 G2 阶段均成功。450ms 比该次 P95 高 61ms，避免用 400ms
-  形成不足 3% 的新边界余量。
-- 影响：相对原 300ms 预算总计放宽 150ms，但仍保持亚半秒、固定代码常量和等值失败；
-  PRD、脚本、测试与手册继续同提交同步，禁止环境变量覆盖或削弱其他性能门禁。
+450 ms 门槛由 D069 的普通受理 P95 < 2000 ms 取代。D097 将负载测量移至隔离环境，容量验收仍按场景记录实际延迟。[专项性能验收](PERFORMANCE.md)
 
 ## D068 迁移后 GetBalance 阻断使用原 update 的受控 verify 恢复
 
-- 决策：仅为精确 `0053_idempotency_scope → 0061_vendor_binding_outbox` rebaseline 在迁移、
-  checkout 和双镜像切换完成后发生的 `blocked/get_balance` 提供 host-bootstrap-only 的
-  `recover-rebaseline-verify`。入口要求从已审核提交新安装且自校验通过的不可变控制面快照；
-  快照身份与被恢复的应用提交分开校验，请求 target 必须与实际 HEAD 一致，实际 migration
-  head 必须为目标版本，错误类型为 `invariant_failed`，且两条 pause 仍由原 update id 持有；
-  普通 apply、其他 blocked step 或其他迁移均不接受。
-- 状态机：恢复先原子记录 `blocked → verifying/recover_verify`，随后完整重跑环境模式、预算、
-  pause 所有权、真实 GetBalance、服务健康和迁移头验收。成功进入 `verified` 并按既有流程
-  清理 pause；失败则 `verifying → blocked`，不释放 pause。中断后可从 `verifying` 重放；
-  若事件链能证明该 blocked 紧邻同一入口的 `recover_verify`，且 step 属于固定 verify 集合，
-  也允许再次重放。已 verified 时只复核精确身份并幂等返回，事件历史不改写。
-- 边界：入口不重跑或回退 schema，不切换镜像，不修改正式厂商 Key、测试号码、数据库、
-  volume 或 runtime secret；仍必须持有同一 lifecycle lock，也不能以手工状态编辑、直接
-  Compose 或跳过 GetBalance 代替。本地固定入口负责校验并传递 `.env.test-update` 中的厂商
-  origin，避免手工远端调用造成 marker 合同漂移。原因是迁移后 schema 不允许自动回退，
-  而一次外部探测或受控调用中断也不应迫使操作者破坏状态账本或清空环境。
+该入口仅用于特定旧迁移完成后余额查询失败的复验。D125 随重对齐流程一起退役了恢复入口；测试部署采用新的 Mock 重建流程。[共享测试重建](../MAINTENANCE.md#按需测试部署)
 
 ## D069 API 受理 P95 门槛放宽为 2000ms
 
@@ -1219,30 +957,7 @@
 
 ## D094 内部 Registry 建成前使用签名的生产离线镜像发布包
 
-- 决策：D041 的“同一候选只扫描一次、生产清单机械生成”继续有效；仅临时增加
-  `image_source=production-offline-docker-archive-v1` 的 schema v2 交付路径。正式制品称为
-  **生产离线 Docker image archive 发布包（镜像 OCI-compatible，不是 OCI Image Layout）**。
-  封闭包绑定 GitHub 非 local release evidence、attestation、离线索引、四个固定 archive 的
-  image ID/SHA-256/size，以及 Ed25519 `manifest.sig`。签名私钥不得进入仓库、生产、预生产或
-  发布包；生产只信任固定的 root-owned 公钥与 key ID。预生产和生产必须使用 manifest 字节及
-  包摘要完全相同的同一包。禁止人工 `docker load`、裸上传、现场构建、raw Compose 或跳过
-  manifest；上传、验签、导入、bootstrap 和普通更新均走受控入口。首次 bootstrap 仍是独立的
-  空主机流程，不能由 remote driver 偷走普通 prepare。失败保留 staging、release 状态和已导入
-  镜像供审计，禁止自动或人工无范围 prune。
-- 实现边界：该通道只覆盖 bootstrap、同包恢复和可选的无迁移四镜像整包更新；不实现选择性
-  archive、版本间离线更新迁移、历史包拼装、离线镜像包缓存复用或常驻自愈。空库 bootstrap
-  到 manifest head 的首次初始化不属于版本间更新迁移。archive 来源由固定 workflow
-  attestation、离线索引、manifest 签名和 SHA-256 证明；不自研 Docker tar 解析器，受控
-  `docker image load` 后逐镜像读回 ID、平台和 labels 才能继续。
-- 原因：公司内部 Registry 尚未建设，而生产网络不应因此直连 GitHub、Docker Hub 或临时接受
-  手工镜像。签名封闭包可在不降低 CI/G2、Trivy、SBOM、可重复构建、预生产同候选和双人审批
-  边界的前提下完成首发；它不是把 development archive 放宽为生产，也不把 Docker archive
-  误称为 OCI Image Layout。
-- 退出条件：内部 Registry、不可变 namespace、生产只读身份和按 manifest RepoDigest 拉取入口
-  建成；同一候选完成预生产提升/拉取/身份读回/失败恢复演练并获批准后，停止签发新的离线包，
-  恢复 D041 的 Registry promotion 路径。历史离线包和发布状态按审计保留期保存，不因退出而
-  prune。内网只读 Git、raw Compose 禁令、生产不现场构建、精确 commit、预生产、迁移/备份和
-  双人审批边界始终不变。
+内部 Registry 尚待建设时曾设计签名离线包，以免生产主机直连外网。主机现在只接受四个已核验的固定 RepoDigest，旧包不再作为导入或引导入口。历史发布证据按审计保留期保存。[生产发布](../MAINTENANCE.md#生产发布)
 
 ## D095 生产容器关闭 Docker 自动重启
 
@@ -1259,20 +974,7 @@
 
 ## D096 临时离线首发采用单构建检查点
 
-- 决策：本决策在内部 Registry 建成前取代 D043、D094 中 Release Gate 的重复质量门禁和
-  可重复构建要求。Release Gate 不再运行 source/backend/frontend/security/G2，不再接受父 Run
-  续跑参数，也不再执行第二次镜像构建、rebuild SBOM 或生成 `reproducibility.json`。它只对受保护
-  `main` 的精确 SHA 构建四镜像一次，逐镜像执行 Trivy HIGH/CRITICAL、生成候选 SBOM 与 archive，
-  随即上传固定检查点；独立关闭 job 从该检查点生成并 attestation schema v2 离线索引。关闭失败
-  只重跑失败 job，不重复构建和扫描。
-- 证据边界：schema v2 索引固定记录 `mode=single_build_temporary_exception` 和
-  `reproducibility_proven=false`，不得伪造可重复构建结论。精确 commit、四镜像 image ID、Trivy
-  结果、候选 SBOM、archive SHA-256/size、GitHub attestation、Ed25519 manifest、预生产同包和
-  生产受控导入继续保留。旧 schema v1 包仍可严格读取，但新 Release Gate 不再生成 v1。
-- 原因：临时离线发布的首要目标是尽快形成一个可验签、可受控导入的完整包；把已经完成的质量
-  工作和同一候选的镜像构建重复执行，会增加失败面，并在关闭阶段失败时丢失已完成制品。
-- 退出条件：内部 Registry 和 RepoDigest 提升路径完成预生产验收后，停止临时离线单构建流程；
-  是否恢复可重复构建作为独立决策处理，不阻塞当前首发。
+旧版离线索引和发布包签名已退役。Release Gate 仍对同一候选只构建一次，扫描镜像并为候选报告出具 attestation；可重复构建需要独立证据。[生产发布](../MAINTENANCE.md#生产发布)
 
 ## D097 性能压测退出全部日常 CI/G2 门禁
 
@@ -1546,18 +1248,7 @@
 
 ## D112 应用成本限流 v1 buckets → v2 环形槽必须双读合并
 
-- 决策：`consume_send_cost` 在同一 Lua 内用 Redis TIME 读取
-  `ratelimit:app:{id}:recipients|segments:buckets`（#606 前的 v1 Hash）与
-  `:v2` 环形槽，有效用量取 max 而非相加，只写 v2。首次放行把
-  `v1-v2` 差额写入当前环形槽，避免只加新请求权重时 max(v1,v2增长)
-  再放出一整份额度。v1 畸形、非 Hash 或
-  窗口内未来字段失败关闭。不 `DEL` 活动 v1。control ACL 增加 `+type`，
-  不增加 `KEYS/FLUSH*`。
-- 原因：直接切 v2 会把空环形槽当零，滚动升级时同一窗口获得第二份额度。
-- 影响：`app_ratelimit.py`、control Redis ACL、
-  `docs/runbooks/app-rate-limit-cutover.md`。
-- 修订：max 只表示「旧 writer 已冻结后的静态 v1 基线继承」，不是混跑时
-  两边独立增量的并集。业务请求不得把空 marker 写成 active；见 D115。
+旧格式迁移曾要求在 60 秒成本窗口内合并两代用量，以防重复放出额度。现行受理在同一段 Lua 中校验收件人数与计费条数的 v2 环形窗口，部署已退役旧写者切换步骤（D115）。[应用限流实现](../backend/app/services/app_ratelimit.py)
 
 ## D113 Transition Envelope 是 Canonical 事实，Due 索引不得单独存活
 
@@ -1592,46 +1283,11 @@
 
 ## D115 成本限流 v2 必须先冻结旧 writer 再激活
 
-- 决策：采用 #676 方案 A。全局 marker
-  `ratelimit:cost:writer_cutover` 由受控切换入口按
-  `preparing → old_writers_fenced → waiting_window → active_v2`
-  （失败 `aborted_closed`）推进。记录 schema_version、单调 generation、
-  目标 writer 版本、fence_time、not_before、state、release_binding。
-  时钟只用 Redis TIME；`not_before = fence_time + 60s + 5s`。
-  支持的 test-update/sms-compose 先关发送入口，再用 compose/进程探测
-  隔离旧 writer；探测超时/错误/仍有旧进程则保持关闭。
-  `minimum_writer_version` 由启动包装器对照 `deploy/writer-protocol.json`
-  拒绝旧树，不假设旧二进制会读 Admission。激活后只写 v2；活动 v1 键
-  不删除。回滚必须再次冻结当前 writer 并排空窗口；finally 不得无条件
-  OPEN，也不得清掉无关的更严 CLOSED。
-- 原因：新旧 writer 各自增量时 max(v1,v2) 漏计，限额会被突破。
-- R6 修订（#693/#694）：普通 up 不再把 marker 缺失当作首装证明；初始化
-  也走正式隔离与 65 秒窗口。已完成的同协议更新只读通过历史绑定，真实
-  协议变化才 CAS 取得下一代。回滚读取目标 commit 的协议，协议降为 v1
-  的完成态为 active_v1；本地 marker 投影写失败必须报错。
-- 影响：`app_ratelimit.py`、`app_ratelimit_cutover.py`、
-  `deploy/scripts/writer_cutover.py`、`test_update_apply.py`、
-  `test_update_manager.py`、`deploy/sms-compose`、
-  `docs/runbooks/app-rate-limit-cutover.md`。
+该切换方案曾用于隔离新旧写者，避免同一时间窗内两路独立增量导致用量少计。现行代码使用 v2 环形窗口，旧写者协议的切换和回退操作已退役。[应用限流实现](../backend/app/services/app_ratelimit.py) · [生产发布](../MAINTENANCE.md#生产发布)
 
 ## D116 本地 hook 回执可跳过 CI 廉价重叠，缺证明则失败关闭（由 D117 替代）
 
-- 决策：push hook 在同一棵树上强制跑过的廉价检查，通过绑定
-  `commit`/`tree` 的 `refs/sms-local-gates/<sha>` 回执证明。push
-  `ci-gate` 只跳过已证明的重叠面：hook 刚跑过的 ruff 文件，以及 hook
-  已跑完的 frontend `lint` / `format:check` / `vitest`。无回执、树不一致、
-  字段畸形、`--no-verify`、GitHub 网页改文件、未装 hook 的克隆，以及
-  `schedule` / `workflow_dispatch`，一律重跑这些廉价检查。G2、
-  `verify_all.sh --mode integration`、全量 `backend-coverage`、
-  vendor-pg recovery、mypy、frontend `build` / `gen:api-types` /
-  `npm audit`、security 不得因回执跳过。`pytest_changed` 被全量
-  coverage 严格包含，也不因此跳过 coverage。同仓 `pull_request` 仍走
-  `same-repo-pr-ci-skipped`，权威仍是 push `ci-gate`。
-- 原因：本地 hook 不是 mini-CI，但也不该在已强制跑过且能证明同一棵树
-  的廉价面上再跑一遍。
-- 影响：`scripts/check_pre_vcs_gates.py`、`.githooks/pre-push`、
-  `.github/workflows/ci.yml`、`test_pre_vcs_gates.py`、
-  `test_ci_workflows.py`。
+D117 取消了远端回执免检。本机可按候选树、变更基线、检查选择与工具版本复用成功结果；CI 独立执行该提交应运行的检查。[维护流程](../MAINTENANCE.md#日常开发)
 
 ## D117 候选快照、本机复用与 CI 完整执行证据
 
