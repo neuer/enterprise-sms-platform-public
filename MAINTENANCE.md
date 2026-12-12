@@ -151,3 +151,7 @@ Docker volume 与运行态目录默认永久保留。
 来源 IP/CIDR 和每日计费条数。管理员登录并再次验证密码后，隐藏输入两次原 Key。工具仅显示应用 ID，
 与普通开户并发时由数据库事务确定首个业务应用，已有业务应用时导入会被拒绝。
 从已放行的调用方来源请求 `GET /api/v1/messages/batches/{batch_no}/details` 验收。
+
+原基线应用若还需沿用签名与全局模板的稳定 ID，按[同机目录迁移](docs/runbooks/catalog-transfer.md)
+完成源端只读盘点、未决工作处置和加密交接。在新库登记原 Key 后、恢复受理前通过
+`sudo /usr/local/sbin/sms-compose catalog-import` 导入并复核。此工具不会更换业务 Key 或重报厂商。

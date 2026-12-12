@@ -53,6 +53,8 @@ CLAIM_RESULT_SQL = (
     """
  SELECT q.token,q.fingerprint,q.generation,q.state,q.batch_id,
    q.expires_at > now() AS lease_valid,
+   (q.state='active' AND q.result_expires_at IS NOT NULL
+    AND q.expires_at>now()) AS transfer_hold,
    i.id AS result_id,
    (CASE WHEN i.id IS NOT NULL THEN
       trim(i.request_hash)=trim(q.fingerprint) AND i.request_hash_key_version IS NOT NULL
@@ -71,6 +73,9 @@ CLAIM_RESULT_SQL = (
 
 def claim_row_from_mapping(row: RowMapping) -> IdempotencyClaimRow:
     """按 CLAIM_RESULT_SQL 列投影为 Claim 行；列集合与 SQL 一一对应。"""
+    # 仅迁移业务键时不伪造已完成的本地批次，也不允许等待后重新发送。
+    if row["transfer_hold"]:
+        raise IdempotencyConflict("原系统已受理该业务号，请核对原结果，禁止重发")
     return {
         "token": row["token"],
         "fingerprint": row["fingerprint"],

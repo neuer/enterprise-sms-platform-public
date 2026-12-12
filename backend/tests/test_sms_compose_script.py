@@ -205,10 +205,20 @@ def _run(proj: Path, env: dict[str, str], *args: str) -> subprocess.CompletedPro
 
 def _check_first_app_wrapper(proj: Path, env: dict[str, str], call_log: Path) -> None:
     assert _run(proj, env, "enroll-first-app").returncode == 2
+    assert _run(proj, env, "catalog-import").returncode == 2
     master, terminal = os.openpty()
     try:
         command = [str(proj / "deploy/sms-compose"), "enroll-first-app"]
         for arguments, expected in ((["--unexpected"], 2), ([], 0)):
+            result = subprocess.run(
+                command + arguments, stdin=terminal, stdout=terminal, stderr=subprocess.PIPE,
+                env={**env, "FAKE_REMAINING": "1"}, check=False, timeout=30,
+            )
+            assert result.returncode == expected, result.stderr.decode()
+        checker = proj / "deploy/scripts/catalog_transfer.py"
+        command = [str(proj / "deploy/sms-compose"), "catalog-import"]
+        for arguments, gate, expected in ((["any"], 0, 2), ([], 1, 1), ([], 0, 0)):
+            checker.write_text(f"import sys\nassert sys.argv[1:] == ['check']\nsys.exit({gate})\n")
             result = subprocess.run(
                 command + arguments, stdin=terminal, stdout=terminal, stderr=subprocess.PIPE,
                 env={**env, "FAKE_REMAINING": "1"}, check=False, timeout=30,
@@ -220,6 +230,11 @@ def _check_first_app_wrapper(proj: Path, env: dict[str, str], call_log: Path) ->
     runs = [line for line in call_log.read_text().splitlines() if "app.first_app_cli" in line]
     assert len(runs) == 1 and "docker-compose.init-admin.yml" in runs[0]
     assert runs[0].endswith("run --rm --no-deps api python -m app.first_app_cli")
+    assert "docker-compose.catalog.yml" not in runs[0]
+    imports = [line for line in call_log.read_text().splitlines() if "app.catalog_cli" in line]
+    assert len(imports) == 1 and "docker-compose.catalog.yml" in imports[0]
+    assert "docker-compose.init-admin.yml" in imports[0]
+    assert imports[0].endswith("run --rm --no-deps api python -m app.catalog_cli")
 
 
 def test_development_commands_symlink_wrapper_and_lock_contention(tmp_path: Path) -> None:

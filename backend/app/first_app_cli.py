@@ -7,7 +7,8 @@ import getpass
 import hmac
 import sys
 import warnings
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from functools import partial
 
 from pydantic import SecretStr
@@ -20,6 +21,7 @@ from app.api.authorization import require_admin_actor
 from app.core.audit import audited
 from app.core.auth.admission import drain_login_admissions
 from app.core.auth.admission_policy import get_admission_policy_runtime
+from app.core.auth.jwt import JwtClaims
 from app.core.auth.principal_context import audit_principal_scope
 from app.core.auth.runtime import LoginSuccess, get_auth_facade
 from app.core.auth.session_policy_sync import get_auth_session_policy_runtime
@@ -79,12 +81,9 @@ async def _on_capacity[T](authenticate: Callable[[], Awaitable[T]]) -> T:
     raise RuntimeError("authentication capacity retry limit exceeded")
 
 
-@audited("app_create")
-async def enroll_first_app() -> None:
-    """复用登录、重认证、事务内授权与开户审计，只输出已提交的应用 ID。"""
-    config = await asyncio.to_thread(_app_config)
-    parameters = {"config": config.model_dump(), "key_source": "existing"}
-    intent = admin_intent("app_create", "new", parameters)
+@asynccontextmanager
+async def console_session() -> AsyncIterator[tuple[JwtClaims, str]]:
+    """交互工具共用管理员登录、首次改密检查与最终注销。"""
     provider_text = await asyncio.to_thread(input, "管理员认证源（local / ad，默认 local）：")
     provider = provider_text.strip() or "local"
     if provider not in {"local", "ad"}:
@@ -100,10 +99,22 @@ async def enroll_first_app() -> None:
         raise ApiError(403, "FORBIDDEN", "请先完成管理员首次改密", None)
     try:
         actor = await require_admin_actor(await facade.verify(session.token))
+        yield actor, session.token
+    finally:
+        await facade.logout(session.token, CONSOLE_IP)
+
+
+@audited("app_create")
+async def enroll_first_app() -> None:
+    """复用登录、重认证、事务内授权与开户审计，只输出已提交的应用 ID。"""
+    config = await asyncio.to_thread(_app_config)
+    parameters = {"config": config.model_dump(), "key_source": "existing"}
+    intent = admin_intent("app_create", "new", parameters)
+    async with console_session() as (actor, token):
         service = await get_app_management_service(actor)
         if await service.list():
             raise ApiError(409, "STATE_CONFLICT", "已有业务应用，不能再导入首个 Key", None)
-        step_up = get_admin_step_up_service(actor, facade)
+        step_up = get_admin_step_up_service(actor, get_auth_facade())
         reauthentication = await asyncio.to_thread(_hidden, "再次输入管理员密码，确认登记原 Key：")
         grant = await _on_capacity(partial(
             step_up.issue, claims=actor, password=reauthentication, ip=CONSOLE_IP, intent=intent,
@@ -114,7 +125,7 @@ async def enroll_first_app() -> None:
         if not hmac.compare_digest(supplied.get_secret_value().encode(), confirmation.encode()):
             raise InvalidAppConfig("两次输入的 Key 不一致")
         authorization = await step_up.consume(
-            grant, claims=actor, access_token=session.token, ip=CONSOLE_IP, intent=intent,
+            grant, claims=actor, access_token=token, ip=CONSOLE_IP, intent=intent,
         )
         fields = config.model_dump(exclude={"allowed_categories", "allowed_ips", "freq_override"})
         created = await service.create(
@@ -126,11 +137,9 @@ async def enroll_first_app() -> None:
             actor=actor.username, ip=CONSOLE_IP, authorization=authorization, existing_key=supplied,
         )
         print(f"已登记原 Key，应用 ID {created['id']}。", flush=True)
-    finally:
-        await facade.logout(session.token, CONSOLE_IP)
 
 
-async def _run() -> None:
+async def _run(operation: Callable[[], Awaitable[None]] = enroll_first_app) -> None:
     settings = get_settings()
     admission = get_admission_policy_runtime(settings)
     sessions = get_auth_session_policy_runtime(settings).reconciler
@@ -139,7 +148,7 @@ async def _run() -> None:
     try:
         await asyncio.gather(admission.ensure_ready(), sessions.ensure_ready())
         with correlation_scope(), audit_principal_scope():
-            await enroll_first_app()
+            await operation()
     finally:
         await asyncio.gather(admission.stop(), sessions.stop())
         await drain_login_admissions()
