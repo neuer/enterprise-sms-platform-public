@@ -100,6 +100,7 @@ PY
 
 usage() {
   echo "usage: sms-compose up [args...] | down [--remove-orphans] [-v|--volumes (development only)] | rotate backend | run --rm migrate | partition-maintenance [--dry-run] | init-admin --show-temporary-password [--username NAME] [--display-name NAME] | config|ps|logs" >&2
+  echo "enroll-first-app (interactive): register an existing key for the first business application" >&2
   echo "release bootstrap --manifest FILE --confirm-empty-host | prepare --manifest FILE | activate --release-id ID | rollback [--release-id ID] | status [--release-id ID]" >&2
   echo "production root units only: host-lifecycle backup|drill|restore-drill|status|backup-status; security-report" >&2
   echo "development only: cp [args...]" >&2
@@ -501,6 +502,15 @@ run_init_admin() {
   fi
 }
 
+run_enroll_first_app() {
+  [[ $# -eq 0 && -t 0 && -t 1 ]] || { echo "sms-compose: enroll-first-app requires a TTY and no arguments" >&2; return 2; }
+  [[ "$SECRETS_MODE" == production ]] && validate_production_launch
+  prepare_runtime_secrets
+  "${COMPOSE[@]}" config --quiet
+  [[ -n "$("${COMPOSE[@]}" ps --status running -q api)" ]] || { echo "sms-compose: active API is required" >&2; return 1; }
+  "${COMPOSE[@]}" -f "$INIT_ADMIN_COMPOSE_FILE" run --rm --no-deps api python -m app.first_app_cli
+}
+
 validate_release_id() {
   [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$ && "$1" != *..* ]] || { echo "sms-compose: invalid release id" >&2; return 2; }
 }
@@ -704,6 +714,7 @@ run_locked_operation() {
       [[ "$SECRETS_MODE" == production ]] && validate_production_launch
       run_partition_maintenance "$@" ;;
     init-admin) validate_init_admin_args "$@"; run_init_admin ;;
+    enroll-first-app) run_enroll_first_app "$@" ;;
     release)
       [[ "$SECRETS_MODE" == production ]] && { validate_production_launch release || return $?; }
       SMS_LIFECYCLE_LOCKED=1 SMS_LIFECYCLE_LOCK_FD="$lock_fd" SMS_RELEASE_INTERNAL_ACTIVE=1 run_release_manager "$@" ;;
@@ -757,6 +768,9 @@ case "$ACTION" in
   init-admin)
     validate_init_admin_args "$@"
     if [[ "$SECRETS_MODE" == production ]]; then run_with_lifecycle_lock init-admin "$@"; else run_init_admin; fi ;;
+  enroll-first-app)
+    [[ $# -eq 0 && -t 0 && -t 1 ]] || { usage; exit 2; }
+    run_with_lifecycle_lock enroll-first-app ;;
   release) dispatch_release "$@" || { s=$?; usage; exit "$s"; } ;;
   host-lifecycle)
     [[ "$SECRETS_MODE" == production && $# -eq 1 && "$1" =~ ^(backup|drill|restore-drill|status|backup-status)$ ]] || { usage; exit 2; }

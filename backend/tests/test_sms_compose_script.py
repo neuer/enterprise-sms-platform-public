@@ -203,6 +203,25 @@ def _run(proj: Path, env: dict[str, str], *args: str) -> subprocess.CompletedPro
     )
 
 
+def _check_first_app_wrapper(proj: Path, env: dict[str, str], call_log: Path) -> None:
+    assert _run(proj, env, "enroll-first-app").returncode == 2
+    master, terminal = os.openpty()
+    try:
+        command = [str(proj / "deploy/sms-compose"), "enroll-first-app"]
+        for arguments, expected in ((["--unexpected"], 2), ([], 0)):
+            result = subprocess.run(
+                command + arguments, stdin=terminal, stdout=terminal, stderr=subprocess.PIPE,
+                env={**env, "FAKE_REMAINING": "1"}, check=False, timeout=30,
+            )
+            assert result.returncode == expected, result.stderr.decode()
+    finally:
+        os.close(terminal)
+        os.close(master)
+    runs = [line for line in call_log.read_text().splitlines() if "app.first_app_cli" in line]
+    assert len(runs) == 1 and "docker-compose.init-admin.yml" in runs[0]
+    assert runs[0].endswith("run --rm --no-deps api python -m app.first_app_cli")
+
+
 def test_development_commands_symlink_wrapper_and_lock_contention(tmp_path: Path) -> None:
     proj, env, call_log = _setup_sandbox_root(tmp_path, prod=False)
 
@@ -344,6 +363,7 @@ def test_production_safety_boundaries_and_release_lifecycle(tmp_path: Path) -> N
     assert "app.core.worker_probe" in call_log.read_text("utf-8")
     up_ok = _run(proj, env, "up", "-d", "--remove-orphans")
     assert up_ok.returncode == 0, up_ok.stderr
+    _check_first_app_wrapper(proj, env, call_log)
     assert "--no-build" in call_log.read_text("utf-8")
 
     # Rotate backend succeeds, and rolls back previous generation when recreate fails.

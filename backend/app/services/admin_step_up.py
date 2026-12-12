@@ -126,7 +126,12 @@ def admin_intent(
     parameters: Mapping[str, object],
 ) -> AdminIntent:
     """仅对服务器允许的非凭据参数规范化，不接受客户端自行声明的摘要。"""
-    if operation not in _FIELDS or set(parameters) != _FIELDS[operation]:
+    first_app_import = (
+        operation == "app_create"
+        and parameters.get("key_source") == "existing"
+        and set(parameters) == {"config", "key_source"}
+    )
+    if operation not in _FIELDS or (not first_app_import and set(parameters) != _FIELDS[operation]):
         raise ApiError(422, "INVALID_PARAM", "二次认证操作参数不完整或包含未知字段", None)
     values: dict[str, object] = dict(parameters)
     if operation.startswith("app_"):

@@ -173,6 +173,8 @@ class SqlAppRepository(SqlRepositoryBase):
         if operation in {"app_create", "app_update"}:
             model = AppCreateRequest if app_id is None else AppUpdateRequest
             parameters["config"] = {key: values[key] for key in model.model_fields}
+            if operation == "app_create" and values.get("import_first_key"):
+                parameters["key_source"] = "existing"
         if app_id is not None:
             parameters["expected_updated_at"] = canonical_app_revision(expected_updated_at)
         async with (
@@ -215,6 +217,14 @@ class SqlAppRepository(SqlRepositoryBase):
             expected_updated_at=None,
             values=values,
         ) as connection:
+            # 普通开户与首次导入共用这把事务锁，空库检查和写入不可交错。
+            await connection.execute(text(
+                "SELECT pg_advisory_xact_lock(hashtext('sms-platform:first-api-app'))"
+            ))
+            if values.get("import_first_key") and await connection.scalar(text(
+                "SELECT EXISTS (SELECT 1 FROM app WHERE usage_subject_kind='api_app')"
+            )):
+                raise ApiError(409, "STATE_CONFLICT", "已有业务应用，不能再导入首个 Key", None)
             try:
                 result = await connection.execute(
                     text(
@@ -283,6 +293,7 @@ class SqlAppRepository(SqlRepositoryBase):
                     "allow_market_api_bulk": values["allow_market_api_bulk"],
                     "has_ip_exemption": values["ip_allowlist_exempt_until"] is not None,
                     "has_quota_exemption": values["unlimited_quota_exempt_until"] is not None,
+                    **({"key_source": "existing"} if values.get("import_first_key") else {}),
                 },
             )
             return app_id

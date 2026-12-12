@@ -3888,7 +3888,7 @@ components:
       properties:
         operation: { type: string, enum: [config_update, security_daily_config_update, app_create, app_update, app_disable, app_rotate_key, app_revoke_old_key, app_rotate_callback_secret, user_create_admin, user_role_change, user_password_reset, user_status_change, provider_role_mapping_change, provider_save_draft, provider_enable_disable] }
         target_id: { type: string, minLength: 1, maxLength: 64 }
-        parameters: { type: object, additionalProperties: true, description: 用途规定的非凭据参数；服务端规范化并绑定，拒绝未知字段及客户端摘要 }
+        parameters: { type: object, additionalProperties: true, description: 用途规定的非凭据参数。服务端规范化并绑定，拒绝未知字段及客户端摘要。首次终端导入在 app_create 的 config 外绑定 key_source=existing。 }
         password: { type: string, format: password, minLength: 1, maxLength: 128, writeOnly: true }
 
     AdminStepUpResponse:
