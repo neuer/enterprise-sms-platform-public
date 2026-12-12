@@ -21,6 +21,7 @@ const emit = defineEmits<{ save: [body: AppPayload, name: string, appId: number 
 /** 正在编辑的应用 id；null 表示新建。 */
 const targetId = ref<number | null>(null)
 const targetRevision = ref<string | null>(null)
+const catalogUnrestrictedSource = ref(false)
 const creating = computed(() => targetId.value === null)
 
 const form = reactive({
@@ -95,6 +96,7 @@ function fillForm(item: ManagedApp): void {
 
 /** 按目标应用回填或重置表单；编辑期间列表刷新不覆盖未保存输入。 */
 function prepare(app: ManagedApp | null): void {
+  catalogUnrestrictedSource.value = app?.catalog_unrestricted_source === true
   targetId.value = app?.id ?? null
   targetRevision.value = app?.updated_at ?? null
   if (app) fillForm(app)
@@ -315,7 +317,11 @@ onMounted(() => {
       <section class="apps-form-sec">
         <h3>安全与回调</h3>
         <el-form-item label="来源 IP 白名单（每行一个 IP/CIDR，最多 50 条）">
-          <div v-if="!form.allowed_ips.trim()" class="apps-form-alert apps-form-alert--verm">
+          <div v-if="catalogUnrestrictedSource" class="apps-form-alert apps-form-alert--verm">
+            迁移时已保留空白名单，长期允许所有来源，仍须验证 API
+            Key。保存来源地址或限时豁免、停用应用后，长期授权将撤销。
+          </div>
+          <div v-else-if="!form.allowed_ips.trim()" class="apps-form-alert apps-form-alert--verm">
             白名单为空表示全网放行。生产环境必须填写 CIDR，或提供未过期豁免与原因。
           </div>
           <el-input
@@ -324,7 +330,7 @@ onMounted(() => {
             type="textarea"
             placeholder="203.0.113.0/24"
           />
-          <small class="field-rule">单 IP 自动归一化为 /32；留空仅开发/测试或已登记豁免可用，保存时校验格式。</small>
+          <small class="field-rule">单个 IPv4 地址按 /32 保存，IPv6 地址按 /128 保存。留空时按当前来源授权校验。</small>
         </el-form-item>
         <el-form-item label="豁免到期（空白名单 / 无限配额）">
           <el-input

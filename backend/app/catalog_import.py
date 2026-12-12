@@ -17,6 +17,7 @@ from app.core.auth.jwt import JwtClaims
 from app.first_app_cli import CONSOLE_IP
 from app.services.admin_step_up import AdminIntent, admin_intent
 from app.services.app_management import AppManagementService, AppUpdate
+from app.services.catalog_source import CONFIG_KEY, SOURCE_ACCESS_SQL, SOURCE_NOTE
 from app.services.crypto import CryptoService, EncryptionContext
 from app.settings import get_settings
 
@@ -47,7 +48,7 @@ async def _target_policy(
 ) -> Policy:
     """核对已登记原 Key 的唯一应用。仅允许给原空白名单补充明确来源。"""
     row = (await db.execute(text("""
-        SELECT id,name,dept,allowed_categories,daily_quota,allowed_ips,status,
+        SELECT id,name,dept,allowed_categories,daily_quota,allowed_ips,status,admission_exempt_note,
                api_key_hash_algorithm,api_key_hash_version,api_key_prev_hash IS NOT NULL AS grace,
                callback_url IS NOT NULL OR callback_secret_enc IS NOT NULL
                  OR callback_report_enabled AS callback,
@@ -68,16 +69,19 @@ async def _target_policy(
         or row["api_key_hash_version"] is None or row["grace"] or row["callback"] or row["expanded"]
         or row["name"] != policy.name or row["dept"] != policy.dept
         or row["daily_quota"] != policy.daily_quota
-        or row["allowed_categories"] != ",".join(sorted(categories)) or not addresses
+        or row["allowed_categories"] != ",".join(sorted(categories))
+        or (not addresses and row["admission_exempt_note"] != SOURCE_NOTE)
         or (policy.allowed_ips and service._normalize_allowed_ips(policy.allowed_ips) != addresses)
     ):
         raise ValueError("unexpected enrolled application")
-    values = await service._config_values(AppUpdate(
+    config = AppUpdate(
         dept=policy.dept, allowed_categories=categories, daily_quota=policy.daily_quota,
+        admission_exempt_note=row["admission_exempt_note"],
         allowed_ips=addresses, rate_limit_per_min=policy.rate_limit_per_min,
         default_sign=policy.default_sign, blacklist_check=policy.blacklist_check,
         freq_override=policy.freq_override,
-    ))
+    )
+    values = await service._config_values(config, catalog_source=not addresses)
     if tuple(values["allowed_ips"]) != addresses:
         raise ValueError("noncanonical allowlist")
     return policy.model_copy(update={
@@ -157,6 +161,12 @@ async def _verify(
 ) -> None:
     """以实际持久化结果反向解密核对，包括高位、厂商映射与全部元数据。"""
     actual = await read_catalog(db, crypto, policy.name)
+    unrestricted = await db.scalar(text(
+        f"SELECT {SOURCE_ACCESS_SQL} FROM app WHERE name=:name"
+    ), {"name": policy.name})
+    expected_access = not policy.allowed_ips
+    if unrestricted is not expected_access:
+        raise ValueError("catalog source verification failed")
     claims = (await db.execute(text("""
         SELECT q.biz_id,q.expires_at FROM idempotency_claim q
         JOIN app a ON q.scope_kind='app' AND q.scope_id=a.id::text
@@ -223,6 +233,16 @@ async def restore_catalog(
         )):
             raise ValueError("target catalog is not empty")
         await _write_entries(db, catalog, service.crypto)
+        if not policy.allowed_ips:
+            # 源名单与经二次认证登记的目标名单均为空。只允许这笔首次导入创建授权。
+            await db.execute(text("""
+                INSERT INTO sys_config(key,value,value_type,description,updated_by)
+                SELECT :key,id::text,'int',:note,:actor FROM app
+                WHERE name=:name AND usage_subject_kind='api_app'
+            """), {
+                "key": CONFIG_KEY, "name": policy.name, "note": SOURCE_NOTE,
+                "actor": actor.username,
+            })
         await _protect_requests(db, catalog)
         await _advance(db, catalog)
         await _verify(db, catalog, service.crypto, policy)
@@ -232,6 +252,7 @@ async def restore_catalog(
             after={
                 "sign_count": len(catalog.signs), "template_count": len(catalog.templates),
                 "protected_count": len(catalog.protected),
+                **({"catalog_unrestricted_source": True} if not policy.allowed_ips else {}),
             },
         ))
         return True

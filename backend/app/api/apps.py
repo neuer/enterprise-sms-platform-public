@@ -72,7 +72,10 @@ class AppResponse(BaseModel):
     allowed_ips: list[IpCidr] = Field(
         default_factory=list,
         max_length=50,
-        description="入站来源 IP/CIDR 白名单；生产空数组须填写未过期豁免",
+        description="入站来源 IP/CIDR 白名单，生产空名单须有有效豁免或已核准的迁移授权",
+    )
+    catalog_unrestricted_source: bool = Field(
+        default=False, description="已通过受控迁移保留原空白名单，长期允许所有来源，仍校验 API Key",
     )
     ip_allowlist_exempt_until: datetime | None = None
     unlimited_quota_exempt_until: datetime | None = None

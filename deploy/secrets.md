@@ -144,5 +144,5 @@ canonical inventory 保持 26 件；`redis_broker_password` 仅作为宿主/Redi
 [同机迁移工具](../docs/runbooks/catalog-transfer.md)使用独立临时目录，
 不改变常驻服务的 26 件权威凭据。旧端清点只需要业务数据库密码，预演和封包按需额外挂载
 数据加密和 HMAC 密钥。一次性签名私钥只供旧端封包。新端仅在
-`catalog-import` 容器中只读挂载验签公钥、临时包密钥、批次、摘要及密文。
+`catalog-enroll` 和 `catalog-import` 一次性容器中只读挂载验签公钥、临时包密钥、批次、摘要及密文。
 源库运行密钥、业务 Key 和厂商凭据均不进入迁移包。禁止把临时目录加入运行凭据、备份、日志或交付材料。

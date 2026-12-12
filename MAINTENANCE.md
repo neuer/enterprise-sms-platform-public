@@ -153,5 +153,8 @@ Docker volume 与运行态目录默认永久保留。
 从已放行的调用方来源请求 `GET /api/v1/messages/batches/{batch_no}/details` 验收。
 
 原基线应用若还需沿用签名与全局模板的稳定 ID，按[同机目录迁移](docs/runbooks/catalog-transfer.md)
-完成源端只读盘点、未决工作处置和加密交接。在新库登记原 Key 后、恢复受理前通过
+完成源端只读盘点、未决工作处置和加密交接。保留原来源策略时执行
+`sudo /usr/local/sbin/sms-compose catalog-enroll`。原白名单为空须经明确核准，
+有效 Key 的调用来源在目录导入成功后长期不受限制。普通登记仍要求指定来源。
+在新库登记原 Key 后、恢复受理前通过
 `sudo /usr/local/sbin/sms-compose catalog-import` 导入并复核。此工具不会更换业务 Key 或重报厂商。

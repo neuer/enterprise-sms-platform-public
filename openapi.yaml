@@ -1401,7 +1401,7 @@ paths:
                   type: array
                   items: { type: string, maxLength: 64 }
                   maxItems: 50
-                  description: 入站来源 IP/CIDR 白名单；生产空数组须填写未过期豁免
+                  description: 入站来源 IP/CIDR 白名单，生产空名单须有有效豁免或已核准的迁移授权
                 ip_allowlist_exempt_until: { anyOf: [{ type: string, format: date-time }, { type: 'null' }] }
                 unlimited_quota_exempt_until: { anyOf: [{ type: string, format: date-time }, { type: 'null' }] }
                 admission_exempt_note: { anyOf: [{ type: string, maxLength: 200 }, { type: 'null' }] }
@@ -3841,7 +3841,8 @@ components:
           type: array
           items: { type: string, maxLength: 64 }
           maxItems: 50
-          description: 入站来源 IP/CIDR 白名单；生产空数组须填写未过期豁免
+          description: 入站来源 IP/CIDR 白名单，生产空名单须有有效豁免或已核准的迁移授权
+        catalog_unrestricted_source: { type: boolean, default: false, description: 已通过受控迁移保留原空白名单，长期允许所有来源，仍校验 API Key }
         ip_allowlist_exempt_until: { anyOf: [{ type: string, format: date-time }, { type: 'null' }] }
         unlimited_quota_exempt_until: { anyOf: [{ type: string, format: date-time }, { type: 'null' }] }
         admission_exempt_note: { anyOf: [{ type: string }, { type: 'null' }] }

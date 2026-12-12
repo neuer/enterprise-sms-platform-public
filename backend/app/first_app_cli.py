@@ -105,9 +105,10 @@ async def console_session() -> AsyncIterator[tuple[JwtClaims, str]]:
 
 
 @audited("app_create")
-async def enroll_first_app() -> None:
+async def enroll_first_app(config: AppCreateRequest | None = None) -> None:
     """复用登录、重认证、事务内授权与开户审计，只输出已提交的应用 ID。"""
-    config = await asyncio.to_thread(_app_config)
+    if config is None:
+        config = await asyncio.to_thread(_app_config)
     parameters = {"config": config.model_dump(), "key_source": "existing"}
     intent = admin_intent("app_create", "new", parameters)
     async with console_session() as (actor, token):

@@ -741,6 +741,26 @@ describe("管理员治理页面", () => {
     vi.restoreAllMocks()
   })
 
+  it("仅对已授权迁移应用提示长期来源权限与撤销条件", async () => {
+    const fetch = vi.fn(async (url: string) =>
+      response(String(url).endsWith("/signs") ? [] : [{ ...app, catalog_unrestricted_source: true }]),
+    )
+    vi.stubGlobal("fetch", fetch)
+    const wrapper = mount(AppManagementView, {
+      attachTo: document.body,
+      global: { plugins: [createPinia(), ElementPlus] },
+    })
+    await flushPromises()
+    await wrapper.get("[data-testid='app-detail-1']").trigger("click")
+    await flushPromises()
+    await wrapper.get("[data-testid='edit-app-1']").trigger("click")
+    await flushPromises()
+    expect(wrapper.get(".apps-editor-drawer").text()).toContain("长期允许所有来源")
+    expect(wrapper.get(".apps-editor-drawer").text()).toContain("长期授权将撤销")
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+  })
+
   it("新建抽屉按三段分组并对危险默认值就地警示", async () => {
     const fetch = vi.fn().mockImplementation(async () => response([app]))
     vi.stubGlobal("fetch", fetch)
