@@ -22,6 +22,7 @@ from app.core.auth.principal_context import bind_audit_principal
 from app.core.client_ip import trusted_client_ip
 from app.core.errors import ApiError
 from app.core.sql_repository import SqlRepositoryBase
+from app.services.catalog_source import SOURCE_ACCESS_SQL
 from app.services.crypto import ParsedKeyring, parse_secret_keyring
 from app.settings import Settings, get_settings
 
@@ -214,6 +215,7 @@ class ApiKeyCandidate:
     allow_market_api_bulk: bool = False
     ip_allowlist_exempt_until: datetime | None = None
     unlimited_quota_exempt_until: datetime | None = None
+    catalog_unrestricted_source: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,6 +236,7 @@ class ApiAppContext:
     allow_market_api_bulk: bool = False
     ip_allowlist_exempt_until: datetime | None = None
     unlimited_quota_exempt_until: datetime | None = None
+    catalog_unrestricted_source: bool = False
 
 
 class AppSendPolicy(TypedDict):
@@ -437,7 +440,7 @@ class SqlApiKeyRepository(SqlRepositoryBase):
             result = await connection.execute(
                 text(
                     f"""
-                        SELECT {APP_SEND_POLICY_COLUMNS},
+                        SELECT {APP_SEND_POLICY_COLUMNS}, {SOURCE_ACCESS_SQL},
                                api_key_hash, api_key_prev_hash, api_key_prev_expires,
                                api_key_hash_version, api_key_prev_hash_version,
                                api_key_hash_algorithm, api_key_prev_hash_algorithm
@@ -452,6 +455,7 @@ class SqlApiKeyRepository(SqlRepositoryBase):
             return [
                 ApiKeyCandidate(
                     **load_app_send_policy(row),
+                    catalog_unrestricted_source=row.get("catalog_unrestricted_source") is True,
                     current_hash=str(row["api_key_hash"]),
                     previous_hash=(
                         str(row["api_key_prev_hash"])
@@ -569,12 +573,14 @@ def _ip_allowed(client_host: str, allowed_ips: tuple[str, ...]) -> bool:
 
 
 def _empty_allowlist_permitted(context: ApiAppContext) -> bool:
-    """生产空白名单仅在未过期豁免内放行；开发/测试仍允许空名单。"""
+    """生产只接受有效的限时豁免或已核准的原应用空名单。"""
 
     if get_settings().environment != "production":
         return True
     until = context.ip_allowlist_exempt_until
-    return until is not None and until.tzinfo is not None and until > datetime.now(UTC)
+    if until is None:
+        return context.catalog_unrestricted_source is True and context.daily_quota > 0
+    return until.tzinfo is not None and until > datetime.now(UTC)
 
 
 def _enforce_ip_allowlist(request: Request, context: ApiAppContext) -> None:
@@ -682,6 +688,7 @@ class ApiKeyAuthenticator:
                     candidate.allow_market_api_bulk,
                     candidate.ip_allowlist_exempt_until,
                     candidate.unlimited_quota_exempt_until,
+                    candidate.catalog_unrestricted_source,
                 )
         raise InvalidApiKey("API Key 无效")
 

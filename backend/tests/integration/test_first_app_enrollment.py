@@ -24,12 +24,15 @@ from app.core.auth.runtime import get_auth_facade
 from app.core.correlation import correlation_scope
 from app.core.errors import ApiError, api_error_handler
 from app.core.runtime_resources import close_runtime_resources
-from app.services.app_management import AppManagementService
+from app.services.app_management import AppManagementService, AppUpdate, InvalidAppConfig
+from app.services.app_repository import SqlAppRepository
+from app.services.catalog_source import CONFIG_KEY, SOURCE_NOTE
 from app.services.crypto import CryptoService
 from app.services.idempotency import IdempotencyConflict, IdempotencyScope
-from app.services.pipeline_repository import SqlPipelineStore
+from app.services.pipeline_repository import SqlPipelineStore, SqlTemplateRenderer
 from app.settings import get_settings
 from tests.catalog_samples import package, sample
+from tests.integration.app_authorization_fixtures import authorized_app_write
 from tests.integration.auth_flow_fixtures import (
     config_context as config_context,
 )
@@ -45,8 +48,9 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("from_catalog", [False, True])
 async def test_console_keeps_delivered_key_and_rejects_second_enrollment(
-    config_context, tmp_path, monkeypatch, capsys,
+    config_context, tmp_path, monkeypatch, capsys, from_catalog,
 ):
     owner, principal, db_settings, _, _ = config_context
     url = db_settings.database_url_for("auth")
@@ -55,7 +59,8 @@ async def test_console_keeps_delivered_key_and_rejects_second_enrollment(
     for name, value in {
         "DB_HOST": url.host, "DB_PORT": str(url.port), "DB_NAME": url.database,
         "REDIS_AUTH_HOST": redis.hostname, "REDIS_AUTH_PORT": str(redis.port),
-        "REDIS_AUTH_DB": "15", "REDIS_AUTH_PASSWORD_FILE": str(tmp_path / "absent"),
+        "REDIS_AUTH_DB": "13" if from_catalog else "15",
+        "REDIS_AUTH_PASSWORD_FILE": str(tmp_path / "absent"),
     }.items():
         monkeypatch.setenv(name, value)
     for name in ("data_aes_key", "data_hmac_key", "api_key_pepper_key", "jwt_secret",
@@ -87,8 +92,20 @@ async def test_console_keeps_delivered_key_and_rejects_second_enrollment(
         monkeypatch.setattr(console, "_hidden", lambda _: next(hidden))
 
     try:
-        enter(iter([password, password, token, token]))
-        await console._run()
+        transfer = package(sample())
+        if from_catalog:
+            monkeypatch.setattr(catalog_cli, "load_transfer", lambda: transfer)
+            monkeypatch.setattr("builtins.input", lambda _: "")
+            with pytest.raises(InvalidAppConfig):
+                await catalog_cli.enroll_catalog()
+            answers = iter(["ALL", "local", principal.login_name])
+            hidden = iter([password, password, token, token])
+            monkeypatch.setattr("builtins.input", lambda _: next(answers))
+            monkeypatch.setattr(console, "_hidden", lambda _: next(hidden))
+            await console._run(catalog_cli.enroll_catalog)
+        else:
+            enter(iter([password, password, token, token]))
+            await console._run()
         async with owner.connect() as db:
             row = (await db.execute(text(
                 "SELECT id, api_key_hash, api_key_hash_algorithm, api_key_hash_version "
@@ -103,25 +120,40 @@ async def test_console_keeps_delivered_key_and_rejects_second_enrollment(
         api = FastAPI()
         api.add_exception_handler(ApiError, api_error_handler)
         api.include_router(router)
-        for key, address, expected in (
-            (token, "127.0.0.1", 200), (token[:8] + "incorrect", "127.0.0.1", 401),
-            (token, "192.0.2.17", 403),
-        ):
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=api, client=(address, 10000)),
-                base_url="http://isolated.test",
-            ) as client:
-                response = await client.get(
-                    "/api/v1/messages/batches/enrollment-check/details",
-                    headers={"X-Api-Key": key},
-                )
+
+        async def check_key(key, address, expected):
+            # 只对来源策略判定使用生产规则。网络、Redis、数据库与厂商始终隔离。
+            with monkeypatch.context() as policy:
+                settings = get_settings().model_copy(update={"environment": "production"})
+                policy.setattr("app.core.apikey.get_settings", lambda: settings)
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=api, client=(address, 10000)),
+                    base_url="http://isolated.test",
+                ) as client:
+                    response = await client.get(
+                        "/api/v1/messages/batches/enrollment-check/details",
+                        headers={"X-Api-Key": key},
+                    )
             assert response.status_code == expected
+
+        await check_key(token, "127.0.0.1", 403 if from_catalog else 200)
+        await check_key(token[:8] + "incorrect", "127.0.0.1", 401)
+        await check_key(token, "192.0.2.17", 403)
         # 每组交互使用独立的测试 Redis DB，不让多轮登录连续消耗同一来源窗口。
         with monkeypatch.context() as isolated:
-            isolated.setenv("REDIS_AUTH_DB", "14")
+            isolated.setenv("REDIS_AUTH_DB", "12" if from_catalog else "14")
             get_settings.cache_clear()
-            await _exercise_catalog(owner, principal, password, isolated, row.api_key_hash)
+            await _exercise_catalog(
+                owner, principal, password, isolated, row.api_key_hash, transfer, from_catalog,
+            )
         get_settings.cache_clear()
+        await check_key(token, "127.0.0.1", 200)
+        await check_key(token, "192.0.2.17", 200 if from_catalog else 403)
+        await check_key(token, "2001:db8::2", 200 if from_catalog else 403)
+        await check_key(token[:8] + "incorrect", "192.0.2.17", 401)
+        if from_catalog:
+            await _check_source_revocation(owner, principal, row.id, monkeypatch)
+            await check_key(token, "192.0.2.17", 403)
 
         async def earlier_empty_read(_service):
             return []
@@ -154,10 +186,9 @@ async def test_console_keeps_delivered_key_and_rejects_second_enrollment(
                              {"id": principal.identity_id})
 
 
-async def _exercise_catalog(owner, principal, password, monkeypatch, key_hash):
+async def _exercise_catalog(owner, principal, password, monkeypatch, key_hash, transfer, opened):
     """在开户后的实际授权上下文中验证失败回滚、原 ID 重加密、重复核对和漂移阻断。"""
-    catalog = sample()
-    transfer = package(catalog)
+    catalog = transfer.decode()
     monkeypatch.setattr(catalog_cli, "load_transfer", lambda: transfer)
 
     async def run_database_check():
@@ -189,6 +220,9 @@ async def _exercise_catalog(owner, principal, password, monkeypatch, key_hash):
         with pytest.raises(RuntimeError, match="synthetic audit failure"):
             await run_database_check()
     async with owner.connect() as db:
+        assert await db.scalar(text(
+            "SELECT count(*) FROM sys_config WHERE key=:key"
+        ), {"key": CONFIG_KEY}) == 0
         assert await db.scalar(text("SELECT count(*) FROM idempotency_claim")) == 0
         assert await db.scalar(text("SELECT count(*) FROM sms_template")) == 0
         assert await db.scalar(text("SELECT count(*) FROM sms_sign")) == 0
@@ -203,7 +237,14 @@ async def _exercise_catalog(owner, principal, password, monkeypatch, key_hash):
         assert result.signs == catalog.signs
         assert result.policy.default_sign == "样例"
         assert result.policy.rate_limit_per_min == 23
-        assert result.policy.allowed_ips == ["127.0.0.1/32"]
+        assert result.policy.allowed_ips == ([] if opened else ["127.0.0.1/32"])
+        renderer = SqlTemplateRenderer()
+        assert await renderer.render(10, ["甲"*12, "乙"*6], "operations") == (
+            "您好" + "甲"*12 + "，识别码为" + "乙"*6
+        )
+        for wrong_id in (1, 2, 19, 751):
+            with pytest.raises(ValueError, match="尚未审核通过"):
+                await renderer.render(wrong_id, [], "operations")
         assert result.policy.freq_override == catalog.policy.freq_override
         assert await db.scalar(text("SELECT nextval('sms_sign_id_seq')")) > catalog.sign_high
         next_id = await db.scalar(text("SELECT nextval('sms_template_id_seq')"))
@@ -217,10 +258,18 @@ async def _exercise_catalog(owner, principal, password, monkeypatch, key_hash):
         audit = (await db.execute(text(
             "SELECT after_val FROM audit_log WHERE action='catalog_import'"
         ))).scalar_one()
-        assert audit == {"sign_count": 1, "template_count": 2, "protected_count": 1}
+        assert audit == {
+            "sign_count": 1, "template_count": 2, "protected_count": 1,
+            **({"catalog_unrestricted_source": True} if opened else {}),
+        }
         app_id = await db.scalar(text("SELECT id FROM app WHERE name='first-app'"))
         expiry = await db.scalar(text("SELECT expires_at FROM idempotency_claim"))
         assert expiry == catalog.protected[0].expires_at
+        await db.execute(text("UPDATE sms_template SET vendor_template_id='754' WHERE id=10"))
+    with pytest.raises(ValueError, match="verification failed"):
+        await run_database_check()
+    async with owner.begin() as db:
+        await db.execute(text("UPDATE sms_template SET vendor_template_id='751' WHERE id=10"))
         await db.execute(text("UPDATE sms_template SET vendor_state='rejected' WHERE id=10"))
     scope = IdempotencyScope("app", str(app_id))
     store = SqlPipelineStore()
@@ -252,3 +301,48 @@ async def _exercise_catalog(owner, principal, password, monkeypatch, key_hash):
         await db.execute(text("DELETE FROM idempotency_claim WHERE biz_id=:biz"), {"biz": request})
         await db.execute(text("DELETE FROM sms_template WHERE id IN (10,19)"))
         await db.execute(text("DELETE FROM sms_sign WHERE id=7"))
+
+
+async def _check_source_revocation(owner, principal, app_id, monkeypatch):
+    """真实事务撤销旧授权，之后即使恢复空数组也不能凭备注获得权限。"""
+    repo = SqlAppRepository(get_settings())
+    found = await repo.get(app_id)
+    assert found["catalog_unrestricted_source"] is True
+    assert found["allowed_ips"] == [] and found["ip_allowlist_exempt_until"] is None
+    async with owner.begin() as db:
+        another = await db.scalar(text("""
+            INSERT INTO app(name,dept,api_key_hash,api_key_prefix,api_key_hash_algorithm,
+                api_key_hash_version,daily_quota,admission_exempt_note,created_by)
+            SELECT 'unrelated',dept,api_key_hash,api_key_prefix,api_key_hash_algorithm,
+                api_key_hash_version,daily_quota,admission_exempt_note,created_by
+            FROM app WHERE id=:id RETURNING id
+        """), {"id": app_id})
+    assert (await repo.get(another))["catalog_unrestricted_source"] is False
+    async with owner.begin() as db:
+        await db.execute(text("DELETE FROM app WHERE id=:id"), {"id": another})
+    with correlation_scope(), audit_principal_scope(principal):
+        actor = JwtClaims(
+            principal.account_id, principal.identity_id, "local", principal.login_name,
+            role="admin", dept=principal.dept,
+        )
+        service = await get_app_management_service(actor)
+        values = await service._config_values(AppUpdate(
+            dept="operations", daily_quota=400, allowed_ips=("127.0.0.1/32",),
+            allowed_categories=frozenset({"verify"}), admission_exempt_note=SOURCE_NOTE,
+        ))
+        updated = await authorized_app_write(
+            repo, "update", app_id, **values, status=1, actor=principal.login_name, ip="127.0.0.1",
+        )
+        assert updated["catalog_unrestricted_source"] is False
+    async with owner.begin() as db:
+        assert await db.scalar(text(
+            "SELECT count(*) FROM sys_config WHERE key=:key"
+        ), {"key": CONFIG_KEY}) == 0
+        await db.execute(text("UPDATE app SET allowed_ips='{}' WHERE id=:id"), {"id": app_id})
+    with monkeypatch.context() as policy:
+        settings = get_settings().model_copy(update={"environment": "production"})
+        policy.setattr("app.settings.get_settings", lambda: settings)
+        with pytest.raises(InvalidAppConfig, match="来源 IP"):
+            service._validate(AppUpdate(
+                dept="operations", daily_quota=400, admission_exempt_note=SOURCE_NOTE,
+            ))
