@@ -48,6 +48,8 @@ export interface ManagedApp {
   blacklist_check: boolean
   freq_override: FrequencyOverride | null
   allowed_ips: string[]
+  /** 只读。仅已确认且已完成受控迁移的原空名单生效。 */
+  catalog_unrestricted_source?: boolean
   ip_allowlist_exempt_until: string | null
   unlimited_quota_exempt_until: string | null
   admission_exempt_note: string | null

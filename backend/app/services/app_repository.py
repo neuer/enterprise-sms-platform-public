@@ -28,8 +28,9 @@ from app.services.app_management import (
     AppUpdateValues,
 )
 from app.services.callback_authority import ensure_callback_authority_idle
+from app.services.catalog_source import SOURCE_ACCESS_SQL, revoke_catalog_source
 
-APP_COLUMNS = """
+APP_COLUMNS = f"""
 id, name, dept, allowed_categories, default_sign, daily_quota,
 rate_limit_per_min, recipient_limit_per_min, segment_limit_per_min,
 max_in_flight_chunks, allow_market_api_bulk, blacklist_check, freq_override,
@@ -39,7 +40,8 @@ callback_report_enabled, status, created_at, updated_at,
 api_key_prefix,
 api_key_prev_prefix AS old_key_prefix,
 api_key_prev_expires AS old_key_expires_at,
-(callback_secret_enc IS NOT NULL) AS callback_secret_configured
+(callback_secret_enc IS NOT NULL) AS callback_secret_configured,
+{SOURCE_ACCESS_SQL}
 """
 
 
@@ -356,6 +358,9 @@ class SqlAppRepository(SqlRepositoryBase):
             row = result.mappings().one_or_none()
             if row is None:
                 raise AppNotFound("应用不存在")
+            revoked = False
+            if row.get("catalog_unrestricted_source") is not True:
+                revoked = await revoke_catalog_source(connection, app_id)
             await self._audit(
                 connection,
                 actor=actor,
@@ -363,6 +368,7 @@ class SqlAppRepository(SqlRepositoryBase):
                 action="app_update",
                 app_id=app_id,
                 after={
+                    **({"catalog_source_revoked": True} if revoked else {}),
                     "allowed_categories": values["allowed_categories"],
                     "daily_quota": values["daily_quota"],
                     "allowed_ips": list(values["allowed_ips"]),
@@ -412,12 +418,14 @@ class SqlAppRepository(SqlRepositoryBase):
             )
             if result.rowcount != 1:
                 raise AppNotFound("应用不存在")
+            revoked = await revoke_catalog_source(connection, app_id)
             await self._audit(
                 connection,
                 actor=actor,
                 ip=ip,
                 action="app_disable",
                 app_id=app_id,
+                after={"catalog_source_revoked": True} if revoked else None,
             )
 
     async def rotate_key(

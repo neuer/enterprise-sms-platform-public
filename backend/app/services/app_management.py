@@ -18,6 +18,7 @@ from pydantic import SecretStr
 from app.core.apikey import MIN_KEY_LENGTH, issue_api_key_record
 from app.core.auth.admin_authorization import AdminAuthorization
 from app.core.bounded_executor import ExecutorBackpressure, run_bounded
+from app.services.catalog_source import SOURCE_NOTE
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.runtime_policy import (
     InvalidRuntimePolicy,
@@ -356,7 +357,7 @@ class AppManagementService:
         self.clock = clock
         self.key_grace = key_grace
 
-    def _validate(self, config: AppCreate | AppUpdate) -> None:
+    def _validate(self, config: AppCreate | AppUpdate, *, catalog_source: bool = False) -> None:
         if isinstance(config, AppCreate) and (not config.name or len(config.name) > 64):
             raise InvalidAppConfig("应用名称长度无效")
         if config.default_sign is not None and len(config.default_sign) > 32:
@@ -379,7 +380,7 @@ class AppManagementService:
             raise InvalidAppConfig("配额或限流参数无效")
         if config.admission_exempt_note is not None and len(config.admission_exempt_note) > 200:
             raise InvalidAppConfig("豁免原因最长 200 字")
-        self._validate_production_admission(config)
+        self._validate_production_admission(config, catalog_source=catalog_source)
         if config.freq_override is not None and (
             not set(config.freq_override).issubset(FREQ_OVERRIDE_KEYS)
             or any(
@@ -396,7 +397,9 @@ class AppManagementService:
         if isinstance(config, AppUpdate) and config.status not in {0, 1}:
             raise InvalidAppConfig("应用状态无效")
 
-    def _validate_production_admission(self, config: AppCreate | AppUpdate) -> None:
+    def _validate_production_admission(
+        self, config: AppCreate | AppUpdate, *, catalog_source: bool = False,
+    ) -> None:
         """生产保存必须显式配额/来源网段，豁免须未过期且可审计。"""
 
         from app.settings import get_settings
@@ -415,6 +418,8 @@ class AppManagementService:
                 raise InvalidAppConfig("无限配额豁免必须填写原因")
         if not config.allowed_ips:
             until = config.ip_allowlist_exempt_until
+            if catalog_source and until is None and note and config.daily_quota > 0:
+                return
             if until is None or until.tzinfo is None or until <= now:
                 raise InvalidAppConfig("生产应用必须配置来源 IP 白名单，或填写未过期豁免")
             if until > now + timedelta(days=MAX_EXEMPTION_DAYS):
@@ -465,8 +470,10 @@ class AppManagementService:
     async def _config_values(
         self,
         config: AppCreate | AppUpdate,
+        *,
+        catalog_source: bool = False,
     ) -> AppConfigValues:
-        self._validate(config)
+        self._validate(config, catalog_source=catalog_source)
         callback_url = (
             await self.callback_validator.validate_for_save(config.callback_url)
             if config.callback_url
@@ -497,7 +504,7 @@ class AppManagementService:
         }
         if not values["allowed_ips"]:
             LOGGER.warning(
-                "app ip allowlist is empty; api key accepts all sources",
+                "app ip allowlist is empty; source authorization required in production",
                 extra={"app_name": getattr(config, "name", None)},
             )
         return values
@@ -515,7 +522,11 @@ class AppManagementService:
         self, config: AppCreate, *, actor: str, ip: str, authorization: AdminAuthorization,
         existing_key: SecretStr | None = None,
     ) -> CreatedApp:
-        config_values = await self._config_values(config)
+        # 原 Key 首次登记可先写入空名单。认证仍拒绝，直至同一应用完成验签、导入和审计。
+        config_values = await self._config_values(
+            config,
+            catalog_source=existing_key is not None and config.admission_exempt_note == SOURCE_NOTE,
+        )
         issued_token = (
             self.token_factory() if existing_key is None else existing_key.get_secret_value()
         )
@@ -558,7 +569,14 @@ class AppManagementService:
         authorization: AdminAuthorization,
         expected_updated_at: datetime,
     ) -> AppRow:
-        values: AppUpdateValues = {**await self._config_values(config), "status": config.status}
+        retain_source = False
+        if not config.allowed_ips and config.ip_allowlist_exempt_until is None and (
+            config.admission_exempt_note and config.daily_quota > 0
+        ):
+            current_app = await self.get(app_id)
+            retain_source = current_app.get("catalog_unrestricted_source") is True
+        config_values = await self._config_values(config, catalog_source=retain_source)
+        values: AppUpdateValues = {**config_values, "status": config.status}
         if config.callback_url:
             current = await self.repository.get(app_id)
             if current is None:
