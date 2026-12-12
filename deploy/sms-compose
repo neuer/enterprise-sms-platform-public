@@ -100,7 +100,7 @@ PY
 
 usage() {
   echo "usage: sms-compose up [args...] | down [--remove-orphans] [-v|--volumes (development only)] | rotate backend | run --rm migrate | partition-maintenance [--dry-run] | init-admin --show-temporary-password [--username NAME] [--display-name NAME] | config|ps|logs" >&2
-  echo "enroll-first-app (interactive): register an existing key for the first business application" >&2
+  echo "enroll-first-app | catalog-import (interactive)" >&2
   echo "release bootstrap --manifest FILE --confirm-empty-host | prepare --manifest FILE | activate --release-id ID | rollback [--release-id ID] | status [--release-id ID]" >&2
   echo "production root units only: host-lifecycle backup|drill|restore-drill|status|backup-status; security-report" >&2
   echo "development only: cp [args...]" >&2
@@ -491,10 +491,13 @@ validate_init_admin_args() {
   [[ -t 0 && -t 1 ]] || { echo "sms-compose: init-admin requires an interactive TTY" >&2; return 2; }
 }
 
-run_init_admin() {
+prepare_console() {
   [[ "$SECRETS_MODE" == production ]] && validate_production_launch
   prepare_runtime_secrets
   "${COMPOSE[@]}" config --quiet
+}
+run_init_admin() {
+  prepare_console
   if [[ -n "$("${COMPOSE[@]}" ps --status running -q api)" ]]; then
     "${COMPOSE[@]}" exec api python -m app.cli init-admin "${INIT_ADMIN_ARGS[@]}"
   else
@@ -502,13 +505,18 @@ run_init_admin() {
   fi
 }
 
-run_enroll_first_app() {
-  [[ $# -eq 0 && -t 0 && -t 1 ]] || { echo "sms-compose: enroll-first-app requires a TTY and no arguments" >&2; return 2; }
-  [[ "$SECRETS_MODE" == production ]] && validate_production_launch
-  prepare_runtime_secrets
-  "${COMPOSE[@]}" config --quiet
+run_app_console() {
+  local module=app.first_app_cli
+  [[ $# -eq 1 && -t 0 && -t 1 ]] || return 2
+  if [[ "$1" == catalog-import ]]; then
+    [[ "$SECRETS_MODE" == production ]] || return 2
+    "${CONTROL_PYTHON[@]}" "$ROOT/deploy/scripts/catalog_transfer.py" check
+    module=app.catalog_cli
+  fi
+  prepare_console
   [[ -n "$("${COMPOSE[@]}" ps --status running -q api)" ]] || { echo "sms-compose: active API is required" >&2; return 1; }
-  "${COMPOSE[@]}" -f "$INIT_ADMIN_COMPOSE_FILE" run --rm --no-deps api python -m app.first_app_cli
+  [[ "$1" == catalog-import ]] && COMPOSE+=(-f "$ROOT/deploy/docker-compose.catalog.yml")
+  "${COMPOSE[@]}" -f "$INIT_ADMIN_COMPOSE_FILE" run --rm --no-deps api python -m "$module"
 }
 
 validate_release_id() {
@@ -714,7 +722,7 @@ run_locked_operation() {
       [[ "$SECRETS_MODE" == production ]] && validate_production_launch
       run_partition_maintenance "$@" ;;
     init-admin) validate_init_admin_args "$@"; run_init_admin ;;
-    enroll-first-app) run_enroll_first_app "$@" ;;
+    enroll-first-app | catalog-import) run_app_console "$operation" "$@" ;;
     release)
       [[ "$SECRETS_MODE" == production ]] && { validate_production_launch release || return $?; }
       SMS_LIFECYCLE_LOCKED=1 SMS_LIFECYCLE_LOCK_FD="$lock_fd" SMS_RELEASE_INTERNAL_ACTIVE=1 run_release_manager "$@" ;;
@@ -768,9 +776,9 @@ case "$ACTION" in
   init-admin)
     validate_init_admin_args "$@"
     if [[ "$SECRETS_MODE" == production ]]; then run_with_lifecycle_lock init-admin "$@"; else run_init_admin; fi ;;
-  enroll-first-app)
+  enroll-first-app | catalog-import)
     [[ $# -eq 0 && -t 0 && -t 1 ]] || { usage; exit 2; }
-    run_with_lifecycle_lock enroll-first-app ;;
+    run_with_lifecycle_lock "$ACTION" ;;
   release) dispatch_release "$@" || { s=$?; usage; exit "$s"; } ;;
   host-lifecycle)
     [[ "$SECRETS_MODE" == production && $# -eq 1 && "$1" =~ ^(backup|drill|restore-drill|status|backup-status)$ ]] || { usage; exit 2; }

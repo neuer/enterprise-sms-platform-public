@@ -151,6 +151,7 @@ def _parse_run_args() -> argparse.Namespace:
             "partition-maintenance",
             "init-admin",
             "enroll-first-app",
+            "catalog-import",
             "release",
             "host-lifecycle",
             "db-lifecycle",

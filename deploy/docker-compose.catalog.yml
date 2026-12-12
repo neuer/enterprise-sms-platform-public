@@ -1,0 +1,11 @@
+# 仅在一次性导入容器中追加临时文件，常驻 API 与 worker 不接收迁移材料。
+services:
+  api:
+    secrets:
+      - catalog_target
+      - catalog_blob
+secrets:
+  catalog_target:
+    file: /run/sms-catalog-transfer/target
+  catalog_blob:
+    file: /run/sms-catalog-transfer/received

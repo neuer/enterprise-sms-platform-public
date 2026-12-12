@@ -48,6 +48,7 @@ if stored ~= ARGV[1] then return -1 end
 return 1
 """
 _FIELDS = {
+    "catalog_import": {"sha256"},
     "config_update": {"items"},
     "security_daily_config_update": {
         "enabled",
@@ -73,7 +74,7 @@ _FIELDS = {
 
 @dataclass(frozen=True, slots=True)
 class AdminIntent:
-    operation: AdminOperation
+    operation: AdminOperation | Literal["catalog_import"]
     target_id: str
     fingerprint: str
 
@@ -121,7 +122,7 @@ def _normalize_role_mappings(mappings: object, roles: set[str]) -> list[dict[str
 
 
 def admin_intent(
-    operation: AdminOperation,
+    operation: AdminOperation | Literal["catalog_import"],
     target_id: str,
     parameters: Mapping[str, object],
 ) -> AdminIntent:
@@ -134,6 +135,14 @@ def admin_intent(
     if operation not in _FIELDS or (not first_app_import and set(parameters) != _FIELDS[operation]):
         raise ApiError(422, "INVALID_PARAM", "二次认证操作参数不完整或包含未知字段", None)
     values: dict[str, object] = dict(parameters)
+    if operation == "catalog_import":
+        # 仅宿主交互工具使用，不扩展 HTTP 请求契约 AdminOperation。
+        digest = values["sha256"]
+        if (
+            target_id != "first-app" or not isinstance(digest, str) or len(digest) != 64
+            or any(c not in "0123456789abcdef" for c in digest)
+        ):
+            raise ApiError(422, "INVALID_PARAM", "迁移清单无效", None)
     if operation.startswith("app_"):
         from app.services.app_contract import canonical_app_parameters, canonical_app_revision
 
