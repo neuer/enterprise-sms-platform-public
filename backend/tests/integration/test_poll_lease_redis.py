@@ -120,6 +120,14 @@ async def restartable_redis():
 
     client = None
     try:
+        # 离线本机可能只通过 Docker Hub 公共镜像站缓存了同一固定摘要。
+        mirrored = f"mirror.gcr.io/library/{REDIS_IMAGE}"
+        try:
+            await docker("image", "inspect", "--format", "{{.Id}}", mirrored)
+        except subprocess.CalledProcessError:
+            pass
+        else:
+            image = mirrored
         await docker(
             "run", "--detach", "--rm", "--name", name,
             "--publish", f"127.0.0.1:{selected_port}:6379", "--tmpfs", "/data",

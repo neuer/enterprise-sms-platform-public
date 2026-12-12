@@ -189,6 +189,18 @@ async def test_final_authority_or_storage_failure_prevents_authorization(changed
         assert not store.values
 
 
+def test_first_app_import_is_bound_to_key_source_without_accepting_credentials() -> None:
+    from app.services.app_contract import AppCreateRequest
+
+    cfg = AppCreateRequest(name="first-app", dept="ops").model_dump()
+    regular = admin_intent("app_create", "new", {"config": cfg})
+    initial = admin_intent("app_create", "new", {"config": cfg, "key_source": "existing"})
+    assert initial != regular
+    for extra in ({"key_source": "arbitrary"}, {"key_source": "existing", "api_key": "invalid"}):
+        with pytest.raises(ApiError):
+            admin_intent("app_create", "new", {"config": cfg, **extra})
+
+
 def test_intent_rejects_client_supplied_digest_or_credentials() -> None:
     for key in ["password", "temporary_password", "request_fingerprint"]:
         with pytest.raises(ApiError):

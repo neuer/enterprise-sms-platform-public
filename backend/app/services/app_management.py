@@ -13,7 +13,9 @@ from datetime import UTC, datetime, timedelta
 from typing import NotRequired, Protocol, TypedDict, Unpack
 from urllib.parse import urlsplit
 
-from app.core.apikey import issue_api_key_record
+from pydantic import SecretStr
+
+from app.core.apikey import MIN_KEY_LENGTH, issue_api_key_record
 from app.core.auth.admin_authorization import AdminAuthorization
 from app.core.bounded_executor import ExecutorBackpressure, run_bounded
 from app.services.crypto import CryptoService, EncryptionContext
@@ -129,6 +131,7 @@ class AppKeyValues(TypedDict):
 class AppCreateValues(AppConfigValues, AppKeyValues):
     name: str
     callback_secret_enc: bytes | None
+    import_first_key: NotRequired[bool]
 
 
 class AppUpdateValues(AppConfigValues):
@@ -509,11 +512,22 @@ class AppManagementService:
         return app
 
     async def create(
-        self, config: AppCreate, *, actor: str, ip: str, authorization: AdminAuthorization
+        self, config: AppCreate, *, actor: str, ip: str, authorization: AdminAuthorization,
+        existing_key: SecretStr | None = None,
     ) -> CreatedApp:
         config_values = await self._config_values(config)
-        issued_token = self.token_factory()
+        issued_token = (
+            self.token_factory() if existing_key is None else existing_key.get_secret_value()
+        )
+        if existing_key is not None and (
+            not MIN_KEY_LENGTH <= len(issued_token) <= 8192
+            or not issued_token.isascii()
+            or not all("!" <= char <= "~" for char in issued_token)
+        ):
+            raise InvalidAppConfig("原 API Key 格式无效")
         key_values = self._key_values(issued_token)
+        if existing_key is not None and key_values.get("api_key_hash_algorithm") != "api_pepper":
+            raise InvalidAppConfig("导入原 Key 需要配置专用 API Key pepper")
         callback_secret: str | None = None
         callback_secret_enc: bytes | None = None
         if config.callback_url:
@@ -527,6 +541,7 @@ class AppManagementService:
             "name": config.name,
             **key_values,
             "callback_secret_enc": callback_secret_enc,
+            "import_first_key": existing_key is not None,
         }
         app_id = await self.repository.create(
             **values, actor=actor, ip=ip, authorization=authorization

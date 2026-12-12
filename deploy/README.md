@@ -253,8 +253,10 @@ sudo /usr/local/sbin/sms-compose init-admin --show-temporary-password
 命令在数据库事务中取得 advisory lock，只允许空系统的首个执行者成功；默认用户名为 `admin`、显示名为“系统管理员”。20 位临时密码由容器内进程生成，事务提交后仅写入当前控制 TTY 一次，不接受 `--password` 或任何外部密码输入，也不写日志、审计载荷或数据库明文字段。Codex 可通过 PTY 执行该受控命令并把当次 TTY 输出转告操作者；不要把密码追加到命令行、脚本或部署证据。初始管理员第一次登录必须修改密码。该流程只使用内置本地认证源，与 AD 配置、LDAP bind 和目录可用性无关；AD 对接应在登录后的系统配置页另行完成草稿、测试和激活。
 
 API 已运行时，包装器通过 `exec` 的独立终端执行初始化；否则使用专用
-`docker-compose.init-admin.yml` 关闭一次性容器的日志驱动。该覆盖文件只用于初始化，
-常驻 API 与其他服务保留原有日志策略。生产入口固定从 `/opt/sms-platform/deploy/docker-compose.init-admin.yml` 读取覆盖文件。
+`docker-compose.init-admin.yml` 关闭一次性容器的日志驱动。管理员完成改密后，
+新库需要沿用调用方原 API Key 时运行 `sudo /usr/local/sbin/sms-compose enroll-first-app`。
+该命令也使用这个覆盖文件，输入方式和验收步骤见[生产发布](../MAINTENANCE.md#生产发布)。
+生产入口固定从 `/opt/sms-platform/deploy/docker-compose.init-admin.yml` 读取覆盖文件。
 
 ## AD 认证源配置
 
