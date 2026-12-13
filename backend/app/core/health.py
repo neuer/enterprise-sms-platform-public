@@ -171,6 +171,7 @@ class ApiKeyPepperReferenceCheck:
         )
 
         engine = database_engine(self.settings.database_url_for("auth"), component="api")
+        # 与 SqlApiKeyRepository 的认证主体一致。内部计费主体的占位值不是业务密钥。
         async with engine.connect() as target:
             inventory = await target.execute(
                 text(
@@ -179,12 +180,13 @@ class ApiKeyPepperReferenceCheck:
                       api_key_hash_algorithm AS algorithm,
                       status
                     FROM app
+                    WHERE usage_subject_kind = 'api_app'
                     UNION ALL
                     SELECT
                       api_key_prev_hash_algorithm,
                       status
                     FROM app
-                    WHERE api_key_prev_hash IS NOT NULL
+                    WHERE usage_subject_kind = 'api_app' AND api_key_prev_hash IS NOT NULL
                     """
                 )
             )
