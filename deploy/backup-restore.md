@@ -42,7 +42,7 @@
 禁止直接改写 shelve、执行 `celery call` 或绕过该入口向 broker 发布任务。
 
 Phase 0 的生产快照隔离恢复只允许在从预生产资源池按需创建的**一次性、空白、隔离恢复机**
-执行；共享应用预生产只承担候选发布与业务预验收，不得安装生产 recovery bundle、生产备份
+执行。该资源配额独立于可选的应用预生产机。开发、测试和应用预生产均不得安装生产 recovery bundle、生产备份
 口令或生产 generation ID，也不得承担生产快照恢复演练。恢复前必须确认三只 lifecycle timer
 均已停止/禁用，并按 snapshot manifest 的两个非敏感 generation ID 从离机 escrow 取回
 recovery-crypto bundle 与 backup passphrase；canonical 26-secret、口令、两个固定 ID 文件、marker
@@ -58,7 +58,7 @@ RTO。业务 RTO 必须同时包含发现、决策、围栏和旧/新平台最�
 [failover.md](failover.md) 单独记录。任一 service 失败立即产生告警。
 
 账本和报告以 0600 原子替换。每次新备份成功时，按快照 ID 排序至少保留最新两份，只清理账本中已通过完整性校验、超过配置保留天数的旧快照，成功输出列出本次清理的 ID。安装与启用命令见 [README.md](README.md)。
-每天两份意味着稳定窗口最多约 70 个 snapshot generation；上线前必须用预生产实测密文大小
+每天两份意味着稳定窗口最多约 70 个 snapshot generation；上线前必须用代表性隔离数据实测的备份密文大小
 投影 35 天占用，确保 Runtime VMDK 低于 70% 告警线。预计越线时先在线扩容，不得缩短 35 天
 保留、删除未过期恢复点或把备份搬到 OS/Docker/PostgreSQL VMDK。
 

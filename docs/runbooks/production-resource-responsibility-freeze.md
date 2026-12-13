@@ -27,7 +27,7 @@ Phase 0 之前只冻结了 `linux/amd64`、宿主 `/usr/bin/python3` 精确为 3
 
 1. 本文第 11 节每一项都有唯一负责人、完成期限、内部证据编号和状态；
 2. `PLAT` 与 `REV` 是两名不同的自然人，且使用两个独立受控身份；
-3. 生产、预生产、一次性隔离恢复配额、受控发布桥接/私有 Registry 资源和内网只读 Git 镜像均已分配；
+3. 生产、一次性隔离恢复配额、受控发布桥接/私有 Registry 资源和内网只读 Git 镜像均已分配；
 4. OS、CPU、内存、五块 VMDK、网络、TLS、固定出口、Redis PKI、26 件 secret、备份材料和
    双渠道告警的真实读回均通过；
 5. 所有 `No-Go` 均为 `closed`，或者明确属于 Phase 0 已接受但不阻断首发的残余风险。
@@ -41,7 +41,7 @@ Phase 0 之前只冻结了 `linux/amd64`、宿主 `/usr/bin/python3` 精确为 3
 GitHub Actions / Release Gate
        │ 候选 commit、四镜像 RepoDigest、SBOM、Trivy、release-gate.json attestation、CI commit 核验
        ▼
-受控桥接 / 私有 Registry ──image@sha256:RepoDigest──▶ 应用预生产 ──同一 digest 候选──▶ 生产单 VM
+受控桥接 / 私有 Registry ──image@sha256:RepoDigest──▶ 候选验收 ──同一 digest 候选──▶ 生产单 VM
        │
        └──▶ 内网只读 Git ──────────────────────────────────────────────────────────┘
                                       ├─ Web/API/worker/beat/outbox
@@ -62,7 +62,7 @@ VPN ─▶ 企业 TLS 终结器 ────────────────
 1.67 万条/日和 0.2 条/秒的长期平均值。厂商当前只提供账户每秒最多 200 次调用、单次 Send
 最多 100000 个号码的基础口径，统计窗口、最小间隔、并发、峰值和回调量仍未知，因此这些
 历史均值不能作为容量验收。RF-13 必须取得厂商书面 QPS/单次上限，RF-20 必须让首批应用提供
-峰值与12小时积压规模；预生产容量冒烟据此生成并归档，不能用 VM 规格或平均值推断已通过。
+峰值与12小时积压规模；隔离环境的容量冒烟据此生成并归档，不能用 VM 规格或平均值推断已通过。
 
 ## 3. 操作系统与宿主软件基线
 
@@ -86,7 +86,7 @@ Ubuntu 原生提供 systemd、open-vm-tools、XFS/ext4 工具。ISO/生命周期
 
 不得把 `/usr/bin/python3` 改成自建 symlink，也不得以项目 venv 替代宿主 3.12。不要使用
 `get.docker.com` convenience script；Docker Engine/Compose 从公司批准的签名内部 APT 镜像安装，
-精确包版本在预生产通过后冻结，生产安装同一版本，禁止脚本永久安装 `latest`。
+精确包版本在同规格隔离环境验证通过后冻结，生产安装同一版本，禁止脚本永久安装 `latest`。
 
 仓库现有 timer 的 `OnCalendar` 都按宿主本地时区解释，安全日报采集器也按上海自然日聚合；因此
 宿主必须冻结为 `Asia/Shanghai`，不能改成 UTC 后仍沿用现有 timer。置备后要对备份、分区维护、
@@ -106,22 +106,22 @@ Ubuntu 原生提供 systemd、open-vm-tools、XFS/ext4 工具。ISO/生命周期
 | 网络与维护 | `iptables needrestart` | Docker 使用 iptables backend；补丁窗读回重启需求，不允许工具自动重启生产 |
 | 密码学 | `openssl` | 版本写入包基线，不用于打印 secret 派生值 |
 | 数据库客户端 | `postgresql-client-16` | `psql --version` 主版本必须为 16 |
-| 容器 | `docker-ce docker-ce-cli containerd.io docker-compose-plugin` | Engine 首个预生产候选为 29.7.2，Noble 包 `5:29.7.2-1~ubuntu.24.04~noble`；其余完整版本同窗冻结；只使用 Compose v2，生产不安装 buildx |
+| 容器 | `docker-ce docker-ce-cli containerd.io docker-compose-plugin` | Engine 首个验证候选为 29.7.2，Noble 包 `5:29.7.2-1~ubuntu.24.04~noble`；其余完整版本同窗冻结；只使用 Compose v2，生产不安装 buildx |
 | 源码只读安装 | `git` | `origin` 只能指向内网只读 Git 镜像 |
 
 正式包锁由 `dpkg-query -W` 生成并存入受限变更证据。它应记录包名、完整版本、内部 APT
 snapshot/仓库 ID、ISO SHA-256、模板 ID、内核版本、Docker Engine/Compose 版本，不记录内部
-仓库凭据。安全补丁先在预生产验证，再用新包锁进入生产维护窗；不允许无人值守自动重启生产 VM。
+仓库凭据。安全补丁先在隔离环境验证，再用新包锁进入生产维护窗；不允许无人值守自动重启生产 VM。
 
 Docker Engine 29 及以后在全新安装时默认把 image/container snapshot 写入
 `/var/lib/containerd`，而现有五盘合同只隔离 `/var/lib/docker`。Phase 0 因此冻结为 classic
 `overlay2`，显式关闭 containerd image store；不得用 symlink/bind 临时搬迁 `/var/lib/containerd`。
-29.7.2 仍须先通过同规格预生产，才能从 `candidate` 变为 `approved`。最终冻结记录必须明确
+29.7.2 仍须先通过同规格隔离验证，才能从 `candidate` 变为 `approved`。最终冻结记录必须明确
 Engine/Compose/containerd 完整版本、日志上限、cgroup、ulimit 和 `docker info` 读回。
 当前候选 29.7.2 在 daemon 初始化 data-root 时会将 `/var/lib/docker` 收敛为
 `root:root 0710`。Phase 0 因此把 `0710` 作为初启前后全生命周期唯一合同；它比旧
 `0711` 去掉了 other 执行权限，是更严格的模式。禁止为了让旧预检通过而手工改回
-`0711`；该权限合同的技术验收不能代替上述预生产、RF-07 基线证据或正式批准。
+`0711`；该权限合同的技术验收不能代替上述宿主验证、RF-07 基线证据或正式批准。
 
 公司网络团队提供不与办公网、VPN、双机房、厂商以及 `172.31.250.0/24` 重叠的 Docker 地址池
 后，生产 `/etc/docker/daemon.json` 必须按下列基线生成；尖括号是阻断占位符，未替换前文件无效，
@@ -152,7 +152,7 @@ Engine/Compose/containerd 完整版本、日志上限、cgroup、ulimit 和 `doc
 `dockerd --validate --config-file=/etc/docker/daemon.json` 验证 Docker 能接受该配置；启动后宿主
 运维须通过 Docker 运行态读回 DockerRootDir=`/var/lib/docker`、classic `overlay2`、cgroup v2/systemd
 和 `json-file`。Docker 没有通过该只读接口稳定暴露 address pool、iptables 与 default ulimit 的
-全部配置事实，因此三者仍须保留 daemon 文件逐字段复核、`dockerd --validate` 证据，并在预生产
+全部配置事实，因此三者仍须保留 daemon 文件逐字段复核、`dockerd --validate` 证据，并在隔离的验证主机上
 用批准镜像以固定格式只读 `inspect`/容器内 `ulimit -n` 证明 `nofile=65536`；须将这三项核验记录单独归档。Docker 内部 JSON 日志只由上述 `max-size/max-file` 轮转，禁止宿主
 logrotate 移动或截断。安全日报独立 access log 必须在首发前另有日轮转、保留 `.1/.1.gz` 和
 Nginx reopen 演练；未完成时 RF-18 不得批准。
@@ -168,7 +168,7 @@ RF-07 交付一个已签名、可复核的 **Ubuntu 24.04 生产宿主基线 ID 
 镜像/Ansible/配置管理资产，但不能只是口头承诺或一段含占位符的 shell。基线必须形成以下闭集：
 
 - APT：精确内部 Ubuntu 与 Docker snapshot、`Signed-By` keyring、签名/有效期验证、移除公共
-  source、精确 `apt install package=version` 清单、预生产通过后的 `apt-mark hold` 和包锁读回；
+  source、精确 `apt install package=version` 清单、验证通过后的 `apt-mark hold` 和包锁读回；
 - 运维身份：固定生产 operator 用户/UID/GID、仅管理 VPN/堡垒机来源；保留当前
   `PermitRootLogin no`，普通运维账号继续允许密码或密钥认证，其他团队先登录普通账号再提权；
   禁止 operator 加入 `docker` 组，sudoers 只安装经复核的固定入口。由于当前
@@ -188,12 +188,12 @@ RF-07 交付一个已签名、可复核的 **Ubuntu 24.04 生产宿主基线 ID 
 - 文件与日志：OS/journal/auth 日志轮转；若后续独立 SSH hardening 变更安装 fail2ban，再纳入其
   日志轮转；安全日报 access log 使用日轮转、`.1/.1.gz` 保留和经验证的 Nginx reopen；不得用
   logrotate 操作 Docker 内部 JSON 日志；
-- 更新：常规补丁周期、CVE 紧急 SLA、维护窗、APT snapshot 保留/回退期、预生产验证、停平台、
+- 更新：常规补丁周期、CVE 紧急 SLA、维护窗、APT snapshot 保留/回退期、隔离验证、停平台、
   短期 VMware snapshot（若批准）、OS 重启、存储/runtime preflight、业务验收和 snapshot 删除读回。
 
 宿主包更新与代码 release 是两套状态机：`sms-compose release` 不安装、回退或证明 OS/Docker
 包更新。正式上线前必须同时取得基线资产和独立“宿主补丁 SOP”；以后每次 Docker daemon、
-Engine、Compose、containerd、内核或 systemd 变化，都要按新包锁在预生产重跑缺盘失败、重启、
+Engine、Compose、containerd、内核或 systemd 变化，都要按新包锁在隔离环境重跑缺盘失败、重启、
 发布、备份恢复和回退演练。无人值守自动重启、直接运行公共安装脚本以及无 snapshot 版本的
 `apt upgrade` 均禁止。
 
@@ -208,14 +208,14 @@ readback 与另一名自然人复核。
 | 资源 | CPU/内存 | 磁盘 | 网络/用途 | 首发状态 |
 |---|---:|---:|---|---|
 | 生产 VM | 12 vCPU / 48 GiB | 5 VMDK，共 1050 GiB | 单 NIC，生产 VLAN，固定厂商出口 | 必须置备并验收 |
-| 应用预生产 VM | 建议 8 vCPU / 24 GiB | 仍保留 5 个独立 guest VMDK；为完整存储合同演练建议使用同标称容量，可 thin provision | 预生产 VLAN、独立数据/secret、可访问私有 Registry/Git | 必须置备并验收 |
+| 应用预生产 VM | 建议 8 vCPU / 24 GiB | 仍保留 5 个独立 guest VMDK；为完整存储合同演练建议使用同标称容量，可 thin provision | 隔离网络、独立数据/secret、可访问私有 Registry/Git | 可选，未配置时 RF-05 记为 `not-applicable` |
 | 一次性隔离恢复机配额 | 建议按生产同规格 12 vCPU / 48 GiB | 独立 5 VMDK，PostgreSQL/Runtime 不得复用生产或共享预生产 VMDK | 无生产厂商 Send 出站；用完整 VM 退役 | 必须预留并验证申请时长 |
 | 受控发布桥接节点 | 建议 4 vCPU / 8 GiB / 200 GiB | 独立制品暂存盘 | 下载 Release Gate 制品、核验 GitHub attestation 与 CI 门禁并同步至内网 Registry/Git；不能访问生产 secret | 必须置备或指定既有受控节点 |
 | 后续冷备 | 未配置 | 未配置 | 首发非硬门禁 | 记录残余风险 |
 
-预生产缩小的是计算资源，不得缩减服务、volume、secret 名、TLS、三 Redis 域或发布合同。若
-因资源原因缩小预生产 VMDK，必须额外创建一次生产标称容量的临时演练机运行完整
-`storage_preflight` 正常/缺盘失败演练；不得把未覆盖的容量合同写成已验证。
+**应用预生产机可选。** 未配置时采用[仅入库与独立验收](../../deploy/README.md#候选验收与生产批准)，无需申请常驻 VM 或接收端。应用验收可用隔离 Mock 实例。宿主、补丁、存储等专项验证可按需使用匹配规格的临时隔离资源。生产快照恢复仍须单独使用一次性空白隔离恢复机。
+
+启用应用预生产时可缩小计算资源，不得缩减服务、volume、secret 名、TLS、三 Redis 域或发布合同。存储验收须使用生产标称容量的隔离环境运行完整 `storage_preflight` 正常及缺盘失败演练，不得把未覆盖的容量合同写成已验证。
 
 ### 4.2 vSphere 参数
 
@@ -227,7 +227,7 @@ readback 与另一名自然人复核。
   标称容量和 guest 设备序列号。guest 内磁盘分离不能证明 datastore 或控制器分离。
 - vCenter 按公司模板启用 VMDK UUID 向 guest 暴露；常见配置是 `disk.EnableUUID=TRUE`，公司采用
   等价机制时记录其基线 ID。五盘都必须产生唯一且重启稳定的 `/dev/disk/by-id/...` 和 serial，
-  并在预生产调整 SCSI unit 后仍按 VMDK 身份读回；否则磁盘置备为 No-Go。
+  并在隔离验证环境调整 SCSI unit 后仍按 VMDK 身份读回；否则磁盘置备为 No-Go。
 - VMware snapshot 只允许短期、经审批的维护用途，不得代替 PostgreSQL 加密备份；必须有创建人、
   到期时间和删除读回，默认不跨过 24 小时。
 
@@ -256,7 +256,7 @@ OS 盘保留已置备的 Ubuntu 24.04 GPT/LVM 结构：512 B 逻辑扇区；分�
 扩大最后分区、同一 PV、同一根 LV 和同一 ext4；不得新增 PV/LV 或只完成其中一层。
 
 四块数据 VMDK 固定采用“一盘一个 XFS、无 LVM、无额外分区”的简单布局。公司标准若强制
-LVM 或 ext4，五盘方案需重新评审；脚本检查 XFS 与不同设备号，底层盘结构仍须人工复核。必须先变更本决策、实现和预生产证据，不得在生产临时决定。
+LVM 或 ext4，五盘方案需重新评审；脚本检查 XFS 与不同设备号，底层盘结构仍须人工复核。必须先变更本决策、实现和宿主验证证据，不得在生产临时决定。
 
 ### 5.2 破坏性步骤的人工边界
 
@@ -304,10 +304,10 @@ ext4。禁止缩容、搬迁 Docker `_data`、删除 WAL/AOF/备份或 prune 来
 | `/var/lib/sms-platform/runtime/backups` | `root:root` | `0700` |
 
 以上目录必须是普通目录、不是 symlink，且与父挂载点处于相同设备；首次 bootstrap 前均为空。
-Runtime 盘每天两份、保留 35 天，约 70 个备份 generation。必须以预生产密文实测大小投影
+Runtime 盘每天两份、保留 35 天，约 70 个备份 generation。必须以代表性隔离数据的备份密文实测大小投影
 35 天占用并保持低于 70%；预计越线就在 T0 前扩容，不得缩短保留期。
 
-### 5.4 容量预算和预生产通过线
+### 5.4 容量预算和验收通过线
 
 RF-22 不能只写“12 vCPU/48 GiB/1050 GiB”。必须按首批应用真实峰值和 12 小时积压建立：
 
@@ -321,7 +321,7 @@ RF-22 不能只写“12 vCPU/48 GiB/1050 GiB”。必须按首批应用真实峰
 - 宿主：OS/journal/auth、CPU、内存、网络、数据库连接池和每个 worker RSS；fail2ban 指标仅在
   后续独立安装并启用后纳入。
 
-预生产使用同一 digest 候选、真实配置上界和隔离数据，至少验证：API 受理 P95<2000ms；标准性能冒烟
+容量验收使用同一 digest 候选、真实配置上界和隔离数据，至少验证：API 受理 P95<2000ms；标准性能冒烟
 停止施压后 active batch/三队列 480 秒内清零；首批应用给出的完整 12 小时积压在批准的厂商 QPS
 下于 12 小时内排空，同时 realtime 预留仍可用、没有自动重发 uncertain。记录 P50/P90/P95/P99、
 吞吐、队列峰值、CPU/RAM/RSS、DB 连接/锁/WAL、三 Redis memory/AOF/latency/blocked clients、
@@ -390,12 +390,12 @@ TCP 2375/2376 在所有接口不可达。防火墙验收必须从批准 VPN/TLS 
 1. CI/G2 在日常合并流程完成；GitHub Release Gate 不重复运行全量单测，而是先通过 `verify_ci_commit.py` 核验候选 commit 已通过受保护 `main` 的 CI 门禁，再单次构建扫描四个核心镜像与独立 mailer 镜像，生成独立 Trivy、候选 SBOM 与 `release-gate.json` 不可变 attestation。`REL` 在受控桥接节点下载并核验 attestation 后将镜像提升至内部私有 Registry，并在回拉验证后生成 v2 OCI 发布清单。
 2. `REL` 建设内网只读 Git 镜像；生产 `/opt/sms-platform` 的 `origin` 只能指向该镜像。
 3. 生产发布清单 `manifest.json` 必须精确声明 `api`、`web`、`postgres`、`redis` 四个 `image@sha256:<64-hex>` digest，由主机在锁内复核批准摘要、实际 RepoDigest、image ID、宿主控制文件和迁移边界。签发证据及提交匹配由发布方核验。禁止浮动标签、现场构建和 raw Compose。
-4. 预生产使用将要生产激活的同一 digest 候选与 `manifest.json`，完成发布、迁移、适用 UAT、容量冒烟、备份/恢复、
+4. 在隔离环境使用将要生产激活的同一 digest 候选与 `manifest.json`，完成发布、迁移、适用 UAT、容量冒烟、备份/恢复、
    企微+邮件、Mock 厂商链路和旧系统切回演练；真实厂商验收只在获批生产配置下执行。
 5. 全新生产主机只执行一次 `release bootstrap --digest "$DIGEST" --confirm-empty-host`。后续可执行 `release upgrade --digest "$DIGEST"` 或分步 `prepare`、`activate`，完成后用 `release status` 复核。只有同库同数据镜像且业务兼容的变更可自动补偿或回退。中断时先用 `release recover` 读回现场，不重跑迁移。所有生产 Compose 动作只通过
    `sudo /usr/local/sbin/sms-compose`，完整状态机以部署手册为准。
 
-内网 Git 镜像不可省略。CI 成功不代表制品已提升至内部 Registry，预生产成功也不代表同一候选已激活到生产；各类证据必须分别归档。发布或回退失败保留 release 状态与旧镜像供审计，禁止无范围 prune。
+内网 Git 镜像不可省略。CI 成功不代表制品已提升至内部 Registry，候选验收成功也不代表同一候选已激活到生产；各类证据必须分别归档。发布或回退失败保留 release 状态与旧镜像供审计，禁止无范围 prune。
 
 宿主资产按 Gate 2 从核验过的 checkout 安装；常规 release 更新镜像配置与运行状态，不推进 Git 或同步升级复制到 `/etc`、`/usr/local` 的宿主资产。任何候选只要修改已安装的 wrapper、preflight、systemd unit/drop-in 或配置样例，ENG-03 未闭合前就必须阻断；不能让
 Git fast-forward 先改变 wrapper symlink 目标，再继续使用旧的 root-owned unit/脚本。
@@ -503,7 +503,7 @@ VMDK 仍可读”等故障，不能覆盖整 VM、全部 VMDK 或 datastore 丢�
 
 | 工作包 | R | A | C | I |
 |---|---|---|---|---|
-| OS 模板、生产/预生产/恢复 VM | VMW | PLAT | SEC、DBA | REV、BUS |
+| OS 模板、生产、可选的应用预生产及恢复 VM | VMW | PLAT | SEC、DBA | REV、BUS |
 | VMDK 识别、格式化、fstab、挂载 | VMW | PLAT | DBA、REV | BUS |
 | Ubuntu 包锁、Docker/Compose | VMW、REL | PLAT | SEC | REV |
 | 制品提升、私有 Registry、Git 镜像 | REL | REL | SEC、PLAT | REV |
@@ -516,7 +516,7 @@ VMDK 仍可读”等故障，不能覆盖整 VM、全部 VMDK 或 datastore 丢�
 | 首批应用与旧系统切回 | APP、LEGACY | BUS | PLAT、MON | REV |
 
 `PLAT` 可以是当前唯一平台管理员，但 `REV` 不能是同一个人，也不能使用共享凭据。没有第二名
-真实复核人时，资源可以继续申请和预生产演练，但生产上线、恢复和解除业务围栏均为 No-Go。
+真实复核人时，资源可以继续申请和隔离演练，但生产上线、恢复和解除业务围栏均为 No-Go。
 
 ## 10. 初始化与验收顺序
 
@@ -527,13 +527,13 @@ VMDK 仍可读”等故障，不能覆盖整 VM、全部 VMDK 或 datastore 丢�
 | ID | 当前缺口 | 关闭条件 | R/A |
 |---|---|---|---|
 | ENG-01 | 第五个 mailer 有独立扫描归档，尚缺统一的生产激活、宿主日志轮转与容量证据 | 纳入受控 digest 发布（或复用四镜像之一）；config/control/access log 固定到 Runtime VMDK并受存储预检；补轮转/reopen、容量与升级验收 | REL/PLAT |
-| ENG-02 | 生产镜像不能靠浮动标签、裸上传或现场构建进入 | 私有 Registry 固定 `image@sha256:RepoDigest`、Release Gate attestation、CI commit 核验、v2 OCI 发布清单 及受控生命周期锁发布/回退均有测试，并以同一 digest 候选通过预生产 | REL/REL |
+| ENG-02 | 生产镜像不能靠浮动标签、裸上传或现场构建进入 | 私有 Registry 固定 `image@sha256:RepoDigest`、Release Gate attestation、CI commit 核验、v2 OCI 发布清单 及受控生命周期锁发布/回退均有测试，并以同一 digest 候选通过验收 | REL/REL |
 | ENG-03 | 宿主资产仅可首装，常规更新会推进 symlink checkout 却不升级 root-owned 资产 | 新增受控 host-asset plan/apply/status/rollback 或发布前精确漂移围栏；所有受保护资产、commit、原子切换和失败恢复有测试 | REL/PLAT |
 | ENG-04 | 只有危险的开发 `.env.example`，没有生产生成/闭集校验 | 从 RF 实值生成无 secret 的 0600 文件，拒绝开发默认、未知/重复项、相互矛盾设置和未闭合安全日报路径；release 绑定 | REL/PLAT |
 | ENG-05 | 已提供 `bootstrap_authority_secrets.py verify`，待获批主机实测 | 验证根目录 owner/mode/非链接、恰好 26 个名称、每项 root-owned 0600 非空普通非链接文件及格式；脚本内部校验材料，输出只含状态与数量等非密钥信息 | SEC/SEC |
-| ENG-06 | 公司宿主安全基线与独立补丁状态机尚未给出 | 第 3.3 节闭集取得基线 ID/版本、自动化资产、只读 readback、维护/紧急 SLA、预生产与回退证据 | VMW/PLAT |
+| ENG-06 | 公司宿主安全基线与独立补丁状态机尚未给出 | 第 3.3 节闭集取得基线 ID/版本、自动化资产、只读 readback、维护/紧急 SLA、隔离验证与回退证据 | VMW/PLAT |
 
-ENG-02 需在定向测试、预生产同 digest 候选演练和生产运行态读回均
+ENG-02 需在定向测试、同 digest 候选演练和生产运行态读回均
 通过后才可标记 `closed`；其余工程项仍按实际证据收口，本文不因文字修改声称已经实现。ENG-03
 未闭合前，只有明确不改变宿主资产
 inventory 的 application-only release 可进入后续评估。固定旧提交的首次 bootstrap 前
@@ -547,7 +547,7 @@ inventory 的 application-only release 可进入后续评估。固定旧提交�
 
 ### Gate 1：OS、VM 与磁盘
 
-1. VMW 用批准 ISO/模板创建生产、预生产，并预留一次性恢复机配额；Docker 保持未启动。
+1. VMW 用批准 ISO/模板创建生产 VM，按需创建应用预生产 VM，并预留一次性恢复机配额；Docker 保持未启动。
 2. 从公司内部 APT snapshot 安装第 3.2 节基础、存储、时间、VMware 和 Git 精确版本包；冻结
    `Asia/Shanghai`、公司 NTP，读回同步状态、VMDK UUID 暴露和五盘稳定 by-id/serial。此时不安装
    或启动 Docker；如模板已有 Docker unit，先 mask `docker.service`、`docker.socket` 和
@@ -601,14 +601,14 @@ runtime 失败时停止 Docker 并调查存储/daemon 配置；不得继续推�
 3. ENG-04 闭合后生成并校验第 7.1 节生产 `.env`；不含凭据。ENG-02 闭合后核验 Release Gate attestation 与 CI commit，将固定 digest 镜像同步至内部受控 Registry 并在回拉验收后按 OCI 摘要交接 v2 清单。
    任一步失败不得进入 Gate 4。
 
-### Gate 4：预生产同 digest 候选演练
+### Gate 4：同 digest 候选演练
 
-完成发布/迁移、适用 UAT、容量冒烟、存储缺盘失败、三 Redis ACL/TLS/AOF、备份/隔离恢复、
+按[候选验收与生产批准](../../deploy/README.md#候选验收与生产批准)归档证据。没有预生产机时无需接收端回执。完成发布/迁移、适用 UAT、容量冒烟、存储缺盘失败、三 Redis ACL/TLS/AOF、备份/隔离恢复、
 企微+邮件、Mock 厂商链路、12 小时上游积压和旧系统切回。失败必须先修复并生成新候选证据。
 
 ### Gate 5：生产首次引导
 
-1. 按[生产发布流程](../../MAINTENANCE.md#生产发布)记录具名复核方式，核对 `manifest.json` SHA-256、四个 `image@sha256:RepoDigest`、Release Gate attestation、CI commit 核验结果、同 digest 预生产证据、空主机、挂载、secret、固定出口和 No-Go。
+1. 按[生产发布流程](../../MAINTENANCE.md#生产发布)记录具名复核方式，核对 `manifest.json` SHA-256、四个 `image@sha256:RepoDigest`、Release Gate attestation、CI commit 核验结果、同 digest 候选验收证据、空主机、挂载、secret、固定出口和 No-Go。
 2. 只通过 `sms-compose release bootstrap --digest "$DIGEST" --confirm-empty-host` 建立首个基线。
 3. 成功后启用平台、分区、备份和 lifecycle-status timer；生产不启用 restore-drill timer。
 4. 仅在 ENG-01 闭合后安装并验证 security-report mailer/collector；collector 固定使用宿主
@@ -631,10 +631,10 @@ raw Compose、通用 `exec`、手工 SQL 恢复、管理员初始化或真实发
 | RF-02 | OS 模板 | ISO SHA、模板 ID、补丁日期、内核、open-vm-tools、EFI/root 布局、swap 状态 | VMW/PLAT | `requested` | 待填 | 待填 |
 | RF-03 | 生产 VM | 资产 ID、cluster/host、12 vCPU、48 GiB、NUMA/内存策略 | VMW/PLAT | `requested` | 待填 | 待填 |
 | RF-04 | 五 VMDK | 每盘 asset/controller/datastore/policy/UUID/容量/文件系统、执行人与独立复核人 | VMW/PLAT | `requested` | 待填 | 待填 |
-| RF-05 | 预生产 | VM、同拓扑、独立数据/secret、差异清单 | VMW/PLAT | `requested` | 待填 | 待填 |
+| RF-05 | 应用预生产（可选） | 启用时核验 VM、拓扑、独立数据/secret 和差异清单。未启用时注明交付方式和 RF-08 证据编号 | VMW/PLAT | `not-applicable` | 待填 | 待填 |
 | RF-06 | 隔离恢复配额 | 申请 SLA、独立 VMDK、无 Send 出站、退役流程 | VMW/DBA | `requested` | 待填 | 待填 |
 | RF-07 | 宿主包锁与 Docker daemon | 内部 APT snapshot/签名、公司基线 ID/版本、完整包锁、overlay2、日志、cgroup、ulimit、补丁 SOP | VMW/PLAT | `requested` | 待填 | 待填 |
-| RF-08 | 生产制品交付 | 内部私有 Registry namespace、不可变策略、四仓库 `image@sha256:RepoDigest`、只读拉取身份及同 digest 预生产证据 | REL/REL | `unassigned` | 待填 | 待填 |
+| RF-08 | 生产制品交付 | 内部私有 Registry namespace、不可变策略、四仓库 `image@sha256:RepoDigest`、只读拉取身份及同 digest 候选验收证据 | REL/REL | `unassigned` | 待填 | 待填 |
 | RF-09 | 内网 Git | mirror、同步 SLA、只读生产身份、候选 commit | REL/REL | `unassigned` | 待填 | 待填 |
 | RF-10 | 受控发布桥接节点 | Release Gate attestation 与 CI commit 核验、制品提升审计和证据保留 | REL/REL | `unassigned` | 待填 | 待填 |
 | RF-11 | VPN/TLS/DNS | VM 静态私网 IP/NIC/VLAN/网关/DNS、VPN CIDR、终结器资产/主机/回源/探针、FQDN、证书与续期 | NET/NET | `unassigned` | 待填 | 待填 |
@@ -653,12 +653,14 @@ raw Compose、通用 `exec`、手工 SQL 恢复、管理员初始化或真实发
 状态只允许 `unassigned/requested/delivered/verified/approved/not-applicable`。只有 `verified` 后经
 对应 A 批准才能成为 `approved`；不得用口头确认、截图文字或脚本退出 0替代外部资源读回。
 
+未配置应用预生产机时，RF-05 可登记为 `not-applicable`，无需申请预生产 VM。选择完整交付时 RF-05 须走正常验收和批准流程。该项不影响 RF-08 候选验收、隔离恢复配额和其他资源要求。
+
 ## 12. No-Go 与已接受残余风险
 
-以下任一项未闭合即不得生产激活：RF-01 至 RF-22 未全部 `approved`；第二名真实复核人；生产
+以下任一项未闭合即不得生产激活：RF-01 至 RF-22 中存在未获 `approved` 的适用项（仅未配置应用预生产时 RF-05 可标为 `not-applicable`）；第二名真实复核人；生产
 VM/五 VMDK；签名内部 APT snapshot、宿主安全基线或补丁 SOP；内网 Git 或已批准的内部私有 Registry；
 VPN/真实 TLS 终结器/VM 静态私网 IP/固定出口/厂商书面白名单；Redis TLS/三域/26 secrets；企微
-或公司邮件；同 digest 候选预生产；首份备份隔离恢复；RPO 故障范围决策；全面容量预算与 12 小时
+或公司邮件；同 digest 候选验收；首份备份隔离恢复；RPO 故障范围决策；全面容量预算与 12 小时
 积压演练；首批应用互斥路由和旧系统切回；任何正式 release 门禁失败。
 
 ENG-01、ENG-02、ENG-04、ENG-05、ENG-06 必须 `closed`。ENG-03 必须 `closed`，或者 T0 候选与

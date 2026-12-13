@@ -6,7 +6,7 @@
 
 | 时点 | 交接人核对的事项 |
 |---|---|
-| 候选进预生产前 | 核对受保护 `main` 的 CI、Release Gate attestation、四份镜像扫描与 SBOM。将四个生产 RepoDigest 对应到已扫描的 image ID，记录清单摘要、审批、维护窗口和回退人。用相同 digest 在预生产完成发布、迁移、恢复、认证、告警、容量冒烟与单应用切回演练。[生产发布](MAINTENANCE.md#生产发布) |
+| 申请生产变更前 | 核对受保护 `main` 的 CI、Release Gate attestation、四份镜像扫描与 SBOM。将四个生产 RepoDigest 对应到已扫描的 image ID，记录清单摘要、审批、维护窗口和回退人。预生产机可选。使用同一 digest 在隔离环境完成发布、迁移、恢复、认证、告警、容量冒烟与单应用切回演练。[生产发布](MAINTENANCE.md#生产发布) |
 | 开放入口前 | 核对 VPN、外部 TLS、HTTPS 重定向与 HSTS，用浏览器验证安全策略。取得厂商对固定主出口、QPS 和单次号码上限的书面确认，并验证余额查询。按生产清单双人复核 26 件运行 secret 及生产与测试的隔离。[部署手册](deploy/README.md) · [厂商出口](deploy/vendor-egress.md) · [凭据清单](deploy/secrets.md) |
 | 空主机首次引导 | 通过受控入口完成空主机引导后，先生成首份生产加密备份，在一次性空白隔离恢复机验证空库。两名见证人核实离机托管密钥整包的来源、发放及恢复机的置备。验真通过后才能初始化本地管理员、首次改密并创建首批应用 Key。[备份与恢复](deploy/backup-restore.md) · [T0 激活](docs/runbooks/production-phase0-baseline.md#t0-激活) |
 | 首批应用切入 | 首发使用本地认证，仅接入 1–2 个低风险 `notice` 应用。完成适用的真人 UAT 和最小发送，核实报告、回复、回调、查询及审计。确认企业微信和公司邮件的主接收人与替补可接收测试告警。真实 AD 在启用前另行核验 LDAP 地址、CA、绑定凭据、角色映射与故障行为。[UAT 用例](docs/UAT.md) · [AD 启用验收](docs/runbooks/auth-admission-ldap.md#验证与上线) |

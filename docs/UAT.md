@@ -3,7 +3,7 @@
 > 自动化执行环境：隔离 Mock 栈（VENDOR_MOCK=1、AUTH_MOCK=1、告警渠道为空的 log-sink；Mock 契约见 vendor-api.md）。任何自动化用例不得请求真实 LDAP、厂商、企微或 SMTP。
 > 每例记录：执行人 / 日期 / 结果（P/F）/ 截图或日志编号，汇总到受限测试归档；真实
 > 号码、内部证据与报告不进入公开仓库。
-> 角色账号：admin01 / approver01 / operator01 / viewer01（seed-dev mock 用户，密码从本机 0600 `ldap_bind_password` secret 读取）+ 应用 app-iam(verify)、app-oa(notice)、app-mkt(market)。Phase 0 真人 UAT 在 AUTH_MOCK=0 的预生产环境以四个本地账号重复 01–04；AD 登录与角色映射仅在 AD Provider 后续启用前另行复验。
+> 角色账号：admin01 / approver01 / operator01 / viewer01（seed-dev mock 用户，密码从本机 0600 `ldap_bind_password` secret 读取）+ 应用 app-iam(verify)、app-oa(notice)、app-mkt(market)。Phase 0 真人 UAT 在隔离 Mock 环境中使用四个本地账号重复 01–04，无需专用预生产机。开发和测试保持 `AUTH_MOCK=1`、`VENDOR_MOCK=1`，认证 Mock 只替代 AD 校验。生产在获批窗口以 `AUTH_MOCK=0` 复核本地登录和角色权限。AD 登录与角色映射仅在 AD Provider 后续启用前另行复验。
 > 默认黑盒脚本 `scripts/e2e_api.py` 覆盖 05–20、24–27 和 29，共 21 项；其余用例按页面或专项执行。
 > 用例临时修改 sys_config 时，必须先保存原值并在 finally 阶段恢复；失败退出也必须恢复，禁止污染后续用例。
 

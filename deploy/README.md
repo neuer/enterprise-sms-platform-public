@@ -12,7 +12,7 @@ Celery beat 的 PersistentScheduler 状态只保存可重建的调度元数据�
 生产 Runtime VMDK bind 或业务备份；不得改回 `/tmp`，否则容器重建会重置长周期任务的
 `last_run_at` 并使每日任务反复延期。PostgreSQL 仍是任务运行事实源。
 
-`deploy/docker-compose.yml` 是服务名和队列名的基础契约；生产必须由受控入口同时叠加 `docker-compose.production-storage.yml` 和 `docker-compose.production-restart.yml`，`isolated-standalone` 还必须叠加 `docker-compose.redis-tls.yml`。这些文件分别定义卷、凭据挂载和生产容器重启策略。生产部署须预建 `/etc/sms-platform/platform.env` 与 `/etc/sms-platform/secrets`；缺少对应文件或目录时，包装器会分别回退到 checkout 的 `.env` 或 `deploy/secrets`，运维须在启动前核对所用路径。通过 `sudo /usr/local/sbin/sms-compose` 执行生产操作，同候选预生产、镜像身份和备份证据见下文。
+`deploy/docker-compose.yml` 是服务名和队列名的基础契约；生产必须由受控入口同时叠加 `docker-compose.production-storage.yml` 和 `docker-compose.production-restart.yml`，`isolated-standalone` 还必须叠加 `docker-compose.redis-tls.yml`。这些文件分别定义卷、凭据挂载和生产容器重启策略。生产部署须预建 `/etc/sms-platform/platform.env` 与 `/etc/sms-platform/secrets`；缺少对应文件或目录时，包装器会分别回退到 checkout 的 `.env` 或 `deploy/secrets`，运维须在启动前核对所用路径。通过 `sudo /usr/local/sbin/sms-compose` 执行生产操作，候选验收、镜像身份和备份证据见下文。
 
 ## 权威手册
 
@@ -271,7 +271,7 @@ AD 默认禁用，初始化本地管理员并完成首次改密后，由管理�
 
 ## 四镜像统一发布
 
-交付单位是一个经批准的 OCI 摘要。内网发布机负责把精确提交的成品导入 Harbor，预生产与生产各自按该摘要拉取。镜像通过 `docker pull` 后已在本机，无需再次加载压缩包。宿主 Compose、运维脚本和 systemd 通过内网只读 Git 单独安装，主机不执行仓库提供的新脚本。旧格式清单仅供开发和隔离 smoke，历史发布记录可查，旧平台接管须单独验证，禁止覆盖现役入口后直接启动。
+交付单位是一个经批准的 OCI 摘要。内网发布机负责把精确提交的成品导入 Harbor，生产机在获批后按该摘要拉取。预生产机可选，启用时也拉取同一摘要。镜像通过 `docker pull` 后已在本机，无需再次加载压缩包。宿主 Compose、运维脚本和 systemd 通过内网只读 Git 单独安装，主机不执行仓库提供的新脚本。旧格式清单仅供开发和隔离 smoke，历史发布记录可查，旧平台接管须单独验证，禁止覆盖现役入口后直接启动。
 
 首次接入既有生产环境前，先只读确认现役成功记录、数据库实际版本与迁移路径，验证备份可恢复并演练交接。旧格式记录、迁移图以外的库版本或宿主控制文件变化都不走日常升级。现役与候选必须同时匹配本机控制文件，禁止直接覆盖宿主 checkout、重写历史状态或对有数据的主机执行 bootstrap。跨基线切换须另行制定、演练和批准接管方案。旧版四镜像宿主先按[既有生产机首次接入 Harbor](legacy-handover.md)核实基线。仅同一迁移头、已单独批准并演练的主机可以分阶段接管。
 
@@ -297,7 +297,7 @@ development archive、G2、快速更新和数据镜像验证会自动进入一�
 
 常规交付采用[共用发布机定时任务](delivery/README.md)。发布人触发 Release Gate 后，轮询服务自动发现成功版本，执行下述验签和入库过程。仅入库模式 `publish-only` 到此结束，不产生验收回执。完整交付模式向独立预生产机发送摘要。接收端运行只读核验后才启动隔离 Mock 栈。上线与生产授权仍由变更单控制。下述手工命令供首次核对及定时任务暂停时使用。
 
-受控机器准备 Python 3.12、Git、gh、Docker 和经校验的 ORAS 1.3.0。配置可信 CA，禁用明文仓库或跳过证书校验。为本应用配置独立私有项目、`v*` 标签不可变规则和保留策略，至少保留现役、已批准候选和可回退版本。发布机仅有该项目的推送与拉取权限。预生产和生产各持独立的只读身份。认证由已配置的客户端凭据助手提供，禁止把内网凭据交给公开工作流。
+受控机器准备 Python 3.12、Git、gh、Docker 和经校验的 ORAS 1.3.0。配置可信 CA，禁用明文仓库或跳过证书校验。为本应用配置独立私有项目、`v*` 标签不可变规则和保留策略，至少保留现役、已批准候选和可回退版本。发布机仅有该项目的推送与拉取权限。生产和候选验收各用独立的项目只读身份。认证由已配置的客户端凭据助手提供，禁止把内网凭据交给公开工作流。
 
 在受保护主线候选的干净 checkout 执行。`PROJECT_FILE` 是当前用户的 0600 普通文件，仅含一行 `registry.example.com/sms` 形式的主机和项目。`RUN_ID` 指向已成功的 Release Gate。输出目录须为仓库外不存在的绝对路径，重试使用新目录。
 
@@ -312,16 +312,29 @@ SMS_DOCKER_ACCESS=authenticated python3 scripts/promote_harbor.py \
 
 输出中的 `digest` 是变更单和 `--digest` 使用的 OCI 标识。`manifest_sha256` 只校验清单文件，二者不能混用。清单中 `schema_version` 固定为 2，`release_id` 由版本、短提交、运行号和尝试号组成，`git_sha` 是完整提交，`built_at` 沿用已签报告时间。`images` 逐一绑定四个固定角色的 RepoDigest 与 image ID。其余字段记录构建和数据库版本、两份签名报告摘要、完整工作流身份、数据镜像输入、迁移图与宿主文件摘要。清单入库不授予上线权限。归档、报告和审批证据保存在受控内部目录。
 
-### 预生产和批准
+### 候选验收与生产批准
 
-在专用 Mock 预生产 checkout 根目录放置本机 `harbor-project` 文件（0600，禁止提交），使用独立的已认证会话执行以下只读核验。命令只填充本机镜像缓存并输出身份，不改运行配置或启动服务。
+**预生产机可选。** 发布负责人在变更单中注明验收方式、覆盖范围和证据编号。两条路径均使用最终候选的同一 OCI 摘要，均须单独批准生产变更。
+
+| 交付方式 | 申请生产变更时核对 |
+|---|---|
+| 无预生产机，使用 `publish-only` | 核对 `published-<运行号>-<尝试号>.json`、`last_published` 和 `last_digest`，确认该批已完成且无未决操作。附同摘要的验收记录。无需 `staged-*.json`，`last_success` 为空符合预期。定时器停用时，手动入库留存等价的验签、回拉和清单证据。 |
+| 选择完整交付 | 由独立 Mock 预生产接收端验收，核对双方 `staged-*.json`、运行号、尝试号和摘要。已有失败或在途批次按[交付故障处置](delivery/README.md#结果与故障处置)处理，不能换模式跳过。 |
+
+无预生产机时，可在开发机上使用隔离的 Mock 实例，或复用能证明实际运行过同一摘要且覆盖本次变更的验收记录。使用独立的 Docker 环境、测试数据和凭据，禁止接入生产卷、真实厂商或发布机的推送身份。共享测试更新流程不变。只覆盖源码的 CI、生产侧只读下载和入库记录各自只能证明对应环节。
+
+需要手动核验时，在与候选控制文件匹配的非生产检出根目录放置本机 `harbor-project` 文件（0600，禁止提交），用项目只读身份执行以下命令。命令只填充本机镜像缓存并输出身份，不改运行配置或启动服务。
 
 ```bash
 SMS_SECRETS_MODE=development SMS_DOCKER_ACCESS=authenticated \
   deploy/sms-compose release verify --digest "$DIGEST"
 ```
 
-将输出的四个固定引用用于隔离验收，记录实际运行的镜像 ID、精确提交、迁移与旧版兼容性、恢复、账本、浏览器和队列结果。非生产只跑 Mock。生产快照恢复仅在一次性隔离机执行。`images_verified` 只表示制品身份验证通过。共享测试更新入口保持不变。
+`images_verified` 只表示制品身份核验通过。没有接收端时，按以下步骤留存独立验收记录。
+
+1. 对照入库记录核实 `digest`、`git_sha`、`workflow_run_id` 和 `workflow_run_attempt`。在[隔离 Mock 环境](../docs/LOCAL_TESTING.md)中，将输出的 `images` 中 `api`、`web`、`postgres`、`redis` 分别绑定到 `SMS_API_IMAGE`、`SMS_WEB_IMAGE`、`SMS_POSTGRES_IMAGE`、`SMS_REDIS_IMAGE`。仅使用已验证的镜像，启动时指定 `--no-build --pull never`，禁止重新构建。
+2. 比对运行容器与 `image_ids`，检查 Web 就绪和四组队列。记录环境差异、候选身份、验收人、时间，以及迁移兼容、浏览器、账本、恢复和回退等适用结果。列明未覆盖项及原因，必要证据缺失时暂停发布。
+3. 宿主或存储专项演练仍须满足对应环境要求。生产快照恢复仅在[一次性空白隔离恢复机](backup-restore.md)执行。这些要求与是否配置应用预生产机无关。
 
 生产使用 `/etc/sms-platform/platform.env`。同目录由宿主管理方安装三个 root 拥有的 0600 普通文件，不放进仓库。`harbor-project` 由主机独立限定仓库和项目。`release-entry` 仅一行受信任 HTTPS 业务域名的完整 `/readyz` URL。`release-approval.json` 由批准的变更单生成，示例中的占位符须替换为实际值。
 
@@ -373,7 +386,7 @@ sudo /usr/local/sbin/sms-compose release recover --release-id "$RECOVERY_ID"
 OCI 清单摘要、四个 `image@sha256:RepoDigest`、GitHub Release Gate 两份报告的 attestation 与 Trivy/SBOM 证据、
 实际提供的数据/备份恢复证据、维护窗口、执行人、复核方式、回退决策人、开始/结束时间和终态；不记录任何 secret 或手机号。
 
-涉及 PostgreSQL/Redis 镜像、持久化、Compose 拓扑或 schema 的变更须附相应数据镜像与备份恢复证据。预生产、维护窗口和风险例外依获批生产变更单执行。状态机不根据代码差异授予豁免。单人变更须如实记录执行与自复核身份。
+涉及 PostgreSQL/Redis 镜像、持久化、Compose 拓扑或 schema 的变更须附相应数据镜像与备份恢复证据。是否启用预生产、维护窗口和风险例外按生产变更单记录。状态机不根据代码差异授予豁免。单人变更须如实记录执行与自复核身份。
 
 发布目录在 `versions/<release_id>/` 保存规范化的清单和当前状态，用 `current.json` 与 `previous.json` 保存成功版本指针。原始清单、签发与校验证据、操作日志和旧镜像由发布负责人按变更单归档，至少保留到观察期结束和变更单关闭。清理另行审批。
 
@@ -400,7 +413,7 @@ OCI 清单摘要、四个 `image@sha256:RepoDigest`、GitHub Release Gate 两份
 2. 按 `secrets.md` 从受控密钥系统落盘恰好 26 件权威源，确认目录 `0700`、文件 `0600`；主体 `audit_context_key` 与 API/realtime/bulk 三个自治审计 key 必须是四个两两独立的 32 字节 base64 key，`api_key_pepper_key` 必须独立于 `data_hmac_key`，企微公私钥必须是匹配的 X25519 对，`redis_tls_server_key` 必须与内部 PKI 的三 SAN 服务端证书配对。不得从聊天、工单或 shell 历史复制值。
 3. 按获批生产参数预建 `/etc/sms-platform/platform.env`，设为 `root:root 0600`；仓库 `deploy/.env.example` 含开发默认值；生产必须为 `ENVIRONMENT=production`、`DEBUG=0`、`AUTH_MOCK=0`、`VENDOR_MOCK=0`、`REDIS_HA_MODE=isolated-standalone` 和固定 `METRICS_ALLOWED_CIDRS=172.31.250.1/32`，且不得设置非空 `COMPOSE_PROFILES` 或启用 `dev` profile。Phase 0 先安装可读的系统 CA 文件但保持 `LDAP_ALLOWED_HOSTS` 为空、AD Provider 禁用；AD 地址、CA、bind secret、连接测试和角色映射齐备后再走独立变更。JWT 密钥可使用版本化 keyring；新签发令牌固定带 `kid/iss/aud`，`JWT_ACCEPT_LEGACY` 只用于非生产的旧无 `kid` 令牌观察窗口，**生产必须为 false，禁止观察窗口**。LDAP 服务、DN、过滤器、属性和超时均在系统配置页维护，不得回填为环境变量；任何不在 `LDAP_ALLOWED_HOSTS` 中的目标在读取或使用 Bind Secret 前失败关闭。可信代理地址由 Compose 固定网络契约管理。内部 Nginx 默认丢弃客户端代理头并覆盖为 `$remote_addr`（`X-Real-IP`/`X-Forwarded-For`），`X-Forwarded-Proto` 仅在 `$sms_trusted_proxy=1`（连接来自精确受信 TLS 终结器）时接受 `http|https`。direct 模式强制 `WEB_BIND_IP` 为回环。外部 TLS 终结拓扑必须设置 `SMS_EXTERNAL_TLS_MODE=1`，并在 `SMS_TRUSTED_PROXY_CIDRS` 中逐个枚举 TLS 终结器（IPv4 `/32`、IPv6 `/128`；禁止 `0.0.0.0/0`、整个云 VPC、客户端可达网段或任何多主机网段）；这些精确地址同时控制 Nginx 明文 listener allowlist，非受信来源在进入页面或 API 前返回 444。`sms-compose up` 启动前由 `deploy/scripts/render_trusted_proxy_conf.py` 渲染 `/usr/local/share/sms-platform/trusted-proxies.conf`（Git 工作树之外，目录 0755、文件 0644），配置缺失、非法或非主机前缀时失败关闭。直连模式（`SMS_EXTERNAL_TLS_MODE=0`）保持代理头信任标志为 0，任何客户端代理头都不会被接受。若调整代理地址，必须在同一提交同步修改 Web 静态 IP（`SMS_WEB_INGRESS_IPV4`）、API 的 `--forwarded-allow-ips`（引用同一变量）和部署契约测试。API 直连来源的 X-Forwarded-For 不会被信任。`.env` 不得包含任何密码、Key 或 token。
 4. 按 `vendor-egress.md` 完成固定主出口 IP 报备，取得 QPS、单次号码上限和生效时间的书面回执。备出口待后续建设并在启用前另行报备、验证，不阻断 Phase 0 首发。
-5. 在预生产使用候选 digest 和预生产自有数据完成加密备份/隔离恢复；此时生产库仍必须为空，
+5. 用候选 digest 和隔离测试数据完成加密备份与恢复演练；此时生产库仍必须为空，
    不得在 bootstrap 前声称存在“当前生产备份”。
 6. 执行 `sudo /usr/local/sbin/sms-compose config --quiet`，再核对 `sms_owner` secret 不会挂载到 api/worker/outbox-dispatcher/beat。
    PostgreSQL 的 `log_error_verbosity=terse`、`log_min_error_statement=panic`、`log_parameter_max_length_on_error=0` 是 PII 日志边界，禁止覆盖；错误类型仍保留，但失败 SQL、绑定参数与 DETAIL 不写容器日志。
@@ -417,8 +430,8 @@ OCI 清单摘要、四个 `image@sha256:RepoDigest`、GitHub Release Gate 两份
    `preproduction-restore-host-v1\n` 的 marker。先通过包装器执行受控
    `release bootstrap --digest "$DIGEST" --confirm-empty-host` 建立基线，随即执行 `sms-compose down` 与 `sms-compose up -d postgres redis redis-auth redis-control` 仅保留数据服务，
    再以显式 snapshot/manifest 调用官方 `restore_drill.py` 并配对报告；不得保持消费服务在线、通用 `exec`、手工 prepare 或修改 `/run`，也不得
-   复制/手改生产 lifecycle state，也不得让预生产账本猜选候选。Phase 0 只允许使用从预生产
-   资源池按需创建的一次性空白隔离恢复机；共享应用预生产不得安装生产密码学材料或承担该演练。
+   复制/手改生产 lifecycle state，也不得让其他主机的账本猜选候选。Phase 0 仍从预生产资源池
+   按需创建一次性空白隔离恢复机，无需先配置应用预生产机。开发、共享测试和应用预生产均不得安装生产恢复材料或承担该演练。
    证据归档后按批准的 VMware 流程整体退役恢复机。该证据通过前不得初始化管理员、创建
    API Key 或开放 T0 流量。
    此时生产 `sms_message` 应为 0；schema v2 恢复报告的
@@ -434,7 +447,7 @@ OCI 清单摘要、四个 `image@sha256:RepoDigest`、GitHub Release Gate 两份
    唯一启用认证源。AD 草稿、连接测试、角色映射和启用留待地址、CA、bind secret 与组织映射
    齐备后的独立变更。禁止生产运行 mock seed。
 9. 在生产 VM 宿主安装本机 Prometheus 或等价采集 agent，按 `prometheus.example.yml` 从 Docker ingress 网桥访问 `172.31.250.2:8000/metrics`。采集连接在 API 容器内应读为网桥网关 `172.31.250.1`；真实抓包/日志读回一致后，生产 `METRICS_ALLOWED_CIDRS` 必须收紧为 `172.31.250.1/32`，不得放行整个 `/24`。把独立 token 的受控副本落到 `/etc/prometheus/secrets/metrics_scrape_token`，`root:prometheus 0440`，验证 `up == 1` 并配置 `up == 0` 告警。该端点不经 Nginx 或公网开放。由于采集器与业务同 VM，VM 宕机告警必须另由 VMware/宿主外监控产生；两类告警都由外部日志/告警转发链送达企业微信和公司邮件。开发测试阶段按当前范围不执行生产监控或故障切换验收。
-10. 在预生产按 `docs/UAT.md` 完成 28 项适用验收；生产首发只对 local Provider、1–2 个低风险 notice 应用及对应安全/运维边界做真人复验，确认企业微信和公司邮件均有真实接收证据且不泄露手机号/密钥。AD 用例延后到 Provider 启用前。
+10. 在隔离验收环境按 `docs/UAT.md` 完成 28 项适用验收；生产首发只对 local Provider、1–2 个低风险 notice 应用及对应安全/运维边界做真人复验，确认企业微信和公司邮件均有真实接收证据且不泄露手机号/密钥。AD 用例延后到 Provider 启用前。
 11. 按 PRD 第 10 章只接入首批 1–2 个 notice 应用，每个连续观察至少 3 天。verify、market 或更多应用另行审批，旧系统继续长期并行。
 12. 归档变更记录、厂商回执、备份 SHA-256、权限检查、UAT 报告和监控截图；任一关键检查失败立即停止，不带病切换。
 
