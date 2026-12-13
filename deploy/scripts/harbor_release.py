@@ -564,6 +564,13 @@ class HarborRelease:
 
     def dispatch(self, args: argparse.Namespace) -> tuple[int, Document]:
         command = args.subcommand
+        if command != "verify":
+            try:
+                (self.root / "handover.json").lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                raise ReleaseError("host handover in progress")
         if command == "verify":
             if os.environ.get("SMS_DOCKER_PUBLIC_SESSION") == "1":
                 raise ReleaseError("public Docker sessions cannot pull private candidates")

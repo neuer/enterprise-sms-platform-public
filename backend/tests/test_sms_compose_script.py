@@ -66,6 +66,7 @@ os.chmod(rt, 0o700)
 cur = rt / "current"
 gen_dir = rt / "generations" / ("generation-" + "a" * 32)
 if cmd in ("prepare", "revoke-vendor"):
+    print("runtime prepared")
     with open(os.environ["CALL_LOG"], "a", encoding="utf-8") as fh:
         fh.write(f"prepare_runtime_secrets {cmd}\\n")
     gen_dir.mkdir(parents=True, exist_ok=True)
@@ -241,6 +242,15 @@ def _check_first_app_wrapper(proj: Path, env: dict[str, str], call_log: Path) ->
     assert all("docker-compose.init-admin.yml" in line for line in imports)
     assert imports[0].endswith("run --rm --no-deps api python -m app.catalog_cli")
     assert imports[1].endswith("run --rm --no-deps api python -m app.catalog_cli enroll")
+
+
+def test_drill_crypto_probe_preserves_json_on_fresh_runtime(tmp_path: Path) -> None:
+    """首次准备运行凭据时也只在 stdout 返回一份恢复探针回执。"""
+    proj, env, _ = _setup_sandbox_root(tmp_path)
+    result = _run(proj, env, "db-lifecycle", "drill-crypto-probe", "sms_restore_drill_fresh01")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["status"] == "not_applicable_empty"
+    assert "runtime prepared" in result.stderr
 
 
 def test_development_commands_symlink_wrapper_and_lock_contention(tmp_path: Path) -> None:
@@ -498,6 +508,19 @@ def test_standalone_restore_drill_cli_and_external_tls_quoted_env(tmp_path: Path
     assert "prepare_runtime_secrets prepare" not in logged
     # `drill-migrate` invoked `run --rm --no-deps -e DB_NAME=... migrate`!
     assert "run --rm --no-deps -e DB_NAME=sms_restore_drill_cli001 migrate\n" in logged
+
+    # 空白隔离机首次创建凭据，也必须通过持锁 CLI 的严格回执解析。
+    call_log.write_text("", encoding="utf-8")
+    fresh = subprocess.run(
+        drill_proc.args,
+        env={**env, "DRILL_ENV": "1", "SMS_RUNTIME_ROOT": str(tmp_path / "fresh-secrets")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert fresh.returncode == 0, fresh.stderr
+    assert json.loads(fresh.stdout)["status"] == "verified"
+    assert call_log.read_text().count("prepare_runtime_secrets prepare\n") == 1
 
     # Quoted .env values with SMS_EXTERNAL_TLS_MODE="1" use container-internal web readyz probe!
     call_log.write_text("", encoding="utf-8")
