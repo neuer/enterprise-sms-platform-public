@@ -80,6 +80,7 @@ RELEASE_CONTROL_EXACT = {
     "deploy/postgres.Dockerfile",
     "deploy/redis.Dockerfile",
     "deploy/scripts/release_manager.py",
+    "deploy/scripts/legacy_handover.py",
     "deploy/scripts/release_contract.py",
     "deploy/scripts/harbor_release.py",
     "deploy/scripts/harbor_registry.py",
