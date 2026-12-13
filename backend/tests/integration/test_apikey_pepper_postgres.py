@@ -222,6 +222,58 @@ async def test_pepper_bound_key_survives_data_hmac_rotation_and_legacy_sha256(
 
 
 @pytest.mark.asyncio
+async def test_production_inventory_distinguishes_system_subject_from_both_app_key_slots(
+    tmp_path,
+) -> None:
+    """内置计费主体不影响启动，业务应用当前及宽限期内的旧 Key 仍须分类。"""
+    database_url = make_url(os.environ["OUTBOX_POSTGRES_DSN"])
+    settings = settings_with_secrets(tmp_path / "inventory", api_key_pepper_key=b64(b"p"))
+    reference = cast(Any, _ReferenceSettings(settings, database_url))
+    reference.is_production = True
+    probe = ApiKeyPepperReferenceCheck(reference)
+    engine = create_async_engine(database_url)
+    repository = SqlAppRepository(SimpleNamespace(
+        database_url=database_url, database_url_for=reference.database_url_for
+    ))
+    nonce = uuid4().hex
+    key = f"unclassified-{nonce}-original"
+    app_id = None
+    try:
+        async with engine.connect() as connection:
+            assert await connection.scalar(text(
+                "SELECT EXISTS (SELECT 1 FROM app WHERE usage_subject_kind='system_effect' "
+                "AND status=1 AND api_key_hash_algorithm IS NULL)"
+            ))
+        await probe()
+        app_id = await _insert_app(
+            repository, key=key, digest=hashlib.sha256(key.encode()).hexdigest(),
+            version=None, name=f"inventory-{nonce}",
+        )
+        with pytest.raises(RuntimeError, match="unclassified api key"):
+            await probe()
+        replacement = f"rotated-{nonce}-replacement"
+        issued = issue_api_key_record(replacement, settings=settings)
+        await authorized_app_write(
+            repository, "rotate_key", app_id,
+            api_key_hash=issued.digest, api_key_prefix=replacement[:8],
+            api_key_hash_version=issued.pepper_version,
+            old_key_expires_at=datetime.now(UTC) + timedelta(hours=24),
+            actor="integration", ip="127.0.0.1",
+        )
+        with pytest.raises(RuntimeError, match="unclassified api key"):
+            await probe()
+        await authorized_app_write(
+            repository, "revoke_old_key", app_id, actor="integration", ip="127.0.0.1"
+        )
+        await probe()
+    finally:
+        if app_id is not None:
+            async with engine.begin() as connection:
+                await connection.execute(text("DELETE FROM app WHERE id=:id"), {"id": app_id})
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_unclassified_sha256_digest_requires_deploy_inventory(
     tmp_path,
 ) -> None:
