@@ -1,12 +1,75 @@
 from __future__ import annotations
 
 import asyncio
+import signal
+from collections.abc import Callable
 from uuid import UUID
 
 import pytest
 
-from app.services.outbox import OutboxDispatcher, OutboxLease, OutboxLeaseLost
+from app import outbox_dispatcher
+from app.services.outbox import OutboxDispatcher, OutboxLease, OutboxLeaseLost, OutboxStats
 from tests.test_outbox import FakeRepository, lease
+
+
+@pytest.mark.asyncio
+async def test_sigterm_wakes_idle_dispatcher_and_closes_resources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """捕获当前事件循环注册的处理器，在空闲等待开始后模拟容器停机。"""
+    loop = asyncio.get_running_loop()
+    handlers: dict[int, Callable[[], None]] = {}
+    observed: list[str] = []
+
+    class EmptyRepository(FakeRepository):
+        async def stats(self) -> OutboxStats:
+            observed.append("idle")
+            loop.call_soon(handlers[signal.SIGTERM])
+            return OutboxStats(0, 0, 0, 0, 0, 0)
+
+    async def close() -> None:
+        observed.append("closed")
+
+    monkeypatch.setattr(loop, "add_signal_handler", handlers.__setitem__)
+    monkeypatch.setattr(outbox_dispatcher, "configure_runtime_resources", lambda *a, **kw: None)
+    monkeypatch.setattr(outbox_dispatcher, "close_runtime_resources", close)
+    monkeypatch.setattr(outbox_dispatcher, "SqlOutboxRepository", EmptyRepository)
+    await asyncio.wait_for(outbox_dispatcher._run(), 0.5)
+    assert observed == ["idle", "closed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+async def test_stop_finishes_leased_events_without_claiming_more(failed: bool) -> None:
+    """停机时保留已开始的发布及其成功或失败回写，下一批留给后续启动。"""
+    stop = asyncio.Event()
+    started: asyncio.Queue[UUID] = asyncio.Queue()
+    finish = asyncio.Event()
+    rows = [lease() for _ in range(5)]
+    repository = FakeRepository(rows.copy())
+
+    class Publisher:
+        async def publish(self, event: OutboxLease) -> None:
+            started.put_nowait(event.event_id)
+            await finish.wait()
+            if failed:
+                raise ConnectionError
+
+    dispatcher = OutboxDispatcher(repository, Publisher())
+    task = asyncio.create_task(dispatcher.dispatch_once(stop=stop))
+    try:
+        for _ in range(4):
+            await asyncio.wait_for(started.get(), 1)
+        stop.set()
+        finish.set()
+        assert await asyncio.wait_for(task, 1) == (0 if failed else 4)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert repository.leases == rows[4:]
+    assert [kind for kind, _ in repository.events] == ["lease"] * 4 + [
+        "publish_failed" if failed else "published"
+    ] * 4
 
 
 @pytest.mark.asyncio

@@ -272,6 +272,8 @@ def test_dependency_image_and_release_changes_select_security_gate(path: str) ->
         "deploy/docker-compose.init-admin.yml",
         "deploy/docker-compose.production-restart.yml",
         "deploy/scripts/release_manager.py",
+        "deploy/scripts/legacy_handover.py",
+        "deploy/scripts/release_handover.py",
         "scripts/verify_data_images.sh",
     ],
 )

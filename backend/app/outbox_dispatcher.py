@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import signal
+from contextlib import suppress
 from time import monotonic
 
 from app.core.runtime_resources import (
@@ -19,7 +21,7 @@ from app.settings import get_settings
 LOGGER = logging.getLogger(__name__)
 
 
-async def dispatch_forever(*, idle_seconds: float = 1.0) -> None:
+async def dispatch_forever(*, stop: asyncio.Event, idle_seconds: float = 1.0) -> None:
     """持续领取 due 事件；broker 故障只推进持久化重试，不退出或丢事件。"""
 
     if not 0.1 <= idle_seconds <= 30:
@@ -30,15 +32,17 @@ async def dispatch_forever(*, idle_seconds: float = 1.0) -> None:
     )
     repository = dispatcher.repository
     next_monitor_at = monotonic()
-    while True:
+    while not stop.is_set():
         try:
-            published = await dispatcher.dispatch_once()
+            published = await dispatcher.dispatch_once(stop=stop)
         except Exception as exc:
             LOGGER.error(
                 "outbox dispatch iteration failed",
                 extra={"error_type": type(exc).__name__},
             )
             published = 0
+        if stop.is_set():
+            break
         now = monotonic()
         if now >= next_monitor_at and isinstance(repository, SqlOutboxRepository):
             next_monitor_at = now + 60
@@ -65,18 +69,24 @@ async def dispatch_forever(*, idle_seconds: float = 1.0) -> None:
                     extra={"error_type": type(exc).__name__},
                 )
         if published == 0:
-            await asyncio.sleep(idle_seconds)
+            with suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=idle_seconds)
+
+
+async def _run() -> None:
+    """作为容器 PID 1 显式接收 SIGTERM，完成在途回写后关闭连接。"""
+    loop = asyncio.get_running_loop()
+    stop = asyncio.Event()
+    loop.add_signal_handler(signal.SIGTERM, stop.set)
+    configure_runtime_resources(get_settings(), component="background")
+    try:
+        await dispatch_forever(stop=stop)
+    finally:
+        await close_runtime_resources()
 
 
 def main() -> None:
-    async def run() -> None:
-        configure_runtime_resources(get_settings(), component="background")
-        try:
-            await dispatch_forever()
-        finally:
-            await close_runtime_resources()
-
-    asyncio.run(run())
+    asyncio.run(_run())
 
 
 if __name__ == "__main__":
