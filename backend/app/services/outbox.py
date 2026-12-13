@@ -496,7 +496,8 @@ class OutboxDispatcher:
         self.batch_size = batch_size
         self.publish_concurrency = publish_concurrency
 
-    async def dispatch_once(self) -> int:
+    async def dispatch_once(self, *, stop: asyncio.Event | None = None) -> int:
+        """收到停机请求后停止新领取，已开始的领取、发布和租约回写继续完成。"""
         from app.services.runtime_heartbeat import touch_runtime_heartbeat
 
         await touch_runtime_heartbeat("outbox-dispatcher")
@@ -530,6 +531,8 @@ class OutboxDispatcher:
         async def publish_worker() -> int:
             count = 0
             for _ in budget:
+                if stop is not None and stop.is_set():
+                    break
                 leases = await self.repository.lease_due(
                     limit=1,
                     lease_seconds=self.lease_seconds,

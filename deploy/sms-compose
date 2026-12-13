@@ -674,7 +674,8 @@ run_db_lifecycle_op() {
     drill-migrate | drill-crypto-probe)
       [[ $# -eq 2 && "$db" != sms && "$db" =~ ^sms_restore_drill_[a-z0-9_]{6,45}$ ]] || return 2
       [[ "$SECRETS_MODE" == production ]] && { configure_compose_topology || return $?; }
-      ensure_drill_runtime_secrets || return $?
+      # 恢复工具严格解析探针的单份 JSON，首次准备凭据的诊断不能混入回执。
+      ensure_drill_runtime_secrets >&2 || return $?
       "${COMPOSE[@]}" config --quiet
       if [[ "$op" == drill-migrate ]]; then
         "${COMPOSE[@]}" run --rm --no-deps -e "DB_NAME=$db" migrate
