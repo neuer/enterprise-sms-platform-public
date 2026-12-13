@@ -1,10 +1,10 @@
-# 既有生产机接入 Harbor 前的只读核对与启动保护
+# 既有生产机首次接入 Harbor
 
-适用于仍由旧版四镜像成功记录管理、没有 OCI 发布摘要的单机。维护人员在旧服务仍正常运行时先核对基线。应用预生产机可选，不要求预生产回执。此工具只提供核对和既有入口的临时保护，**不实施接管，不批准生产切换**。
+适用于仍由旧版四镜像成功记录管理、没有 OCI 发布摘要的单机。维护人员在旧服务仍正常运行时先核对基线。应用预生产机可选，不要求预生产回执。先用 `legacy_handover.py` 核查和保护启动入口。只有在**另行批准的维护窗口**内，才用独立的 `release_handover.py` 分阶段交接。同一主机只允许完成一次。两个工具均不能签发生产许可。
 
 ## 独立准备
 
-经单独的宿主变更批准，从内网只读 Git 将已审核提交的工具及同目录依赖放到独立的受控目录，例如 `/opt/sms-handover/deploy/scripts/`。使用系统 Python 3.12、root 所有的只读程序和不可由其他用户改写的父目录。保留原 `/opt/sms-platform`、包装器、配置、启动链接、数据卷和凭据。不要在旧 checkout 上更新脚本，也不要从镜像或发布清单提取程序执行。
+经单独的宿主变更批准，从内网只读 Git 将已审核提交的工具及同目录依赖放到独立的受控目录 `/opt/sms-handover/deploy/scripts/`。使用系统 Python 3.12、root 所有的只读程序和不可由其他用户改写的父目录。保留原 `/opt/sms-platform`、包装器、配置、启动链接、数据卷和凭据。不要在旧 checkout 上更新脚本，也不要从镜像或发布清单提取程序执行。
 
 先在可信归档侧核对旧版精确提交、发布工作流身份、签名与四镜像扫描报告，确认旧版安装记录和本机配置。按独立变更单提供下列文件。所有文件均为 root 所有、单硬链接的普通文件，模式 `0600`。禁止从未核准的现状自动生成许可。
 
@@ -47,7 +47,49 @@ sudo /opt/sms-handover/deploy/scripts/legacy_handover.py inspect --digest "$DIGE
 | 生产定时任务 | `host-lifecycle backup`、`host-lifecycle backup-status`、`partition-maintenance`、`security-report` |
 
 - 启动和定时动作要求 `start-permit` 的内容为已批准 `baseline.json` 原始字节的 SHA-256，64 位小写十六进制加一个换行。启动前还要复核四个镜像缓存。工具不能签发许可。
-- 同目录的 `hold` 一旦存在即阻止启动和定时动作，不能自行停止正在运行的服务。旧基线仍匹配且没有中断记录时允许原服务正常停止。一旦发布状态目录出现 `pending.json` 或 `handover.json`，全部转交均拒绝，包括停止。损坏的符号链接也按中断处理。保护记录的变更必须在同一生命周期锁内持久化，由另行批准的接管流程负责。不得手工删记录解锁。
+- 同目录的 `hold` 一旦存在即阻止启动和定时动作，不能自行停止正在运行的服务。旧基线仍匹配且没有中断记录时允许原服务正常停止。出现 `pending.json` 时拒绝全部转交。出现 `handover.json` 时，禁止常规启动、停止和定时动作。只有下文两个稳定阶段可由原备份单元执行受控备份。损坏的符号链接也按中断处理。保护记录的变更必须在同一生命周期锁内持久化，由另行批准的接管流程负责。不得手工删记录解锁。
 - 维护窗口须单独停写、暂停调度并排空，确认定时备份暂停的影响。回读 systemd 实际状态、容器和业务探针。中断后先隔离并核对，不得自动降级数据库或重发 `submitted`、`uncertain` 任务。
 
-接管前仍需同一候选摘要的隔离业务验收、[生产备份恢复演练](backup-restore.md)、独立切换实现与生产授权。保留原 IAM Key，验收时仅验证只读鉴权，无需发短信。
+## 接管条件与职责
+
+仅适用于实际数据库与两版报告的迁移头完全相同、单一旧版成功记录、原数据盘与凭据可原样续用的主机。存在旧 `previous.json`、未决发布或历史接管记录时停止，交由维护人员核查。禁止为了满足条件删除这些文件。本流程不执行迁移、角色初始化、数据库降级、凭据轮换或发送重试。
+
+1. 在隔离环境连同最终成品演练完整切换、断电和回退。核对两个数据镜像的兼容性、挂载、磁盘、容器重启策略、数据库权限、备份恢复时长与窗口预算。应用预生产机可选。**恢复生产快照仍须使用单独批准的一次性空白隔离恢复机**，按[备份恢复手册](backup-restore.md)操作，不得在发布 Mac、共享测试机或现役库上执行。
+2. 运维通过内网只读 Git 在 `/opt/sms-handover` 和 `/opt/sms-platform.next` 各预置一份独立且干净的完整 checkout。两者均须为获批候选的精确 Git 提交，包含同一套控制文件。原 `/opt/sms-platform` 保留旧版完整 checkout。三个目录均不得是软链接或共享 worktree。确认两个平台目录和 `/opt` 在同一文件系统，`/opt/sms-platform.legacy` 不存在。确认外部 systemd 单元、存储预检、运行凭据代次、权限及受控入口与新旧版本兼容。工具不替换系统单元。
+3. 在正式主机按[四镜像统一发布](README.md#四镜像统一发布)准备只读拉取身份、受信 CA、Docker、ORAS、`/etc/sms-platform/harbor-project`、`release-entry` 与 `lifecycle.json`。入口固定为经过系统信任链验证的 HTTPS `/readyz`。启用上方启动保护，按 `inspect --digest` 结果核准本次基线。不要停止 `sms-platform.service`，原备份单元需要它保持 active。
+4. 发布负责人核验 CI、签名、同摘要 Mock 验收、数据镜像、回退演练和授权。值班人负责在外部冻结写入口、厂商和回调出口，暂停定时器及其他调度入口，核实队列、未确认投递、在途业务和隔离措施。**工具核对文件与现场，不能替人完成外部隔离、审批、浏览器或 IAM 验收。** 仅允许验证流量进入，真实外发始终保持关闭。
+
+### 授权与回执
+
+下表文件均在 `/etc/sms-platform/handover/`，权限同基线文件。JSON 不能有重复键。文件摘要使用原始字节的 SHA-256 小写十六进制值，OCI `digest` 含 `sha256:` 前缀。时间使用带时区的 ISO 8601。禁止写入密钥、令牌、手机号、业务正文和登录材料。受控回执由独立变更流程提供，签名与人员身份由审批方核实。
+
+| 文件 | 必需内容 |
+| --- | --- |
+| `acceptance.json` | 与已验签候选一致的 `digest`、`manifest_sha256`、`git_sha`、`control_sha256`、`gate_sha256`、`data_gate_sha256`。`same_digest`、`data_images`、`mock_acceptance`、`rollback_drill` 均须为 JSON 真值。 |
+| `approval.json` | 仅含 `operation`（固定为 `handover`）、`digest`、只读检查返回的 `baseline_sha256` 和 `runtime_sha256`、`evidence_sha256`（验收文件摘要）、`valid_from`、`expires_at`、`operator`、`reviewer`。有效期须覆盖本次操作和两次备份、隔离恢复。 |
+| `drain.json` | 在窗口内确认 `ingress_frozen`、`vendor_egress_frozen`、`callback_egress_frozen`、`timers_stopped`、`queues_drained` 均为真。 |
+| `restore.json` | 停写后新快照在隔离恢复机生成的原始 v2 报告。核对快照 ID、清单与数据库密文摘要、迁移头、审计权限、历史密文和实际短信行覆盖。零行演练不能批准本流程。 |
+| `switch.json` | 附 `drained` 阶段的 `nonce` 及 `restore_sha256`（恢复报告摘要）。 |
+| `commit.json` | 附 `checking` 阶段的新 `nonce` 和 `runtime_sha256`。`iam_original_key`、`missing_key_denied`、`browser_login`、`roles`、`logout`、`ledger`、`no_sms`、`ingress_frozen`、`vendor_egress_frozen`、`callback_egress_frozen` 均为真。 |
+
+`drain.json`、`switch.json` 和 `commit.json` 还必须各含 `operation`（与文件名去掉后缀一致）、`digest`、`approval_sha256`（授权文件摘要）、`approved_at`（实际确认时间）。后两份须在对应阶段完成后再签发。用 `status` 查看当前阶段、摘要和确认标识。不得预填后续阶段或复用上次标识。授权及已经使用的回执在接管期间不可替换。
+
+### 在主机逐步执行
+
+`DIGEST` 取自变更单。以 root 运行 `/opt/sms-handover/deploy/scripts/release_handover.py`，下表每行给出独立参数。按表逐步核验，禁止串成无人值守命令。可随时单独运行 `status`，只输出阶段及必要标识。
+
+| 步骤 | 执行与核对 |
+| --- | --- |
+| 1. `prefetch --digest "$DIGEST"` | 在授权有效期内、冻结业务前，从固定 Harbor 项目按摘要回拉清单和四个成品镜像，校验缓存 ID 与标签。返回 `cached` 仅说明缓存可用，此时 `status` 仍为 `not_started`。 |
+| 2. `drain --digest "$DIGEST"` | 外部冻结并签发停止回执。持锁检查旧版、最近健康备份、实际版本与批次、分片、Outbox、回调。先持久写入 `stopping`，再按原容器 ID 分组停止应用。确认仅四个数据服务运行，返回 `drained`。 |
+| 3. `systemctl start sms-backup.service` | 这是独立的系统命令。核对单元结果与最新账本。将停写后新快照按批准的安全路径送到隔离恢复机，取得配对报告及切换确认。若快照更换须重新配对。 |
+| 4. `switch --digest "$DIGEST"` | 先写 `data_may_change`。原 checkout 留存为 `.legacy`，预置版本就位，仅更新四个镜像引用。先启动四个数据服务，再启动 API 和 Web。确认卷与版本、HTTPS 登录页和就绪检查通过，返回 `checking`。 |
+| 5. `commit --digest "$DIGEST"` | 先由验收人验证浏览器登录、权限、退出和账本。用原 IAM Key 进行只读鉴权，核实无 Key 被拒，全程不发短信。核对回执后启动四组 Worker、调度器和 Outbox 分发进程。检查 12 个容器和队列探针后，保存 `legacy-current.json`，原子更新 `current.json`，返回 `sealed`。不创建虚假的新版回退指针。 |
+| 6. `systemctl start sms-backup.service` | 再次独立启动备份单元。新快照须绑定本次 OCI 摘要和 Git 提交。保持隔离。 |
+| 7. `finish --digest "$DIGEST"` | 复核快照、成功记录、旧记录副本、控制文件、容器、卷和探针。恢复标准启动链接并归档 `handover-completed.json`，返回 `completed`。随后人工复核入口与凭据、积压、单实例 beat、备份调度和告警，按获批顺序恢复业务。工具不会开放流量或厂商出口。 |
+
+### 中断处置
+
+退出 1 表示受阻，退出 2 表示参数不支持。先运行 `status`，核对发布目录、入口软链、旧版保留目录和实际容器。`drained`、`checking`、`sealed` 分别只接受下一步 `switch`、`commit`、`finish`，前后两个阶段额外允许原备份单元。只能在原授权仍有效、现场及所有回执重新核实后继续。
+
+处于 `stopping`、`data_may_change`、`starting_consumers`、`committing`、`releasing` 或无法确认状态时，保持隔离并另行评审。应用启动或探针失败时工具会尝试停止应用，断电、进程被杀或停止命令失败时仍须检查实际运行状态。自 `data_may_change` 起，哪怕尚未登记成功，也要按数据可能已改变处理。禁止手工删日志解锁、重跑切换、重放短信、自动切回旧数据库或用日常 `release recover` 接手本流程。

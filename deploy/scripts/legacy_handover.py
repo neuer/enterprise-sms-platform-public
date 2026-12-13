@@ -137,7 +137,7 @@ class Baseline:
     version: str
 
 
-def baseline(*, stopping: bool = False) -> Baseline:
+def baseline(*, stopping: bool = False, in_handover: bool = False) -> Baseline:
     """用独立核准的原始字节摘要绑定旧指针、配置、控制文件及已验签报告。"""
     proof = ETC / "handover"
     for directory in (ROOT, STORE, ETC, proof):
@@ -153,7 +153,8 @@ def baseline(*, stopping: bool = False) -> Baseline:
     if not stopping:
         absent(proof / "hold")
     absent(STORE / "pending.json")
-    absent(STORE / "handover.json")
+    if not in_handover:
+        absent(STORE / "handover.json")
     raw = private_file(proof / "baseline.json")
     current = private_file(STORE / "current.json")
     gate = private_file(proof / "release-gate.json")
@@ -257,13 +258,15 @@ def images(old: Baseline) -> None:
         check_image(info, role=role, ref=ref, image_id=old.ids[role], source=source)
 
 
-def runtime(old: Baseline) -> tuple[dict[str, str], dict[str, str]]:
+def runtime(
+    old: Baseline, services: tuple[str, ...] = MANAGED_SERVICES
+) -> tuple[dict[str, str], dict[str, str]]:
     """锁内固定服务、实际配置 ID、卷归属和挂载点。拒绝多副本与自动重启。"""
     ids = docker(
         "ps", "--no-trunc", "--quiet", "--filter", f"label=com.docker.compose.project={PROJECT}"
     ).split()
     require(
-        len(ids) == len(set(ids)) == len(MANAGED_SERVICES) and all(HASH.fullmatch(v) for v in ids),
+        len(ids) == len(set(ids)) == len(services) and all(HASH.fullmatch(v) for v in ids),
         "container_count",
     )
     fmt = (
@@ -278,7 +281,7 @@ def runtime(old: Baseline) -> tuple[dict[str, str], dict[str, str]]:
         name, cid, image, ref, active, restart, health, mounts = row.split("|")
         role = _service_role(name)
         require(
-            name in MANAGED_SERVICES
+            name in services
             and name not in running
             and cid in ids
             and active == "true"
@@ -296,7 +299,7 @@ def runtime(old: Baseline) -> tuple[dict[str, str], dict[str, str]]:
         require(sorted(x for x in mounts.split(",") if x) == sorted(expected), "mount_mismatch")
         running[name] = cid
     require(
-        set(running) == set(MANAGED_SERVICES) and set(running.values()) == set(ids),
+        set(running) == set(services) and set(running.values()) == set(ids),
         "missing_service",
     )
     fmt = (
@@ -330,9 +333,25 @@ def runtime(old: Baseline) -> tuple[dict[str, str], dict[str, str]]:
     return running, volumes
 
 
-def revision(container: str, expected: str) -> None:
+def revision(container: str, expected: str, *, drained: bool = False) -> None:
     """按已核对的容器 ID 执行一条固定只读查询。空行、NULL 和重复行均不可接受。"""
     require(bool(HASH.fullmatch(container)), "invalid_container")
+    check = (
+        "SELECT COALESCE(pg_catalog.json_agg(version_num), '[]'::json) FROM "
+        "(SELECT version_num FROM public.alembic_version LIMIT 2) AS live"
+    )
+    if drained:
+        # 只返回版本或空结果，绝不返回业务内容。已提交给厂商的历史行不能重放。
+        check += (
+            " WHERE NOT EXISTS (SELECT 1 FROM public.sms_batch "
+            "WHERE status IN ('scheduled','queued','sending','balance_blocked'))"
+            " AND NOT EXISTS (SELECT 1 FROM public.sms_chunk "
+            "WHERE status NOT IN ('failed','submitted','unknown_terminal'))"
+            " AND NOT EXISTS (SELECT 1 FROM public.outbox_event "
+            "WHERE state NOT IN ('completed','dead'))"
+            " AND NOT EXISTS (SELECT 1 FROM public.callback_task "
+            "WHERE status IN ('pending','retrying'))"
+        )
     raw = docker(
         "exec",
         container,
@@ -355,12 +374,14 @@ def revision(container: str, expected: str) -> None:
         "-c",
         "SET LOCAL statement_timeout = '5s'",
         "-c",
-        "SELECT pg_catalog.json_agg(version_num) FROM "
-        "(SELECT version_num FROM public.alembic_version LIMIT 2) AS live",
+        check,
         "-c",
         "COMMIT",
     )
-    require(json.loads(raw) == [expected], "database_revision_mismatch")
+    rows = json.loads(raw)
+    if drained:
+        require(rows != [], "database_not_drained_or_unversioned")
+    require(rows == [expected], "database_revision_mismatch")
 
 
 def inspect_legacy(target: str | None, fd: int) -> Doc:
@@ -397,6 +418,14 @@ def inspect_legacy(target: str | None, fd: int) -> Doc:
 def guarded(args: tuple[str, ...], fd: int) -> int:
     """持锁检查许可并转交原包装器，不提供可绕过检查的通用子命令。"""
     unit = UNITS[args]
+    journal = STORE / "handover.json"
+    if args == ("host-lifecycle", "backup") and journal.is_file():
+        from release_handover import backup_service
+
+        try:
+            return backup_service(fd)
+        except (RuntimeError, OverflowError) as exc:
+            raise Blocked("handover_backup_unavailable") from exc
     old = baseline(stopping=args[0] == "down")
     if args[0] != "down":
         permit = ETC / "handover" / "start-permit"
@@ -466,4 +495,11 @@ def main(args: tuple[str, ...]) -> int:
 
 
 if __name__ == "__main__":
+    credentials = {
+        key: os.environ[key]
+        for key in ("SMS_STORAGE_HOST_MOUNTINFO_CREDENTIAL", "CREDENTIALS_DIRECTORY")
+        if key in os.environ
+    }
+    os.environ.clear()
+    os.environ.update(ENV, **credentials)
     raise SystemExit(main(tuple(sys.argv[1:])))

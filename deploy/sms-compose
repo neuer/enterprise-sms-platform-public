@@ -492,7 +492,7 @@ start_stack() {
   fi
   if [[ "$RELEASE_INTERNAL_ACTIVE" == 1 && "$SECRETS_MODE" == production && "$PRODUCTION_SMOKE" != 1 ]]; then
     current_runtime_target >/dev/null || return 1
-    [[ " $* " != *" postgres "* ]] || build_guard+=(--wait --wait-timeout 180)
+    [[ " $* " != *" postgres "* && "${SMS_HANDOVER_INTERNAL:-}" != 1 ]] || build_guard+=(--wait --wait-timeout 180)
   else
     prepare_runtime_secrets
   fi
@@ -854,6 +854,27 @@ esac
 configure_internal_compose_env
 configure_development_api_port
 configure_release_root
+
+# 交接跨越两套宿主代码。新入口接回后也必须等独立交接日志归档。
+if [[ "$SECRETS_MODE" == production && ( -e "$RELEASE_ROOT/handover.json" || -L "$RELEASE_ROOT/handover.json" ) ]]; then
+  [[ "${SMS_HANDOVER_INTERNAL:-}" == 1 && "${SMS_LIFECYCLE_LOCKED:-}" == 1 && "${SMS_LIFECYCLE_LOCK_FD:-}" =~ ^[0-9]+$ ]] || {
+    echo "sms-compose: host handover in progress" >&2; exit 1;
+  }
+  # 下列入口仍须在 run_locked_operation 中验证继承的锁 FD。
+  case "$ACTION" in
+    up)
+      [[ "$RELEASE_INTERNAL_ACTIVE" == 1 ]] || exit 2
+      case "$*" in
+        "-d --no-deps postgres redis redis-auth redis-control" | "-d --no-deps api web" | \
+        "-d --no-deps worker-realtime worker-report worker-bulk worker-callback outbox-dispatcher beat") ;;
+        *) exit 2 ;;
+      esac ;;
+    probe-workers | probe-web-readyz) ;;
+    db-lifecycle) [[ "${1:-}" == release-revision || "${1:-}" == pg-dump || "${1:-}" == release-stop ]] || exit 2 ;;
+    host-lifecycle) [[ "${1:-}" == backup || "${1:-}" == backup-status ]] || exit 2 ;;
+    *) exit 2 ;;
+  esac
+fi
 
 if [[ "$ACTION" == __locked ]]; then
   [[ $# -ge 1 ]] || exit 2
