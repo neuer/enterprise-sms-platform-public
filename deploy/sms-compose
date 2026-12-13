@@ -822,7 +822,10 @@ run_locked_operation() {
       SMS_LIFECYCLE_LOCKED=1 SMS_LIFECYCLE_LOCK_FD="$lock_fd" SMS_RELEASE_INTERNAL_ACTIVE=1 run_release_manager "$@" ;;
     host-lifecycle)
       [[ $# -eq 1 && "$SECRETS_MODE" == production ]] || return 2
-      [[ "$PRODUCTION_SMOKE" != 1 ]] && "${CONTROL_PYTHON[@]}" "$HOST_PYTHON_PREFLIGHT" lifecycle
+      # 发布端以单份 JSON 读取 backup-status。预检诊断保留到 stderr。
+      if [[ "$PRODUCTION_SMOKE" != 1 ]]; then
+        "${CONTROL_PYTHON[@]}" "$HOST_PYTHON_PREFLIGHT" lifecycle >&2 || return $?
+      fi
       SMS_LIFECYCLE_LOCKED=1 SMS_LIFECYCLE_LOCK_FD="$lock_fd" "${CONTROL_PYTHON[@]}" "$LIFECYCLE_MANAGER" --root "$ROOT" "$1" ;;
     db-lifecycle) run_db_lifecycle_op "$@" ;;
     probe-workers) [[ $# -eq 0 ]] || return 2; run_worker_probes ;;
