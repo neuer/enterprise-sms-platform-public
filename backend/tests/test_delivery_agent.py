@@ -327,7 +327,7 @@ def test_delivery_systemd_contract() -> None:
     timer = (folder / "harbor-delivery@.timer").read_text()
     assert "User=delivery-%i" in service and " poll --config " in service
     assert "OnCalendar=*:0/5" in timer and "Persistent=true" in timer
-    for role in ["publisher", "staging"]:
+    for role in ["publisher", "publish-only", "staging"]:
         cfg = agent.read(folder / f"{role}.example.json")
         assert cfg["role"] == role and cfg["repository"] == promotion.REPO
         assert cfg["workflow"] == Path(promotion.WORKFLOW).name
@@ -398,3 +398,88 @@ def test_sms_publish_binds_the_discovered_attempt(tmp_path: Path) -> None:
             expected_attempt=1,
         )
     candidate.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "artifact",
+    [{"digest": DIGEST}, {"refs": {"backend": "example/demo/backend@" + DIGEST}}],
+)
+def test_publish_only_continues_without_ssh_or_staging_receipts(
+    tmp_path: Path, artifact: Doc
+) -> None:
+    """仅入库使用相同的校验适配器，保留原始制品证据，不能生成预生产回执。"""
+    pub = make_agent(tmp_path, "publish-only")
+    with (
+        patch.object(pub, "runs", side_effect=[[release(1)], [release()], [release(3)], []]),
+        patch.object(pub, "checkout") as checkout,
+        patch.object(pub, "invoke", return_value=artifact) as invoke,
+        patch.object(agent, "call", side_effect=AssertionError("unexpected external call")),
+    ):
+        assert pub.execute("init")["number"] == 1
+        for number in (2, 3):
+            run = release(number)
+            assert pub.execute("poll") == {"state": "published", "number": number}
+            outcome = agent.read(pub.root / f"published-{run['id']}-1.json")
+            assert outcome["packet"] == {"run": run, "artifact": artifact}
+            assert "receipt" not in outcome and outcome["state"] == "published"
+            assert agent.read(pub.path) == outcome
+            status = pub.execute("status")
+            assert status["last_published"] == run and status["last_success"] is None
+            assert status["published"] and status["pending"] is None
+            assert status["last_digest"] == artifact.get("digest")
+        assert not list(pub.root.glob("staged-*"))
+        assert pub.execute("poll") == {"state": "idle", "number": 3}
+        assert [c.args[0] for c in invoke.call_args_list] == ["publish", "publish"]
+        checkout.assert_called_with(release(3), release()["sha"])
+        for action in ("receive", "resume"):
+            with pytest.raises(agent.Blocked):
+                pub.execute(action)
+
+
+def test_publish_only_failure_and_restart(tmp_path: Path) -> None:
+    """验签失败不推进进度。入库后仅补记中断的本地归档，不重复上传。"""
+    pub = make_agent(tmp_path, "publish-only")
+    with (
+        patch.object(pub, "runs", side_effect=[[], [release()]]),
+        patch.object(pub, "checkout"),
+        patch.object(pub, "invoke", side_effect=agent.Blocked("verification")),
+    ):
+        pub.execute("init")
+        with pytest.raises(agent.Blocked, match="verification"):
+            pub.execute("poll")
+    status = pub.execute("status")
+    assert status["number"] == 0 and status["pending"] == release()
+    assert not status["published"] and not list(pub.root.glob("published-*"))
+    with (
+        patch.object(pub, "checkout"),
+        patch.object(pub, "invoke", return_value={"digest": DIGEST}),
+        patch.object(pub, "complete", side_effect=OSError("disk full")),
+        pytest.raises(OSError),
+    ):
+        pub.execute("poll")
+    restart = agent.Agent(pub.folder / "config")
+    with patch.object(agent, "call", side_effect=AssertionError("no retry needed")):
+        assert restart.execute("poll") == {"state": "published", "number": 2}
+        assert restart.execute("status")["pending"] is None
+
+
+def test_publish_only_requires_explicit_separate_binding(tmp_path: Path) -> None:
+    with pytest.raises(agent.Blocked):
+        make_agent(tmp_path, "publisher", staging_host=None)
+    with pytest.raises(agent.Blocked):
+        make_agent(tmp_path, "publish-only", staging_host="demo-staging")
+    root = tmp_path / "switch"
+    root.mkdir()
+    pub = make_agent(root, "publish-only")
+    with patch.object(pub, "runs", return_value=[]):
+        pub.execute("init")
+    other = dict(pub.cfg, role="publisher", staging_host="demo-staging")
+    updated = agent.Agent(private(pub.folder / "full", json.dumps(other)))
+    with pytest.raises(agent.Blocked, match="binding"):
+        updated.execute("poll")
+    with pytest.raises(agent.Blocked):
+        pub.dispatch({"run": release()})
+    with pytest.raises(agent.Blocked, match="receiver"):
+        pub.receive(agent.read(pub.path), {"run": release(), "artifact": {"digest": DIGEST}})
+    with pytest.raises(agent.Blocked, match="completion mode"):
+        pub.complete({"run": release()}, {"state": "staged"})

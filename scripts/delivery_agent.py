@@ -121,9 +121,9 @@ class Agent:
         self.folder = config.parent
         self.root = Path(c["state"])
         self.adapter = Path(c["adapter"])
-        self.publisher = c["role"] == "publisher"
+        self.publisher = c["role"] in {"publisher", "publish-only"}
         require(
-            c["role"] in {"publisher", "staging"}
+            (self.publisher or c["role"] == "staging")
             and config.is_absolute()
             and self.root.is_absolute()
             and self.adapter.is_absolute()
@@ -131,7 +131,9 @@ class Agent:
             and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", c["repository"])
             and re.fullmatch(r"[A-Za-z0-9_-]+\.yml", c["workflow"])
             and (
-                NAME.fullmatch(c["staging_host"]) if self.publisher else c["staging_host"] is None
+                isinstance(c["staging_host"], str) and NAME.fullmatch(c["staging_host"])
+                if c["role"] == "publisher"
+                else c["staging_host"] is None
             ),
             "invalid project binding",
         )
@@ -238,6 +240,7 @@ class Agent:
 
     def dispatch(self, packet: Doc) -> Doc:
         """只向绑定的预生产别名发固定指令。断线可依靠接收端持久化回执重试。"""
+        require(self.cfg["role"] == "publisher", "staging dispatch disabled")
         response = decode(
             call(
                 "ssh",
@@ -274,23 +277,33 @@ class Agent:
             pending["artifact"] = self.invoke("publish", pending)
             require(pending["artifact"], "empty release")
             save(self.path, journal)
+        if self.cfg["role"] == "publish-only":
+            self.complete(pending, None)
+            return {"state": "published", "number": run["number"]}
         receipt = self.dispatch(pending)
         self.complete(pending, receipt)
         return {**receipt, "number": run["number"]}
 
-    def complete(self, packet: Doc, receipt: Doc) -> None:
+    def complete(self, packet: Doc, receipt: Doc | None) -> None:
+        """仅入库与预生产验收分别归档，禁止用本地记录代替接收端回执。"""
+        only = self.cfg["role"] == "publish-only"
+        require(only == (receipt is None), "unexpected completion mode")
+        state = "published" if only else "staged"
         run = packet["run"]
-        outcome = {
+        outcome: Doc = {
+            "state": state,
             "binding": self.binding,
             "number": run["number"],
             "sha": run["sha"],
             "packet": packet,
-            "receipt": receipt,
         }
-        save(self.root / f"staged-{run['id']}-{run['attempt']}.json", outcome)
+        if receipt is not None:
+            outcome["receipt"] = receipt
+        save(self.root / f"{state}-{run['id']}-{run['attempt']}.json", outcome)
         save(self.path, outcome)
 
     def receive(self, journal: Doc, packet: Doc, *, resume: bool = False) -> Doc:
+        require(self.cfg["role"] == "staging", "staging receiver disabled")
         require(
             set(packet) == {"run", "artifact"}
             and isinstance(packet["artifact"], dict)
@@ -328,14 +341,22 @@ class Agent:
             require(journal["binding"] == self.binding, "project binding changed")
             pending = journal.get("pending")
             if action == "status":
+                packet = journal.get("packet", {})
+                last_run = packet.get("run")
+                published = (
+                    journal.get("state") == "published"
+                    and last_run is not None
+                    and last_run["number"] == journal["number"]
+                )
                 return {
                     "role": self.cfg["role"],
                     "number": journal["number"],
                     "pending": pending["run"] if pending else None,
                     "confirmation": stamp(pending) if pending else None,
-                    "published": bool(pending and "artifact" in pending),
-                    "last_success": journal.get("packet", {}).get("run"),
-                    "last_digest": journal.get("packet", {}).get("artifact", {}).get("digest"),
+                    "published": "artifact" in pending if pending else published,
+                    "last_published": last_run if self.publisher else None,
+                    "last_success": last_run if journal.get("receipt") else None,
+                    "last_digest": packet.get("artifact", {}).get("digest"),
                 }
             if action == "reject":
                 if not isinstance(pending, dict) or approval != stamp(pending):
