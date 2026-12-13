@@ -583,3 +583,46 @@ with open(os.environ["CALL_LOG"], "a", encoding="utf-8") as fh:
     real_logged = call_log.read_text("utf-8")
     assert "--readyz-url http://127.0.0.1:18080/readyz status ENV=\n" in real_logged
     assert "spoofed-readyz" not in real_logged
+
+
+def test_backup_status_stdout_is_one_result_after_production_preflight(tmp_path: Path) -> None:
+    """真实包装器在持锁路径运行预检，发布端只解析备份状态这一份 JSON。"""
+    proj, env, _ = _setup_sandbox_root(tmp_path, prod=True)
+    for key in ("SMS_PRODUCTION_SMOKE", "SMS_RELEASE_SMOKE", "SMS_RELEASE_ROOT"):
+        del env[key]
+    wrapper = proj / "deploy/sms-compose"
+    wrapper.write_text(
+        wrapper.read_text()
+        .replace("/opt/sms-platform", str(proj))
+        .replace("/etc/sms-platform", str(tmp_path / "etc"))
+        .replace("/usr/bin/python3", sys.executable)
+    )
+    scripts = proj / "deploy/scripts"
+    _write_exec(
+        scripts / "host_python_preflight.py",
+        """import json, os, sys
+assert sys.argv[1:] == ["lifecycle"]
+if os.environ.get("FAIL_PREFLIGHT"):
+    raise SystemExit(7)
+print(json.dumps({"event":"host_python_preflight","status":"passed"}))
+""",
+    )
+    _write_exec(
+        scripts / "lifecycle_manager.py",
+        """import json, os, sys
+assert os.environ["SMS_LIFECYCLE_LOCKED"] == "1"
+assert sys.argv[-1] == "backup-status"
+print(json.dumps({"status":"healthy","latest_backup":{"integrity_verified":True}}))
+""",
+    )
+    result = _run(proj, env, "host-lifecycle", "backup-status")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "status": "healthy",
+        "latest_backup": {"integrity_verified": True},
+    }
+    assert "host_python_preflight" in result.stderr
+
+    failed = _run(proj, {**env, "FAIL_PREFLIGHT": "1"}, "host-lifecycle", "backup-status")
+    assert failed.returncode == 7
+    assert not failed.stdout

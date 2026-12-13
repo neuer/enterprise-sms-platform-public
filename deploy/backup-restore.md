@@ -17,7 +17,9 @@
   最多 15 分钟随机延迟；相邻计划窗口不超过 12 小时 15 分钟，为 RPO≤24h 留出备份耗时和
   一次失败重试余量。逐文件核对大小与 SHA-256；
 - 生产 `sms-lifecycle-status.timer` 每小时运行 `backup-status`，核对最新备份 manifest、大小、
-  SHA-256、真实备份时点和 RPO；它不执行恢复，也不把同机结果标成可恢复；
+  SHA-256、真实备份时点和 RPO。它不执行恢复，也不把同机结果标成可恢复。
+  `sms-compose host-lifecycle backup-status` 将宿主 Python 预检事件写入标准错误。
+  发布入口先检查退出码，再从标准输出读取单份状态 JSON。预检失败时不执行备份状态检查。
 - full restore 只在具有独立 PostgreSQL/VMDK、禁止厂商生产发送出站并放置
   `/etc/sms-platform/preproduction-restore-host` marker 的一次性空白隔离恢复机手动执行。
   Phase 0 没有获批自动传输链，因此生产和预生产都不启用 `sms-restore-drill.timer`；
