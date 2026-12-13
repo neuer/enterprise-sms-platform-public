@@ -66,9 +66,9 @@ uv run --project backend python scripts/perf_smoke.py \
 
 ## `[HANDOVER]` 全日 Locust 10 万条
 
-全日运行同样不进入日常 CI/G2。由性能负责人在隔离预生产执行 `scripts/locustfile.py`；该脚本固定 100000 个单号码请求、24 小时目标速率、2:3:5 类别权重，并在达到总量后停止。必须使用单用户 `-u 1`，增加用户数会按用户倍增吞吐。
+全日运行同样不进入日常 CI/G2。由性能负责人在隔离的非生产环境执行 `scripts/locustfile.py`；该脚本固定 100000 个单号码请求、24 小时目标速率、2:3:5 类别权重，并在达到总量后停止。必须使用单用户 `-u 1`，增加用户数会按用户倍增吞吐。
 
-API Key 文件从 `seed-dev` 或受控预生产密钥系统生成，只传路径 `PERF_KEYS_FILE`，权限 0600：
+API Key 文件从 `seed-dev` 或受控测试密钥系统生成，只传路径 `PERF_KEYS_FILE`，权限 0600：
 
 ```bash
 cd backend

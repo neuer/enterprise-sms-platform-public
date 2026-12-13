@@ -1,4 +1,4 @@
-# 共用内网发布机和独立预生产接收器
+# 共用内网发布机与可选的预生产接收器
 
 由人选择发布版本。任务只消费指定项目、指定工作流的成功正式构建。发布机每五分钟主动查询 GitHub，验签后自动入库并按摘要回拉核对。是否继续交付预生产由安装时的角色决定。**没有生产目标、生产凭据或自动批准逻辑。** 生产仍按[生产发布](../../MAINTENANCE.md#生产发布)单独审批。
 
@@ -6,12 +6,12 @@
 
 | 现场条件 | 配置 | 成功终点 |
 |---|---|---|
-| 暂无预生产环境 | 只安装发布端，使用 [publish-only.example.json](publish-only.example.json)。角色为 `publish-only`，`staging_host` 必须为 `null` | 每批写入 `published-<运行号>-<尝试号>.json` 并继续下一批。没有 SSH 交付和预生产回执 |
-| 已有独立接收端 | 发布端使用 [publisher.example.json](publisher.example.json)，接收端使用 [staging.example.json](staging.example.json) | 发布机通过受限 SSH 交付清单标识。预生产机独立回拉并验收，双方保存 `staged-<运行号>-<尝试号>.json` |
+| 不使用预生产机 | 只安装发布端，使用 [publish-only.example.json](publish-only.example.json)。角色为 `publish-only`，`staging_host` 必须为 `null` | 每批写入 `published-<运行号>-<尝试号>.json` 并继续下一批。没有 SSH 交付和预生产回执 |
+| 选用独立接收端 | 发布端使用 [publisher.example.json](publisher.example.json)，接收端使用 [staging.example.json](staging.example.json) | 发布机通过受限 SSH 交付清单标识。预生产机独立回拉并验收，双方保存 `staged-<运行号>-<尝试号>.json` |
 
-仅入库模式保留全部来源、验签、镜像和摘要校验。发布端 `status` 的 `last_published` 显示最近完成入库归档的构建，`last_digest` 为对应短信清单摘要。此时 `last_success` 为空，**不具备预生产验收或上线授权**。失败批次仍保留进度并阻止后续批次，禁止借切换模式跳过失败。完整交付模式的接收端失联不会降为仅入库。
+仅入库模式保留全部来源、验签、镜像和摘要校验。发布端 `status` 的 `last_published` 显示最近完成入库归档的构建，`last_digest` 为对应短信清单摘要。此时 `last_success` 为空。**预生产机可选**，仅入库模式可长期使用。按[候选验收与生产批准](../README.md#候选验收与生产批准)补充同摘要的验收证据后即可申请生产变更，无需预生产回执，也不必为此更换角色或重建同一候选。入库回执本身不授予上线权限。失败批次仍保留进度并阻止后续批次，禁止借切换模式跳过失败。完整交付模式的接收端失联不会降为仅入库。
 
-以后接入预生产时，先暂停原调度和新构建，核对所有在途批次、最后一份归档与工作流最新运行。保留原状态目录。独立准备接收端和新的发布实例，不能修改已初始化实例的角色。初始化后再发起新的正式构建用于端到端验收。历史入库记录不自动转为预生产回执。
+仅在决定启用自动交付至预生产时，先暂停原调度和新构建，核对所有在途批次、最后一份归档与工作流最新运行。保留原状态目录。独立准备接收端和新的发布实例，不能修改已初始化实例的角色。初始化后再发起新的正式构建用于端到端验收。历史入库记录不自动转为预生产回执。
 
 ## 一次性准备
 
@@ -20,8 +20,8 @@
 1. 每个项目的发布端和接收端分别使用独立系统账号、状态目录、Docker 凭据和 SSH 身份。短信示例为 `delivery-sms`。发布机能访问 GitHub 和该项目的 Harbor。完整交付另需访问预生产机。预生产机只需访问内网仓库和自己的 Mock 服务。不要共用生产宿主、Docker daemon、存储或业务密钥。共用发布机时，各项目使用隔离的 Docker daemon、用户级凭据助手及私有工作区，禁止给预生产账户 Harbor 写权限。环境中不保留生产 SSH 密钥。
 2. 两端安装受控的 Python 3.12、Docker、Compose v2、ORAS 1.3.0、OpenSSH、内部 CA。发布机另需 Git 和 gh，具备仓库内容、Actions 制品与构建证明的只读权限。让服务账号可以非交互读取 Git HTTPS 仓库和验证 attestation。机器启动后无需登录桌面。完成 Harbor 私有项目、不可变版本、保留及容量配置。
 3. 两端将同一受审版本的 `scripts/delivery_agent.py` 安装到 `/opt/harbor-delivery/delivery_agent.py`。它是项目共用入口。各项目单独安装本项目的可信适配器和控制文件。短信项目分别在 `/opt/sms-delivery` 与 `/opt/sms-staging` 安装干净的受控代码。文件由管理员管理，服务账号不可编辑。调度器在专用目录检出目标提交，验证主线祖先、标签与历史方向。遇到工作流、提升脚本或宿主控制文件变化时先核对并独立更新受控安装。
-4. 两端分别复制本目录 `publisher.example.json` 或 `staging.example.json` 为 `/etc/harbor-delivery/sms/agent.json`，配置文件由管理员维护。两端同目录放置 `harbor-project`，仅含同一个 `registry.example.com/sms` 形式的项目，属主为本端服务账号，权限 0600。预生产的受控检出根目录也要有相同的 `harbor-project` 供 `sms-compose release verify` 独立核对。其他项目使用自己的目录名、账号、适配器、仓库、工作流及 SSH 别名。
-5. 在预生产专机按[本地 Mock 准备](../../docs/LOCAL_TESTING.md)执行 `scripts/local_test.sh prepare`，使用独立的开发凭据、专用测试数据和 0600 的 `.env`。保留 `ENVIRONMENT=development`、`DEBUG=1`、`VENDOR_MOCK=1`、`AUTH_MOCK=1`、`COMPOSE_PROFILES=dev` 及标准 Mock URL。仅运行数据和准备所需目录允许专用服务账号写入。不要调用共享测试重建或放入生产备份。私有 Compose 项目名固定为 `sms-staging`。不会创建管理员或重置任何卷。
+4. 按上表选择配置。仅入库使用 `publish-only.example.json`，完整交付的两端分别使用 `publisher.example.json` 和 `staging.example.json`。由管理员安装为 `/etc/harbor-delivery/sms/agent.json`，同目录放置 `harbor-project`，仅含同一个 `registry.example.com/sms` 形式的项目，属主为本端服务账号，权限 0600。预生产的受控检出根目录也要有相同的 `harbor-project` 供 `sms-compose release verify` 独立核对。其他项目使用自己的目录名、账号、适配器、仓库、工作流及 SSH 别名。
+5. 仅完整交付需要此步。在预生产专机按[本地 Mock 准备](../../docs/LOCAL_TESTING.md)执行 `scripts/local_test.sh prepare`，使用独立的开发凭据、专用测试数据和 0600 的 `.env`。保留 `ENVIRONMENT=development`、`DEBUG=1`、`VENDOR_MOCK=1`、`AUTH_MOCK=1`、`COMPOSE_PROFILES=dev` 及标准 Mock URL。仅运行数据和准备所需目录允许专用服务账号写入。不要调用共享测试重建或放入生产备份。私有 Compose 项目名固定为 `sms-staging`。不会创建管理员或重置任何卷。
 
 ## 网络与启动
 

@@ -55,7 +55,7 @@
    snapshot/manifest 入口，
    核对 Alembic head、角色权限、关键表与无 PII 计数。记录恢复点、开始/结束时间和操作者复核。
 4. 为首批 1–2 个低风险 notice 应用形成旧系统切回卡片：新平台 API Key 停用、调用方切换、
-   旧服务商最小验证、在途批次处置和恢复新平台步骤。切回卡片至少在预生产演练一次。
+   旧服务商最小验证、在途批次处置和恢复新平台步骤。切回卡片至少在隔离环境演练一次，不要求专用应用预生产机。
 
 ## 后续冷备一次性准备（暂非首发硬门禁）
 
@@ -97,8 +97,8 @@ Phase 0 的唯一生产备份链是 `sms-backup.timer` 与生命周期账本。�
 
 生产快照 full restore 只在从预生产资源池按需创建的**一次性、空白、隔离
 恢复机**执行。该主机必须有独立 PostgreSQL/VMDK、无生产厂商发送出站、无原有
-release/lifecycle/runtime 状态，证据归档后整 VM 退役。共享应用预生产只承担应用
-预发布，不安装生产 recovery bundle、backup passphrase、generation ID 或 marker，
+release/lifecycle/runtime 状态，证据归档后整 VM 退役。开发、测试和可选的应用预生产
+均不安装生产 recovery bundle、backup passphrase、generation ID 或 marker，
 也不承担生产快照恢复演练。
 
 快照传输自动化尚未建设，Phase 0 不启用 restore timer。必须把与生产

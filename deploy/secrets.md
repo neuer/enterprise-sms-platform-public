@@ -60,7 +60,7 @@ generation 与四个服务目录均只允许 root 遍历。Compose 的 source �
 | `redis_broker_password` | 独立 32–128 字符高熵派生根种子 | 仅宿主准备器和 redis broker；六件派生值分别挂 worker/beat/dispatcher | 首次更换旧共享值，按 redis-ha.md 全停切换服务端 ACL 和全部客户端 |
 | `redis_auth_password` | 与 broker/control 不同的高熵 ACL 密码 | redis-auth、仅 api | 原子替换后重建 redis-auth 与 api；旧密码不得回退到其他域 |
 | `redis_control_password` | 与 broker/auth 不同的高熵 ACL 密码 | redis-control、api、worker、beat | 原子替换后重建 redis-control 与消费者；从 PostgreSQL 事实重建投影 |
-| `redis_tls_server_key` | 内部 PKI 为 `redis`、`redis-auth`、`redis-control` 三个 SAN 签发证书所对应的无口令 PKCS#8 PEM 私钥 | 仅三个 Redis 服务端；客户端只挂 CA | 与 `/etc/sms-platform/redis-tls/server.pem` 同窗更新；先在预生产验证证书链、三个主机名和私钥配对，再重建三个 Redis，绝不复制到 backend runtime 目录 |
+| `redis_tls_server_key` | 内部 PKI 为 `redis`、`redis-auth`、`redis-control` 三个 SAN 签发证书所对应的无口令 PKCS#8 PEM 私钥 | 仅三个 Redis 服务端；客户端只挂 CA | 与 `/etc/sms-platform/redis-tls/server.pem` 同窗更新；先在受控环境核验证书链、三个主机名和私钥配对，再重建三个 Redis，绝不复制到 backend runtime 目录 |
 
 Compose 后端服务按职责最小挂载，精确矩阵如下；公共 anchor 只保存非敏感运行配置，不得重新加入共享 secrets。
 
@@ -94,7 +94,7 @@ Compose 后端服务按职责最小挂载，精确矩阵如下；公共 anchor �
 - `/etc/sms-platform/backup-secrets/generation-id`：绑定备份口令代次。
 
 每个 snapshot manifest 必须同时记录这两个 ID，不记录值、长度、摘要或派生信息。对应的
-recovery-crypto bundle 和备份口令由生产主机之外的受控保管介质按 ID escrow，并在预生产做
+recovery-crypto bundle 和备份口令由生产主机之外的受控保管介质按 ID escrow，并在一次性空白隔离恢复机上按批准流程做
 取回演练。只要 35 天保留期内仍有 snapshot 引用某 ID，就不得销毁该代次；若轮换，旧代次须
 保留到所有引用快照过期并完成销毁读回。灾后恢复只取回 manifest 绑定的上述密码学材料；厂商、
 DB/Redis 密码、JWT、LDAP、metrics 与 Redis TLS 使用恢复时当前获批 generation，禁止复活整套
