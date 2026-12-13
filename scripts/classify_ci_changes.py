@@ -84,6 +84,8 @@ RELEASE_CONTROL_EXACT = {
     "deploy/scripts/harbor_release.py",
     "deploy/scripts/harbor_registry.py",
     "scripts/promote_harbor.py",
+    "scripts/delivery_agent.py",
+    "scripts/sms_delivery.py",
     "deploy/sms-compose",
     "frontend/Dockerfile",
     "scripts/release_metadata.py",

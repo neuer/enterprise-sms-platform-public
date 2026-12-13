@@ -1,0 +1,8 @@
+{
+  "role": "publisher",
+  "repository": "neuer/enterprise-sms-platform-public",
+  "workflow": "release-gate.yml",
+  "adapter": "/opt/sms-delivery/scripts/sms_delivery.py",
+  "state": "/var/lib/harbor-delivery-sms",
+  "staging_host": "sms-staging"
+}

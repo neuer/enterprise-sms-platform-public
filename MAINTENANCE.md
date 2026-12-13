@@ -137,7 +137,7 @@ PR 合并只表示仓库集成完成，不代表测试服务器已更新。
 
 1. 最终候选必须是受保护 `main` 的精确 SHA。发布工作流在 `main` 手动触发或由与 VERSION 一致的 `v*` 标签触发，核验该提交属于 `main` 历史且对应 CI 已通过。Release Gate 只负责制品生成及其安全证据，质量与 G2 复用该提交的 CI 结果。
 2. 工作流一次构建四个最终镜像，分别生成 Trivy、SBOM、归档和摘要。独立验证数据镜像持久化及 mailer，通过后分别为 `release-gate.json` 和 `data-images.json` 签发 attestation。本流程只构建一次，未证明可重复构建（`reproducibility_proven=false` 是证据边界说明，报告没有这个布尔字段）。
-3. 在内网发布机按[Harbor 操作手册](deploy/README.md#四镜像统一发布)核验 CI、签名、提交和全部文件。成品入库并按 digest 回拉，最后写入一份 OCI 清单。预生产用只读身份验证同一摘要，独立归档迁移、浏览器、队列、数据一致性、恢复和回退证据。发布负责人把批准的 OCI 摘要、当前基线、证据摘要和窗口写入宿主独立受控的授权文件。禁止手工 `docker load`、裸上传、现场构建和按 tag 部署。
+3. 启用[共用发布机定时器](deploy/delivery/README.md)后，内网每五分钟检查成功的正式发布，自动入库并部署到独立 Mock 预生产。未启用时使用相同的手动入库路径，禁止同项目两条入口并发执行。在内网发布机按[Harbor 操作手册](deploy/README.md#四镜像统一发布)核验 CI、签名、提交和全部文件。成品入库并按 digest 回拉，最后写入一份 OCI 清单。预生产用只读身份验证同一摘要，独立归档迁移、浏览器、队列、数据一致性、恢复和回退证据。发布负责人把批准的 OCI 摘要、当前基线、证据摘要和窗口写入宿主独立受控的授权文件。禁止手工 `docker load`、裸上传、现场构建和按 tag 部署。
 4. 全新空主机使用 `sudo /usr/local/sbin/sms-compose release bootstrap --digest "$DIGEST" --confirm-empty-host`。日常使用 `release upgrade --digest "$DIGEST"`，也可先 `release prepare --digest "$DIGEST"` 再 `release activate --release-id "$ID"`。预拉取在生命周期锁外完成。登记和切换在锁内复核实际库版本、现役容器、运行配置、本机镜像和备份。迁移与数据镜像变更须使用专项窗口。控制文件不匹配时暂停常规升级，另行演练并批准宿主基线交接。
 5. `release status` 查看现役记录和容器身份。切换验证通过后才更新成功指针。只有同库同数据镜像且确认兼容才允许自动补偿或 `release rollback`。发生中断先用 `release recover` 只读核对现场，另行批准后再选择恢复目标。自动操作不降级数据库，不重放短信。恢复数据按[备份与恢复手册](deploy/backup-restore.md)执行。
 

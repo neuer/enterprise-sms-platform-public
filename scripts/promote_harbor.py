@@ -252,7 +252,14 @@ def publish(output: Path, gate: dict[str, Any], project: str, release_id: str) -
     return refs
 
 
-def promote(output: Path, project_file: Path, run_id: int, *, verify_only: bool) -> dict[str, str]:
+def promote(
+    output: Path,
+    project_file: Path,
+    run_id: int,
+    *,
+    verify_only: bool,
+    expected_attempt: int | None = None,
+) -> dict[str, str]:
     """仅在四镜像全部通过后原子生成可交付的清单。"""
     if run_id <= 0 or not output.is_absolute() or output.resolve().is_relative_to(ROOT):
         raise ReleaseError("expected a positive run ID and new output directory outside checkout")
@@ -267,6 +274,8 @@ def promote(output: Path, project_file: Path, run_id: int, *, verify_only: bool)
     evidence = output / "evidence"
     evidence.mkdir(mode=0o700)
     attempt = download(evidence, run_id, commit)
+    if expected_attempt is not None and attempt != expected_attempt:
+        raise ReleaseError("workflow attempt changed during discovery")
     gate = candidate(evidence, commit, run_id, attempt)
     source = gate["source"]
     release_id = f"v{source['app_version']}-{commit[:12]}-{run_id}-{attempt}"
