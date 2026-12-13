@@ -122,6 +122,8 @@ export SOURCE_DATE_EPOCH=0
 release_metadata="$(python3 scripts/release_metadata.py --root "$root")"
 app_version="$(printf '%s' "$release_metadata" | python3 -c 'import json,sys; print(json.load(sys.stdin)["app_version"])')"
 schema_revision="$(printf '%s' "$release_metadata" | python3 -c 'import json,sys; print(json.load(sys.stdin)["schema_revision"])')"
+postgres_revision="$(printf '%s' "$release_metadata" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data_revisions"]["postgres"])')"
+redis_revision="$(printf '%s' "$release_metadata" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data_revisions"]["redis"])')"
 trivy_image="aquasec/trivy:0.70.0@sha256:be1190afcb28352bfddc4ddeb71470835d16462af68d310f9f4bca710961a41e"
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/sms-release-trivy.XXXXXX")"
 chmod 0700 "$work_dir"
@@ -245,8 +247,8 @@ if [ "$promoted_count" -eq 0 ]; then
   start_release_builder
   docker buildx build --builder "$release_builder" --output type=docker,rewrite-timestamp=true -f backend/Dockerfile --pull --no-cache --provenance=false --sbom=false --platform linux/amd64 --build-arg SOURCE_DATE_EPOCH=0 --build-arg APP_VERSION="$app_version" --build-arg GIT_SHA="$candidate" --build-arg SCHEMA_REVISION="$schema_revision" -t "$api_image" .
   docker buildx build --builder "$release_builder" --output type=docker,rewrite-timestamp=true -f frontend/Dockerfile --pull --no-cache --provenance=false --sbom=false --platform linux/amd64 --build-arg SOURCE_DATE_EPOCH=0 --build-arg APP_VERSION="$app_version" --build-arg GIT_SHA="$candidate" --build-arg SCHEMA_REVISION="$schema_revision" -t "$web_image" .
-  docker buildx build --builder "$release_builder" --output type=docker,rewrite-timestamp=true -f deploy/postgres.Dockerfile --pull --no-cache --provenance=false --sbom=false --platform linux/amd64 --build-arg SOURCE_DATE_EPOCH=0 --build-arg APP_VERSION="$app_version" --build-arg GIT_SHA="$candidate" --build-arg SCHEMA_REVISION="$schema_revision" -t "$postgres_image" .
-  docker buildx build --builder "$release_builder" --output type=docker,rewrite-timestamp=true -f deploy/redis.Dockerfile --pull --no-cache --provenance=false --sbom=false --platform linux/amd64 --build-arg SOURCE_DATE_EPOCH=0 --build-arg APP_VERSION="$app_version" --build-arg GIT_SHA="$candidate" --build-arg SCHEMA_REVISION="$schema_revision" -t "$redis_image" .
+  docker buildx build --builder "$release_builder" --output type=docker,rewrite-timestamp=true -f deploy/postgres.Dockerfile --pull --no-cache --provenance=false --sbom=false --platform linux/amd64 --build-arg SOURCE_DATE_EPOCH=0 --build-arg APP_VERSION="$app_version" --build-arg GIT_SHA="$postgres_revision" --build-arg SCHEMA_REVISION="$schema_revision" -t "$postgres_image" .
+  docker buildx build --builder "$release_builder" --output type=docker,rewrite-timestamp=true -f deploy/redis.Dockerfile --pull --no-cache --provenance=false --sbom=false --platform linux/amd64 --build-arg SOURCE_DATE_EPOCH=0 --build-arg APP_VERSION="$app_version" --build-arg GIT_SHA="$redis_revision" --build-arg SCHEMA_REVISION="$schema_revision" -t "$redis_image" .
 fi
 
 scan_status=0
@@ -348,6 +350,7 @@ if [ -n "$report_path" ]; then
   TRIVY_REF="$trivy_image" \
   RELEASE_META="$release_metadata" \
   SBOM_DIR="$sbom_dir" \
+  ARCHIVE_DIR="$archive_dir" \
   SCAN_DIR_WORK="${scan_work_dir:-}" \
   SOURCE_REPORT="${RELEASE_SOURCE_REPORT:-}" \
   API_REF="$api_image" API_ID="$api_id" API_DIGESTS="$api_digests" \
@@ -360,7 +363,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 def sha256_path(p: Path) -> str:
-    return hashlib.sha256(p.read_bytes()).hexdigest()
+    with p.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 out = Path(os.environ["REPORT_OUT"])
 promoted = int(os.environ["PROMOTED_COUNT"])
@@ -419,8 +423,12 @@ if promoted == 0:
             "scan_report_sha256": sha256_path(scan_file),
             "scan_passed": True,
         }
+        if os.environ["ARCHIVE_DIR"]:
+            archive = Path(os.environ["ARCHIVE_DIR"]) / f"{name}.tar"
+            images[name]["archive_sha256"] = sha256_path(archive)
     source = {
         **meta,
+        "git_sha": candidate,
         "workflow_repository": os.environ.get("GITHUB_REPOSITORY", "local"),
         "workflow_run_id": int(os.environ.get("GITHUB_RUN_ID", "0") or 0),
         "workflow_run_attempt": int(os.environ.get("GITHUB_RUN_ATTEMPT", "0") or 0),
@@ -442,6 +450,9 @@ else:
             sys.stderr.write(f"promotion source image ID mismatch for {name}\n")
             raise SystemExit(1)
         digests = [d for d in os.environ[f"{key}_DIGESTS"].split(",") if d]
+        if os.environ[f"{key}_REF"] not in digests or src_images[name].get("scan_passed") is not True:
+            sys.stderr.write(f"promotion digest or scan state mismatch for {name}\n")
+            raise SystemExit(1)
         images[name] = {
             "ref": os.environ[f"{key}_REF"],
             "image_id": actual_id,

@@ -213,6 +213,7 @@ def test_bundle_edge_errors(tmp_path: Path) -> None:
 
     # Manifest schema edge cases: non-dict, database!=sms, bad commit, bad files, wrong db pointer.
     orig = json.loads(manifest_path.read_text("utf-8"))
+    mut: Mapping[str, object]
     for mut in (
         {"snapshot_id": "wrong"},
         {"database": "other"},

@@ -17,6 +17,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy/scripts"))
+
+from release_contract import ReleaseError, control_digest, data_revisions  # noqa: E402
+
 _VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 _COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 _REVISION_RE = re.compile(r"[0-9]{4}_[a-z0-9_]+")
@@ -70,7 +74,7 @@ def _literal_assignment(path: Path, name: str) -> str | tuple[str, ...] | None:
     raise ReleaseMetadataError(f"migration {name} is missing")
 
 
-def schema_head(root: Path) -> str:
+def migration_graph(root: Path) -> tuple[str, list[str]]:
     revisions: set[str] = set()
     parents: set[str] = set()
     parent_map: dict[str, tuple[str, ...]] = {}
@@ -96,6 +100,16 @@ def schema_head(root: Path) -> str:
     heads = revisions - parents
     if len(heads) != 1:
         raise ReleaseMetadataError("migration graph must have exactly one head")
+    # 可达集合无法发现带合并节点的环。逐个移除无父节点的迁移。
+    remaining = dict(parent_map)
+    while remaining:
+        roots = {rev for rev, deps in remaining.items() if not deps}
+        if not roots:
+            raise ReleaseMetadataError("migration graph is disconnected or cyclic")
+        remaining = {
+            rev: tuple(dep for dep in deps if dep not in roots)
+            for rev, deps in remaining.items() if rev not in roots
+        }
     head = heads.pop()
     reachable: set[str] = set()
     pending = [head]
@@ -107,7 +121,11 @@ def schema_head(root: Path) -> str:
         pending.extend(parent_map[revision])
     if reachable != revisions:
         raise ReleaseMetadataError("migration graph is disconnected or cyclic")
-    return head
+    return head, sorted(reachable)
+
+
+def schema_head(root: Path) -> str:
+    return migration_graph(root)[0]
 
 
 def source_version(root: Path) -> str:
@@ -217,12 +235,16 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
+        head, revisions = migration_graph(args.root)
         payload: dict[str, Any] = {
             "app_version": source_version(args.root),
-            "schema_revision": schema_head(args.root),
+            "schema_revision": head,
+            "migration_revisions": revisions,
+            "control_sha256": control_digest(args.root),
+            "data_revisions": data_revisions(args.root),
             "openapi_sha256": _sha256(args.root / "openapi.yaml"),
         }
-    except ReleaseMetadataError as error:
+    except (ReleaseMetadataError, ReleaseError) as error:
         print(f"release-metadata: {error}", file=sys.stderr)
         return 1
     print(json.dumps(payload, sort_keys=True))

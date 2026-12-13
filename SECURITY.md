@@ -132,7 +132,7 @@
 
 - 本公开仓库不得引入私有历史、私有 Git 对象、真实 `.env`、运行 Secret、客户数据、日志、导入/导出文件、内部地址或其他受限证据。
 - GitHub Actions 默认使用只读权限；fork 工作流不得取得环境 Secret 或写权限。任何工作流、发布或自动合并逻辑不得绕过 required checks、required reviews、受保护分支或精确提交绑定。
-- 发布候选、镜像和制品必须可追溯到满足实际 GitHub 合并条件并通过门禁的受保护 `main` 提交；Release Gate 核验来源并为候选报告签发 attestation。生产交付方须验证该证明与候选镜像身份、实际 checkout 和最终四个 RepoDigest 的对应关系。主机 `release prepare` 检查提交号及镜像引用的格式，来源与制品身份核验须在交付阶段完成。
+- 发布候选、镜像和制品必须可追溯到满足实际 GitHub 合并条件并通过门禁的受保护 `main` 提交；Release Gate 核验来源并为候选报告签发 attestation。生产交付方须验证该证明与候选镜像身份、实际 checkout 和最终四个 RepoDigest 的对应关系。生产按外部批准的 OCI 摘要读取固定项目清单，验证四镜像 ID、RepoDigest、架构、来源、迁移图及宿主文件。签名与候选来源由内网发布机验证，预生产及变更证据由发布负责人核验。
 - 至少下列安全域属于安全敏感边界；评审要求以实际生效的 GitHub 分支保护和 ruleset 为准，项目不额外要求独立评审或逐提交的口头确认；CODEOWNERS 路径由 `deploy/scripts/protected_path_policy.py` 定义。CI 按 `scripts/classify_ci_changes.py` 分类：后端关键域默认进入后端、G2 和安全检查，前端安全域默认进入前端和安全检查；特定厂商或控制路径可升级为全检：
   - `backend/app/`
   - `frontend/src/App.vue`

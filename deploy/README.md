@@ -239,7 +239,7 @@ scripts/test_rebuild.sh --ref origin/main
 `scripts/local_test.sh reset`：销毁 PostgreSQL、Redis 与 Mock 目录卷，重新构建、迁移并 `seed-dev`。只有输出 `state=rebuilt` 且对应表面验收完成才算成功。
 测试环境只跑 Mock：服务器残留旧联调标记或 `.env` 不是纯 Mock 时入口失败关闭。重建不安装正式 Key，也不执行管理员初始化。
 
-production `up` 白名单只接受 `-d`/`--detach`、`--remove-orphans`、`--no-deps`、`--force-recreate`，以及显式服务 `postgres`、`redis`、`migrate`、`api`、`worker-realtime`、`worker-report`、`worker-bulk`、`worker-callback`、`outbox-dispatcher`、`beat`、`web`。`mock-vendor`、未知服务、所有 `--scale`、`--profile`、`--env-file`、`--build`、`--pull` 和其他未列出的参数均在 Python/Docker 调用前退出 2；development 仍可使用 Mock 调试参数。所有 `up/down/run --rm migrate/rotate backend` 由 `run_with_lifecycle_lock.py` 使用 Python `fcntl.flock` 共用非阻塞 lifecycle lock。helper 以 `Popen(..., pass_fds=...)` 让受控子 wrapper 继承锁 FD；私有 `__locked` 在 dispatch 前调用 `verify-held` 核对 FD 类型、mode、euid 与 dev/ino，独立 probe 只确认该 inode 已有锁，再对传入 FD 本身执行幂等 `LOCK_EX|LOCK_NB`：只有继承的同一 open-file-description 成功，指向同 inode 但未加锁的 FD 会在另一个 holder 存在时失败。单独伪造 marker 或 FD 均无效。helper 对 TERM/INT/HUP 转发给子进程并继续等待；即使 helper 遭 SIGKILL，继承锁 FD 仍由子进程及其后代持有，到最后一个持有者退出才由内核释放。`SMS_RUNTIME_ROOT` 必须是无 `..` 的绝对路径，词法规范化会去除尾斜杠，因此等价写法使用同一 `${SMS_RUNTIME_ROOT}.lifecycle.lock`。首次启动/reboot 时 helper 安全创建最终锁父目录，要求 mode `0700`、当前 euid、非符号链接；锁文件以 `O_NOFOLLOW` 创建为 `0600` 普通常规文件。诊断命令不取得该锁，runtime cleanup 也不删除锁 inode。
+production `up` 白名单只接受 `-d`/`--detach`、`--remove-orphans`、`--no-deps`、`--force-recreate`，以及显式服务 `postgres`、`redis`、`redis-auth`、`redis-control`、`api`、`worker-realtime`、`worker-report`、`worker-bulk`、`worker-callback`、`outbox-dispatcher`、`beat`、`web`。`mock-vendor`、未知服务、所有 `--scale`、`--profile`、`--env-file`、`--build`、`--pull` 和其他未列出的参数均在 Python/Docker 调用前退出 2；development 仍可使用 Mock 调试参数。所有 `up/down/run --rm migrate/rotate backend` 由 `run_with_lifecycle_lock.py` 使用 Python `fcntl.flock` 共用非阻塞 lifecycle lock。helper 以 `Popen(..., pass_fds=...)` 让受控子 wrapper 继承锁 FD；私有 `__locked` 在 dispatch 前调用 `verify-held` 核对 FD 类型、mode、euid 与 dev/ino，独立 probe 只确认该 inode 已有锁，再对传入 FD 本身执行幂等 `LOCK_EX|LOCK_NB`：只有继承的同一 open-file-description 成功，指向同 inode 但未加锁的 FD 会在另一个 holder 存在时失败。单独伪造 marker 或 FD 均无效。helper 对 TERM/INT/HUP 转发给子进程并继续等待；即使 helper 遭 SIGKILL，继承锁 FD 仍由子进程及其后代持有，到最后一个持有者退出才由内核释放。`SMS_RUNTIME_ROOT` 必须是无 `..` 的绝对路径，词法规范化会去除尾斜杠，因此等价写法使用同一 `${SMS_RUNTIME_ROOT}.lifecycle.lock`。首次启动/reboot 时 helper 安全创建最终锁父目录，要求 mode `0700`、当前 euid、非符号链接；锁文件以 `O_NOFOLLOW` 创建为 `0600` 普通常规文件。诊断命令不取得该锁，runtime cleanup 也不删除锁 inode。
 
 ## 首个本地管理员初始化
 
@@ -271,7 +271,9 @@ AD 默认禁用，初始化本地管理员并完成首次改密后，由管理�
 
 ## 四镜像统一发布
 
-统一发布以 API、Web、PostgreSQL、Redis 四个镜像和一个 Git commit 为不可拆分候选。发布暂存目录中的 `manifest.json` 必须为 mode `0600` 的普通非符号链接 JSON 文件，采用精简 5 字段 schema：`schema_version`、`release_id`、40 位小写十六进制 `git_sha`、`built_at`，以及精确声明 `api`、`web`、`postgres`、`redis` 四个 `image@sha256:<64-hex>` 摘要的 `images` 映射。制品准备方负责核验清单权限、候选源码、CI、attestation、实际镜像和 schema 兼容性。`release_manager.py` 只检查清单为普通非链接文件、release ID 和 Git SHA 格式，以及四个固定名称的 digest 引用格式；它不核验清单权限、`schema_version`、`built_at` 或上述外部证据。
+交付单位是一个经批准的 OCI 摘要。内网发布机负责把精确提交的成品导入 Harbor，预生产与生产各自按该摘要拉取。镜像通过 `docker pull` 后已在本机，无需再次加载压缩包。宿主 Compose、运维脚本和 systemd 通过内网只读 Git 单独安装，主机不执行仓库提供的新脚本。旧格式清单仅供开发和隔离 smoke，历史发布记录可查，旧平台接管须单独验证，禁止覆盖现役入口后直接启动。
+
+首次接入既有生产环境前，先只读确认现役成功记录、数据库实际版本与迁移路径，验证备份可恢复并演练交接。旧格式记录、迁移图以外的库版本或宿主控制文件变化都不走日常升级。现役与候选必须同时匹配本机控制文件，禁止直接覆盖宿主 checkout、重写历史状态或对有数据的主机执行 bootstrap。跨基线切换须另行制定、演练和批准接管方案。
 
 ### 公开候选与私有仓库认证边界
 
@@ -281,107 +283,92 @@ development archive、G2、快速更新和数据镜像验证会自动进入一�
 全局 Docker 配置、不得解锁 Keychain，也不得在 public 会话执行 login、logout、push
 或 registry output。
 
-以下 authenticated 通道适用于受控私有 Registry 的 production RepoDigest 路径；不得借用它绕过
-后文的 Release Gate attestation 与 CI commit 核验合同。推送私有仓库以及对四个最终
-RepoDigest 做不可变身份复验
-必须在受控 CI、专用 Linux 发布构建机或操作者已建立认证上下文的交互会话执行，并显式
-设置：
-
-```bash
-SMS_DOCKER_ACCESS=authenticated \
-RELEASE_API_IMAGE="$API_DIGEST_REF" \
-RELEASE_WEB_IMAGE="$WEB_DIGEST_REF" \
-RELEASE_POSTGRES_IMAGE="$POSTGRES_DIGEST_REF" \
-RELEASE_REDIS_IMAGE="$REDIS_DIGEST_REF" \
-RELEASE_SOURCE_REPORT=/secure/releases/release-20260715/candidate-build-gate.json \
-  bash scripts/verify_release.sh \
-  --report /secure/releases/release-20260715/release-gate.json
-```
-
-registry 凭据不得进入聊天、命令参数、日志、发布证据或仓库；认证不可用时停止并转到
-受控执行面，禁止回退到匿名结果或临时修改全局 Docker 配置。
+只有可信内网发布机能执行提升。它使用 `SMS_DOCKER_ACCESS=authenticated` 和预先配置的私有身份。不得把凭据写入聊天、命令参数、日志、发布证据或仓库。认证不可用时停止，禁止回退到匿名访问或临时修改全局 Docker 配置。
 
 ### 证据生成
 
-正式候选对四镜像执行一次 Trivy，并把成功报告直接写入封闭发布目录；报告路径必须是
-绝对路径。只有 PostgreSQL 或 Redis 镜像实际变化时才运行数据镜像门禁：
+在受保护主线精确提交的完整 CI 通过后，按[维护入口](../MAINTENANCE.md)触发 Release Gate。工作流的 `build-scan` 任务调用 `scripts/verify_release.sh` 一次构建四个成品镜像并逐个执行 Trivy，核对镜像 ID 和阻断级别结果。报告绑定归档、扫描结果与 CycloneDX SBOM 的 SHA-256。每个发布候选都对同批 PostgreSQL 与 Redis 成品执行 `scripts/verify_data_images.sh` 持久化测试。独立 mailer 也须通过检查。工作流分别为 `release-gate.json`、`data-images.json` 生成 attestation 并归档。
+
+内网发布机只使用该次运行的原始报告与归档。提升工具在四个成品入库后以 `RELEASE_SOURCE_REPORT` 指向已验签的候选报告，调用同一个脚本按 `linux/amd64` 回拉最终 RepoDigest，复核四个镜像 ID 并另存 `promoted.json`。同一成品复用本次候选的扫描结果。不得覆盖来源报告或用本地构建代替工作流产物。
+
+环境变量仅传非密钥的镜像引用。PostgreSQL 和 Redis 的 revision 标签取自各自构建输入的 SHA-256，包括 Dockerfile、安装器、该架构的 APK 摘要清单及相关入口文件。版本与 schema 标签仍参与镜像身份。即使只改应用也须比较数据镜像的最终 RepoDigest，再选择维护范围。
+
+### 内网发布机
+
+受控机器准备 Python 3.12、Git、gh、Docker 和经校验的 ORAS 1.3.0。配置可信 CA，禁用明文仓库或跳过证书校验。为本应用配置独立私有项目、`v*` 标签不可变规则和保留策略，至少保留现役、已批准候选和可回退版本。发布机仅有该项目的推送与拉取权限。预生产和生产各持独立的只读身份。认证由已配置的客户端凭据助手提供，禁止把内网凭据交给公开工作流。
+
+在受保护主线候选的干净 checkout 执行。`PROJECT_FILE` 是当前用户的 0600 普通文件，仅含一行 `registry.example.com/sms` 形式的主机和项目。`RUN_ID` 指向已成功的 Release Gate。输出目录须为仓库外不存在的绝对路径，重试使用新目录。
 
 ```bash
-install -d -m 0700 \
-  /secure/releases/release-20260715 \
-  /secure/releases/release-20260715/{images,scans,sboms}
-bash scripts/verify_release.sh \
-  --report /secure/releases/release-20260715/release-gate.json \
-  --archive-dir /secure/releases/release-20260715/images \
-  --scan-dir /secure/releases/release-20260715/scans \
-  --sbom-dir /secure/releases/release-20260715/sboms
-POSTGRES_IMAGE="$POSTGRES_DIGEST_REF" REDIS_IMAGE="$REDIS_DIGEST_REF" \
-  CANDIDATE_SHA="$CANDIDATE_COMMIT" \
-  bash scripts/verify_data_images.sh \
-  --report /secure/releases/release-20260715/data-images.json
+python3 scripts/promote_harbor.py --run-id "$RUN_ID" --project-file "$PROJECT_FILE" \
+  --output "$VERIFY_DIR" --verify-only
+SMS_DOCKER_ACCESS=authenticated python3 scripts/promote_harbor.py \
+  --run-id "$RUN_ID" --project-file "$PROJECT_FILE" --output "$RELEASE_DIR"
 ```
 
-`scripts/verify_release.sh` 会让 Trivy 输出四份机器可读 JSON，并生成去除时间与 UUID、稳定
-排序的 CycloneDX，内置证据写入逻辑核对每份报告的镜像 ref、image ID 与零发现结果；最终 `gate_type=release` 报告为每个镜像记录
-`scan_report_sha256`。Release Gate 在 `build-scan` 单任务内构建并扫描四个核心镜像及独立 mailer 镜像，直接针对 `release-gate.json` 生成不可变 attestation 并归档。
+第一条只下载并核验证据。第二条独立重复校验，确认源提交、工作流、运行尝试、完整 CI、四份归档、扫描、SBOM、数据镜像持久化和两份签名证明。所有归档与候选 ID 核对后才推送。存在的同名版本只接受相同成品，仓库状态不明时停止。全部回拉通过后才向 `release` 仓库写入单层 OCI JSON，并按摘要回读。
 
-本地候选构建报告必须原样保留。Registry promotion 流程推送到受控仓库后，
-生产负责人通过 `RELEASE_SOURCE_REPORT` 指向候选报告。脚本以 `linux/amd64` 回拉四个
-最终 RepoDigest，要求 image ID 与候选逐一相等，再复用候选的 Trivy 结果生成最终证据；
-相同内容不重复扫描。最终报告内嵌来源报告摘要、扫描摘要和四镜像绑定。禁止覆盖候选
-报告、手改 `passed` 或把旧报告换名复用：
+输出中的 `digest` 是变更单和 `--digest` 使用的 OCI 标识。`manifest_sha256` 只校验清单文件，二者不能混用。清单中 `schema_version` 固定为 2，`release_id` 由版本、短提交、运行号和尝试号组成，`git_sha` 是完整提交，`built_at` 沿用已签报告时间。`images` 逐一绑定四个固定角色的 RepoDigest 与 image ID。其余字段记录构建和数据库版本、两份签名报告摘要、完整工作流身份、数据镜像输入、迁移图与宿主文件摘要。清单入库不授予上线权限。归档、报告和审批证据保存在受控内部目录。
+
+### 预生产和批准
+
+在专用 Mock 预生产 checkout 根目录放置本机 `harbor-project` 文件（0600，禁止提交），使用独立的已认证会话执行以下只读核验。命令只填充本机镜像缓存并输出身份，不改运行配置或启动服务。
 
 ```bash
-RELEASE_API_IMAGE="$API_DIGEST_REF" \
-RELEASE_WEB_IMAGE="$WEB_DIGEST_REF" \
-RELEASE_POSTGRES_IMAGE="$POSTGRES_DIGEST_REF" \
-RELEASE_REDIS_IMAGE="$REDIS_DIGEST_REF" \
-RELEASE_SOURCE_REPORT=/secure/releases/release-20260715/candidate-build-gate.json \
-SMS_DOCKER_ACCESS=authenticated \
-  bash scripts/verify_release.sh \
-  --report /secure/releases/release-20260715/release-gate.json
+SMS_SECRETS_MODE=development SMS_DOCKER_ACCESS=authenticated \
+  deploy/sms-compose release verify --digest "$DIGEST"
 ```
 
-环境变量只放非密钥镜像引用。门禁成功后将精简 5 字段（`schema_version`、`release_id`、`git_sha`、`built_at`、`images` 四个固定 `image@sha256:...` digest）写入 `0600` 的 `manifest.json`，供单机 `release_manager.py` 校验消费。G2 阶段 9 通过 `verify_data_images.sh` 执行 PostgreSQL 角色/重启持久化与 Redis AOF 重启持久化烟测，不替代 Trivy 扫描。
+将输出的四个固定引用用于隔离验收，记录实际运行的镜像 ID、精确提交、迁移与旧版兼容性、恢复、账本、浏览器和队列结果。非生产只跑 Mock。生产快照恢复仅在一次性隔离机执行。`images_verified` 只表示制品身份验证通过。共享测试更新入口保持不变。
 
-### 镜像归档与生产 RepoDigest
+生产使用 `/etc/sms-platform/platform.env`。同目录由宿主管理方安装三个 root 拥有的 0600 普通文件，不放进仓库。`harbor-project` 由主机独立限定仓库和项目。`release-entry` 仅一行受信任 HTTPS 业务域名的完整 `/readyz` URL。`release-approval.json` 由批准的变更单生成，示例中的占位符须替换为实际值。
 
-Release Gate 归档候选四镜像。生产交付需以受控 Registry 或已批准的预加载流程就位同一镜像，核对候选 image ID 与生产 RepoDigest 的对应关系。当前 `release prepare` 只登记 digest 清单，不验签、导入 archive 或计算其 SHA-256。缺少受控交付与核验步骤时，保留候选制品并暂停发布。
+```json
+{
+  "operation": "upgrade",
+  "from_digest": "sha256:<现役 OCI 摘要的 64 位十六进制>",
+  "digest": "sha256:<获批 OCI 摘要的 64 位十六进制>",
+  "evidence_sha256": "<变更单配套证据文件的 64 位 SHA-256>",
+  "expires_at": "<带时区的 ISO 8601 截止时间>",
+  "rollback_compatible": true
+}
+```
+
+签署与核验变更单、证据内容和实际维护窗口由具名负责人完成。主机只检查本机授权记录、摘要、基线与有效期，不能代替外部审批或浏览器验收。`bootstrap` 对应空基线 `from_digest: null`。`upgrade` 限同库版本、同数据镜像。`maintenance` 用于经演练的迁移或数据镜像变化，必须在锁外先建立并核验现役版本备份。`rollback`、`recover` 另发授权，目标摘要指向选定版本。未确认兼容时不得设置 `rollback_compatible` 为 true。
 
 ### 本机状态机命令
 
-以下命令只能在目标主机使用安装好的受控入口；`--manifest` 必须是封闭 staging 目录内的绝对路径：
-
 ```bash
-sudo /usr/local/sbin/sms-compose release prepare --manifest /secure/staging/release-20260715/manifest.json
-sudo /usr/local/sbin/sms-compose release status --release-id release-20260715
-sudo /usr/local/sbin/sms-compose release activate --release-id release-20260715
-sudo /usr/local/sbin/sms-compose release rollback
-# 或用 --release-id 指定另一个曾成功的版本
+# 仅首次空主机
+sudo /usr/local/sbin/sms-compose release bootstrap --digest "$DIGEST" --confirm-empty-host
+# 日常升级
+sudo /usr/local/sbin/sms-compose release upgrade --digest "$DIGEST"
+# 也可分两步，在窗口前拉取
+sudo /usr/local/sbin/sms-compose release prepare --digest "$DIGEST"
+sudo /usr/local/sbin/sms-compose release activate --release-id "$ID"
+# 只读检查
+sudo /usr/local/sbin/sms-compose release status
+sudo /usr/local/sbin/sms-compose release recover
+# 已重新审批后，二选一
+sudo /usr/local/sbin/sms-compose release rollback --release-id "$PREVIOUS_ID"
+sudo /usr/local/sbin/sms-compose release recover --release-id "$RECOVERY_ID"
 ```
-
-全新空生产主机禁止用普通 `up` 直接启动，先用下述 `release bootstrap` 完成基线封存：
-
-```bash
-sudo /usr/local/sbin/sms-compose release bootstrap \
-  --manifest /secure/staging/production-baseline/manifest.json \
-  --confirm-empty-host
-```
-
-全新主机先用上述 `release bootstrap --confirm-empty-host` 建立 `current.json`（状态 `succeeded`），随后才执行 `sudo systemctl enable --now sms-platform.service`。常规更新依次执行 `release prepare` → `release activate` → `release status`：激活过程在同一个 lifecycle flock 内更新镜像 digest、执行 `migrate` 与 `up -d --remove-orphans` 并轮询 `/readyz` 探针，API 就绪或四个 worker 队列探针失败时，有现役版本则恢复激活前的镜像配置、重新启动并复验。首次引导失败记为 `failed`，成功切换后才更新 `previous.json`。生产 succeeded release 的常规回退只能构建新 commit、新 digest 前向发布，或通过受控 `release rollback` 回退无破坏性 schema 变更的上一版本；不得在生产中通过恢复旧 Compose 手工拼装回退。
-
-systemd 不直接执行 release；release activate/rollback 与 systemd unit 共用同一个 lifecycle flock，发布或回退期间不得并发执行 systemctl restart，也不得并发执行 systemctl stop。`RemainAfterExit=yes` 的 unit 只负责开机 `up` 与关机 `down`；生产容器固定为 `restart: "no"`，宿主机重启后由 `sms-platform.service` 经过 `start-gate` 启动。
 
 ### 维护窗口与固定激活顺序
 
-单实例 Compose 发布须安排维护窗口。激活先更新镜像引用，再执行 `run --rm migrate`、`up -d --remove-orphans`、Web 就绪及四个队列探针。需要排空消费或等待租约的变更，须在窗口内单独完成这些前置动作。自动回退恢复容器镜像与环境配置，不能撤销已提交的数据库迁移。迁移不兼容或补偿失败时保持停服，由 DBA 和发布负责人处置。统一发布排除跨大版本在线升级与破坏性迁移。
+1. 先完成容量、证书及独立授权检查。下载串行但不占用生命周期锁。四个镜像全部拉取且身份验证通过后才登记候选。准备失败只保留缓存和证据，现役环境与启动指针保持不变。
+2. 变更前冻结入口，排空消费和在途任务，确认旧系统与本机没有重复发送或重复轮询。单机有中断窗口。先读回数据库 revision、容器 ID、当前镜像引用、控制文件和备份，确认可恢复。在锁内重新核验后写入 `pending.json`，停止应用，切换镜像引用。只更新应用时使用 `--no-deps` 保留四个数据容器，并核对 ID。仅首次或专项变更执行迁移。生产启动禁用现场构建与隐式拉取。
+3. 检查就绪端点、四个 Worker、实际容器身份、数据库与外部 HTTPS 入口的 `/readyz` 及 `/login`。通过后才提交成功指针并清除中断记录。恢复接流仍需人工完成业务、浏览器与账本验收。只有兼容的应用更新可自动恢复旧配置并复验。专项变更、未知库状态、补偿失败时保留中断记录，禁止自动重启。
+4. 先查 `status` 与不带目标的 `recover`。确认库版本、在途业务及数据服务已就绪后，显式恢复到本次中断涉及且兼容的目标。恢复只重建应用，不重跑迁移、不降级数据引擎。数据库不可用或跨基线时按[故障恢复手册](failover.md)单独处理。禁止删除中断记录绕过检查或自动重发 `submitted`、`uncertain`。
+5. systemd 不直接执行 release。release activate/rollback、升级与恢复操作同 systemd 单元共用同一个 lifecycle flock。发布或回退期间不得并发执行 systemctl restart，也不得并发执行 systemctl stop。投产成功后再启用服务。`RemainAfterExit=yes` 的单元负责开机经 `start-gate` 执行 `up` 和关机执行 `down`。Docker 生产重启策略保持 `restart: "no"`。保留本机现役和上一成功版镜像及清单缓存，断开仓库后仍须能通过启动检查。
+6. 普通开机先验证清单和本地缓存，再单独启动并等待 PostgreSQL 与三域 Redis，核对实际数据库版本后才以 `--no-deps` 启动应用。版本缺失、不一致或存在多条时禁止启动发送链路。只启数据服务仍可用于隔离恢复。Harbor 生产模式只允许已批准的发布流程在锁内调用 `run --rm migrate`，禁止通过普通 `up`、重启或手动命令触发迁移。
 
 ### 首次引导、校验与浏览器验收
 
 `首次引导`时，从公司内部只读 Git 镜像检出精确 commit（`git status --porcelain` 必须为空），核对 `SMS_SECRETS_MODE=production`，引导前保持平台 unit 未启动，成功后再启用并检查 active 状态；在**工具沙箱**受限环境中涉及外部网络或目标机的操作均须经人工显式授权。每次发布与回退完成后都必须执行**浏览器登录验收**，验证登录、首页加载、角色显示与退出。
 
 每次生产执行必须有生产变更单，记录 `release_id`、40 位 `git_sha`、`manifest.json` SHA-256、
-四个 `image@sha256:RepoDigest`、GitHub Release Gate `release-gate.json` attestation 与 Trivy/SBOM 证据、
+OCI 清单摘要、四个 `image@sha256:RepoDigest`、GitHub Release Gate 两份报告的 attestation 与 Trivy/SBOM 证据、
 实际提供的数据/备份恢复证据、维护窗口、执行人、复核方式、回退决策人、开始/结束时间和终态；不记录任何 secret 或手机号。
 
 涉及 PostgreSQL/Redis 镜像、持久化、Compose 拓扑或 schema 的变更须附相应数据镜像与备份恢复证据。预生产、维护窗口和风险例外依获批生产变更单执行。状态机不根据代码差异授予豁免。单人变更须如实记录执行与自复核身份。
@@ -392,11 +379,7 @@ systemd 不直接执行 release；release activate/rollback 与 systemd unit 共
 
 ### 独立发布镜像安全门禁
 
-冻结候选 commit 后，必须在可联网更新漏洞库、可访问 Docker daemon 的受控构建机执行：
-
-```bash
-bash scripts/verify_release.sh
-```
+冻结候选 commit 后，Release Gate 在可联网更新漏洞库、可访问 Docker daemon 的受控构建环境执行 `bash scripts/verify_release.sh`，由工作流传入报告、归档、扫描与 SBOM 目录。内网发布机和生产机都不重复构建。
 
 该门禁独立于 G2；CI 为指定的 G2 分片另行扫描其候选镜像；发布门禁基于 digest 固定的官方 Alpine 基线，真实构建 API、Web、PostgreSQL、Redis 四个最终交付镜像，再使用 digest 固定的 Trivy 0.70.0 扫描实际部署产物。扫描参数固定为 `HIGH/CRITICAL`、`--exit-code 1`，漏洞库更新、Docker、构建、扫描或发现漏洞任一失败都会原样阻断发布，禁止降低阈值或忽略 unfixed 漏洞。公开文档只保留门禁结论，不记录内部候选 SHA、工作流运行号或镜像标识；每个候选的结果以绑定其 SHA 和镜像 ID 的报告为准。
 
@@ -405,11 +388,7 @@ bash scripts/verify_release.sh
 四个生产镜像引用由 `/etc/sms-platform/platform.env` 的 `SMS_API_IMAGE`、`SMS_WEB_IMAGE`、`SMS_POSTGRES_IMAGE`、
 `SMS_REDIS_IMAGE` 提供；本地默认标签只用于构建。生产路径必须是受控仓库固定摘要的
 `image@sha256:RepoDigest`，由 `release_manager.py` 严格校验后原子写入环境文件，
-不得手改成本地 tag。生成制品前还要对同一候选的数据镜像执行：
-
-```bash
-bash scripts/verify_data_images.sh
-```
+不得手改成本地 tag。生成发布证据前，工作流还会对同一候选的数据镜像执行 `bash scripts/verify_data_images.sh`。
 
 该脚本使用临时文件型 secrets 和一次性卷，验证 PostgreSQL 七个 NOLOGIN
 占位角色的最小属性、初始化与重启持久化，以及 Redis AOF 重启持久化；不得改成明文
@@ -424,7 +403,7 @@ bash scripts/verify_data_images.sh
 6. 执行 `sudo /usr/local/sbin/sms-compose config --quiet`，再核对 `sms_owner` secret 不会挂载到 api/worker/outbox-dispatcher/beat。
    PostgreSQL 的 `log_error_verbosity=terse`、`log_min_error_statement=panic`、`log_parameter_max_length_on_error=0` 是 PII 日志边界，禁止覆盖；错误类型仍保留，但失败 SQL、绑定参数与 DETAIL 不写容器日志。
    API 必须使用 uvicorn `--no-access-log`；Nginx 只使用 `pii_safe` 格式（`$uri`，不得记录 query string，禁止改回 `$request`/`$request_uri`）。这是手机号不得进入访问日志的硬约束。
-7. 全新主机先用上述 `release bootstrap --confirm-empty-host` 建立首个 succeeded 基线。成功并完成状态读回后，执行 `sudo systemctl enable --now sms-platform.service`；该次受控、幂等的 `up` 让 `Type=oneshot`/`RemainAfterExit` unit 正式进入 active，确保后续关机和重启受 systemd 管理，不能只 `enable` 而不启动。再执行 `sudo systemctl enable --now sms-partition-maintenance.timer sms-backup.timer sms-lifecycle-status.timer`，最后检查平台和这三个 timer；**生产不得启用 `sms-restore-drill.timer`**。migrate 会把主体 `audit_context_key` 与 API/realtime/bulk 三个自治审计 key（共四个）同步进仅 owner 可读的验证表。确认 postgres、migrate、api、四个 worker、Outbox dispatcher、beat、web 的健康与运行密钥 owner；生产不得启用 `dev` profile。更换企微 X25519 密钥对后，由管理员重新配置并测试。
+7. 全新主机先用上述 `release bootstrap --digest "$DIGEST" --confirm-empty-host` 建立首个 succeeded 基线。成功并完成状态读回后，执行 `sudo systemctl enable --now sms-platform.service`；该次受控、幂等的 `up` 让 `Type=oneshot`/`RemainAfterExit` unit 正式进入 active，确保后续关机和重启受 systemd 管理，不能只 `enable` 而不启动。再执行 `sudo systemctl enable --now sms-partition-maintenance.timer sms-backup.timer sms-lifecycle-status.timer`，最后检查平台和这三个 timer；**生产不得启用 `sms-restore-drill.timer`**。migrate 会把主体 `audit_context_key` 与 API/realtime/bulk 三个自治审计 key（共四个）同步进仅 owner 可读的验证表。确认 postgres、migrate、api、四个 worker、Outbox dispatcher、beat、web 的健康与运行密钥 owner；生产不得启用 `dev` profile。更换企微 X25519 密钥对后，由管理员重新配置并测试。
    生产 Compose 不发布 API 宿主端口，外部业务流量经 Web/Nginx 入口。
 8. bootstrap 后立即手动启动 `sms-backup.service`，确认 `backup-status` 通过；把首份生产密文
    快照经批准的离线通道送到具备独立 PostgreSQL/VMDK 和 preproduction marker 的恢复主机，
@@ -434,7 +413,7 @@ bash scripts/verify_data_images.sh
    bundle，其余使用当前获批运行凭据；同时安装
    backup passphrase、两个固定 generation ID 和内容精确为
    `preproduction-restore-host-v1\n` 的 marker。先通过包装器执行受控
-   `release bootstrap --confirm-empty-host` 建立基线，随即执行 `sms-compose down` 与 `sms-compose up -d postgres redis redis-auth redis-control` 仅保留数据服务，
+   `release bootstrap --digest "$DIGEST" --confirm-empty-host` 建立基线，随即执行 `sms-compose down` 与 `sms-compose up -d postgres redis redis-auth redis-control` 仅保留数据服务，
    再以显式 snapshot/manifest 调用官方 `restore_drill.py` 并配对报告；不得保持消费服务在线、通用 `exec`、手工 prepare 或修改 `/run`，也不得
    复制/手改生产 lifecycle state，也不得让预生产账本猜选候选。Phase 0 只允许使用从预生产
    资源池按需创建的一次性空白隔离恢复机；共享应用预生产不得安装生产密码学材料或承担该演练。
@@ -472,7 +451,7 @@ bash scripts/verify_data_images.sh
 
 上面的重启和 `/run` 删除步骤**只限隔离 Mock 演练**，不得在生产中通过恢复旧 Compose、包装器、
 预处理器或 unit 来做代码回退。生产 succeeded release 的回退只能构建新 commit、新 digest 走标准
-`release prepare` 与 `release activate` 前推发布，或对无破坏性 schema 变更的上一已知成功版本执行受控 `release rollback`；
+`release prepare` 与 `release activate` 前推发布，或对同库同基座且确认业务兼容的上一成功版本执行受控 `release rollback`；
 发布工具自身也必须随新候选评审，禁止停 unit 后手工替换旧工具绕过 release state。
 补偿失败时须保持维护窗口，由 DBA、发布负责人和安全复核人根据归档的状态、操作日志、
 容器和 migration 只读证据批准专项恢复方案，不得伪装成常规回退。

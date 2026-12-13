@@ -16,7 +16,7 @@
 
 所有 `up/down/run --rm migrate/rotate backend` 通过 `run_with_lifecycle_lock.py` 使用同一个非阻塞 Python `fcntl.flock`。helper 通过 `Popen(..., pass_fds=...)` 让固定私有动作继承锁 FD；wrapper 在任何预处理器/Docker 动作前调用 `verify-held`，先以只读 `fstat` 核对 mode、euid、常规文件与 dev/ino，再以独立 `O_NOFOLLOW` probe 确认 inode 已有锁，最后对传入 FD 本身执行幂等 `LOCK_EX|LOCK_NB`。只有继承的同一 open-file-description 能成功；另一个 holder 持锁时，同 inode 未锁 FD 会失败。单独伪造 marker、无锁 FD 或错误 inode 均无法 dispatch。helper 收到 TERM/INT/HUP 时转发给子进程并继续 wait；遭 SIGKILL 时，继承锁 FD 仍由阻塞中的子进程/后代持有，到最后一个持有者退出才由内核释放。锁覆盖 prepare、启动/停止、残留确认、cleanup 或轮换恢复。`SMS_RUNTIME_ROOT` 必须是无 `..` 的绝对路径，词法规范化去除尾斜杠后派生 `${SMS_RUNTIME_ROOT}.lifecycle.lock`。首次启动/reboot 即使最终锁父目录缺失也会以当前 euid、安全创建为 `0700` 非符号链接目录；锁文件为 `0600` 常规文件并使用 `O_NOFOLLOW`。运行密钥 cleanup 不删除该锁 inode，`config`、`ps`、`logs`、`exec` 入口不取得该锁。
 
-生产 `release prepare/bootstrap/activate/rollback` 和 up/down/rotate/migrate 共用生命周期锁。`prepare` 记录版本清单，迁移与启动时准备运行密钥。`release status` 只读且不取锁。
+生产 `release prepare/bootstrap/upgrade/activate/rollback/recover` 与 up/down/rotate/migrate 的切换操作共用生命周期锁。清单预取与镜像下载在锁外，锁内复核现役状态及镜像。`release status` 只读且不取锁。发布机与运行机分开配置 Registry 客户端身份，不向业务容器挂载。
 
 ## 权威源与运行副本
 

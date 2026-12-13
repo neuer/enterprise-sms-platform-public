@@ -206,12 +206,11 @@ canonical 目录精确 `0700`、其他目录按手册 `0700`，文件精确 `060
 属主、mode、普通/非链接类型和 ID 一致性，不读取 secret 值、长度、摘要或哈希。
 任一读回失败即停止。
 
-只能通过受控包装器建立基线并收敛到仅数据服务运行；发布 manifest 必须是已批准的 production
-manifest，并与内部 Git/Registry 中的 commit、四镜像 ID 和迁移 head 一致：
+只能通过受控包装器建立基线并收敛到仅数据服务运行。先在隔离恢复机按[发布手册](README.md#四镜像统一发布)配置该机专属的只读拉取、隔离 HTTPS 入口和恢复演练授权。`DIGEST` 为恢复变更单批准的生产清单 OCI 摘要，核对内网控制文件、四个 image ID 和迁移 head。禁止把探针指向生产网关或放行真实发送。
 
 ```bash
 sudo /usr/local/sbin/sms-compose release bootstrap \
-  --manifest /secure/staging/recovery-release/manifest.json \
+  --digest "$DIGEST" \
   --confirm-empty-host
 sudo /usr/local/sbin/sms-compose down
 sudo /usr/local/sbin/sms-compose up -d postgres redis redis-auth redis-control

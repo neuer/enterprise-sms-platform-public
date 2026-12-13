@@ -101,7 +101,7 @@ PY
 usage() {
   echo "usage: sms-compose up [args...] | down [--remove-orphans] [-v|--volumes (development only)] | rotate backend | run --rm migrate | partition-maintenance [--dry-run] | init-admin --show-temporary-password [--username NAME] [--display-name NAME] | config|ps|logs" >&2
   echo "enroll-first-app | catalog-enroll | catalog-import (interactive)" >&2
-  echo "release bootstrap --manifest FILE --confirm-empty-host | prepare --manifest FILE | activate --release-id ID | rollback [--release-id ID] | status [--release-id ID]" >&2
+  echo "release bootstrap --digest SHA --confirm-empty-host | prepare/upgrade --digest SHA | activate --release-id ID | rollback/recover/status [--release-id ID]" >&2
   echo "production root units only: host-lifecycle backup|drill|restore-drill|status|backup-status; security-report" >&2
   echo "development only: cp [args...]" >&2
 }
@@ -366,12 +366,17 @@ validate_down_args() {
   done
 }
 
+harbor_production() {
+  [[ "$SECRETS_MODE" == production && ( "$PRODUCTION_SMOKE" != 1 || -e "${PLATFORM_ENV_FILE%/*}/harbor-project" ) ]]
+}
+
 validate_production_up_args() {
   local arg
   for arg in "$@"; do
     case "$arg" in
       -d | --detach | --remove-orphans | --no-deps | --force-recreate) ;;
-      postgres | redis | redis-auth | redis-control | migrate | api | worker-realtime | worker-report | worker-bulk | worker-callback | outbox-dispatcher | beat | web) ;;
+      migrate) if harbor_production; then echo "sms-compose: migrations require an approved release" >&2; return 2; fi ;;
+      postgres | redis | redis-auth | redis-control | api | worker-realtime | worker-report | worker-bulk | worker-callback | outbox-dispatcher | beat | web) ;;
       *) echo "sms-compose: unsupported production up argument" >&2; return 2 ;;
     esac
   done
@@ -437,10 +442,45 @@ rotate_backend() {
   return "$rotate_status"
 }
 
+require_active_revision() {
+  local revision
+  revision="$(run_db_lifecycle_op release-revision)" || return 1
+  [[ "$revision" =~ ^[0-9]{4}_[a-z0-9_]+$ ]] || return 1
+  run_release_manager start-gate --database-revision "$revision" >/dev/null || {
+    echo "sms-compose: database revision does not match the active release" >&2
+    return 1
+  }
+}
+
+start_verified_stack() {
+  # 正常开机不允许 Compose 顺着应用依赖再执行迁移。只启动数据服务可供隔离恢复。
+  local arg no_deps=0 flags=(--no-build --pull never --no-deps) data=() apps=()
+  for arg in "$@"; do
+    case "$arg" in
+      --no-deps) no_deps=1 ;;
+      -*) flags+=("$arg") ;;
+      postgres | redis | redis-auth | redis-control) data+=("$arg") ;;
+      *) apps+=("$arg") ;;
+    esac
+  done
+  if (( ${#data[@]} == 0 && ${#apps[@]} == 0 )); then
+    data=(postgres redis redis-auth redis-control)
+    apps=(api worker-realtime worker-report worker-bulk worker-callback outbox-dispatcher beat web)
+  fi
+  if (( ${#data[@]} > 0 )); then
+    "${COMPOSE[@]}" up "${flags[@]}" --wait --wait-timeout 180 "${data[@]}" || return $?
+  elif [[ "$no_deps" == 0 ]]; then
+    "${COMPOSE[@]}" up -d --no-build --pull never --no-deps --wait --wait-timeout 180 postgres redis redis-auth redis-control || return $?
+  fi
+  (( ${#apps[@]} > 0 )) || return 0
+  require_active_revision || return 1
+  "${COMPOSE[@]}" up "${flags[@]}" "${apps[@]}"
+}
+
 start_stack() {
   local tls_mode proxy_cidrs proxy_conf build_guard=()
   if [[ "$SECRETS_MODE" == production ]]; then
-    build_guard=(--no-build)
+    build_guard=(--no-build --pull never)
     tls_mode="$PRODUCTION_EXTERNAL_TLS_MODE"
     proxy_cidrs="$PRODUCTION_TRUSTED_PROXY_CIDRS"
     proxy_conf="${SMS_TRUSTED_PROXY_CONF:-/usr/local/share/sms-platform/trusted-proxies.conf}"
@@ -450,10 +490,19 @@ start_stack() {
     proxy_cidrs="$DEVELOPMENT_TRUSTED_PROXY_CIDRS"
     proxy_conf="$DEVELOPMENT_TRUSTED_PROXY_CONF"
   fi
-  prepare_runtime_secrets
+  if [[ "$RELEASE_INTERNAL_ACTIVE" == 1 && "$SECRETS_MODE" == production && "$PRODUCTION_SMOKE" != 1 ]]; then
+    current_runtime_target >/dev/null || return 1
+    [[ " $* " != *" postgres "* ]] || build_guard+=(--wait --wait-timeout 180)
+  else
+    prepare_runtime_secrets
+  fi
   "${CONTROL_PYTHON[@]}" "$ROOT/deploy/scripts/render_trusted_proxy_conf.py" \
     --mode "$tls_mode" --cidrs "$proxy_cidrs" --output "$proxy_conf"
   "${COMPOSE[@]}" config --quiet
+  if harbor_production && [[ "$RELEASE_INTERNAL_ACTIVE" != 1 ]]; then
+    start_verified_stack "$@"
+    return
+  fi
   "${COMPOSE[@]}" up "${build_guard[@]}" "$@"
 }
 
@@ -466,7 +515,9 @@ stop_stack() {
 run_migrate() {
   prepare_runtime_secrets
   "${COMPOSE[@]}" config --quiet
-  "${COMPOSE[@]}" run --rm migrate
+  local guard=()
+  [[ "$SECRETS_MODE" != production ]] || guard=(--pull never)
+  "${COMPOSE[@]}" run --rm "${guard[@]}" migrate
 }
 
 run_partition_maintenance() {
@@ -597,6 +648,17 @@ ensure_drill_runtime_secrets() {
 run_db_lifecycle_op() {
   local op="${1:-}" db="${2:-}"
   case "$op" in
+    release-revision | release-stop)
+      [[ $# -eq 1 && "$SECRETS_MODE" == production ]] || return 2
+      [[ "$op" == release-revision || "$RELEASE_INTERNAL_ACTIVE" == 1 ]] || return 2
+      configure_compose_topology || return $?
+      if [[ "$op" == release-revision ]]; then
+        "${COMPOSE[@]}" exec -T postgres psql -X -U sms_owner -d sms -At -v ON_ERROR_STOP=1 \
+          -c 'SELECT version_num FROM public.alembic_version'
+      else
+        "${COMPOSE[@]}" stop --timeout 120 web api beat outbox-dispatcher \
+          worker-realtime worker-report worker-bulk worker-callback
+      fi ;;
     pg-dump)
       [[ $# -eq 2 && "$db" =~ ^[a-z][a-z0-9_]{0,62}$ ]] || return 2
       [[ "$SECRETS_MODE" == production ]] && { configure_compose_topology || return $?; }
@@ -650,12 +712,38 @@ run_worker_probes() {
 dispatch_release() {
   local sub="${1:-}"
   [[ $# -gt 0 ]] && shift
+  if [[ "$sub" == upgrade || ( ( "$sub" == prepare || "$sub" == bootstrap ) && "${1:-}" == --digest ) ]]; then
+    [[ "$SECRETS_MODE" == production && "${1:-}" == --digest && "${2:-}" =~ ^sha256:[a-f0-9]{64}$ ]] || return 2
+    if [[ "$sub" == bootstrap ]]; then
+      [[ $# -eq 3 && "$3" == --confirm-empty-host ]] || return 2
+    else
+      [[ $# -eq 2 ]] || return 2
+    fi
+    # 网络下载不占用生命周期锁。锁内再次执行存储、身份和现役基线检查。
+    (validate_production_launch release) || return $?
+    local prefetch_result
+    prefetch_result="$(run_release_manager prefetch --digest "$2")" || {
+      printf '%s\n' "$prefetch_result" >&2
+      echo "sms-compose: Harbor prefetch failed; active configuration retained" >&2
+      return 1
+    }
+    run_with_lifecycle_lock release "$sub" "$@"
+    return
+  fi
   case "$sub" in
+    verify)
+      [[ "$SECRETS_MODE" == development && $# -eq 2 && "$1" == --digest && "$2" =~ ^sha256:[a-f0-9]{64}$ ]] || return 2
+      run_release_manager verify "$@" ;;
+    recover)
+      [[ "$SECRETS_MODE" == production && ( $# -eq 0 || ( $# -eq 2 && "$1" == --release-id ) ) ]] || return 2
+      [[ $# -eq 0 ]] || validate_release_id "$2" || return $?
+      run_with_lifecycle_lock release recover "$@" ;;
     status)
       [[ $# -eq 0 || ( $# -eq 2 && "$1" == --release-id ) ]] || return 2
       [[ $# -eq 2 ]] && { validate_release_id "$2" || return $?; }
       run_release_manager status "$@" ;;
     prepare)
+      [[ "$SECRETS_MODE" != production || "$PRODUCTION_SMOKE" == 1 ]] || return 2
       [[ $# -eq 2 && "$1" == --manifest ]] || return 2
       validate_manifest_arg "$2" || return $?
       if [[ "$SECRETS_MODE" == production ]]; then
@@ -664,7 +752,7 @@ dispatch_release() {
         run_release_manager prepare --manifest "$2"
       fi ;;
     bootstrap)
-      [[ $# -eq 3 && "$1" == --manifest && "$3" == --confirm-empty-host && "$SECRETS_MODE" == production ]] || return 2
+      [[ "$PRODUCTION_SMOKE" == 1 && $# -eq 3 && "$1" == --manifest && "$3" == --confirm-empty-host && "$SECRETS_MODE" == production ]] || return 2
       validate_manifest_arg "$2" || return $?
       run_with_lifecycle_lock release bootstrap --manifest "$2" --confirm-empty-host ;;
     activate)
@@ -713,9 +801,14 @@ run_locked_operation() {
     rotate)
       [[ $# -eq 0 ]] || return 2
       [[ "$SECRETS_MODE" == production ]] && validate_production_launch
+      if harbor_production; then require_active_revision || return 1; fi
       rotate_backend ;;
     migrate)
       [[ $# -eq 0 ]] || return 2
+      if harbor_production && [[ "$RELEASE_INTERNAL_ACTIVE" != 1 ]]; then
+        echo "sms-compose: migrations require an approved release" >&2
+        return 2
+      fi
       [[ "$SECRETS_MODE" == production ]] && validate_production_launch "$launch_mode"
       run_migrate ;;
     partition-maintenance)

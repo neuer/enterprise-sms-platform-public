@@ -32,7 +32,7 @@ Ubuntu Server 24.04.4 LTS amd64 是 Phase 0 后新增的建议冻结项，只有
 | 保留期 | 业务消息/回复/号码明细 12 个月；审计 36 个月；raw/unmatched 90 天；导出 7 天；数据库加密备份 35 天 | 策略文档不证明清理、归档、备份或恢复任务已实际运行 |
 | 告警 | 企业微信 + 公司邮件，均须有主接收人和替补 | `log-sink`、Mock 或单元测试不构成真实告警闭环 |
 | 调用方积压 | 首批应用须持久保存至少 12 小时请求，24 小时内复用稳定 `biz_id`，新旧路由互斥且补发需审批 | 平台 RTO≤12h 本身不证明请求不丢、不重复或上游确有持久队列 |
-| 制品 | GitHub Release Gate 生成 `release-gate.json` attestation 并经 `verify_ci_commit.py` 核验受保护 `main` CI 门禁，通过受控私有 Registry（或受控预加载）以四个 `image@sha256:RepoDigest` 交付，预生产与生产使用同一 digest 候选 | 禁止裸上传、未固定 digest 的浮动标签、现场构建或跳过预生产 |
+| 制品 | GitHub Release Gate 生成 `release-gate.json` attestation 并经 `verify_ci_commit.py` 核验受保护 `main` CI 门禁，通过受控私有 Harbor以四个 `image@sha256:RepoDigest` 交付，预生产与生产使用同一 digest 候选 | 禁止裸上传、未固定 digest 的浮动标签、现场构建或跳过预生产 |
 
 ## Phase 0 目标拓扑
 
@@ -56,22 +56,22 @@ VPN ─▶ 企业 TLS/入口 ─────────────────
 ## 代码发布与更新
 
 1. 选择一个不可变候选 commit，等待正式 CI/G2、`verify_ci_commit.py` 核验、四个最终镜像的独立 Trivy、SBOM 与 Release Gate `release-gate.json` attestation 完成。GitHub 短时不可达只能重试，不能把缺失证据解释为通过。
-2. 受控提升链路核验 GitHub Release Gate attestation 与受保护 `main` CI 门禁后，将四个不可变 `image@sha256:RepoDigest` 推送至内部受控 Registry（或受控预加载）并生成精简 5 字段 `manifest.json`（`schema_version`/`release_id`/`git_sha`/`built_at`/`images`）。禁止裸上传、未固定 digest 标签、现场构建或 raw Compose。Compose、迁移和受控脚本的精确 commit 仍通过内网只读 Git 镜像安装；生产不得直连 GitHub。
+2. 受控提升链路核验 GitHub Release Gate attestation 与受保护 `main` CI 门禁后，将四个不可变 `image@sha256:RepoDigest` 推送至内网 Harbor，回拉复核后发布 v2 OCI 清单。禁止裸上传、未固定 digest 标签、现场构建或 raw Compose。Compose、迁移和受控脚本的精确 commit 仍通过内网只读 Git 镜像安装；生产不得直连 GitHub。
 3. 预生产使用将要在生产激活的**同一 digest 候选与 `manifest.json`**，完成安装、迁移、认证、企微+公司邮件告警、
    备份恢复、旧系统切回与 Mock 厂商链路演练。真实厂商验收只在获批生产配置及窗口中执行。
-4. 全新空主机只执行一次 `release bootstrap --manifest ... --confirm-empty-host` 建立首个
-   succeeded 基线；后续使用 `release prepare` → `release activate` → `release status`。所有发布状态变更均在同一个受控生命周期锁（`lifecycle.lock`）内串行执行；含 schema 演进的已成功版本通过构建新 commit、新 `image@sha256:RepoDigest` 走标准 `prepare -> activate` 前推发布，无破坏性 schema 变更时也可对历史已知成功版本执行受控 `release rollback`。所有生产动作都必须经过
+4. 全新空主机只执行一次 `release bootstrap --digest "$DIGEST" --confirm-empty-host` 建立首个
+   succeeded 基线；后续使用 `release prepare` → `release activate` → `release status`。所有发布状态变更均在同一个受控生命周期锁（`lifecycle.lock`）内串行执行；含 schema 演进的已成功版本通过构建新 commit、新 `image@sha256:RepoDigest` 走标准 `prepare -> activate` 前推发布，同库同数据镜像并确认业务兼容时才可对曾成功版本执行 `release rollback`。所有生产动作都必须经过
    `sudo /usr/local/sbin/sms-compose`；
    Phase 0 不授权 raw Compose，也不改变迁移失败时 schema 不自动回退的约束。
 5. 按[生产发布流程](../../MAINTENANCE.md#生产发布)在变更单记录候选、维护窗口、备份、回退条件与实际复核方式。Phase 0 单人发布可由同一具名管理员执行并自复核；涉及恢复材料发放、一次性恢复机安装及事故切回时，仍须满足对应的独立见证和审批要求。
-6. 每次更新先在预生产使用**将要激活的同一 digest 候选**验收。激活失败时，有现役基线才会尝试恢复原有镜像配置并复验就绪和队列探针。无基线或补偿失败时记为 `failed`；若迁移兼容性不明、激活补偿失败或 Redis 门禁冲突，保持 No-Go/停服处理。失败后保留版本记录与旧镜像供审计，禁止无范围 prune。
+6. 每次更新先在预生产使用**将要激活的同一 digest 候选**验收。仅兼容的普通升级可在已有成功基线时自动补偿。迁移或数据变更中断、兼容性不明、补偿失败时保留 `pending.json` 并暂停接流，按 `release recover` 读回结果单独处置。失败后保留版本记录与旧镜像供审计，禁止无范围 prune。
 
 ## 生产初始化与隔离
 
 1. 创建全新的生产数据库、数据卷、运行目录和备份目录；不得从公有云测试环境复制 volume、
    dump、用户表、手机号、消息、raw、审计或 Redis 数据。
    首次 bootstrap 前，七个固定 Compose bind 源目录、独立备份目录、`sms-platform`
-   容器/volume 清单和 release 根必须全部为空。发布负责人应逐项读回并留证；`release bootstrap` 只拒绝已有 `current.json` 的主机，不盘点卷或数据内容。
+   容器/volume 清单和 release 根必须全部为空。发布负责人应逐项读回并留证；`release bootstrap` 会复核发布指针、项目容器、卷和固定目录，仍须独立检查其他数据与历史资产。
 2. 在生产边界独立生成 26 件 canonical secrets（含三个 Redis ACL 密码）和另行保管的备份口令。新增
    `redis_tls_server_key` 只复制到 `current/redis`，不得进入 backend。只核对名称、版本、属主
    和权限，不把值写入命令参数、`.env`、Git、日志、工单或发布证据。
@@ -133,7 +133,7 @@ VMware/宿主外监控补充。生命周期和存储脚本只产出 journal 事�
 ### T0 激活
 
 1. 复核 `manifest.json` SHA-256、四个 `image@sha256:RepoDigest`、GitHub Release Gate attestation、CI commit 核验结果、同 digest 预生产恢复证据、Redis No-Go 已闭合及变更单的具名审批/复核记录。
-2. 全新空主机通过正式入口执行一次 `release bootstrap --confirm-empty-host`，记录 baseline
+2. 全新空主机通过正式入口执行一次 `release bootstrap --digest "$DIGEST" --confirm-empty-host`，记录 baseline
    release ID、迁移 head 和运行态读回后再启用 systemd；后续更新才执行 prepare/activate/status。
 3. 在初始化管理员、创建生产 API Key 或开放流量之前，手动触发首份生产加密备份，校验 manifest
    和 SHA-256，再通过批准的离线通道把密文快照送到一次性空白隔离恢复机，按
