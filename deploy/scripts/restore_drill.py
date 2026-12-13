@@ -216,6 +216,20 @@ def validate_snapshot_bundle(
     validate_generation_id(str(manifest.get("recovery_crypto_generation_id", "")), "rcg")
     validate_generation_id(str(manifest.get("backup_passphrase_generation_id", "")), "bkg")
 
+    if manifest.get("schema_version") == 2 or "release" in manifest:
+        from harbor_registry import verify_pair
+        from release_contract import PROJECT
+
+        identity = manifest.get("release")
+        if (manifest.get("schema_version") != 2 or not isinstance(identity, dict)
+                or not PROJECT.fullmatch(str(identity.get("project", "")))):
+            raise ValueError("invalid release snapshot identity")
+        doc = verify_pair(
+            identity["project"], identity["digest"],
+            identity["descriptor"].encode(), identity["manifest"].encode(),
+        )
+        if any(identity.get(k) != doc[k] for k in ("git_sha", "schema_revision")):
+            raise ValueError("snapshot release identity mismatch")
     files_obj = manifest.get("files")
     if not isinstance(files_obj, dict) or set(files_obj) != {
         "database",
@@ -501,6 +515,16 @@ class RestoreService:
             self.runner.pipeline_from_file(
                 cfg.snapshot_path, dec_args, pg_restore_args, timeout_seconds=remaining()
             )
+            identity = manifest.get("release")
+            if isinstance(identity, dict):
+                revision = self.runner.run(
+                    self._compose_cmd(
+                        "db-lifecycle", "psql-admin", drill_db,
+                        "SELECT version_num FROM public.alembic_version;",
+                    ), timeout_seconds=remaining(),
+                )
+                if revision.strip() != identity["schema_revision"]:
+                    raise RestoreCommandFailure("restored revision differs from release")
             probe_cmd = self._compose_cmd("db-lifecycle", "drill-crypto-probe", drill_db)
             pre_raw = self.runner.run(probe_cmd, timeout_seconds=remaining())
             pre_receipt = self._parse_probe_receipt(pre_raw)

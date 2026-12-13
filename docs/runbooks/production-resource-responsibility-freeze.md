@@ -54,7 +54,7 @@ VPN ─▶ 企业 TLS 终结器 ────────────────
 旧短信系统 ──独立旧服务商，长期并行并可受控切回
 ```
 
-生产不得直连 GitHub、在现场构建镜像（`--no-build`）或使用未固定 digest 的浮动标签。生产镜像统一通过固定 `image@sha256:RepoDigest` 与精简 5 字段 `manifest.json` 交付，内网只读 Git 仍是硬要求。生产、PostgreSQL 和
+生产不得直连 GitHub、在现场构建镜像（`--no-build`）或使用未固定 digest 的浮动标签。生产镜像统一通过固定 `image@sha256:RepoDigest` 与 v2 OCI 发布清单交付，内网只读 Git 仍是硬要求。生产、PostgreSQL 和
 三 Redis 位于同一 VM 是已接受的共同故障域，只能标记为 `isolated-standalone`，不得描述为 HA。
 
 当前容量规划输入为：2022/2023/2024/2025 年月均约 14/23/35/50 万条，以单号码请求为主，
@@ -387,13 +387,12 @@ TCP 2375/2376 在所有接口不可达。防火墙验收必须从批准 VPN/TLS 
 
 ## 7. 制品、代码和发布资源
 
-1. CI/G2 在日常合并流程完成；GitHub Release Gate 不重复运行全量单测，而是先通过 `verify_ci_commit.py` 核验候选 commit 已通过受保护 `main` 的 CI 门禁，再单次构建扫描四个核心镜像与独立 mailer 镜像，生成独立 Trivy、候选 SBOM 与 `release-gate.json` 不可变 attestation。`REL` 在受控桥接节点下载并核验 attestation 后将镜像提升至内部私有 Registry，并生成精简 5 字段 `manifest.json`（`schema_version`/`release_id`/`git_sha`/`built_at`/`images`）。
+1. CI/G2 在日常合并流程完成；GitHub Release Gate 不重复运行全量单测，而是先通过 `verify_ci_commit.py` 核验候选 commit 已通过受保护 `main` 的 CI 门禁，再单次构建扫描四个核心镜像与独立 mailer 镜像，生成独立 Trivy、候选 SBOM 与 `release-gate.json` 不可变 attestation。`REL` 在受控桥接节点下载并核验 attestation 后将镜像提升至内部私有 Registry，并在回拉验证后生成 v2 OCI 发布清单。
 2. `REL` 建设内网只读 Git 镜像；生产 `/opt/sms-platform` 的 `origin` 只能指向该镜像。
-3. 生产发布清单 `manifest.json` 必须精确声明 `api`、`web`、`postgres`、`redis` 四个 `image@sha256:<64-hex>` digest，由 `release_manager.py` 在锁内校验四个引用的名称和格式；签发证据、实际镜像身份及提交匹配由发布方核验。禁止浮动标签、现场构建和 raw Compose。
+3. 生产发布清单 `manifest.json` 必须精确声明 `api`、`web`、`postgres`、`redis` 四个 `image@sha256:<64-hex>` digest，由主机在锁内复核批准摘要、实际 RepoDigest、image ID、宿主控制文件和迁移边界。签发证据及提交匹配由发布方核验。禁止浮动标签、现场构建和 raw Compose。
 4. 预生产使用将要生产激活的同一 digest 候选与 `manifest.json`，完成发布、迁移、适用 UAT、容量冒烟、备份/恢复、
    企微+邮件、Mock 厂商链路和旧系统切回演练；真实厂商验收只在获批生产配置下执行。
-5. 全新生产主机只执行一次 `release bootstrap --confirm-empty-host`。后续正常更新执行
-   `release prepare` → `release activate` → `release status`；激活期间若就绪探针失败，由 `release_manager.py` 在有现役基线时尝试恢复其镜像配置并复验就绪和四个队列；无基线或补偿失败时记为 `failed`。含 schema 演进的已成功版本通过构建新 commit、新 `image@sha256:RepoDigest` 走标准 `prepare -> activate` 前推发布；无破坏性 schema 变更时也可对历史已知成功版本执行受控 `release rollback`。所有生产 Compose 动作只通过
+5. 全新生产主机只执行一次 `release bootstrap --digest "$DIGEST" --confirm-empty-host`。后续可执行 `release upgrade --digest "$DIGEST"` 或分步 `prepare`、`activate`，完成后用 `release status` 复核。只有同库同数据镜像且业务兼容的变更可自动补偿或回退。中断时先用 `release recover` 读回现场，不重跑迁移。所有生产 Compose 动作只通过
    `sudo /usr/local/sbin/sms-compose`，完整状态机以部署手册为准。
 
 内网 Git 镜像不可省略。CI 成功不代表制品已提升至内部 Registry，预生产成功也不代表同一候选已激活到生产；各类证据必须分别归档。发布或回退失败保留 release 状态与旧镜像供审计，禁止无范围 prune。
@@ -528,7 +527,7 @@ VMDK 仍可读”等故障，不能覆盖整 VM、全部 VMDK 或 datastore 丢�
 | ID | 当前缺口 | 关闭条件 | R/A |
 |---|---|---|---|
 | ENG-01 | 第五个 mailer 有独立扫描归档，尚缺统一的生产激活、宿主日志轮转与容量证据 | 纳入受控 digest 发布（或复用四镜像之一）；config/control/access log 固定到 Runtime VMDK并受存储预检；补轮转/reopen、容量与升级验收 | REL/PLAT |
-| ENG-02 | 生产镜像不能靠浮动标签、裸上传或现场构建进入 | 私有 Registry 固定 `image@sha256:RepoDigest`、Release Gate attestation、CI commit 核验、精简 5 字段 `manifest.json` 及受控生命周期锁发布/回退均有测试，并以同一 digest 候选通过预生产 | REL/REL |
+| ENG-02 | 生产镜像不能靠浮动标签、裸上传或现场构建进入 | 私有 Registry 固定 `image@sha256:RepoDigest`、Release Gate attestation、CI commit 核验、v2 OCI 发布清单 及受控生命周期锁发布/回退均有测试，并以同一 digest 候选通过预生产 | REL/REL |
 | ENG-03 | 宿主资产仅可首装，常规更新会推进 symlink checkout 却不升级 root-owned 资产 | 新增受控 host-asset plan/apply/status/rollback 或发布前精确漂移围栏；所有受保护资产、commit、原子切换和失败恢复有测试 | REL/PLAT |
 | ENG-04 | 只有危险的开发 `.env.example`，没有生产生成/闭集校验 | 从 RF 实值生成无 secret 的 0600 文件，拒绝开发默认、未知/重复项、相互矛盾设置和未闭合安全日报路径；release 绑定 | REL/PLAT |
 | ENG-05 | 已提供 `bootstrap_authority_secrets.py verify`，待获批主机实测 | 验证根目录 owner/mode/非链接、恰好 26 个名称、每项 root-owned 0600 非空普通非链接文件及格式；脚本内部校验材料，输出只含状态与数量等非密钥信息 | SEC/SEC |
@@ -599,7 +598,7 @@ runtime 失败时停止 Docker 并调查存储/daemon 配置；不得继续推�
 2. 在生产边界独立安装 26 件 secret、备份口令、两个 generation ID。执行 `sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/bootstrap_authority_secrets.py verify`，再执行
    `sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/redis_tls_preflight.py --secrets-dir /etc/sms-platform/secrets`。两者均不得打印
    secret 值、长度、摘要或派生信息；ENG-05 未闭合不得用 `find` 无输出代替通过。
-3. ENG-04 闭合后生成并校验第 7.1 节生产 `.env`；不含凭据。ENG-02 闭合后核验 Release Gate attestation 与 CI commit，将固定 digest 镜像同步至内部受控 Registry 并就位 `0600` 精简 5 字段 `manifest.json`。
+3. ENG-04 闭合后生成并校验第 7.1 节生产 `.env`；不含凭据。ENG-02 闭合后核验 Release Gate attestation 与 CI commit，将固定 digest 镜像同步至内部受控 Registry 并在回拉验收后按 OCI 摘要交接 v2 清单。
    任一步失败不得进入 Gate 4。
 
 ### Gate 4：预生产同 digest 候选演练
@@ -610,7 +609,7 @@ runtime 失败时停止 Docker 并调查存储/daemon 配置；不得继续推�
 ### Gate 5：生产首次引导
 
 1. 按[生产发布流程](../../MAINTENANCE.md#生产发布)记录具名复核方式，核对 `manifest.json` SHA-256、四个 `image@sha256:RepoDigest`、Release Gate attestation、CI commit 核验结果、同 digest 预生产证据、空主机、挂载、secret、固定出口和 No-Go。
-2. 只通过 `sms-compose release bootstrap --manifest ... --confirm-empty-host` 建立首个基线。
+2. 只通过 `sms-compose release bootstrap --digest "$DIGEST" --confirm-empty-host` 建立首个基线。
 3. 成功后启用平台、分区、备份和 lifecycle-status timer；生产不启用 restore-drill timer。
 4. 仅在 ENG-01 闭合后安装并验证 security-report mailer/collector；collector 固定使用宿主
    `/usr/bin/python3` 和 `/var/log/auth.log`，只有 Runtime 路径、rsyslog、轮转/reopen、脱敏输出

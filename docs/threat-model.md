@@ -45,7 +45,7 @@ secret。每个系统只能消费自己服务商的 GetReport/GetReply。
 | 场景 | 攻击/失败路径与影响 | Phase 0 控制 | 残余风险与状态 |
 |---|---|---|---|
 | 测试污染生产 | 复制测试 dump/volume/Key/secret，使测试身份、手机号或弱凭据进入生产 | 生产空库；数据库、目录、制品空间、26 件 canonical secrets、API Key 和备份口令与测试隔离，内部槽位独立生成，厂商凭据、LDAP Bind 密码和 Redis TLS 私钥由外部权威源提供并复核；`redis_tls_server_key` 只进入 `current/redis`，不进 backend | 未取得真实资产与 generation 读回前 No-Go |
-| 制品供应链替换 | GitHub 不稳定时手工构建/裸上传，制品被替换，或 Registry tag 漂移到未经验证镜像 | Release Gate 核验候选 commit 的 CI 并生成 Trivy、SBOM 和签认报告。交付方核验 attestation、最终 RepoDigest 与候选 image ID 的对应关系、预生产和主机 checkout 后交付清单。`sms-compose` 用生命周期锁串行化发布变更，`release prepare` 验证清单字段和四个固定摘要引用，生产启动使用 `--no-build` | 主机不验签或导入候选归档。仅有离线包、无法核验来源或缺少同候选预生产及运行态读回时 No-Go |
+| 制品供应链替换 | GitHub 不稳定时手工构建/裸上传，制品被替换，或 Registry tag 漂移到未经验证镜像 | Release Gate 核验候选 commit 的 CI 并生成 Trivy、SBOM 和签认报告。交付方核验 attestation、最终 RepoDigest 与候选 image ID 的对应关系、预生产和主机 checkout 后交付清单。`sms-compose` 用生命周期锁串行化发布变更，`release prepare` 依据批准的 OCI 摘要验证清单、控制文件、四个 RepoDigest 和 image ID，生产启动使用 `--no-build --pull never` | 主机不验签或导入候选归档。仅有离线包、无法核验来源或缺少同候选预生产及运行态读回时 No-Go |
 | VPN 内部横向移动 | 已入 VPN 的非授权主体直达 Web、API、DB、Redis 或管理端口 | VPN 后仍由 TLS 入口、精确网段、Web/API 认证、RBAC、DB/Redis 网络隔离和审计约束 | VPN 自身、ACL 与防火墙规则需 `[HANDOVER]` 读回 |
 | 单生产 VM 故障 | VM/宿主/维护使 Core、PostgreSQL、broker、auth、control 同时不可用；Redis VMDK 故障使三域同时丢失 | 显式 `isolated-standalone`；三实例保持进程、host:port、目录、ACL、密码和 AOF 隔离并强制 TLS；数据库每日加密备份；broker 由 Outbox 恢复，auth fail closed，control 写路径 503 | Core、数据库、三 Redis、宿主及 TLS 服务端私钥的共同故障域仍在；精确最终 SHA 和整 VM 恢复证据未闭合前发布 No-Go |
 | PostgreSQL/主节点丢失 | 单主或本地备份同故障受损，平台数据不可用 | 平台数据 RPO≤24h：每日加密备份、35 天保留、manifest/SHA-256 与隔离恢复验真；短信发送能力 business-RTO≤12h 可由新平台恢复，或先完成发送围栏再受控切回旧系统并做最小验收结束 | 隔离数据库恢复仅验证工程恢复预算，其耗时作为 `platform_recovery_elapsed` 单列，不能冒充从 `outage_start` 计算的 business-RTO；无托管 PG、冷备和跨机房备份，不能声称机房级灾备 |

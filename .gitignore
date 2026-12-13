@@ -37,3 +37,8 @@ deploy/security-report-nginx/
 .idea/
 .vscode/
 .worktrees/
+
+# Host-local Harbor delivery settings
+/harbor-project
+/release-entry
+/release-approval.json

@@ -47,6 +47,8 @@ recovery-crypto bundle 与 backup passphrase；canonical 26-secret、口令、�
 及受控 runtime generation 的精确安装/读回步骤见 [failover.md](failover.md)。恢复完成并归档证据
 后按批准的 VMware 流程整体退役该主机，不通过手工挑删文件把它改回共享预生产。
 
+接入 Harbor 后，v2 快照以 `git_commit` 标记宿主控制 checkout，`release` 另存应用提交、OCI 摘要、原始描述及清单和数据库版本。恢复前重验两层摘要、项目和镜像绑定，恢复后在迁移前检查库版本。旧快照仍按原合同验证。仓库 bundle 只含宿主 checkout，须另行保留镜像和证据。中断期间禁止把不一致现场登记为正常恢复点。
+
 生产 `backup-status` 核对最新账本快照的文件完整性和 RPO。备份成功时账本为 `integrity_verified=true`、`restore_verified=false`、`available=false`。在隔离恢复机用显式快照执行演练，由操作者在变更单按 snapshot ID、manifest SHA-256 和数据库密文 SHA-256 配对两端证据；异机生成的恢复报告不会自动写回生产账本。
 
 隔离恢复的 `max_restore_seconds` 是数据库恢复工程上限，不等同于从 `outage_start` 计算的业务
@@ -93,7 +95,7 @@ PBKDF2 + AES-256-CBC，不写明文 dump、临时 SQL 或未加密 tar；它原�
 仅计算出哈希不代表可恢复。首份生产备份、重大迁移和恢复窗口都必须把密文快照送到独立
 一次性空白隔离恢复机并恢复到隔离库。安装完整 canonical 26-secret、
 backup passphrase、两个固定 ID 与 marker 后，按 [failover.md](failover.md) 先执行受控
-`release bootstrap --confirm-empty-host` 建立基线，再通过 `sms-compose down` 与 `sms-compose up -d postgres redis redis-auth redis-control`
+`release bootstrap --digest "$DIGEST" --confirm-empty-host` 建立基线，再通过 `sms-compose down` 与 `sms-compose up -d postgres redis redis-auth redis-control`
 在消费面关闭时只保留 PostgreSQL 和三个 Redis 数据服务。禁止保持全栈消费面在线、手工调用密钥 prepare 或修改 `/run`。
 
 runtime generation 与容器挂载的匹配须另行核对。snapshot 中的两个 generation ID 只是非敏感标签，不是密钥/口令材料的摘要、

@@ -187,6 +187,14 @@ class LifecycleManager:
             [git_bin, "-C", str(self.config.platform_root), "rev-parse", "HEAD"],
             timeout_seconds=30.0,
         ).strip()
+        identity = None
+        if (self.config.environment_file.parent / "harbor-project").exists():
+            from harbor_release import snapshot_identity
+            from release_manager import DEFAULT_RELEASE_ROOT
+
+            identity = snapshot_identity(
+                self.config.environment_file, self.config.platform_root, DEFAULT_RELEASE_ROOT,
+            )
         now = datetime.now(UTC)
         snap_id = f"{now.strftime('%Y%m%dT%H%M%SZ')}-{commit[:12]}"
         snap_dir = self.snapshots_dir / snap_id
@@ -227,6 +235,8 @@ class LifecycleManager:
                 "recovery_crypto_generation_id": rcg, "schema_version": 1,
                 "secrets_included": False, "snapshot_id": snap_id,
             }
+            if identity:
+                manifest.update(schema_version=2, release=identity)
             atomic_write_json(manifest_path, manifest, mode=0o600)
             m_sha, _ = sha256_file(manifest_path)
             sums = [f"{m_sha}  manifest.json"] + [
@@ -256,6 +266,8 @@ class LifecycleManager:
             "duration_seconds": elapsed, "integrity_verified": True, "manifest_sha256": m_sha,
             "restore_verified": False, "snapshot_id": snap_id,
         }
+        if identity:
+            snaps[snap_id]["release_digest"] = identity["digest"]
         state["commit_phase"], state["latest_backup"] = "ledger_committed", snaps[snap_id]
         pruned = self._prune_expired(state, now)
         atomic_write_json(self.state_path, state, mode=0o600)
@@ -308,10 +320,19 @@ class LifecycleManager:
                 issues.append("invalid_snapshot_id")
             snap_dir = self.snapshots_dir / snap_id
             try:
-                validate_snapshot_bundle(
+                manifest, digest, _ = validate_snapshot_bundle(
                     snap_dir / f"{self.config.database}.dump.enc", snap_dir / "manifest.json",
                     expected_uid=uid, expected_gid=gid,
                 )
+                identity = manifest.get("release")
+                if isinstance(identity, dict) and (
+                    latest.get("release_digest") != identity["digest"]
+                    or latest.get("manifest_sha256") != digest
+                    or latest.get("created_at") != manifest["created_at"]
+                ):
+                    issues.append("backup_release_mismatch")
+                if identity is None and "release_digest" in latest:
+                    issues.append("backup_release_missing")
             except Exception:
                 issues.append("backup_integrity_failed")
             created_dt = datetime.fromisoformat(str(latest["created_at"]).replace("Z", "+00:00"))

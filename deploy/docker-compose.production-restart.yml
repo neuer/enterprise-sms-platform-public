@@ -6,25 +6,41 @@
 services:
   postgres:
     restart: "no"
+    pull_policy: never
   redis:
     restart: "no"
+    pull_policy: never
   redis-auth:
     restart: "no"
+    pull_policy: never
   redis-control:
     restart: "no"
+    pull_policy: never
   api:
     restart: "no"
+    pull_policy: never
   worker-realtime:
     restart: "no"
+    pull_policy: never
   worker-report:
     restart: "no"
+    pull_policy: never
   worker-bulk:
     restart: "no"
+    pull_policy: never
   worker-callback:
     restart: "no"
+    pull_policy: never
   outbox-dispatcher:
     restart: "no"
+    pull_policy: never
   beat:
     restart: "no"
+    pull_policy: never
   web:
     restart: "no"
+    pull_policy: never
+  migrate:
+    pull_policy: never
+  db-role-provision:
+    pull_policy: never

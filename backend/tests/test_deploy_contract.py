@@ -630,7 +630,9 @@ def test_production_restart_overlay_disables_daemon_restart_for_every_runtime_se
         "beat",
         "web",
     )
-    assert overlay == {"services": {name: {"restart": "no"} for name in runtime_services}}
+    services = {name: {"restart": "no", "pull_policy": "never"} for name in runtime_services}
+    services.update({name: {"pull_policy": "never"} for name in ("migrate", "db-role-provision")})
+    assert overlay == {"services": services}
 
 
 def test_isolated_redis_tls_overlay_fixes_server_and_client_identity_contract() -> None:

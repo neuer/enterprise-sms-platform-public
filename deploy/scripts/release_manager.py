@@ -83,7 +83,8 @@ def _atomic_write(path: Path, raw: bytes, *, mode: int = 0o600) -> None:
     tmp = path.parent / f".tmp-{path.name}-{secrets.token_hex(8)}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
     try:
-        os.write(fd, raw)
+        with os.fdopen(fd, "wb", closefd=False) as stream:
+            stream.write(raw)
         os.fchmod(fd, mode)
         os.fsync(fd)
     except Exception:
@@ -92,6 +93,11 @@ def _atomic_write(path: Path, raw: bytes, *, mode: int = 0o600) -> None:
         raise
     os.close(fd)
     os.replace(tmp, path)
+    directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
 
 
 def _atomic_write_json(path: Path, payload: Mapping[str, object]) -> None:
@@ -455,13 +461,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--readyz-url", default=url_def)
     sub = p.add_subparsers(dest="subcommand", required=True)
     p_boot = sub.add_parser("bootstrap")
-    p_boot.add_argument("--manifest", type=Path, required=True)
+    for command in (p_boot, sub.add_parser("prepare")):
+        source = command.add_mutually_exclusive_group(required=True)
+        source.add_argument("--manifest", type=Path)
+        source.add_argument("--digest")
     p_boot.add_argument("--confirm-empty-host", action="store_true")
-    sub.add_parser("prepare").add_argument("--manifest", type=Path, required=True)
+    for action in ("prefetch", "upgrade", "verify"):
+        sub.add_parser(action).add_argument("--digest", required=True)
+    sub.add_parser("recover").add_argument("--release-id")
     sub.add_parser("activate").add_argument("--release-id", required=True)
     sub.add_parser("rollback").add_argument("--release-id", default=None)
     sub.add_parser("status").add_argument("--release-id", default=None)
-    sub.add_parser("start-gate")
+    sub.add_parser("start-gate").add_argument("--database-revision")
 
     args = p.parse_args(argv)
     mgr = ReleaseManager(
@@ -469,8 +480,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         environment_file=args.environment_file or (args.platform_root / ".env"),
         release_root=args.release_root, mode=args.mode, readyz_url=args.readyz_url,
     )
+    smoke = False
     try:
-        if args.subcommand == "bootstrap":
+        # 旧格式只用于开发和非生产路径的隔离 smoke。正式主机没有降级开关。
+        smoke = (os.environ.get("SMS_PRODUCTION_SMOKE") == "1"
+                 and args.platform_root.resolve() != Path("/opt/sms-platform")
+                 and not (mgr.environment_file.parent / "harbor-project").exists())
+        if (args.mode == "production" and not smoke) or args.subcommand == "verify":
+            from harbor_release import execute
+
+            code, out = execute(mgr, args)
+        elif args.subcommand == "bootstrap":
             code, out = 0, mgr.bootstrap(args.manifest, confirm_empty_host=args.confirm_empty_host)
         elif args.subcommand == "prepare":
             code, out = 0, mgr.prepare(args.manifest)
@@ -480,10 +500,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             code, out = 0, mgr.rollback(args.release_id)
         elif args.subcommand == "status":
             code, out = mgr.status(args.release_id)
-        else:
+        elif args.subcommand == "start-gate":
             code, out = mgr.start_gate()
+        else:
+            raise ReleaseError("Harbor operation requires the controlled production entry")
     except Exception as exc:
-        err = {"error": str(exc), "status": "failed"}
+        # 不将外部进程原文、解析异常中的输入或凭据写入日志。
+        safe = str(exc) if isinstance(exc, ReleaseError) else type(exc).__name__
+        if (args.mode == "production" and not smoke) or args.subcommand == "verify":
+            from release_contract import ReleaseError as ContractError
+
+            safe = str(exc) if isinstance(exc, ContractError) else type(exc).__name__
+        err = {"error": safe, "status": "failed"}
         print(json.dumps(err, ensure_ascii=False, sort_keys=True))
         return 1
     print(json.dumps(out, ensure_ascii=False, sort_keys=True))

@@ -67,6 +67,8 @@ export SOURCE_DATE_EPOCH=0
 metadata="$(python3 scripts/release_metadata.py --root "$root")"
 app_version="$(printf '%s' "$metadata" | python3 -c 'import json,sys; print(json.load(sys.stdin)["app_version"])')"
 schema_revision="$(printf '%s' "$metadata" | python3 -c 'import json,sys; print(json.load(sys.stdin)["schema_revision"])')"
+postgres_revision="$(printf '%s' "$metadata" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data_revisions"]["postgres"])')"
+redis_revision="$(printf '%s' "$metadata" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data_revisions"]["redis"])')"
 trivy_image="aquasec/trivy:0.70.0@sha256:be1190afcb28352bfddc4ddeb71470835d16462af68d310f9f4bca710961a41e"
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/sms-release-rebuild.XXXXXX")"
 chmod 0700 "$work_dir"
@@ -92,17 +94,16 @@ common_args=(
   --platform linux/amd64
   --build-arg SOURCE_DATE_EPOCH=0
   --build-arg "APP_VERSION=$app_version"
-  --build-arg "GIT_SHA=$candidate"
   --build-arg "SCHEMA_REVISION=$schema_revision"
 )
 start_release_builder
-docker buildx build --builder "$release_builder" --output type=docker,rewrite-timestamp=true -f backend/Dockerfile "${common_args[@]}" \
+docker buildx build --builder "$release_builder" --output type=docker,rewrite-timestamp=true -f backend/Dockerfile "${common_args[@]}" --build-arg "GIT_SHA=$candidate" \
   -t "sms-platform-release-api:${candidate}" .
-docker buildx build --builder "$release_builder" --output type=docker,rewrite-timestamp=true -f frontend/Dockerfile "${common_args[@]}" \
+docker buildx build --builder "$release_builder" --output type=docker,rewrite-timestamp=true -f frontend/Dockerfile "${common_args[@]}" --build-arg "GIT_SHA=$candidate" \
   -t "sms-platform-release-web:${candidate}" .
-docker buildx build --builder "$release_builder" --output type=docker,rewrite-timestamp=true -f deploy/postgres.Dockerfile "${common_args[@]}" \
+docker buildx build --builder "$release_builder" --output type=docker,rewrite-timestamp=true -f deploy/postgres.Dockerfile "${common_args[@]}" --build-arg "GIT_SHA=$postgres_revision" \
   -t "sms-platform-release-postgres:${candidate}" .
-docker buildx build --builder "$release_builder" --output type=docker,rewrite-timestamp=true -f deploy/redis.Dockerfile "${common_args[@]}" \
+docker buildx build --builder "$release_builder" --output type=docker,rewrite-timestamp=true -f deploy/redis.Dockerfile "${common_args[@]}" --build-arg "GIT_SHA=$redis_revision" \
   -t "sms-platform-release-redis:${candidate}" .
 
 python_args=(

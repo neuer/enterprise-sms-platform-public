@@ -91,7 +91,7 @@ Alembic 的在线执行和离线 SQL 都在迁移事务开始时设置 `lock_tim
 
 当前尚未投产阶段已将历史增量迁移归零为单一基线 `0001_schema_v16`，直接由唯一权威
 `schema.sql` 建库并显式禁用基线自动回滚（`baseline downgrade is intentionally disabled`）。
-构建时 `scripts/release_metadata.py` 从迁移图提取唯一的 Alembic head，写入候选制品的 `schema_revision`。主机的 `release prepare` 会保存清单提供的该字段，缺省为空。变更单须在激活前单独核对候选、目标库当前版本和允许的迁移边界。
+构建时 `scripts/release_metadata.py` 检查迁移图，记录唯一 head 和全部可达 revision。生产按实际数据库版本、上一成功清单及目标迁移图交叉核对。迁移兼容性须独立演练，缺失路径或分叉旧库单独接管，禁止直接 stamp。
 
 ## 按需测试部署
 
@@ -136,10 +136,10 @@ PR 合并只表示仓库集成完成，不代表测试服务器已更新。
 历史离线迁移包和 `cold_cutover` 入口已退役；既有发布记录可用 `release status` 查询。
 
 1. 最终候选必须是受保护 `main` 的精确 SHA。发布工作流在 `main` 手动触发或由与 VERSION 一致的 `v*` 标签触发，核验该提交属于 `main` 历史且对应 CI 已通过。Release Gate 只负责制品生成及其安全证据，质量与 G2 复用该提交的 CI 结果。
-2. 工作流分别构建 API、Web、PostgreSQL、Redis，保存四份 Docker image archive、四份 Trivy HIGH/CRITICAL 扫描结果及 SBOM。独立 mailer 另行检查。GitHub Actions 为候选报告 `release-gate.json` 签发 attestation。报告绑定版本、commit、Alembic head、OpenAPI 摘要、workflow run、四个 image ID、扫描报告和 SBOM 摘要。本流程只构建一次，未证明可重复构建（`reproducibility_proven=false` 是对证据边界的说明，报告没有这个布尔字段）。
-3. 进入生产前，由受控提升流程核验上述 attestation、CI 和同一候选的预生产证据，将四个最终 RepoDigest 与扫描过的 image ID 逐一核对，记录清单 SHA-256、备份、迁移兼容性及账本检查结果。宿主入口只接受固定的 `image@sha256:<digest>`。仓库构建的 archive 不能直接交给该入口，主机没有离线包验签或导入子命令。缺少经核验的四个镜像引用或交付证据时停止发布，禁止人工 `docker load`、裸上传或现场构建。
-4. 使用受控入口 `sudo /usr/local/sbin/sms-compose release`。首次空主机执行 `bootstrap --manifest /secure/staging/<release-id>/manifest.json --confirm-empty-host`；普通更新先执行 `prepare --manifest /secure/staging/<release-id>/manifest.json`，再执行 `activate --release-id <release-id>`。主机验证清单为非符号链接普通文件、发布 ID、40 位提交号的格式和四个固定 digest 引用，随后写入版本目录。清单来源、文件权限、目标提交与实际 checkout 的对应关系由交付流程核验。首次执行前也须独立核实主机与数据卷为空，`bootstrap` 仅检查确认参数和现役发布指针。
-5. 激活运行迁移、启动 Compose 服务、检查就绪端点与生产 Worker。若切换失败且已有现役版本，管理器尝试恢复原镜像并重新探测。可用 `status [--release-id <release-id>]` 读取状态，必要时对曾成功的版本执行 `rollback`。这两种镜像回退均不执行数据库降级，涉及数据恢复时按[备份与恢复手册](deploy/backup-restore.md)处理。
+2. 工作流一次构建四个最终镜像，分别生成 Trivy、SBOM、归档和摘要。独立验证数据镜像持久化及 mailer，通过后分别为 `release-gate.json` 和 `data-images.json` 签发 attestation。本流程只构建一次，未证明可重复构建（`reproducibility_proven=false` 是证据边界说明，报告没有这个布尔字段）。
+3. 启用[共用发布机定时器](deploy/delivery/README.md)后，内网每五分钟检查成功的正式发布，验签并自动入库。暂无预生产时可显式选择 `publish-only`，仅保存入库记录，不能据此放行生产。完整交付模式继续部署到独立 Mock 预生产。未启用时使用相同的手动入库路径，禁止同项目两条入口并发执行。在内网发布机按[Harbor 操作手册](deploy/README.md#四镜像统一发布)核验 CI、签名、提交和全部文件。成品入库并按 digest 回拉，最后写入一份 OCI 清单。预生产用只读身份验证同一摘要，独立归档迁移、浏览器、队列、数据一致性、恢复和回退证据。发布负责人把批准的 OCI 摘要、当前基线、证据摘要和窗口写入宿主独立受控的授权文件。禁止手工 `docker load`、裸上传、现场构建和按 tag 部署。
+4. 全新空主机使用 `sudo /usr/local/sbin/sms-compose release bootstrap --digest "$DIGEST" --confirm-empty-host`。日常使用 `release upgrade --digest "$DIGEST"`，也可先 `release prepare --digest "$DIGEST"` 再 `release activate --release-id "$ID"`。预拉取在生命周期锁外完成。登记和切换在锁内复核实际库版本、现役容器、运行配置、本机镜像和备份。迁移与数据镜像变更须使用专项窗口。控制文件不匹配时暂停常规升级，另行演练并批准宿主基线交接。
+5. `release status` 查看现役记录和容器身份。切换验证通过后才更新成功指针。只有同库同数据镜像且确认兼容才允许自动补偿或 `release rollback`。发生中断先用 `release recover` 只读核对现场，另行批准后再选择恢复目标。自动操作不降级数据库，不重放短信。恢复数据按[备份与恢复手册](deploy/backup-restore.md)执行。
 
 上传、验签或激活失败时须保留制品、staging、发布状态和镜像以供审计，禁止无范围 `prune`。Phase 0 只有一名管理员时，允许同一具名操作者执行并自复核，按单人变更如实记录并保留维护窗口。
 

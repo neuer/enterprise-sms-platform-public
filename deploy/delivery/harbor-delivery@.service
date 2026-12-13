@@ -1,0 +1,24 @@
+[Unit]
+Description=Publish verified releases and deliver to staging for %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=delivery-%i
+Group=delivery-%i
+StateDirectory=harbor-delivery-%i
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/harbor-delivery-%i
+UMask=0077
+Environment=GIT_TERMINAL_PROMPT=0
+Environment=GH_PROMPT_DISABLED=1
+ExecStart=/usr/bin/python3 -I -B /opt/harbor-delivery/delivery_agent.py poll --config /etc/harbor-delivery/%i/agent.json
+TimeoutStartSec=5h
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes

@@ -308,6 +308,7 @@ def test_first_release_failure_double_fault_and_cli(
     # CLI main() end-to-end across prepare / bootstrap / status / start-gate / rollback.
     monkeypatch.setattr(rm, "_default_compose_runner", lambda _cmd: None)
     monkeypatch.setattr(rm, "_default_probe", lambda _url, timeout_s=3.0: True)
+    monkeypatch.setenv("SMS_PRODUCTION_SMOKE", "1")
     cli_rel = tmp_path / "cli-releases"
     base = [
         "--root",
