@@ -14,10 +14,22 @@ Python/PostgreSQL 基础层固定到 Alpine 3.24.3，Redis 7 基础层固定到 
 Redis 新基础层已包含 libcrypto3/libssl3 3.3.7-r2，另以 1.37.0-r15 覆盖 busybox/busybox-binsh/ssl_client（修复 CVE-2026-140044）。
 后端锁文件及 pyasn1 >=0.6.5 的依赖下限同时修复 ASN.1 解码拒绝服务问题。
 独立 mailer 与 API 使用同一 Python 基础层，共用 api 目录的保留包。
-两者都以 sqlite-libs 3.54.1-r0 覆盖基础层的 3.53.4-r0，修复 CVE-2026-119373、CVE-2026-119374 和 CVE-2026-119379。
-API、mailer 与 PostgreSQL 使用 krb5-libs 1.22.4-r0。API（含共享基础层的 mailer）、
-Web 与 PostgreSQL 均保留 libcrypto3/libssl3 3.5.10-r0（修复 CVE-2026-124709）及 busybox/busybox-binsh/ssl_client 1.37.0-r32（修复 CVE-2026-140044）。
+API、mailer 与 PostgreSQL 使用 krb5-libs 1.22.4-r0。API、mailer、
+Web 与 PostgreSQL 均保留 libcrypto3/libssl3 3.5.10-r0（修复 CVE-2026-124709）。
 Web 与 PostgreSQL 另保留 libxslt 1.1.43-r4 和 libxml2 2.13.9-r5，后者修复基础层 2.13.9-r2 的已知漏洞。
+
+**ARM64 待补**。截至 2026-12-19，Alpine v3.24/main 尚未提供下表中的新版 aarch64 签名包。
+仅这四个包暂按架构锁定。其他包在同一组件内保持双架构同版，Redis 不受此次调整影响。
+
+| 组件 | 包 | x86_64 | aarch64 |
+| --- | --- | --- | --- |
+| API、mailer、Web、PostgreSQL | busybox、busybox-binsh、ssl_client | 1.37.0-r35 | 1.37.0-r32 |
+| API、mailer | sqlite-libs | 3.54.1-r1 | 3.54.1-r0 |
+
+表中两种架构均保留 BusyBox 对 CVE-2026-140044 的修复，以及 SQLite 对
+CVE-2026-119373、CVE-2026-119374 和 CVE-2026-119379 的修复。
+ARM64 仍有已知告警，AMD64 扫描结果仅适用于该架构。官方包发布后同步更新清单、校验和和签名包，
+恢复 `backend/tests/test_retained_apk.py` 的全量同版断言，重新执行双架构验收和最终镜像扫描。
 
 更新时，在目标固定 digest 的原生架构容器中查看仓库候选，取得精确版本并执行
 `apk verify`，然后更新包、SHA256SUMS 和 manifest。每个组件两种架构必须同时验证。

@@ -11,6 +11,11 @@ ROOT = Path(__file__).resolve().parents[2]
 ASSETS = ROOT / "deploy/vendor-apk"
 sys.path.insert(0, str(ROOT / "scripts"))
 
+BUSYBOX_PACKAGES = ("busybox", "busybox-binsh", "ssl_client")
+# Alpine 3.24 的 aarch64 补丁待发布。补齐后恢复整个组件的双架构同版断言。
+BUSYBOX_324 = {"x86_64": "1.37.0-r35", "aarch64": "1.37.0-r32"}
+SQLITE_324 = {"x86_64": "3.54.1-r1", "aarch64": "3.54.1-r0"}
+
 
 def test_retained_packages_match_complete_dual_architecture_manifest() -> None:
     manifest = json.loads((ASSETS / "manifest.json").read_text())
@@ -24,13 +29,11 @@ def test_retained_packages_match_complete_dual_architecture_manifest() -> None:
         assert component in {"web", "postgres", "api", "redis"}
         assert architecture in {"x86_64", "aarch64"}
         assert record["origin"] == "dl-cdn.alpinelinux.org/alpine"
-        assert record["repository"] == (
-            "v3.21/main" if component == "redis" else "v3.24/main"
-        )
+        assert record["repository"] == ("v3.21/main" if component == "redis" else "v3.24/main")
         assert record["license"]
         filename = f"{record['package']}-{record['version']}.apk"
         assert filename == record["filename"]
-        entry_key = (component, architecture, filename)
+        entry_key = (component, architecture, record["package"])
         assert entry_key not in seen_component_entries
         seen_component_entries.add(entry_key)
         path = ASSETS / "pool" / architecture / filename
@@ -44,9 +47,16 @@ def test_retained_packages_match_complete_dual_architecture_manifest() -> None:
         )
     assert expected_pool == set(ASSETS.glob("**/*.apk"))
     assert set(components) == {"web", "postgres", "api", "redis"}
-    for architectures in components.values():
+    for component, architectures in components.items():
         assert set(architectures) == {"x86_64", "aarch64"}
-        assert architectures["x86_64"] == architectures["aarch64"]
+        common = architectures["x86_64"] & architectures["aarch64"]
+        for arch, packages in architectures.items():
+            pinned: set[tuple[str, str]] = set()
+            if component != "redis":
+                pinned.update((name, BUSYBOX_324[arch]) for name in BUSYBOX_PACKAGES)
+            if component == "api":
+                pinned.add(("sqlite-libs", SQLITE_324[arch]))
+            assert packages - common == pinned
     for directory, lines in checksums.items():
         assert sorted((directory / "SHA256SUMS").read_text().splitlines()) == sorted(lines)
 
@@ -102,7 +112,7 @@ def test_python_runtime_images_retain_fixed_sqlite(architecture: str) -> None:
         record["component"] == "api"
         and record["architecture"] == architecture
         and record["package"] == "sqlite-libs"
-        and record["version"] == "3.54.1-r0"
+        and record["version"] == SQLITE_324[architecture]
         for record in manifest["packages"]
     )
 
@@ -161,18 +171,10 @@ def test_openssl_libraries_retained_for_alpine_324_images(
 
 
 @pytest.mark.parametrize("architecture", ["x86_64", "aarch64"])
-@pytest.mark.parametrize(
-    ("component", "expected_version"),
-    [
-        ("api", "1.37.0-r32"),
-        ("web", "1.37.0-r32"),
-        ("postgres", "1.37.0-r32"),
-        ("redis", "1.37.0-r15"),
-    ],
-)
-@pytest.mark.parametrize("package", ["busybox", "busybox-binsh", "ssl_client"])
+@pytest.mark.parametrize("component", ["api", "web", "postgres", "redis"])
+@pytest.mark.parametrize("package", BUSYBOX_PACKAGES)
 def test_busybox_packages_retained_for_all_runtime_images(
-    architecture: str, component: str, expected_version: str, package: str
+    architecture: str, component: str, package: str
 ) -> None:
     """核心四镜像与独立 mailer 均以双架构签名包覆盖基础层 BusyBox（CVE-2026-140044）。"""
     manifest = json.loads((ASSETS / "manifest.json").read_text())
@@ -183,7 +185,7 @@ def test_busybox_packages_retained_for_all_runtime_images(
         and record["architecture"] == architecture
         and record["package"] == package
     ]
-    assert versions == [expected_version]
+    assert versions == ["1.37.0-r15" if component == "redis" else BUSYBOX_324[architecture]]
 
 
 @pytest.mark.parametrize(
