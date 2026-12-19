@@ -162,6 +162,8 @@ async def test_sql_query_filters_hmac_time_department_and_returns_mask_only() ->
     assert "phone_hmac = ANY" in connection.calls[0][0]
     assert "b.dept=CAST(:dept AS text)" in connection.calls[0][0]
     rows_sql = connection.calls[1][0]
+    assert "ORDER BY reply_time DESC,r.created_at DESC,r.id DESC" in rows_sql
+    assert all("COALESCE(r.reply_time,r.created_at)" in sql for sql, _ in connection.calls)
     assert "EXISTS" in rows_sql and "blacklist" in rows_sql
     assert "ba.hmac_digest=r.phone_hmac" in rows_sql
 
@@ -198,15 +200,15 @@ async def test_sql_disposition_predicates_apply_to_count_and_rows() -> None:
         disposition="pending_optout",
     )
 
-    for sql, params in connection.calls:
-        assert params["disposition"] == "pending_optout"
+    for sql, _ in connection.calls:
         assert "fe.event_key=r.event_key AND fe.is_optout" in sql
         assert "NOT EXISTS" in sql
-        assert "ba.hmac_digest=r.phone_hmac" in sql
+        assert sql.count("ba.hmac_digest=r.phone_hmac") == 1
+    assert "FALSE AS blacklisted" in connection.calls[1][0]
 
 
 @pytest.mark.asyncio
-async def test_sql_blacklisted_disposition_filters_alias_only() -> None:
+async def test_sql_blacklisted_disposition_checks_membership_once_without_optout() -> None:
     repository = SqlReplyQueryRepository()
     connection = FakeConnection([FakeResult(scalar=0), FakeResult(rows=[])])
     bind(repository, connection)
@@ -220,9 +222,28 @@ async def test_sql_blacklisted_disposition_filters_alias_only() -> None:
         disposition="blacklisted",
     )
 
-    sql = connection.calls[0][0]
-    assert "'blacklisted'" in sql
-    assert "fe.is_optout" not in sql.split("'blacklisted'")[0]
+    for sql, _ in connection.calls:
+        assert "fe.is_optout" not in sql
+        assert "AND EXISTS(" in sql
+        assert sql.count("ba.hmac_digest=r.phone_hmac") == 1
+    assert "TRUE AS blacklisted" in connection.calls[1][0]
+
+
+@pytest.mark.asyncio
+async def test_unrecognized_disposition_does_not_broaden_the_reply_query() -> None:
+    repository = SqlReplyQueryRepository()
+    connection = FakeConnection([])
+    bind(repository, connection)
+    with pytest.raises(ValueError, match="disposition"):
+        await repository.list_page(
+            phone_hmacs=(),
+            start=None,
+            end=None,
+            page=1,
+            dept=None,
+            disposition="unrecognized",  # type: ignore[arg-type]
+        )
+    assert not connection.calls
 
 
 @pytest.mark.asyncio
@@ -243,6 +264,8 @@ async def test_sql_query_casts_nullable_filters_for_asyncpg() -> None:
     assert "CAST(:dept AS text) IS NULL" in sql
     assert "CAST(:start AS timestamptz) IS NULL" in sql
     assert "CAST(:end AS timestamptz) IS NULL" in sql
+    assert "blacklist" not in sql
+    assert "ba.hmac_digest=r.phone_hmac" in connection.calls[1][0]
 
 
 @pytest.mark.asyncio
@@ -264,7 +287,6 @@ async def test_sql_optout_reprotects_phone_and_persists_all_hmac_aliases() -> No
             ),
             FakeResult(),
             FakeResult(rows=[]),
-            FakeResult(),
             FakeResult(),
             FakeResult(),
             FakeResult(rows=[{"database_user": "sms_accept", "txid": 7}]),
@@ -295,7 +317,9 @@ async def test_sql_optout_reprotects_phone_and_persists_all_hmac_aliases() -> No
     alias_call = next(
         call for call in connection.calls if "INSERT INTO blacklist_hmac_alias" in call[0]
     )
-    assert len(alias_call[1]) == 2
+    assert isinstance(alias_call[1], dict)
+    assert alias_call[1]["version"] == [1, 2]
+    assert len(alias_call[1]["digest"]) == 2
     audit_call = connection.calls[-1]
     assert "INSERT INTO audit_log" in audit_call[0]
     assert "phone" not in str(audit_call[1].get("after"))
@@ -346,7 +370,6 @@ async def test_sql_optout_audit_failure_propagates(
             ),
             FakeResult(),
             FakeResult(rows=[]),
-            FakeResult(),
             FakeResult(),
             FakeResult(),
             FakeResult(rows=[{"database_user": "sms_accept", "txid": 7}]),

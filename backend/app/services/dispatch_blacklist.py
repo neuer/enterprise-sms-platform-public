@@ -13,7 +13,9 @@ from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.runtime_resources import bind_connection_system_audit
+from app.core.transaction_locks import lock_transaction_keys
 from app.services.billing import calculate_quota_cost
+from app.services.blacklist import BLACKLIST_HITS_SQL
 from app.services.category import policy_for_category
 from app.services.crypto import CryptoService
 from app.services.outbox import OutboxEventSpec
@@ -131,20 +133,11 @@ async def filter_chunk_phones(
 async def lock_blacklist_subjects(connection: AsyncConnection, digests: list[str]) -> None:
     """按摘要排序锁定号码主体。不在厂商 HTTP 期间持有。"""
 
-    unique = sorted({item.strip() for item in digests if item and item.strip()})
-    if not unique:
-        return
-    await connection.execute(
-        text(
-            """
-            SELECT pg_advisory_xact_lock(hashtextextended(locked.item, 91))
-            FROM (
-              SELECT unnest(CAST(:digests AS text[])) AS item
-              ORDER BY item
-            ) locked
-            """
-        ),
-        {"digests": unique},
+    await lock_transaction_keys(
+        connection,
+        (item.strip() for item in digests if item and item.strip()),
+        namespace=91,
+        complete_set=True,
     )
 
 
@@ -182,7 +175,7 @@ async def decide_dispatch(
     status = str(row["status"])
     if status in _FROZEN or status not in _PRE_SEND:
         return DispatchDecision((), 0, None, DispatchAction.FROZEN)
-    pending = await _pending_messages(connection, chunk.chunk_id)
+    pending = await _pending_messages(connection, int(row["batch_id"]), chunk.chunk_id)
     if not pending:
         await _fail_unchunked(connection, chunk.chunk_id, status)
         await _settle_batch(connection, int(row["batch_id"]))
@@ -195,34 +188,22 @@ async def decide_dispatch(
             None,
             DispatchAction.SEND,
         )
-    digests = sorted(
-        {
-            digest
-            for item in loaded
-            for digest in (*crypto.hmac_candidates(item.phone).values(), item.hmac)
-        }
-    )
+    # 消息与加黑操作可能分属不同密钥版本。查询必须匹配与加锁相同的候选集，
+    # 回补则继续使用原消息的摘要定位受理时的频控事实。
+    candidates = [
+        (item, {item.hmac, *crypto.hmac_candidates(item.phone).values()}) for item in loaded
+    ]
+    digests = list({digest for _, indexes in candidates for digest in indexes})
     await lock_blacklist_subjects(connection, digests)
     generation = await _read_generation(connection)
-    hits = await connection.execute(
-        text(
-            """
-            SELECT m.id
-            FROM sms_message m
-            WHERE m.chunk_id=:chunk_id AND m.status='pending'
-              AND EXISTS (
-                SELECT 1 FROM blacklist_hmac_alias ba
-                WHERE ba.hmac_digest=m.phone_hmac
-              )
-            """
-        ),
-        {"chunk_id": chunk.chunk_id},
-    )
-    hit_ids = {int(value) for value in hits.scalars()}
+    hits = await connection.execute(text(BLACKLIST_HITS_SQL), {"digests": digests})
+    blocked = {str(value).strip() for value in hits.scalars()}
     excluded = 0
     released = False
-    for item in loaded:
-        if item.message_id not in hit_ids:
+    eligible: list[str] = []
+    for item, indexes in candidates:
+        if indexes.isdisjoint(blocked):
+            eligible.append(item.phone)
             continue
         if await _exclude_one(connection, item, row, generation):
             excluded += 1
@@ -238,7 +219,6 @@ async def decide_dispatch(
                 )
                 or released
             )
-    eligible = tuple(item.phone for item in loaded if item.message_id not in hit_ids)
     if excluded:
         await _audit_exclusion(connection, str(row["batch_no"]), excluded)
         await connection.execute(
@@ -280,7 +260,7 @@ async def decide_dispatch(
         await _fail_unchunked(connection, chunk.chunk_id, status)
         await _settle_batch(connection, int(row["batch_id"]))
         return DispatchDecision((), excluded, generation, DispatchAction.EMPTY)
-    return DispatchDecision(eligible, excluded, generation, DispatchAction.SEND)
+    return DispatchDecision(tuple(eligible), excluded, generation, DispatchAction.SEND)
 
 
 class _Loaded:
@@ -302,18 +282,23 @@ def _decrypt(crypto: CryptoService, row: RowMapping) -> str:
     return phone
 
 
-async def _pending_messages(connection: AsyncConnection, chunk_id: int) -> list[RowMapping]:
+async def _pending_messages(
+    connection: AsyncConnection, batch_id: int, chunk_id: int
+) -> list[RowMapping]:
+    """按分片所属批次取数，锁住待下发记录直到该次复核事务结束。"""
+
     result = await connection.execute(
         text(
             """
             SELECT m.id, m.created_at, m.phone_enc, trim(m.phone_hmac) AS phone_hmac,
               m.key_version
             FROM sms_message m
-            WHERE m.chunk_id=:chunk_id AND m.status='pending'
-            ORDER BY m.id
+            WHERE m.batch_id=:batch_id AND m.chunk_id=:chunk_id AND m.status='pending'
+            ORDER BY m.id, m.created_at
+            FOR NO KEY UPDATE OF m
             """
         ),
-        {"chunk_id": chunk_id},
+        {"batch_id": batch_id, "chunk_id": chunk_id},
     )
     return list(result.mappings())
 

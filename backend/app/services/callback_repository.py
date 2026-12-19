@@ -646,7 +646,7 @@ class SqlCallbackRepository(SqlRepositoryBase):
                     + source
                     + "WHERE "
                     + where
-                    + " ORDER BY t.created_at DESC LIMIT :limit OFFSET :offset"
+                    + " ORDER BY t.created_at DESC,t.id DESC LIMIT :limit OFFSET :offset"
                 ),
                 params,
             )

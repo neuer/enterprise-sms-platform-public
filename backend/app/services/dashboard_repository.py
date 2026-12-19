@@ -98,41 +98,15 @@ class SqlDashboardRepository(SqlRepositoryBase):
         dim_type: str,
         dim_value: str,
     ) -> tuple[tuple[CategoryTotals, ...], tuple[TrendDayTotals, ...]]:
-        """读取当日按类别业务量与近 7 日趋势统计。"""
+        """用同一条查询返回七日趋势和当日分类，避免两次读取之间发生快照切换。"""
 
-        stats_result = await connection.execute(
+        result = await connection.execute(
             text(
                 """
-                    SELECT category,total,total_segments,delivered,failed,unknown_cnt
-                    FROM stat_daily
-                    WHERE stat_date=:today AND dim_type=:dim_type
-                      AND dim_value=:dim_value
-                      AND test_scope='all'
-                      AND category IN ('verify','notice','market')
-                    ORDER BY category
-                    """
-            ),
-            {"today": today, "dim_type": dim_type, "dim_value": dim_value},
-        )
-        categories = tuple(
-            CategoryTotals(
-                cast(Category, str(row["category"])),
-                int(row["total"]),
-                int(row["total_segments"]),
-                int(row["delivered"]),
-                int(row["failed"]),
-                int(row["unknown_cnt"]),
-            )
-            for row in stats_result.mappings()
-        )
-        trend_result = await connection.execute(
-            text(
-                """
-                    SELECT stat_date,category,total
+                    SELECT stat_date,category,total,total_segments,delivered,failed,unknown_cnt
                     FROM stat_daily
                     WHERE stat_date BETWEEN :start_date AND :today
-                      AND dim_type=:dim_type
-                      AND dim_value=:dim_value
+                      AND dim_type=:dim_type AND dim_value=:dim_value
                       AND test_scope='all'
                       AND category IN ('verify','notice','market')
                     ORDER BY stat_date,category
@@ -145,22 +119,34 @@ class SqlDashboardRepository(SqlRepositoryBase):
                 "dim_value": dim_value,
             },
         )
+        rows = result.mappings().all()
+        categories = tuple(
+            CategoryTotals(
+                cast(Category, str(row["category"])),
+                int(row["total"]),
+                int(row["total_segments"]),
+                int(row["delivered"]),
+                int(row["failed"]),
+                int(row["unknown_cnt"]),
+            )
+            for row in rows if row["stat_date"] == today
+        )
         trend = tuple(
             TrendDayTotals(
                 row["stat_date"],
                 cast(Category, str(row["category"])),
                 int(row["total"]),
             )
-            for row in trend_result.mappings()
+            for row in rows
         )
         return categories, trend
 
-    async def _load_basic_pending_approvals(
+    async def _load_pending_approvals(
         self,
         connection: AsyncConnection,
         scope_dept: str | None,
     ) -> int:
-        """读取非运维视图下的待审批工单计数。"""
+        """按同一部门范围读取普通视图与运维视图的待审批数。"""
 
         pending_result = await connection.execute(
             text(
@@ -199,6 +185,8 @@ class SqlDashboardRepository(SqlRepositoryBase):
             current_balance = int(current_raw) if current_raw is not None else None
         else:
             current_balance = current_facts.balance
+        day_start = datetime.combine(today, time.min, tzinfo=SHANGHAI)
+        day_end = day_start + timedelta(days=1)
         balance_result = await connection.execute(
             text(
                 """
@@ -216,41 +204,25 @@ class SqlDashboardRepository(SqlRepositoryBase):
                     """
             ),
             {
-                "start_at": datetime.combine(
-                    today - timedelta(days=13), time.min, tzinfo=SHANGHAI
-                ).astimezone(UTC),
-                "end_at": datetime.combine(
-                    today + timedelta(days=1), time.min, tzinfo=SHANGHAI
-                ).astimezone(UTC),
+                "start_at": (day_start - timedelta(days=13)).astimezone(UTC),
+                "end_at": day_end.astimezone(UTC),
             },
         )
         balances = tuple(
             BalancePoint(row["stat_date"], int(row["balance"])) for row in balance_result.mappings()
         )
-        pending_result = await connection.execute(
-            text(
-                """
-                    SELECT count(*) FROM approval ap
-                    JOIN sms_batch b ON b.id=ap.batch_id
-                    WHERE ap.status='pending'
-                      AND (CAST(:scope_dept AS varchar(128)) IS NULL
-                           OR b.dept=:scope_dept)
-                    """
-            ),
-            {"scope_dept": scope_dept},
-        )
-        pending = int(pending_result.scalar_one())
+        pending = await self._load_pending_approvals(connection, scope_dept)
         alerts: tuple[AlertSummary, ...] = ()
         if include_legacy_alerts:
             alerts_result = await connection.execute(
                 text(
                     """
                         SELECT level,title,created_at FROM alert_log
-                        WHERE (created_at AT TIME ZONE 'Asia/Shanghai')::date=:today
+                        WHERE created_at>=:start_at AND created_at<:end_at
                         ORDER BY created_at DESC,id DESC LIMIT 5
                         """
                 ),
-                {"today": today},
+                {"start_at": day_start, "end_at": day_end},
             )
             alerts = tuple(
                 AlertSummary(str(row["level"]), str(row["title"]), row["created_at"])
@@ -415,7 +387,7 @@ class SqlDashboardRepository(SqlRepositoryBase):
                 connection, today=today, dim_type=dim_type, dim_value=dim_value
             )
             if not include_operations:
-                pending_basic = await self._load_basic_pending_approvals(connection, scope_dept)
+                pending_basic = await self._load_pending_approvals(connection, scope_dept)
                 return DashboardFacts(
                     categories=categories,
                     pending_approvals=pending_basic,

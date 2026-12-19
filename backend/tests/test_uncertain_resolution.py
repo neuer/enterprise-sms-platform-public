@@ -276,6 +276,7 @@ async def test_resend_builds_resolution_scoped_biz_id(
             FakeResult(
                 {
                     "batch_no": "BATCH-1",
+                    "batch_id": 3,
                     "category": "notice",
                     "channel": "api",
                     "dept": "平台部",
@@ -321,6 +322,7 @@ async def test_resend_builds_resolution_scoped_biz_id(
         usage_subject=usage,
     )
     assert request.biz_id == "manual-resend:4:2"
+    assert connection.calls[1][1] == {"chunk_id": 9, "batch_id": 3}
     assert request.resend_of is None
     assert request.mobiles == ("13800138000",)
     assert isinstance(request.actor, UncertainEffectPrincipal)

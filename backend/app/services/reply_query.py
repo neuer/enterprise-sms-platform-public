@@ -10,8 +10,9 @@ from typing import Literal, Protocol
 from sqlalchemy import text
 
 from app.core.auth.accounts import SecurityPrincipal
+from app.core.query_bounds import ensure_page_offset
 from app.core.sql_repository import SqlRepositoryBase
-from app.services.blacklist import BlacklistEntry
+from app.services.blacklist import BLACKLIST_OWNERS_SQL, BlacklistEntry
 from app.services.blacklist_repository import upsert_blacklist_entries
 from app.services.content_protection import decrypt_reply_content
 from app.services.crypto import CryptoService
@@ -21,6 +22,26 @@ PAGE_SIZE = 20
 
 # 处置筛选：all 全部 / pending_optout 退订语且未加黑 / blacklisted 已加黑。
 ReplyDisposition = Literal["all", "pending_optout", "blacklisted"]
+
+_BLACKLISTED = f"EXISTS({BLACKLIST_OWNERS_SQL.format(digest='r.phone_hmac')})"
+
+
+def _disposition_sql(disposition: ReplyDisposition) -> tuple[str, str]:
+    """只拼入当前处置的固定条件，已按状态筛选的回复无需再次查黑名单。"""
+
+    if disposition == "all":
+        return "", _BLACKLISTED
+    if disposition == "blacklisted":
+        return f"AND {_BLACKLISTED}", "TRUE"
+    if disposition == "pending_optout":
+        return (
+            f"""AND EXISTS(
+              SELECT 1 FROM reply_event fe
+              WHERE fe.event_key=r.event_key AND fe.is_optout
+            ) AND NOT {_BLACKLISTED}""",
+            "FALSE",
+        )
+    raise ValueError("unknown reply disposition")
 
 
 class ReplyNotFound(LookupError):
@@ -92,8 +113,7 @@ class ReplyQueryService:
         dept: str | None,
         disposition: ReplyDisposition = "all",
     ) -> ReplyPage:
-        if page < 1:
-            raise ValueError("page must be positive")
+        ensure_page_offset(page, PAGE_SIZE)
         for moment in (start, end):
             if moment is not None and (moment.tzinfo is None or moment.utcoffset() is None):
                 raise ValueError("query time must include timezone")
@@ -152,25 +172,16 @@ class SqlReplyQueryRepository(SqlRepositoryBase):
         dept: str | None,
         disposition: ReplyDisposition = "all",
     ) -> ReplyPage:
-        where = """
+        ensure_page_offset(page, PAGE_SIZE)
+        condition, blacklisted = _disposition_sql(disposition)
+        where = f"""
           (CAST(:dept AS text) IS NULL OR b.dept=CAST(:dept AS text))
           AND (:has_phone=false OR r.phone_hmac = ANY(CAST(:phone_hmacs AS char(64)[])))
-          AND (CAST(:start AS timestamptz) IS NULL OR r.reply_time>=CAST(:start AS timestamptz))
-          AND (CAST(:end AS timestamptz) IS NULL OR r.reply_time<=CAST(:end AS timestamptz))
-          AND (
-            CAST(:disposition AS text)='all'
-            OR (CAST(:disposition AS text)='blacklisted' AND EXISTS(
-              SELECT 1 FROM blacklist_hmac_alias ba
-              WHERE ba.hmac_digest=r.phone_hmac
-            ))
-            OR (CAST(:disposition AS text)='pending_optout' AND EXISTS(
-              SELECT 1 FROM reply_event fe
-              WHERE fe.event_key=r.event_key AND fe.is_optout
-            ) AND NOT EXISTS(
-              SELECT 1 FROM blacklist_hmac_alias ba
-              WHERE ba.hmac_digest=r.phone_hmac
-            ))
-          )
+          AND (CAST(:start AS timestamptz) IS NULL OR
+            COALESCE(r.reply_time,r.created_at)>=CAST(:start AS timestamptz))
+          AND (CAST(:end AS timestamptz) IS NULL OR
+            COALESCE(r.reply_time,r.created_at)<=CAST(:end AS timestamptz))
+          {condition}
         """
         params = {
             "dept": dept,
@@ -178,7 +189,6 @@ class SqlReplyQueryRepository(SqlRepositoryBase):
             "phone_hmacs": list(phone_hmacs),
             "start": start,
             "end": end,
-            "disposition": disposition,
             "limit": PAGE_SIZE,
             "offset": (page - 1) * PAGE_SIZE,
         }
@@ -193,19 +203,16 @@ class SqlReplyQueryRepository(SqlRepositoryBase):
             )
             rows_result = await connection.execute(
                 text(
-                    """
+                    f"""
                         SELECT r.id,r.phone_mask,trim(r.event_key) event_key,
-                          e.content_enc,b.batch_no,r.reply_time,
-                          EXISTS(
-                            SELECT 1 FROM blacklist_hmac_alias ba
-                            WHERE ba.hmac_digest=r.phone_hmac
-                          ) AS blacklisted
+                          e.content_enc,b.batch_no,COALESCE(r.reply_time,r.created_at) reply_time,
+                          {blacklisted} AS blacklisted
                         FROM sms_reply r
                         JOIN reply_event e ON e.event_key=r.event_key
                         LEFT JOIN sms_batch b ON b.id=r.batch_id
                         WHERE """
                     + where
-                    + " ORDER BY r.reply_time DESC NULLS LAST,r.created_at DESC "
+                    + " ORDER BY reply_time DESC,r.created_at DESC,r.id DESC "
                     "LIMIT :limit OFFSET :offset"
                 ),
                 params,

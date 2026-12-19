@@ -25,33 +25,32 @@ BUCKET_SQL = {
     "month": "date_trunc('month', s.stat_date)::date",
 }
 COUNTS = ("total", "total_segments", "delivered", "failed", "unknown_cnt")
+# 先在至多 366 个上海自然日内找缺口。全部有标记时，无需读取任何消息明细。
+# 只有历史起点之前的日期可忽略，已有快照或更早消息的空日也必须完成补算。
 READINESS_SQL = text(
     """
-    WITH bounds AS (
-      SELECT LEAST(
-        (SELECT min(stat_date) FROM stat_daily),
-        (SELECT min((created_at AT TIME ZONE 'Asia/Shanghai')::date) FROM sms_message)
-      ) AS horizon_start
-    )
-    SELECT days.stat_date::date AS stat_date
-    FROM bounds
-    CROSS JOIN LATERAL generate_series(
-      CASE WHEN bounds.horizon_start IS NULL THEN DATE '0001-01-02'
-           ELSE GREATEST(CAST(:start AS date), bounds.horizon_start) END,
-      CASE WHEN bounds.horizon_start IS NULL THEN DATE '0001-01-01'
-           ELSE LEAST(
-             CAST(:end AS date),
-             (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date
-           ) END,
-      interval '1 day'
-    ) AS days(stat_date)
-    WHERE bounds.horizon_start IS NOT NULL
-      AND NOT EXISTS (
+    WITH missing AS MATERIALIZED (
+      SELECT days.day::date AS stat_date
+      FROM generate_series(
+        CAST(:start AS date)::timestamp,
+        LEAST(
+          CAST(:end AS date), (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date
+        )::timestamp,
+        interval '1 day'
+      ) AS days(day)
+      WHERE NOT EXISTS (
         SELECT 1 FROM stat_scope_day marker
-        WHERE marker.stat_date=days.stat_date::date
+        WHERE marker.stat_date=days.day::date
           AND marker.aggregation_version>=:scope_version
       )
-    ORDER BY days.stat_date
+    )
+    SELECT stat_date FROM missing
+    WHERE stat_date >= (SELECT min(stat_date) FROM stat_daily)
+       OR stat_date >= (
+         SELECT (min(created_at) AT TIME ZONE 'Asia/Shanghai')::date FROM sms_message
+         WHERE created_at < ((CAST(:end AS date) + 1)::timestamp AT TIME ZONE 'Asia/Shanghai')
+       )
+    ORDER BY stat_date
     LIMIT 1
     """
 )

@@ -1,3 +1,4 @@
+import { createViewRouter } from "./view-router"
 import { flushPromises, mount } from "@vue/test-utils"
 import ElementPlus, { ElMessage, ElMessageBox, ElPagination, ElSelect } from "element-plus"
 import { createPinia, setActivePinia } from "pinia"
@@ -9,6 +10,10 @@ import { useSessionStore } from "../src/stores/session"
 
 function response(body: unknown) {
   return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } })
+}
+
+function mountBatch(pinia: ReturnType<typeof createPinia>) {
+  return mount(BatchView, { global: { plugins: [pinia, ElementPlus, createViewRouter()] } })
 }
 
 describe("批次与号码查询", () => {
@@ -62,7 +67,7 @@ describe("批次与号码查询", () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     useSessionStore().role = "admin"
-    const wrapper = mount(BatchView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountBatch(pinia)
     await flushPromises()
     expect(wrapper.find("form.batch-filter-bar").exists()).toBe(true)
     expect(wrapper.find(".filter-toolbar").exists()).toBe(false)
@@ -140,7 +145,7 @@ describe("批次与号码查询", () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     useSessionStore().role = "admin"
-    const wrapper = mount(BatchView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountBatch(pinia)
     await flushPromises()
 
     const detail = wrapper.findAll("button").find((item) => item.text().includes("查看详情"))
@@ -227,7 +232,7 @@ describe("批次与号码查询", () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     useSessionStore().role = "admin"
-    const wrapper = mount(BatchView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountBatch(pinia)
     await flushPromises()
 
     const openers = wrapper.findAll("button").filter((item) => item.text().includes("查看详情"))
@@ -290,7 +295,7 @@ describe("批次与号码查询", () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     useSessionStore().role = "admin"
-    const wrapper = mount(BatchView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountBatch(pinia)
     await flushPromises()
 
     await wrapper.find('input[placeholder="模糊匹配批次号"]').setValue("BATCH-9")
@@ -364,7 +369,7 @@ describe("批次与号码查询", () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     useSessionStore().role = "admin"
-    const wrapper = mount(BatchView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountBatch(pinia)
     await flushPromises()
     await wrapper
       .findAll("button")
@@ -430,7 +435,7 @@ describe("批次与号码查询", () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     useSessionStore().role = "operator"
-    const wrapper = mount(BatchView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountBatch(pinia)
     await flushPromises()
     await wrapper
       .findAll("button")
@@ -486,7 +491,7 @@ describe("批次与号码查询", () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     useSessionStore().role = "operator"
-    const wrapper = mount(BatchView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountBatch(pinia)
     await flushPromises()
     await wrapper
       .findAll("button")
@@ -554,7 +559,7 @@ describe("批次与号码查询", () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     useSessionStore().role = "viewer"
-    const wrapper = mount(BatchView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountBatch(pinia)
     await flushPromises()
 
     expect(wrapper.get("[data-testid='batch-chip-active']").text()).toContain("3")
@@ -574,7 +579,7 @@ describe("批次与号码查询", () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     useSessionStore().role = "viewer"
-    const wrapper = mount(BatchView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountBatch(pinia)
     await flushPromises()
 
     expect(wrapper.find("[data-testid='batch-filters-dirty']").exists()).toBe(false)
@@ -621,7 +626,7 @@ describe("批次与号码查询", () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     useSessionStore().role = "admin"
-    const wrapper = mount(BatchView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountBatch(pinia)
     await flushPromises()
     await wrapper
       .findAll("button")
@@ -749,10 +754,9 @@ describe("批次与号码查询", () => {
     })
     expect(String(fetch.mock.calls[2][0])).not.toContain("?")
 
-    const pager = wrapper.getComponent(ElPagination)
-    pager.vm.$emit("update:currentPage", 2)
-    pager.vm.$emit("current-change", 2)
+    await wrapper.getComponent(ElPagination).get("button.btn-next").trigger("click")
     await flushPromises()
+    expect(fetch).toHaveBeenCalledTimes(4)
     expect(JSON.parse(String(fetch.mock.calls[3][1].body))).toEqual({
       phone: "13800138000",
       category: "notice",
@@ -950,7 +954,7 @@ describe("批次与号码查询", () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     useSessionStore().role = "viewer"
-    const wrapper = mount(BatchView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountBatch(pinia)
     await flushPromises()
 
     // 类别 / 渠道选项由 lib/labels 单点派生（全部 + 映射键序）
@@ -993,7 +997,7 @@ describe("批次与号码查询", () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     useSessionStore().role = "viewer"
-    const wrapper = mount(BatchView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountBatch(pinia)
     await flushPromises()
 
     const picker = wrapper.findComponent({ name: "ElDatePicker" })

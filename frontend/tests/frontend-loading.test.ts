@@ -105,9 +105,10 @@ describe("前端加载边界", () => {
     expect(mainSource).not.toContain('import "element-plus/dist/index.css"')
   })
 
-  it("日期选择器按需加载完整的面板和时间结构样式", () => {
+  it("表单项和日期选择器按需加载完整的结构样式", () => {
     // 工作区组件样式随 element-workspace.ts 在首个非公开路由前一次性加载
     const elementCss = readFileSync(resolve(process.cwd(), "src/styles/element-workspace.css"), "utf8")
+    expect(elementCss).toContain('@import "element-plus/theme-chalk/el-form-item.css" layer(element);')
     expect(elementCss).toContain('@import "element-plus/theme-chalk/el-date-picker-panel.css" layer(element);')
     expect(elementCss).toContain('@import "element-plus/theme-chalk/el-time-picker.css" layer(element);')
   })

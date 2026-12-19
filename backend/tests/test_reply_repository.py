@@ -89,6 +89,7 @@ async def test_reply_insert_is_database_idempotent_and_associates_custom_before_
     assert "INSERT INTO reply_event" in normalized_sql
     assert "ON CONFLICT(event_key) DO NOTHING" in normalized_sql
     assert "CAST(:match_custom_id AS varchar(32)) IS NOT NULL" in normalized_sql
+    assert "ON m.chunk_id=c.id AND m.batch_id=c.batch_id" in normalized_sql
     assert "c.custom_id=CAST(:match_custom_id AS varchar(32))" in normalized_sql
     assert "c.vendor_task_id=CAST(:vendor_task_id AS varchar(64))" in normalized_sql
     assert "m.phone_hmac=ANY(CAST(:phone_hmacs AS char(64)[]))" in normalized_sql

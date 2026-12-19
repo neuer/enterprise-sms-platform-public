@@ -139,6 +139,11 @@ describe("添加器编辑代际", () => {
     const first = document.querySelector(".el-drawer textarea") as HTMLTextAreaElement
     first.value = "13800138000"
     first.dispatchEvent(new Event("input"))
+    const remark = "𠮷".repeat(128)
+    const note = document.querySelector("[data-testid='blacklist-remark']") as HTMLInputElement
+    expect(note.hasAttribute("maxlength")).toBe(false)
+    note.value = remark
+    note.dispatchEvent(new Event("input"))
     await flushPromises()
     ;(document.querySelector("[data-testid='blacklist-add']") as HTMLButtonElement).click()
     await flushPromises()
@@ -157,6 +162,7 @@ describe("添加器编辑代际", () => {
     expect(kept.value).toBe("13800138001")
     const posts = fetch.mock.calls.filter(([, init]) => init?.method === "POST")
     expect(JSON.parse(String(posts[0][1]?.body)).phones).toEqual(["13800138000"])
+    expect(JSON.parse(String(posts[0][1]?.body)).remark).toBe(remark)
     wrapper.unmount()
   })
 })

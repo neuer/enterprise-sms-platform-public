@@ -18,9 +18,10 @@ import {
   useSessionActionGuard,
 } from "../../composables/useSessionGenerationGuard"
 import { useVendorResourceList } from "../../composables/useVendorResourceList"
+import { exceedsCodePoints } from "../../lib/codePoints"
 import type { ConfirmAuditedActionOptions } from "../../lib/confirm"
 import { errorText } from "../../lib/error"
-import { canAdoptSign, canDeleteSign, canEditSign, canSyncSign } from "../../lib/signDisplay"
+import { canAdoptSign, canDeleteSign, canEditSign, canSyncSign, signDisplayLength } from "../../lib/signDisplay"
 import { useSessionStore } from "../../stores/session"
 
 export interface SignWorkspaceOptions {
@@ -84,13 +85,13 @@ export function useSignWorkspace(options: SignWorkspaceOptions) {
   const nameIssue = computed(() => {
     const value = bareName.value
     if (!value) return ""
-    if (value.length > 20) return "签名名称不能超过 20 字"
+    if (exceedsCodePoints(value, 20)) return "签名名称不能超过 20 字"
     if (value.includes("【") || value.includes("】")) return "签名名称不得包含方括号"
     return ""
   })
 
   /** 计入每条计费长度的签名占用（含方括号），与 services/billing.py 的口径同源的前端演示。 */
-  const billingChars = computed(() => (bareName.value && !nameIssue.value ? bareName.value.length + 2 : null))
+  const billingChars = computed(() => (bareName.value && !nameIssue.value ? signDisplayLength(bareName.value) : null))
 
   const signAppsRead = useLatestRead()
   async function loadSignApps(signName: string): Promise<void> {
@@ -138,7 +139,7 @@ export function useSignWorkspace(options: SignWorkspaceOptions) {
 
   async function submit(): Promise<void> {
     if (saving.value) return
-    if (!name.value.trim()) {
+    if (!bareName.value) {
       ElMessage.warning("请填写签名名称")
       return
     }
@@ -148,7 +149,7 @@ export function useSignWorkspace(options: SignWorkspaceOptions) {
     }
     const isCurrent = captureCurrent()
     const token = editorGuard.begin()
-    const submittedName = name.value.trim()
+    const submittedName = bareName.value
     const editingId = editingSource.value?.id ?? null
     try {
       if (editingId === null) await createSign(submittedName)

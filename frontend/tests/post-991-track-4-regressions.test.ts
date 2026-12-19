@@ -1,3 +1,4 @@
+import { createViewRouter } from "./view-router"
 import { flushPromises, mount } from "@vue/test-utils"
 import ElementPlus, { ElMessage, ElMessageBox } from "element-plus"
 import { createPinia, setActivePinia } from "pinia"
@@ -270,7 +271,7 @@ describe("Track 4 回归：登出等待窗口会话中止与代际守卫 (P2-10)
 
     const pinia = applyAdminSession()
     const userWrapper = mount(UserView, { global: { plugins: [pinia, ElementPlus] } })
-    const batchWrapper = mount(BatchView, { global: { plugins: [pinia, ElementPlus] } })
+    const batchWrapper = mount(BatchView, { global: { plugins: [pinia, ElementPlus, createViewRouter()] } })
     const signWrapper = mount(SignView, { attachTo: document.body, global: { plugins: [pinia, ElementPlus] } })
     await flushPromises()
 
@@ -382,7 +383,7 @@ describe("Track 4 回归：草稿清理中止请求与定时器 (P3-2) 及管理
     )
 
     const pinia = applyAdminSession()
-    const wrapper = mount(SendView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mount(SendView, { global: { plugins: [pinia, ElementPlus, createViewRouter()] } })
     await flushPromises()
 
     const vm = wrapper.vm as unknown as {

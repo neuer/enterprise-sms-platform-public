@@ -10,6 +10,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.api.auth import ERROR_RESPONSE, bearer_scheme
+from app.api.parameters import JsonBigintId, Phone
 from app.core.apikey import ApiAppContext, optional_api_app, require_api_app
 from app.core.audit import audited
 from app.core.auth.accounts import ActorPrincipal, ApplicationPrincipal
@@ -61,7 +62,7 @@ from app.services.sensitive_read_audit import (
     SensitiveReadAuditor,
     get_sensitive_read_auditor,
 )
-from app.services.template import TemplateParamMismatch
+from app.services.template import MAX_TEMPLATE_PARAMS, TemplateParamMismatch
 from app.services.usage_ledger import (
     UsageProjectionUnavailable,
     UsageReservationConflict,
@@ -104,15 +105,15 @@ class SendRequestModel(BaseModel):
     )
 
     category: Category
-    mobiles: list[Annotated[str, Field(pattern=r"^1\d{10}$")]] = Field(
+    mobiles: list[Phone] = Field(
         min_length=1,
         max_length=10000,
     )
     content: str | None = Field(default=None, max_length=500)
-    template_id: int | None = None
+    template_id: JsonBigintId | None = None
     template_params: list[Annotated[str, Field(max_length=200)]] | None = Field(
         default=None,
-        max_length=20,
+        max_length=MAX_TEMPLATE_PARAMS,
     )
     sign_name: str | None = Field(default=None, max_length=32)
     scheduled_at: datetime | None = None

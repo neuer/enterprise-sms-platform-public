@@ -10,6 +10,7 @@ PLATFORM_PLACEHOLDER = re.compile(r"\{([1-9]\d*)\}")
 BRACED_TOKEN = re.compile(r"\{[^{}]*\}")
 MAX_RENDERED_LENGTH = 500
 MAX_VARIABLE_LENGTH = 100
+MAX_TEMPLATE_PARAMS = 20
 
 
 class TemplateParamMismatch(ValueError):

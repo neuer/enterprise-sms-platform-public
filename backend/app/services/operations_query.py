@@ -15,6 +15,7 @@ from app.core.auth.accounts import SecurityPrincipal
 from app.core.query_bounds import ensure_page_offset
 from app.core.sql_repository import SqlRepositoryBase
 from app.services.batch_query import BatchAccessScope
+from app.services.blacklist import BLACKLIST_OWNERS_SQL
 from app.services.content_protection import (
     decrypt_batch_display_content,
     decrypt_reply_content,
@@ -251,9 +252,9 @@ class SqlOperationsQueryRepository(SqlRepositoryBase):
             text(
                 f"""
                 SELECT bl.source FROM blacklist bl
-                JOIN blacklist_hmac_alias ba
-                  ON ba.blacklist_digest=bl.phone_hmac
-                WHERE ba.hmac_digest=ANY(CAST(:phone_hmacs AS char(64)[]))
+                WHERE bl.phone_hmac IN (
+                  {BLACKLIST_OWNERS_SQL.format(digest="ANY(CAST(:phone_hmacs AS char(64)[]))")}
+                )
                   AND EXISTS (
                     SELECT 1 FROM sms_message m
                     JOIN sms_batch b ON b.id=m.batch_id
@@ -267,7 +268,7 @@ class SqlOperationsQueryRepository(SqlRepositoryBase):
                       CAST(:phone_hmacs AS char(64)[])
                     ) AND {predicate}
                   )
-                ORDER BY bl.created_at DESC LIMIT 1
+                ORDER BY bl.created_at DESC,bl.phone_hmac DESC LIMIT 1
                 """
             ),
             params,
@@ -391,7 +392,7 @@ class SqlOperationsQueryRepository(SqlRepositoryBase):
                 text(
                     f"""
                         SELECT * FROM (
-                          SELECT m.created_at ts,'out' direction,b.category,
+                          SELECT m.created_at ts,'out' direction,m.id event_id,b.category,
                             trim(b.batch_no) batch_no,
                             b.display_content_enc batch_content_enc,
                             NULL::bytea reply_content_enc,
@@ -412,7 +413,7 @@ class SqlOperationsQueryRepository(SqlRepositoryBase):
                             AND (CAST(:end AS timestamptz) IS NULL OR m.created_at<=:end)
                             AND {predicate}
                           UNION ALL
-                          SELECT COALESCE(r.reply_time,r.created_at) ts,'in' direction,
+                          SELECT COALESCE(r.reply_time,r.created_at) ts,'in' direction,r.id,
                             b.category,trim(b.batch_no) batch_no,
                             NULL::bytea batch_content_enc,e.content_enc reply_content_enc,
                             trim(r.event_key) content_object_id,NULL status,
@@ -428,7 +429,7 @@ class SqlOperationsQueryRepository(SqlRepositoryBase):
                             AND (CAST(:end AS timestamptz) IS NULL
                               OR COALESCE(r.reply_time,r.created_at)<=:end)
                             AND {predicate}
-                        ) events ORDER BY ts DESC,direction LIMIT :event_limit
+                        ) events ORDER BY ts DESC,direction,event_id DESC LIMIT :event_limit
                         """
                 ),
                 params,

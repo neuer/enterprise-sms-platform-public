@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.runtime_resources import bind_connection_system_audit
 from app.core.sql_repository import SqlRepositoryBase
+from app.core.transaction_locks import lock_transaction_keys
 from app.services.usage_ledger.common import (
     UsageDrift,
     UsageProjectionUnavailable,
@@ -270,23 +271,10 @@ async def _lock_projection_keys(
     keys: Sequence[str],
     *,
     namespace: int,
+    complete_set: bool = False,
 ) -> None:
-    unique_keys = sorted(set(keys))
-    if not unique_keys:
-        return
-    await connection.execute(
-        text(
-            """
-            SELECT pg_advisory_xact_lock(
-              hashtextextended(locked.dimension_key,:namespace)
-            )
-            FROM (
-              SELECT unnest(CAST(:keys AS text[])) dimension_key
-              ORDER BY dimension_key
-            ) locked
-            """
-        ),
-        {"keys": unique_keys, "namespace": namespace},
+    await lock_transaction_keys(
+        connection, keys, namespace=namespace, complete_set=complete_set
     )
 
 

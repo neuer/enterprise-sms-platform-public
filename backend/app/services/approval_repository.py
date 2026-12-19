@@ -46,10 +46,10 @@ p.id,trim(b.batch_no) batch_no,b.category,p.applicant,p.applicant_account_id,p.d
 """
 CASE_SOURCE = "FROM approval p JOIN sms_batch b ON b.id=p.batch_id"
 LIST_ORDERS = {
-    "expires_asc": "ORDER BY p.expires_at ASC",
-    "decided_desc": "ORDER BY p.decided_at DESC NULLS LAST",
+    "expires_asc": "ORDER BY p.expires_at ASC,p.id ASC",
+    "decided_desc": "ORDER BY p.decided_at DESC NULLS LAST,p.id DESC",
 }
-DEFAULT_ORDER = "ORDER BY p.created_at DESC"
+DEFAULT_ORDER = "ORDER BY p.created_at DESC,p.id DESC"
 LOGGER = logging.getLogger(__name__)
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 

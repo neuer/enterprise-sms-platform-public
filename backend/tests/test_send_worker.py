@@ -636,6 +636,29 @@ async def test_1006_unsplittable_or_reloaded_child_is_terminal(is_child: bool) -
 
 
 @pytest.mark.asyncio
+async def test_1006_after_last_minute_exclusion_does_not_split_a_single_recipient() -> None:
+    class FilteredStore(FakeStore):
+        async def eligible_dispatch_phones(self, chunk: ChunkPayload) -> tuple[str, ...]:
+            return chunk.phones[:1]
+
+    class SingleGateway(FakeGateway):
+        async def send(self, *args: Any, **kwargs: Any) -> str:
+            assert len(args[0]) == 1
+            return await super().send(*args, **kwargs)
+
+    store = FilteredStore()
+    gateway = SingleGateway([VendorApiError(1006, "too many")])
+    original = ChunkPayload(
+        3, 2, "a" * 32, tuple(f"17{n:09d}" for n in range(2)), "通知", "", ""
+    )
+    outcome = await SendWorker(gateway, store, FakeBucket()).submit(original, lane="realtime")
+    assert outcome is SubmitOutcome.FAILED
+    assert gateway.calls == 1
+    assert ("failed", (3, 1006)) in store.events
+    assert not any(event[0] == "split" for event in store.events)
+
+
+@pytest.mark.asyncio
 async def test_1006_splits_once_and_submits_children() -> None:
     store = FakeStore()
     original = ChunkPayload(3, 2, "a" * 32, ("13800138000", "13900139000"), "通知", "", "")

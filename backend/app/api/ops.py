@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.auth import ERROR_RESPONSE, bearer_scheme
 from app.api.authorization import AdminActor, require_admin_actor
+from app.api.parameters import BigintId, Phone
 from app.api.reports import ExportTaskModel, _response, get_export_service
 from app.core.audit import audited
 from app.core.client_ip import trusted_client_ip
@@ -290,7 +291,7 @@ class OutboxEventPageModel(PageModel):
 
 
 class UnmatchedFilterModel(BaseModel):
-    phone: str | None = Field(default=None, pattern=r"^1\d{10}$")
+    phone: Phone | None = None
     start: datetime | None = Field(
         default=None, description="报告时间下界（含），按 report_time 过滤，须带时区"
     )
@@ -546,7 +547,7 @@ def _resolution_service() -> UncertainResolutionService:
 )
 @audited("uncertain_resolve_propose")
 async def propose_uncertain_resolution(
-    chunk_id: int,
+    chunk_id: BigintId,
     payload: UncertainResolutionRequestModel,
     request: Request,
     claims: AdminActor,
@@ -583,7 +584,7 @@ async def propose_uncertain_resolution(
 )
 @audited("uncertain_resolve_confirm")
 async def confirm_uncertain_resolution(
-    resolution_id: int,
+    resolution_id: BigintId,
     request: Request,
     claims: AdminActor,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
@@ -710,7 +711,7 @@ async def resume_queue(
 )
 @audited("raw_replay")
 async def replay_raw(
-    id: int,
+    id: BigintId,
     request: Request,
     service: Annotated[RawReplayService, Depends(get_raw_replay_service)],
     claims: AdminActor,
@@ -740,7 +741,7 @@ async def replay_raw(
 )
 @audited("raw_reevaluate")
 async def reevaluate_raw(
-    id: int,
+    id: BigintId,
     request: Request,
     service: Annotated[RawReplayService, Depends(get_raw_replay_service)],
     claims: AdminActor,

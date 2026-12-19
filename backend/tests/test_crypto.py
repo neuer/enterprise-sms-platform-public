@@ -99,6 +99,42 @@ def test_rotated_keyring_decrypts_old_and_new_versions() -> None:
     assert set(rotated.hmac_candidates("13800138000")) == {1, 2}
 
 
+@pytest.mark.parametrize("active", [1, 2])
+@pytest.mark.parametrize("table", ["import_phone", "blacklist", "sms_message"])
+def test_new_phone_computes_each_index_once_and_binds_the_target_table(
+    monkeypatch: pytest.MonkeyPatch, active: int, table: str
+) -> None:
+    ring = keyring(active, {2: b64(b"b"), 1: b64(b"a")})
+    service = CryptoService.from_secret_values(ring, ring)
+    phone = "13800138000"
+    expected = {version: service.phone_hmac(phone, version) for version in (1, 2)}
+    computed: list[int] = []
+    index = service.phone_hmac
+
+    def count_index(value: str, key_version: int | None = None) -> str:
+        computed.append(service.active_version if key_version is None else key_version)
+        return index(value, key_version)
+
+    monkeypatch.setattr(service, "phone_hmac", count_index)
+    seen: set[str] = set()
+    result = service.protect_new_phone(phone, table=table, seen=seen)
+    assert result is not None
+    protected, aliases = result
+    assert sorted(computed) == [1, 2]
+    assert list(aliases.items()) == list(expected.items())
+    assert (protected.phone_hmac, protected.key_version) == (expected[active], active)
+    assert protected.phone_mask == "138****8000"
+    seen.add(protected.phone_hmac)
+    computed.clear()
+    assert service.protect_new_phone(phone, table=table, seen=seen) is None
+    assert computed == [active]
+    assert service.decrypt_phone(
+        protected.phone_enc, active, protected.phone_hmac, table=table
+    ) == phone
+    with pytest.raises(InvalidTag):
+        service.decrypt_phone(protected.phone_enc, active, protected.phone_hmac, table="sms_reply")
+
+
 def test_packed_ciphertext_keeps_version_for_callback_secret_rotation() -> None:
     aes_v1 = b64(b"a")
     hmac_v1 = b64(b"h")
@@ -124,7 +160,7 @@ def test_keyrings_must_match_and_keys_must_be_32_bytes() -> None:
         )
 
 
-@pytest.mark.parametrize("phone", ["", "1380013800", "23800138000", "1380013800a"])
+@pytest.mark.parametrize("phone", ["", "1380013800", "23800138000", "1380013800a", "1" + "０" * 10])
 def test_phone_mask_and_hmac_reject_invalid_numbers(phone: str) -> None:
     service = CryptoService.from_secret_values(b64(b"a"), b64(b"h"))
 

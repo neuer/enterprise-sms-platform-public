@@ -134,21 +134,23 @@ watch(
     if (active) void load()
     else {
       unmatchedList.cancel()
+      // 密码框挂载在 body，切到其他页签时需主动撤销本次输入。
+      cancelExportPassword()
     }
   },
   { immediate: true },
 )
 </script>
 <template>
-  <ExportPasswordDialog
-    v-if="exportPasswordPrompt"
-    :open="exportPasswordPrompt.open"
-    :password="exportPasswordPrompt.password"
-    @update:password="updateExportPassword"
-    @confirm="confirmExportPassword"
-    @cancel="cancelExportPassword"
-  />
   <div>
+    <ExportPasswordDialog
+      v-if="exportPasswordPrompt"
+      :open="exportPasswordPrompt.open"
+      :password="exportPasswordPrompt.password"
+      @update:password="updateExportPassword"
+      @confirm="confirmExportPassword"
+      @cancel="cancelExportPassword"
+    />
     <LoadErrorAlert class="ops-alert" :message="errorMessage" @retry="load()" />
     <section
       id="ops-panel-unmatched"

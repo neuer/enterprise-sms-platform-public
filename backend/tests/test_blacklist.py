@@ -18,7 +18,7 @@ from app.services.blacklist import (
     BlacklistUpsertResult,
     RedisBlacklistCache,
 )
-from tests.support.crypto_fixtures import make_crypto
+from tests.support.crypto_fixtures import make_crypto, make_rotated_crypto
 
 PRINCIPAL = SecurityPrincipal(1, 11, "admin01", "平台部", "admin")
 
@@ -112,7 +112,8 @@ class FakeCache:
 async def test_blacklist_add_deduplicates_to_hmac_and_audits_count_only() -> None:
     repository = FakeRepository()
     cache = FakeCache()
-    service = BlacklistService(repository, cache, make_crypto(b"b"))
+    crypto = make_rotated_crypto()
+    service = BlacklistService(repository, cache, crypto)
 
     result = await service.add(
         ["13800138000", "13800138000", "13900139000"],
@@ -124,6 +125,9 @@ async def test_blacklist_add_deduplicates_to_hmac_and_audits_count_only() -> Non
 
     assert len(result.entries) == 2
     assert (result.added, result.updated) == (2, 0)
+    assert {item.hmac_candidates for item in result.entries} == {
+        tuple(crypto.hmac_candidates(phone).items()) for phone in ("13800138000", "13900139000")
+    }
     assert all(len(entry.phone_hmac) == 64 for entry in result.entries)
     assert {entry.phone_mask for entry in result.entries} == {"138****8000", "139****9000"}
     assert repository.audits == [
@@ -131,6 +135,27 @@ async def test_blacklist_add_deduplicates_to_hmac_and_audits_count_only() -> Non
     ]
     assert "13800138000" not in repr(repository.audits)
     assert cache.invalidations == 2
+
+
+@pytest.mark.asyncio
+async def test_large_blacklist_can_cancel_before_any_write_or_cache_invalidation() -> None:
+    repository, cache = FakeRepository(), FakeCache()
+    service = BlacklistService(repository, cache, make_rotated_crypto())
+    task = asyncio.create_task(
+        service.add(
+            [f"15{index:09d}" for index in range(2_000)],
+            source="import",
+            remark=None,
+            principal=PRINCIPAL,
+            ip="10.0.0.8",
+        )
+    )
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not repository.entries and not repository.audits
+    assert cache.invalidations == 0
 
 
 @pytest.mark.asyncio

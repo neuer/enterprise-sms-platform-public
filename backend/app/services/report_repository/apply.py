@@ -176,7 +176,7 @@ class _SqlReportApplyMixin(SqlRepositoryBase):
                                    AND a.outcome IN ('submitted','uncertain')
                                ) irreversible_vendors
                         FROM sms_chunk c
-                        JOIN sms_message m ON m.chunk_id=c.id
+                        JOIN sms_message m ON m.chunk_id=c.id AND m.batch_id=c.batch_id
                         WHERE c.custom_id=:match_custom_id
                           AND m.phone_hmac=ANY(CAST(:phone_hmacs AS char(64)[]))
                         ORDER BY m.created_at DESC LIMIT 2
@@ -207,10 +207,11 @@ class _SqlReportApplyMixin(SqlRepositoryBase):
                               (SELECT coalesce(array_agg(a.vendor_id), '{}')
                                FROM sms_vendor_attempt a WHERE a.chunk_id=c.id
                                AND a.outcome IN ('submitted','uncertain')) irreversible_vendors
-                            FROM sms_chunk c WHERE c.id=:id FOR UPDATE OF c
+                            FROM sms_chunk c WHERE c.id=:id AND c.batch_id=:batch_id
+                            FOR UPDATE OF c
                             """
                     ),
-                    {"id": row["chunk_id"]},
+                    {"id": row["chunk_id"], "batch_id": row["batch_id"]},
                 )
             ).mappings().one_or_none()
             if authority is None:
@@ -237,6 +238,7 @@ class _SqlReportApplyMixin(SqlRepositoryBase):
                           ELSE false END prior_report_state_drift
                         FROM sms_message m
                         WHERE id=:id AND created_at=:created_at AND batch_id=:batch_id
+                          AND chunk_id=:chunk_id
                         FOR UPDATE OF m
                         """
                 ),
@@ -244,6 +246,7 @@ class _SqlReportApplyMixin(SqlRepositoryBase):
                     "id": row["id"],
                     "created_at": row["created_at"],
                     "batch_id": batch_id,
+                    "chunk_id": row["chunk_id"],
                 },
             )
             if (locked_row := locked_message.mappings().one_or_none()) is None:
@@ -433,7 +436,7 @@ class _SqlReportApplyMixin(SqlRepositoryBase):
                         SET late_evidence_at=COALESCE(c.late_evidence_at,now())
                         FROM sms_message m
                         WHERE m.id=:id AND m.created_at=:created_at
-                          AND c.id=m.chunk_id
+                          AND c.id=m.chunk_id AND c.batch_id=m.batch_id
                           AND c.status='unknown_terminal'
                         """
                 ),

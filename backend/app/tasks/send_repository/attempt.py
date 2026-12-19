@@ -411,10 +411,11 @@ class VendorAttemptStoreMixin(_VendorAttemptRecordsMixin):
                         raise _FinalizeRollback(FinalizeReport(FinalizeKind.LOST_CAS, result))
                     await connection.execute(
                         text(
-                            "UPDATE sms_message SET status='sent' WHERE chunk_id=:id "
+                            "UPDATE sms_message SET status='sent' "
+                            "WHERE batch_id=:batch_id AND chunk_id=:id "
                             f"AND status='pending' AND {NO_REPORT_EVIDENCE}"
                         ),
-                        {"id": chunk_id},
+                        {"id": chunk_id, "batch_id": int(chunk["batch_id"])},
                     )
                 elif result == "uncertain":
                     transitioned = await connection.execute(

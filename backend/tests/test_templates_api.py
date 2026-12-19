@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 import app.api.templates as api
 from app.core.auth.jwt import JwtClaims
@@ -102,6 +103,23 @@ class FakeAuditor:
 
     async def record(self, **values: object) -> None:
         self.calls.append(values)
+
+
+@pytest.mark.parametrize("model", [api.TemplatePayload, api.TemplateUpdatePayload])
+def test_template_definition_fits_the_send_parameter_limit(
+    model: type[api.TemplatePayload] | type[api.TemplateUpdatePayload],
+) -> None:
+    specs = [{"pos": pos, "max_len": 1} for pos in range(1, 22)]
+    content = "".join(f"{{{spec['pos']}}}" for spec in specs)
+    accepted = model.model_validate(
+        {"name": "合成模板", "content": content.removesuffix("{21}"), "var_specs": specs[:-1]}
+    )
+    assert len(accepted.var_specs) == 20
+    with pytest.raises(ValidationError):
+        model.model_validate({"name": "合成模板", "content": content, "var_specs": specs})
+    for spec in ({"pos": True, "max_len": 10}, {"pos": 1, "max_len": True}):
+        with pytest.raises(ValidationError):
+            model.model_validate({"name": "合成模板", "content": "{1}", "var_specs": [spec]})
 
 
 def test_operator_can_list_and_create_template() -> None:

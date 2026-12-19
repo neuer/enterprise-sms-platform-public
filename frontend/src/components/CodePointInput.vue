@@ -3,16 +3,20 @@ import { onBeforeUnmount, onMounted, ref, watch } from "vue"
 
 import { exceedsCodePoints } from "../lib/codePoints"
 
-const props = defineProps<{
-  modelValue: string
-  maxCodePoints: number
-  multiline?: boolean
-  rows?: number
-  disabled?: boolean
-  placeholder?: string
-  ariaLabel?: string
-  testId?: string
-}>()
+// 未显式传入时保留 undefined，让 Element Plus 继承父表单的禁用状态。
+const props = withDefaults(
+  defineProps<{
+    modelValue: string
+    maxCodePoints: number
+    multiline?: boolean
+    rows?: number
+    disabled?: boolean
+    placeholder?: string
+    ariaLabel?: string
+    testId?: string
+  }>(),
+  { rows: undefined, disabled: undefined, placeholder: undefined, ariaLabel: undefined, testId: undefined },
+)
 
 const emit = defineEmits<{
   "update:modelValue": [value: string]

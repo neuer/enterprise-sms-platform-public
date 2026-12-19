@@ -525,7 +525,7 @@ class UncertainResolutionService(SqlRepositoryBase):
                 await connection.execute(
                     text(
                         """
-                    SELECT trim(b.batch_no) batch_no,b.category,b.channel,b.dept,
+                    SELECT b.id batch_id,trim(b.batch_no) batch_no,b.category,b.channel,b.dept,
                            b.send_content_enc,b.sign_name,b.consent_confirmed,b.is_test
                     FROM sms_chunk c
                     JOIN sms_batch b ON b.id=c.batch_id
@@ -546,12 +546,12 @@ class UncertainResolutionService(SqlRepositoryBase):
                     SELECT id,created_at,batch_id,chunk_id,status,report_status,
                       report_time,report_event_key,phone_enc,trim(phone_hmac) phone_hmac,key_version
                     FROM sms_message
-                    WHERE chunk_id=:chunk_id AND status='unknown'
+                    WHERE batch_id=:batch_id AND chunk_id=:chunk_id AND status='unknown'
                       AND report_status IS DISTINCT FROM 1
                     ORDER BY id,created_at
                     """
                     ),
-                    {"chunk_id": chunk_id},
+                    {"chunk_id": chunk_id, "batch_id": int(batch["batch_id"])},
                 )
             )
             .mappings()

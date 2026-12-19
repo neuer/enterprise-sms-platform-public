@@ -48,7 +48,7 @@ class SqlSensitiveWordRepository(SqlRepositoryBase):
                 text(
                     f"""
                         SELECT id,word,created_at FROM sensitive_word{where}
-                        ORDER BY created_at DESC LIMIT :limit OFFSET :offset
+                        ORDER BY created_at DESC,id DESC LIMIT :limit OFFSET :offset
                         """  # noqa: S608
                 ),
                 params,

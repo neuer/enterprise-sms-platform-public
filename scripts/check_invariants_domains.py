@@ -101,9 +101,22 @@ def check_usage_ledger_invariants(ctx: InvariantContext) -> None:
     """锁定用量事实、唯一释放、失败关闭和无 PII 恢复入口。"""
 
     ctx.require_fragments(
+        ctx.app / "core/transaction_locks.py",
+        "pg_advisory_xact_lock_shared(",
+        "pg_advisory_xact_lock(CAST(:namespace AS integer), 0)",
+        "pg_advisory_xact_lock(hashtextextended(",
+        "ORDER BY item",
+    )
+    ctx.require_fragments(
+        ctx.app / "services/dispatch_blacklist.py",
+        "await lock_transaction_keys(",
+        "await lock_blacklist_subjects(",
+    )
+    ctx.require_fragments(
         ctx.app / "services/usage_ledger.py",
         "INSERT INTO usage_reservation",
-        "pg_advisory_xact_lock",
+        "await lock_transaction_keys(",
+        "await _lock_projection_keys(",
         "state='release_requested'",
         "APPLY_PROJECTION_LUA",
         "current_version > incoming_version",

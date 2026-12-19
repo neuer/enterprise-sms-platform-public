@@ -269,6 +269,38 @@ describe("审批中心", () => {
     expect(wrapper.find("[data-testid='drawer-decide-box']").exists()).toBe(allowed)
   })
 
+  it.each(["quick", "drawer"])("%s 审批按码点保留 256 字意见并提交原审阅版本", async (entry) => {
+    const item = makeItem()
+    const fetchMock = stubApprovalsFetch({
+      list: listBody([item]),
+      detail: { ...item, content: "【企业短信】审核样例" },
+      decision: { status: "rejected", batch_status: "rejected", deferred_reason: null },
+    })
+    const wrapper = mountApproverView()
+    await flushPromises()
+    const drawer = entry === "drawer"
+    const open = drawer ? "approval-detail" : "approval-quick-reject"
+    await wrapper.get(`[data-testid='${open}-${item.id}']`).trigger("click")
+    await flushPromises()
+    const field = drawer ? "drawer-decision-reason" : "approval-quick-reason-reject"
+    const input = wrapper.get<HTMLTextAreaElement>(`[data-testid='${field}']`)
+    const reason = "𠮷".repeat(254) + "驳回"
+    expect(input.element.hasAttribute("maxlength")).toBe(false)
+    await input.setValue(reason)
+    expect(input.element.value).toBe(reason)
+    if (drawer) vi.spyOn(ElMessageBox, "confirm").mockResolvedValue("confirm" as never)
+    const button = drawer ? "drawer-reject" : "approval-quick-confirm-reject"
+    await wrapper.get(`[data-testid='${button}']`).trigger("click")
+    await flushPromises()
+    const calls = fetchMock.mock.calls.filter(([url]) => routeOf(url) === "decision")
+    expect(calls).toHaveLength(1)
+    expect(JSON.parse(String(calls[0][1]?.body))).toEqual({
+      action: "reject",
+      reason,
+      expected_generation: item.generation,
+    })
+  })
+
   it("行内快捷通过携带意见提交、回显真实去向并刷新列表", async () => {
     const item = makeItem()
     const fetchMock = stubApprovalsFetch({

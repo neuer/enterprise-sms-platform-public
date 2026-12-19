@@ -104,6 +104,7 @@ async def _apply_release_projection_changes(
         connection,
         [change.dimension_key for change in initial if change.kind == "frequency"],
         namespace=43,
+        complete_set=True,
     )
     await _lock_projection_keys(
         connection,

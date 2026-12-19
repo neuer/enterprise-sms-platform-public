@@ -1,3 +1,4 @@
+import { createViewRouter } from "./view-router"
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import ElementPlus from "element-plus"
 import { createPinia, setActivePinia } from "pinia"
@@ -110,7 +111,9 @@ describe.each(resources)("$kind 响应式列表", (resource) => {
     async (count, width) => {
       const screen = viewport(width)
       const fetchMock = mockRows(resource, count)
-      const wrapper = mount(resource.component, { global: { plugins: [session("approver"), ElementPlus] } })
+      const wrapper = mount(resource.component, {
+        global: { plugins: [session("approver"), ElementPlus, createViewRouter()] },
+      })
       await flushPromises()
 
       const mobile = width <= 760
@@ -134,7 +137,7 @@ describe.each(resources)("$kind 响应式列表", (resource) => {
     const fetchMock = mockRows(resource, 100)
     const wrapper = mount(resource.component, {
       attachTo: document.body,
-      global: { plugins: [session("admin"), ElementPlus] },
+      global: { plugins: [session("admin"), ElementPlus, createViewRouter()] },
     })
     await flushPromises()
 

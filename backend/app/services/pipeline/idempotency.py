@@ -70,7 +70,13 @@ def _canonical_scheduled_at(value: datetime | None) -> str | None:
 
     if value is None:
         return None
-    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("scheduled_at must include timezone")
+    try:
+        instant = value.astimezone(UTC)
+    except OverflowError as error:
+        raise ValueError("scheduled_at 超出有效时间范围") from error
+    return instant.isoformat().replace("+00:00", "Z")
 
 
 class AcceptanceIdempotencyMixin(SendAdmissionMixin):

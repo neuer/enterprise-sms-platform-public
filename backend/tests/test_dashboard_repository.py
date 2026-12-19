@@ -38,13 +38,12 @@ async def test_repository_loads_scoped_business_and_global_operational_facts() -
     now = datetime(2026, 7, 12, 3, 0, tzinfo=UTC)
     connection = FakeConnection(
         [
-            FakeResult(rows=[{
-                "category": "notice", "total": 2, "total_segments": 3,
-                "delivered": 1, "failed": 1, "unknown_cnt": 0,
-            }]),
             FakeResult(rows=[
                 {"stat_date": date(2026, 7, 11), "category": "notice", "total": 5},
-                {"stat_date": date(2026, 7, 12), "category": "notice", "total": 2},
+                {
+                    "stat_date": date(2026, 7, 12), "category": "notice", "total": 2,
+                    "total_segments": 3, "delivered": 1, "failed": 1, "unknown_cnt": 0,
+                },
             ]),
             FakeResult(scalar=9000),
             FakeResult(rows=[{"stat_date": date(2026, 7, 12), "balance": 9000}]),
@@ -105,16 +104,22 @@ async def test_repository_loads_scoped_business_and_global_operational_facts() -
     assert "dim_type=:dim_type" in stats_sql
     assert "test_scope='all'" in stats_sql
     assert stats_params["dim_type"] == "dept" and stats_params["dim_value"] == "业务一部"
-    trend_sql, trend_params = connection.calls[1]
-    assert "BETWEEN :start_date AND :today" in trend_sql
-    assert "test_scope='all'" in trend_sql
-    assert trend_params["start_date"] == date(2026, 7, 6)
-    assert trend_params["dim_type"] == "dept" and trend_params["dim_value"] == "业务一部"
-    balance_sql = connection.calls[3][0]
+    assert "BETWEEN :start_date AND :today" in stats_sql
+    assert stats_params["start_date"] == date(2026, 7, 6)
+    assert sum("FROM stat_daily" in sql for sql, _ in connection.calls) == 1
+    balance_sql = connection.calls[2][0]
     assert "DISTINCT ON" in balance_sql and "Asia/Shanghai" in balance_sql
-    pending_sql = connection.calls[4][0]
-    assert "CAST(:scope_dept AS varchar(128)) IS NULL" in pending_sql
-    count_sql = connection.calls[6][0]
+    pending_sql = connection.calls[3][0]
+    assert "CAST(:scope_dept AS text) IS NULL" in pending_sql
+    assert "b.dept=CAST(:scope_dept AS text)" in pending_sql
+    assert connection.calls[3][1]["scope_dept"] == "业务一部"
+    alerts_sql, alerts_params = connection.calls[4]
+    assert "created_at>=:start_at AND created_at<:end_at" in alerts_sql
+    assert alerts_params == {
+        "start_at": datetime(2026, 7, 11, 16, tzinfo=UTC),
+        "end_at": datetime(2026, 7, 12, 16, tzinfo=UTC),
+    }
+    count_sql = connection.calls[5][0]
     assert "unmatched_report" in count_sql and "callback_task" in count_sql
     assert "sms_chunk" in count_sql and "app.dept" in count_sql
     assert repository.redis.calls == [("ratelimit:vendor", "tokens")]  # type: ignore[attr-defined]
@@ -126,7 +131,6 @@ async def test_repository_marks_channel_stale_when_redis_snapshot_times_out() ->
     now = datetime(2026, 7, 12, 3, 0, tzinfo=UTC)
     connection = FakeConnection(
         [
-            FakeResult(rows=[]),
             FakeResult(rows=[]),
             FakeResult(scalar=None),
             FakeResult(rows=[]),
@@ -167,7 +171,6 @@ async def test_repository_treats_absent_token_snapshot_as_idle_full_bucket() -> 
     connection = FakeConnection(
         [
             FakeResult(rows=[]),
-            FakeResult(rows=[]),
             FakeResult(scalar=None),
             FakeResult(rows=[]),
             FakeResult(scalar=0),
@@ -202,7 +205,6 @@ async def test_repository_treats_absent_token_snapshot_as_idle_full_bucket() -> 
 async def test_repository_treats_zero_queue_and_qps_usage_as_real_zero() -> None:
     connection = FakeConnection(
         [
-            FakeResult(rows=[]),
             FakeResult(rows=[]),
             FakeResult(scalar=None),
             FakeResult(rows=[]),
@@ -239,7 +241,6 @@ async def test_non_admin_repository_skips_all_global_operational_queries() -> No
     connection = FakeConnection(
         [
             FakeResult(rows=[]),
-            FakeResult(rows=[]),
             FakeResult(scalar=2),
         ]
     )
@@ -256,7 +257,7 @@ async def test_non_admin_repository_skips_all_global_operational_queries() -> No
 
     assert facts.pending_approvals == 2
     assert facts.operations is None
-    assert len(connection.calls) == 3
+    assert len(connection.calls) == 2
     sql = "\n".join(item[0] for item in connection.calls)
     for global_table in (
         "balance_snapshot",
@@ -269,7 +270,7 @@ async def test_non_admin_repository_skips_all_global_operational_queries() -> No
 
 
 @pytest.mark.asyncio
-async def test_current_facts_reuse_halves_dashboard_queries_and_preserves_unknown_balance() -> None:
+async def test_reuse_reduces_dashboard_queries_and_preserves_unknown_balance() -> None:
     current = DatabaseCurrentFacts(
         policy=RuntimePolicy.from_mapping({"vendor_qps": "8", "reserved_realtime_qps": "3"}),
         jobs=(), usage_drift=(), balance=None, balance_checked_at=None,
@@ -280,7 +281,7 @@ async def test_current_facts_reuse_halves_dashboard_queries_and_preserves_unknow
         uncertain=2, realtime_queue=4, bulk_queue=9,
     )
     connection = FakeConnection([
-        FakeResult(rows=[]), FakeResult(rows=[]), FakeResult(rows=[]),
+        FakeResult(rows=[]), FakeResult(rows=[]),
         FakeResult(scalar=2), FakeResult(scalar=3),
     ])
     repository = SqlDashboardRepository()
@@ -292,7 +293,7 @@ async def test_current_facts_reuse_halves_dashboard_queries_and_preserves_unknow
         current_facts=current, include_legacy_alerts=False,
     )
 
-    assert len(connection.calls) == 5
+    assert len(connection.calls) == 4
     assert facts.pending_approvals == 2
     assert facts.operations is not None
     assert facts.operations.current_balance is None
@@ -306,7 +307,7 @@ async def test_current_facts_reuse_halves_dashboard_queries_and_preserves_unknow
         "alert_log", "job_run", "sms_chunk", "callback_task", "outbox_event", "sys_config",
     ):
         assert unused_table not in sql
-    balance_sql, balance_params = connection.calls[2]
+    balance_sql, balance_params = connection.calls[1]
     assert "fetched_at>=:start_at AND fetched_at<:end_at" in balance_sql
     assert balance_params == {
         "start_at": datetime(2026, 6, 28, 16, tzinfo=UTC),

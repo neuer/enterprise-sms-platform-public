@@ -18,13 +18,16 @@ from app.core.auth.accounts import ApplicationPrincipal, SecurityPrincipal
 from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
 from app.services.batch_query import BatchAccessScope
+from app.services.blacklist import BlacklistEntry, BlacklistUpsertResult
+from app.services.blacklist_repository import SqlBlacklistRepository
 from app.services.crypto import CryptoService, EncryptionContext
+from app.services.operations_query import SqlOperationsQueryRepository
 from app.services.pipeline_repository import SqlPipelineStore
 from app.services.reply_query import SqlReplyQueryRepository
 from app.services.scheduling import SchedulingService, StateConflict
 from app.services.scheduling_repository import SqlSchedulingRepository
 from tests.integration.audit_fixtures import accept_runtime as accept_runtime
-from tests.support.crypto_fixtures import make_crypto
+from tests.support.crypto_fixtures import make_crypto, make_rotated_crypto
 
 pytestmark = pytest.mark.skipif(
     "SECURITY_SESSION_POSTGRES_DSN" not in os.environ,
@@ -590,6 +593,91 @@ async def _blacklist_count(owner: AsyncEngine, phone_hmac: str) -> int:
 
 
 @pytest.mark.asyncio
+async def test_blacklist_bulk_rotation_preserves_row_alignment_and_retires_old_aliases(
+    accept_runtime: tuple[AsyncEngine, URL],
+) -> None:
+    owner, accept_url = accept_runtime
+    principal = await _admin(owner, f"blocked-{uuid4().hex[:8]}")
+    repository = SqlBlacklistRepository(_settings(accept_url))
+    original = make_crypto(b"k")
+    rotated = make_rotated_crypto(b"k", b"n")
+
+    def entry(index: int, crypto: CryptoService) -> BlacklistEntry:
+        phone = f"15{index:09d}"
+        protected = crypto.protect_phone(phone, table="blacklist")
+        return BlacklistEntry(
+            protected.phone_hmac,
+            protected.phone_enc,
+            protected.phone_mask,
+            protected.key_version,
+            "import",
+            f"第{index}条" if index % 2 else None,
+            hmac_candidates=tuple(crypto.hmac_candidates(phone).items()),
+        )
+
+    async def write(items: list[BlacklistEntry]) -> BlacklistUpsertResult:
+        with correlation_scope(), audit_principal_scope(principal):
+            return await repository.upsert_many(
+                items, principal=principal, ip="127.0.0.1", source="import"
+            )
+
+    prior = [entry(index, original) for index in (1, 3)]
+    current = [entry(index, rotated) for index in range(1, 515)]
+    try:
+        assert await write(prior) == BlacklistUpsertResult(2, 0)
+        assert await write(current) == BlacklistUpsertResult(512, 2)
+        assert await write(current) == BlacklistUpsertResult(0, 514)
+        async with owner.connect() as connection:
+            rows = await connection.execute(
+                text(
+                    """
+                    SELECT phone_hmac,phone_enc,phone_mask,key_version,remark
+                    FROM blacklist WHERE created_by=:actor
+                    """
+                ),
+                {"actor": principal.login_name},
+            )
+            actual = {
+                row.phone_hmac: (row.phone_enc, row.phone_mask, row.key_version, row.remark)
+                for row in rows
+            }
+        assert len(actual) == len(current)
+        for expected in current:
+            assert actual[expected.phone_hmac] == (
+                expected.phone_enc,
+                expected.phone_mask,
+                expected.key_version,
+                expected.remark,
+            )
+        assert await write(prior) == BlacklistUpsertResult(0, 2)
+        async with owner.begin() as connection:
+            await connection.execute(
+                text("DELETE FROM blacklist_hmac_alias WHERE blacklist_digest=:canonical"),
+                {"canonical": prior[0].phone_hmac},
+            )
+        hmacs = await repository.all_hmacs()
+        assert all(item.phone_hmac in hmacs for item in prior)
+        assert current[0].phone_hmac not in hmacs and current[2].phone_hmac not in hmacs
+        assert all(digest in hmacs for _, digest in current[1].hmac_candidates)
+    finally:
+        async with owner.begin() as connection:
+            await connection.execute(
+                text("DELETE FROM blacklist WHERE created_by=:actor"),
+                {"actor": principal.login_name},
+            )
+            await connection.execute(
+                text("DELETE FROM audit_log WHERE actor_account_id=:account_id"),
+                {"account_id": principal.account_id},
+            )
+            await connection.execute(
+                text("DELETE FROM auth_identity WHERE id=:id"), {"id": principal.identity_id}
+            )
+            await connection.execute(
+                text("DELETE FROM user_account WHERE id=:id"), {"id": principal.account_id}
+            )
+
+
+@pytest.mark.asyncio
 async def test_optout_admin_and_department_reencrypt_without_cross_department_write(
     accept_runtime: tuple[AsyncEngine, URL],
 ) -> None:
@@ -643,6 +731,30 @@ async def test_optout_admin_and_department_reencrypt_without_cross_department_wr
             )
         assert await _blacklist_count(owner, admin_hmac) == 1
         assert await _blacklist_count(owner, dept_hmac) == 1
+        # 历史主记录可能没有对应版本的别名。列表、筛选和时间线必须与下发复核一致。
+        async with owner.begin() as connection:
+            await connection.execute(
+                text("DELETE FROM blacklist_hmac_alias WHERE blacklist_digest=:hmac"),
+                {"hmac": admin_hmac},
+            )
+        for disposition, expected in (("all", 1), ("blacklisted", 1), ("pending_optout", 0)):
+            page = await repository.list_page(
+                phone_hmacs=(admin_hmac,),
+                start=None,
+                end=None,
+                page=1,
+                dept="研发部",
+                disposition=disposition,
+            )
+            assert page.total == len(page.items) == expected
+            assert all(item.blacklisted for item in page.items)
+        operations = SqlOperationsQueryRepository(_settings(accept_url), crypto)
+        for dept, visible in (("研发部", True), ("财务部", False)):
+            timeline = await operations.timeline(
+                phone_hmacs=(admin_hmac,), start=None, end=None, scope=BatchAccessScope(dept=dept)
+            )
+            assert timeline.badge.blacklisted is visible
+            assert timeline.badge.blacklist_source == ("reply_optout" if visible else None)
         async with owner.connect() as connection:
             stored = (
                 await connection.execute(

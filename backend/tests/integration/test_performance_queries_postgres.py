@@ -17,12 +17,19 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from app.core.jobtrack import JobSpec
+from app.services.approval_repository import SqlApprovalRepository
 from app.services.batch_query import BatchAccessScope, BatchQueryService
+from app.services.blacklist import BLACKLIST_DIGESTS_SQL, BLACKLIST_HITS_SQL
+from app.services.blacklist_repository import SqlBlacklistRepository
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.current_alerts_repository import SqlCurrentAlertRepository
 from app.services.dashboard_repository import SqlDashboardRepository
+from app.services.reply_query import PAGE_SIZE, ReplyDisposition, SqlReplyQueryRepository
+from app.services.reporting_repository import READINESS_SQL
+from app.services.sensitive_repository import SqlSensitiveWordRepository
 from app.services.stats import SHANGHAI, success_rate, success_rate_sql
-from app.services.stats_repository import AGGREGATE_SQL, SqlStatsRepository
+from app.services.stats_repository import AGGREGATE_SQL, BACKFILL_SQL, SqlStatsRepository
+from tests.support.crypto_fixtures import make_rotated_crypto
 
 pytestmark = pytest.mark.skipif(
     "OUTBOX_POSTGRES_DSN" not in os.environ,
@@ -45,6 +52,9 @@ class BoundEngine:
         yield self
 
     begin = connect
+
+    async def scalar(self, statement: Any, parameters: Any = None) -> Any:
+        return (await self.execute(statement, parameters)).scalar()
 
     async def execute(self, statement: Any, parameters: Any = None) -> Any:
         self.calls.append((str(statement), parameters))
@@ -202,6 +212,304 @@ def _plan_nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
         node,
         *(descendant for child in node.get("Plans", []) for descendant in _plan_nodes(child)),
     ]
+
+
+async def test_blacklist_point_lookup_matches_snapshot_without_scanning_alias_table(
+    facts: Any,
+) -> None:
+    """下发复核与全量缓存命中相同的摘要，允许无别名及不连续的历史版本。"""
+
+    bound, crypto, _, _ = facts
+    for table in ("blacklist", "blacklist_hmac_alias"):
+        await bound.execute(
+            text(f"CREATE TEMP TABLE {table} (LIKE public.{table} INCLUDING ALL) ON COMMIT DROP")
+        )
+    missing = "f" * 64
+    assert not (await bound.execute(text(BLACKLIST_HITS_SQL), {"digests": [missing]})).all()
+    owner = crypto.protect_phone(f"15{1:09d}", table="blacklist")
+    await bound.execute(
+        text(
+            "INSERT INTO blacklist(phone_hmac,phone_enc,phone_mask,key_version,created_by) "
+            "VALUES (:digest,:enc,:mask,:version,'tester')"
+        ),
+        {
+            "digest": owner.phone_hmac, "enc": owner.phone_enc,
+            "mask": owner.phone_mask, "version": owner.key_version,
+        },
+    )
+    # 仅在临时索引表构造无号码内容的合成键。主键首列分布取稀疏版本。
+    await bound.execute(
+        text(
+            """
+            INSERT INTO blacklist_hmac_alias(blacklist_digest,hmac_key_version,hmac_digest)
+            SELECT lpad(to_hex(i),64,'0'),v,lpad(to_hex(10000*v+i),64,'0')
+            FROM generate_series(1,4000) i CROSS JOIN (VALUES (1),(19),(32767)) AS ring(v)
+            """
+        )
+    )
+    await bound.execute(text("ANALYZE blacklist_hmac_alias"))
+    candidates = [owner.phone_hmac, missing, *(f"{10000*v+27:064x}" for v in (1, 19, 32767))]
+    params = {"digests": candidates}
+    expected = await bound.execute(
+        text(
+            f"SELECT hmac_digest FROM ({BLACKLIST_DIGESTS_SQL}) AS snapshot "
+            "WHERE hmac_digest=ANY(CAST(:digests AS char(64)[]))"
+        ),
+        params,
+    )
+    hits = await bound.execute(text(BLACKLIST_HITS_SQL), params)
+    assert set(hits.scalars()) == set(expected.scalars()) == set(candidates) - {missing}
+    plan = await bound.scalar(
+        text("EXPLAIN (ANALYZE, FORMAT JSON) " + BLACKLIST_HITS_SQL), params
+    )
+    assert not any(
+        node.get("Relation Name") == "blacklist_hmac_alias"
+        and node["Node Type"] == "Seq Scan" and node["Actual Loops"]
+        for node in _plan_nodes(plan[0]["Plan"])
+    )
+
+
+async def test_reply_disposition_keeps_department_and_does_not_rescan_aliases(facts: Any) -> None:
+    """同秒回复跨页不重漏，处置筛选命中主记录与旧别名，不按回复行重复扫别名表。"""
+
+    bound, _, _, _ = facts
+    for table in ("blacklist", "blacklist_hmac_alias", "sms_reply", "reply_event"):
+        await bound.execute(
+            text(f"CREATE TEMP TABLE {table} (LIKE public.{table} INCLUDING ALL) ON COMMIT DROP")
+        )
+    current = make_rotated_crypto()
+    old = make_rotated_crypto(active_version=1)
+    for n in range(2):
+        phone = f"15{n:09d}"
+        entry = current.protect_phone(phone, table="blacklist")
+        await bound.execute(
+            text(
+                "INSERT INTO blacklist(phone_hmac,phone_enc,phone_mask,key_version,created_by) "
+                "VALUES (:digest,:enc,:mask,:version,'tester')"
+            ),
+            {
+                "digest": entry.phone_hmac,
+                "enc": entry.phone_enc,
+                "mask": entry.phone_mask,
+                "version": entry.key_version,
+            },
+        )
+        if n == 1:
+            await bound.execute(
+                text("INSERT INTO blacklist_hmac_alias VALUES (:owner,1,:alias)"),
+                {"owner": entry.phone_hmac, "alias": old.phone_hmac(phone)},
+            )
+    # 缩小哈希可用空间，用临时索引键复现大表下的计划选择。
+    await bound.execute(text("SET LOCAL work_mem='64kB'"))
+    await bound.execute(
+        text(
+            "INSERT INTO blacklist_hmac_alias "
+            "SELECT lpad(to_hex(i),64,'0'),19,lpad(to_hex(i+5000),64,'0') "
+            "FROM generate_series(1,4000) i"
+        )
+    )
+    records = []
+    for i in range(1, 121):
+        n = i % 4
+        crypto = old if n == 1 else current
+        event = f"{i:064x}"
+        phone = f"15{n:09d}"
+        protected = crypto.protect_phone(phone, table="sms_reply")
+        records.append(
+            {
+                "id": i,
+                "batch": 2 if i % 5 == 0 else 1,
+                "event": event,
+                "optout": n != 3,
+                "digest": protected.phone_hmac,
+                "mask": protected.phone_mask,
+                "version": protected.key_version,
+                "enc": protected.phone_enc,
+                "event_enc": crypto.protect_phone(phone, table="reply_event").phone_enc,
+                "content": crypto.encrypt_bound_packed_text(
+                    "退订" if n != 3 else "普通",
+                    EncryptionContext(
+                        domain="reply-content",
+                        table="reply_event",
+                        column="content_enc",
+                        object_id=event,
+                    ),
+                ),
+            }
+        )
+    await bound.execute(
+        text(
+            "INSERT INTO reply_event(event_key,event_key_version,vendor_task_id,phone_enc,"
+            "phone_hmac,phone_mask,key_version,content_enc,is_optout,reply_time) "
+            "VALUES (:event,1,repeat('e',64),:event_enc,:digest,:mask,"
+            ":version,:content,:optout,now())"
+        ),
+        records,
+    )
+    await bound.execute(
+        text(
+            "INSERT INTO sms_reply(id,event_key,batch_id,phone_enc,phone_hmac,phone_mask,"
+            "key_version,created_at) VALUES (:id,:event,:batch,:enc,:digest,:mask,:version,now())"
+        ),
+        records,
+    )
+    for table in ("blacklist", "blacklist_hmac_alias", "sms_reply", "reply_event"):
+        await bound.execute(text(f"ANALYZE {table}"))
+    await bound.execute(text("SET LOCAL plan_cache_mode=force_generic_plan"))
+    repo = SqlReplyQueryRepository(crypto=current)
+    repo._engine = lambda: bound  # type: ignore[method-assign]
+    cases: dict[ReplyDisposition, tuple[int, ...]] = {
+        "all": (0, 1, 2, 3),
+        "blacklisted": (0, 1),
+        "pending_optout": (2,),
+    }
+    for disposition, groups in cases.items():
+        expected = [i for i in range(120, 0, -1) if i % 5 and i % 4 in groups]
+        for offset in range(0, len(expected), PAGE_SIZE):
+            page = 1 + offset // PAGE_SIZE
+            result = await repo.list_page(
+                dept="A", phone_hmacs=(), start=None, end=None, page=page, disposition=disposition
+            )
+            assert result.total == len(expected)
+            assert [item.id for item in result.items] == expected[offset : offset + PAGE_SIZE]
+            assert all(item.blacklisted == (item.id % 4 in (0, 1)) for item in result.items)
+            if page == 1:
+                for sql, params in bound.calls[-2:]:
+                    for mode in ("ANALYZE", "GENERIC_PLAN"):
+                        plan = await bound.scalar(
+                            text(f"EXPLAIN ({mode}, FORMAT JSON) " + sql), params
+                        )
+                        assert not any(
+                            node.get("Relation Name") == "blacklist_hmac_alias"
+                            and node["Node Type"] == "Seq Scan"
+                            and (mode == "GENERIC_PLAN" or node["Actual Loops"] > 1)
+                            for node in _plan_nodes(plan[0]["Plan"])
+                        )
+
+
+async def test_ready_day_reads_markers_without_scanning_messages(facts: Any) -> None:
+    """已完成日期不遍历历史明细，未完成日期仍按上海时间和最早事实判定。"""
+    bound, _, _, _ = facts
+    params = {"start": DAY, "end": DAY, "scope_version": 1}
+    await bound.execute(text("CREATE TEMP TABLE stat_scope_day (LIKE public.stat_scope_day)"))
+    await bound.execute(text("INSERT INTO stat_scope_day VALUES (:start, 1, now())"), params)
+    assert await bound.scalar(READINESS_SQL, params) is None
+    plan = await bound.scalar(text("EXPLAIN (ANALYZE, FORMAT JSON) " + str(READINESS_SQL)), params)
+    assert not any(
+        node.get("Relation Name") == "sms_message" and node["Actual Loops"]
+        for node in _plan_nodes(plan[0]["Plan"])
+    )
+    assert await bound.scalar(READINESS_SQL, {**params, "scope_version": 2}) == DAY
+    params["start"] = DAY - timedelta(days=5)
+    assert await bound.scalar(READINESS_SQL, params) == DAY - timedelta(days=1)
+    await bound.execute(text("DELETE FROM sms_message"))
+    assert await bound.scalar(READINESS_SQL, params) is None
+    await bound.execute(
+        text("INSERT INTO stat_daily(stat_date,dim_type) VALUES (:start,'all')"), params
+    )
+    assert await bound.scalar(READINESS_SQL, params) == params["start"]
+
+
+async def test_scope_backfill_only_probes_unmarked_dates_and_protects_archives(facts: Any) -> None:
+    """最早消息、已有快照和空日均进入候选，只有汇总而没有明细的历史日不得清零。"""
+    bound, _, _, _ = facts
+    await bound.execute(text("CREATE TEMP TABLE stat_scope_day (LIKE public.stat_scope_day)"))
+    params = {"scope_version": 1, "limit": 2}
+
+    async def candidates() -> list[date]:
+        return list((await bound.execute(BACKFILL_SQL, params)).scalars())
+
+    first = DAY - timedelta(days=1)
+    assert await candidates() == [first, DAY]
+    await bound.execute(
+        text("INSERT INTO stat_daily(stat_date,dim_type) VALUES (:day,'all')"), {"day": DAY}
+    )
+    assert await candidates() == [first, DAY]
+    await bound.execute(
+        text("INSERT INTO stat_daily(stat_date,dim_type) VALUES (:archive,'all')"),
+        {"archive": first - timedelta(days=2)},
+    )
+    assert await candidates() == [first - timedelta(days=1), first]
+    await bound.execute(
+        text("""
+        INSERT INTO stat_scope_day
+        SELECT d::date,1,now() FROM generate_series(
+          (SELECT min(stat_date)::timestamp FROM stat_daily),
+          now() AT TIME ZONE 'Asia/Shanghai', interval '1 day'
+        ) d
+    """)
+    )
+    assert not await candidates()
+    plan = await bound.scalar(text("EXPLAIN (ANALYZE, FORMAT JSON) " + str(BACKFILL_SQL)), params)
+    # 测试表未分区，起点查询需要扫描一次。不能为每个已完成日期再查一次明细。
+    assert (
+        sum(
+            node["Actual Loops"]
+            for node in _plan_nodes(plan[0]["Plan"])
+            if node.get("Relation Name") == "sms_message"
+        )
+        <= 1
+    )
+    await bound.execute(text("DELETE FROM stat_daily"))
+    await bound.execute(text("DELETE FROM sms_message"))
+    await bound.execute(text("DELETE FROM stat_scope_day"))
+    assert not await candidates()
+
+
+async def test_equal_time_records_appear_on_exactly_one_page(facts: Any) -> None:
+    """同一事务内的批量写入会共享 now()，每页仍须有稳定且唯一的顺序。"""
+    bound, crypto, _, _ = facts
+    for table in ("sensitive_word", "blacklist", "approval"):
+        await bound.execute(
+            text(f"CREATE TEMP TABLE {table} (LIKE public.{table} INCLUDING ALL) ON COMMIT DROP")
+        )
+    await bound.execute(
+        text(
+            "INSERT INTO sensitive_word(id,word,created_by) "
+            "SELECT n,'word-'||n,'tester' FROM generate_series(1,63) n"
+        )
+    )
+    await bound.execute(
+        text(
+            "INSERT INTO approval(id,batch_id,applicant,dept,expires_at) "
+            "SELECT id,id,'tester',dept,now() FROM sms_batch"
+        )
+    )
+    entries = [crypto.protect_phone(str(13_000_000_000 + n), table="blacklist") for n in range(63)]
+    await bound.execute(
+        text(
+            "INSERT INTO blacklist(phone_enc,phone_hmac,phone_mask,key_version,created_by) "
+            "VALUES (:enc,:digest,:mask,:version,'tester')"
+        ),
+        [
+            {
+                "enc": p.phone_enc,
+                "digest": p.phone_hmac,
+                "mask": p.phone_mask,
+                "version": p.key_version,
+            }
+            for p in entries
+        ],
+    )
+    words = SqlSensitiveWordRepository()
+    blacklist = SqlBlacklistRepository()
+    approvals = SqlApprovalRepository()
+    for repo in (words, blacklist, approvals):
+        repo._engine = lambda: bound  # type: ignore[method-assign]
+    word_ids, digests = [], []
+    for page in range(1, 5):
+        result = await words.list_page(keyword=None, page=page, size=20)
+        phones = await blacklist.list_page(source=None, keyword=None, page=page, size=20)
+        word_ids.extend(item.id for item in result.items)
+        digests.extend(item.phone_hmac for item in phones.items)
+    assert word_ids == list(range(63, 0, -1))
+    assert digests == sorted(p.phone_hmac for p in entries)
+    for sort in (None, "expires_asc", "decided_desc"):
+        identifiers = []
+        for page in range(1, 4):
+            rows = await approvals.list_page(status="pending", sort=sort, page=page, size=5)
+            identifiers.extend(row["id"] for row in rows["items"])
+        assert identifiers == sorted(range(1, 13), reverse=sort != "expires_asc")
 
 
 async def test_stats_actual_sql_matches_facts_and_expands_only_batch_totals(facts: Any) -> None:
@@ -461,7 +769,7 @@ async def test_shared_current_facts_match_legacy_dashboard_sql_without_duplicate
     today = now.astimezone(SHANGHAI).date()
     bound.calls.clear()
     legacy = await dashboard.load(None, today, include_operations=True, job_specs=specs)
-    assert len(bound.calls) == 10
+    assert len(bound.calls) == 9
     bound.calls.clear()
     shared = await dashboard.load(
         None,
@@ -471,5 +779,5 @@ async def test_shared_current_facts_match_legacy_dashboard_sql_without_duplicate
         current_facts=current,
         include_legacy_alerts=False,
     )
-    assert len(bound.calls) == 5
+    assert len(bound.calls) == 4
     assert shared == legacy

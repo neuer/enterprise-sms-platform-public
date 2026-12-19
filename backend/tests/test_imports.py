@@ -9,6 +9,7 @@ import pytest
 from openpyxl import Workbook
 
 import app.services.imports as imports_module
+from app.services.crypto import EncryptedValue, EncryptionContext
 from app.services.imports import (
     ImportFormatError,
     ImportLimits,
@@ -520,3 +521,49 @@ def test_iter_chunks_bounds_each_database_batch_and_tracks_duplicates_globally()
         "137****7000",
     ]
     assert [item.reason for chunk in chunks for item in chunk.removed] == ["duplicate"]
+
+
+@pytest.mark.parametrize("row", [b"invalid", b"13800138000"])
+def test_removals_also_count_towards_chunk_limit(row: bytes) -> None:
+    payload = b"phone\n" + (row + b"\n") * 11
+    parser = ImportParser(make_rotated_crypto(), FakeBlacklist())
+    chunks = list(
+        parser.iter_chunks("phones.csv", BytesIO(payload), size=len(payload), chunk_size=3)
+    )
+    assert [len(chunk.valid) + len(chunk.removed) for chunk in chunks] == [3, 3, 3, 2]
+    assert all(not chunk.candidates_by_active for chunk in chunks[1:])
+    removed = [item for chunk in chunks for item in chunk.removed]
+    assert [item.source_row for item in removed] == list(range(2 if row == b"invalid" else 3, 13))
+    assert {item.reason for item in removed} == {"invalid" if row == b"invalid" else "duplicate"}
+
+
+async def test_duplicate_runs_skip_encryption_and_empty_blacklist_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    crypto = make_rotated_crypto()
+    phone = "13800138000"
+    candidates = crypto.hmac_candidates(phone)
+    calls = 0
+    encrypt = crypto.encrypt_bound_text
+
+    def count_encrypted(value: str, context: EncryptionContext) -> EncryptedValue:
+        nonlocal calls
+        calls += 1
+        assert context.table == "import_phone"
+        return encrypt(value, context)
+
+    class Matcher:
+        async def matches(self, digests: set[str]) -> set[str]:
+            assert digests == set(candidates.values())
+            return {candidates[1]}
+
+    monkeypatch.setattr(crypto, "encrypt_bound_text", count_encrypted)
+    payload = b"phone\n" + (phone + "\n").encode() * 1002 + b"x\n"
+    result = await ImportParser(crypto, Matcher()).parse(
+        "phones.csv", BytesIO(payload), size=len(payload)
+    )
+    assert calls == 1
+    assert not result.valid
+    assert (result.blacklisted, result.duplicate, result.invalid) == (1, 1001, 1)
+    assert [item.source_row for item in result.removed] == list(range(2, 1005))
+    assert phone not in result.removed_csv

@@ -65,11 +65,11 @@ class ChunkPayloadMixin:
                 """
                 SELECT m.phone_enc, trim(m.phone_hmac) phone_hmac, m.key_version
                 FROM sms_message m
-                WHERE m.chunk_id=:chunk_id AND m.status='pending'
+                WHERE m.batch_id=:batch_id AND m.chunk_id=:chunk_id AND m.status='pending'
                 ORDER BY m.id, m.created_at
                 """
             ),
-            {"chunk_id": chunk_id},
+            {"chunk_id": chunk_id, "batch_id": int(row["batch_id"])},
         )
         phone_rows = list(phones_result.mappings())
         phones = tuple(

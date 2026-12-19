@@ -41,6 +41,7 @@ from app.services.usage_ledger.frequency_subjects import (
 from app.services.usage_ledger.projection import (
     _lock_projection_keys,
 )
+from app.services.usage_ledger.release import _request_release
 from tests.integration.pipeline_postgres_fixtures import ProjectionRedis
 
 pytestmark = pytest.mark.skipif(
@@ -809,6 +810,75 @@ async def test_concurrent_quota_reservations_are_serialized_in_postgres() -> Non
                 text("DELETE FROM app WHERE id=:app_id"),
                 {"app_id": app_id},
             )
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_bulk_market_release_bounds_locks_and_preserves_other_reservations() -> None:
+    """大批回补只扣一次；同一维度的其他预留仍然有效。"""
+
+    engine = create_async_engine(make_url(os.environ["OUTBOX_POSTGRES_DSN"]), hide_parameters=True)
+    reservation = uuid4()
+    size = 2_048
+    params = {"id": reservation, "size": size, "key": f"acceptance:{reservation}"}
+    try:
+        # 使用未提交的测试事务，退出时连同 outbox 一起回滚。
+        async with engine.connect() as connection:
+            await connection.execute(
+                text(
+                    """
+                    INSERT INTO usage_reservation(
+                      id,request_key,app_id,dept,category,usage_date,state
+                    ) VALUES(:id,:key,17,'账本测试部','market',current_date,'committed')
+                    """
+                ),
+                params,
+            )
+            await connection.execute(
+                text(
+                    """
+                    WITH subjects AS (
+                      INSERT INTO usage_frequency_subject(id,projection_hmac)
+                      SELECT gen_random_uuid(),encode(sha256(gen_random_uuid()::text::bytea),'hex')
+                      FROM generate_series(1,CAST(:size AS int))
+                      RETURNING id,projection_hmac
+                    ), facts AS (
+                      INSERT INTO usage_frequency_entry(
+                        reservation_id,subject_id,app_id,category,window_kind,window_key,
+                        usage_date,projection_key,counted,expires_at
+                      )
+                      SELECT :id,id,17,'market','day',to_char(current_date,'YYYYMMDD'),
+                        current_date,concat('freq:m:17:',projection_hmac,':','d'),
+                        true,now()+interval '1 day'
+                      FROM subjects
+                      RETURNING projection_key,usage_date,window_key,expires_at
+                    )
+                    INSERT INTO usage_projection(
+                      dimension_key,kind,usage_date,window_key,value,expires_at
+                    )
+                    SELECT projection_key,'frequency',usage_date,window_key,2,expires_at FROM facts
+                    """
+                ),
+                params,
+            )
+            event = f"usage:{reservation}:orphan-recovery"
+            changed, rows = await _request_release(
+                connection, reservation_id=reservation, event_id=event
+            )
+            assert changed and len(rows) == size
+            assert all(row.value == 1 for row in rows)
+            assert await connection.scalar(
+                text(
+                    "SELECT count(*) FROM pg_locks WHERE pid=pg_backend_pid() "
+                    "AND locktype='advisory'"
+                )
+            ) <= 2
+            changed_again, repeated = await _request_release(
+                connection, reservation_id=reservation, event_id=event
+            )
+            assert not changed_again and len(repeated) == size
+            assert all(row.value == 1 for row in repeated)
+    finally:
         await engine.dispose()
 
 

@@ -88,7 +88,7 @@ class SqlRecoveryRepository:
                             AND c.submitted_at IS NOT NULL
                             AND EXISTS (
                               SELECT 1 FROM sms_message m
-                              WHERE m.chunk_id=c.id AND m.status='sent'
+                              WHERE m.batch_id=c.batch_id AND m.chunk_id=c.id AND m.status='sent'
                             )
                           RETURNING a.id
                         ), inconsistent AS (

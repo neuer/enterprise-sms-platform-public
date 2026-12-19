@@ -1,3 +1,4 @@
+import { createViewRouter } from "./view-router"
 import { flushPromises, mount } from "@vue/test-utils"
 import ElementPlus, { ElMessage, ElMessageBox } from "element-plus"
 import { createPinia, setActivePinia } from "pinia"
@@ -22,10 +23,32 @@ function reply(overrides: Record<string, unknown> = {}) {
   }
 }
 
+function mountReply(pinia: ReturnType<typeof createPinia>) {
+  return mount(ReplyView, { global: { plugins: [pinia, ElementPlus, createViewRouter()] } })
+}
+
 describe("回复查询", () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+  })
+
+  it("点击回复关联的批次只携带批次编号跳转", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => response({ total: 1, items: [reply()] })),
+    )
+    const pinia = createPinia()
+    useSessionStore(pinia).role = "viewer"
+    const wrapper = mountReply(pinia)
+    try {
+      await flushPromises()
+      await wrapper.get("button[title='查看批次 BATCH-1']").trigger("click")
+      await flushPromises()
+      expect(wrapper.vm.$route.fullPath).toBe("/batches?batch_no=BATCH-1")
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it("展示掩码回复并允许操作员确认后将回复号码加入退订黑名单", async () => {
@@ -41,9 +64,7 @@ describe("回复查询", () => {
     setActivePinia(pinia)
     useSessionStore().role = "operator"
 
-    const wrapper = mount(ReplyView, {
-      global: { plugins: [pinia, ElementPlus] },
-    })
+    const wrapper = mountReply(pinia)
     await flushPromises()
 
     expect(wrapper.get("form.reply-filter-bar").classes()).toContain("reply-filter-bar")
@@ -81,9 +102,7 @@ describe("回复查询", () => {
     setActivePinia(pinia)
     useSessionStore().role = "operator"
 
-    const wrapper = mount(ReplyView, {
-      global: { plugins: [pinia, ElementPlus] },
-    })
+    const wrapper = mountReply(pinia)
     await flushPromises()
 
     const optout = wrapper.findAll("button").find((button) => button.text().includes("退订加黑"))
@@ -101,9 +120,7 @@ describe("回复查询", () => {
     setActivePinia(pinia)
     useSessionStore().role = "operator"
 
-    const wrapper = mount(ReplyView, {
-      global: { plugins: [pinia, ElementPlus] },
-    })
+    const wrapper = mountReply(pinia)
     await flushPromises()
 
     const headers = wrapper.findAll(".reply-table th").map((header) => header.text())
@@ -121,9 +138,7 @@ describe("回复查询", () => {
     setActivePinia(pinia)
     useSessionStore().role = "viewer"
 
-    const wrapper = mount(ReplyView, {
-      global: { plugins: [pinia, ElementPlus] },
-    })
+    const wrapper = mountReply(pinia)
     await flushPromises()
     expect(fetch).toHaveBeenCalledTimes(1)
 
@@ -146,9 +161,7 @@ describe("回复查询", () => {
     setActivePinia(pinia)
     useSessionStore().role = "viewer"
 
-    const wrapper = mount(ReplyView, {
-      global: { plugins: [pinia, ElementPlus] },
-    })
+    const wrapper = mountReply(pinia)
     await flushPromises()
     expect(wrapper.text()).toContain("尚未采集到上行回复")
 
@@ -179,7 +192,7 @@ describe("回复查询", () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     useSessionStore().role = "viewer"
-    const wrapper = mount(ReplyView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountReply(pinia)
     await flushPromises()
     expect(wrapper.text()).toContain("请勿再发")
     expect(wrapper.get(".reply-content").classes()).not.toContain("is-optout")
@@ -194,7 +207,7 @@ describe("回复查询", () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     useSessionStore().role = "viewer"
-    const wrapper = mount(ReplyView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountReply(pinia)
     await flushPromises()
 
     const headers = wrapper.findAll(".reply-table th").map((header) => header.text())
@@ -212,7 +225,7 @@ describe("回复查询", () => {
     setActivePinia(pinia)
     useSessionStore().role = "viewer"
 
-    const wrapper = mount(ReplyView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountReply(pinia)
     await flushPromises()
     expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toEqual({ page: 1, disposition: "all" })
 
@@ -247,9 +260,7 @@ describe("回复查询", () => {
     setActivePinia(pinia)
     useSessionStore().role = "viewer"
 
-    const wrapper = mount(ReplyView, {
-      global: { plugins: [pinia, ElementPlus] },
-    })
+    const wrapper = mountReply(pinia)
     await flushPromises()
 
     const picker = wrapper.findComponent({ name: "ElDatePicker" })

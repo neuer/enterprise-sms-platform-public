@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.services.reconcile_repository import SqlRecoveryRepository
 from app.services.report_repository import SqlReportRepository
+from app.services.uncertain_repository import SqlUncertainRepository
 from app.tasks.send import FinalizeKind, SubmitOutcome, submit_outcome_from_finalize
 from tests.integration.vendor_finalize_fixtures import (
     _cleanup,
@@ -244,6 +245,99 @@ def child_finalize() -> None:
         raise AssertionError(f"killed child must not commit {report.kind}")
 
     asyncio.run(_run())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["submitted", "attempt", "failed", "reconciled", "report"])
+async def test_send_state_updates_never_touch_another_batch_with_the_same_chunk(
+    path: str,
+) -> None:
+    from datetime import UTC, datetime
+
+    database_url = make_url(os.environ["OUTBOX_POSTGRES_DSN"])
+    engine = create_async_engine(database_url)
+    nonce = uuid4().hex
+    event_key = nonce + uuid4().hex
+    app_id = None
+    batches: list[int] = []
+    chunks: list[int] = []
+    try:
+        await _prepare_db(engine)
+        app_id = await _insert_app(engine, nonce)
+        for index in (1, 2):
+            batch_id, chunk_id = await _seed_chunk(
+                engine,
+                app_id=app_id,
+                nonce=nonce,
+                index=index,
+                status="uncertain" if path == "reconciled" else "submitting",
+            )
+            batches.append(batch_id)
+            chunks.append(chunk_id)
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE sms_message SET chunk_id=:chunk WHERE batch_id=:other"),
+                {"chunk": chunks[0], "other": batches[1]},
+            )
+        store = _store(database_url)
+        if path == "attempt":
+            attempt = await store.begin_vendor_invoke(
+                chunks[0], vendor_id="zhihui", adapter_id="zhihui", reason="primary"
+            )
+            report = await store.finalize_vendor_attempt(
+                attempt.id,
+                chunks[0],
+                expected_generation=attempt.generation,
+                result="submitted",
+                vendor_task_id="accepted",
+            )
+            assert report.kind is FinalizeKind.APPLIED
+        elif path == "reconciled":
+            await SqlUncertainRepository(_settings(database_url)).resolve_submitted(
+                chunks[0], "b" * 64
+            )
+        elif path == "failed":
+            await store.mark_failed(chunks[0], 1002, "rejected")
+        else:
+            await store.mark_submitted(chunks[0], "submitted")
+        expected = "failed" if path == "failed" else "sent"
+        if path == "report":
+            reports = SqlReportRepository(_settings(database_url))
+            applied = await reports.apply_report(
+                1,
+                _report(
+                    make_crypto(b"v"),
+                    event_key=event_key,
+                    custom_id=f"{nonce[:24]}{1:08d}",
+                    status=1,
+                    event_time=datetime.now(UTC),
+                ),
+            )
+            assert applied is not None and applied.changed
+            expected = "delivered"
+        async with engine.connect() as connection:
+            rows = await connection.execute(
+                text("SELECT batch_id,status FROM sms_message WHERE chunk_id=:chunk"),
+                {"chunk": chunks[0]},
+            )
+            assert dict(rows.tuples().all()) == {batches[0]: expected, batches[1]: "pending"}
+    finally:
+        if path == "report" and batches:
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text("DELETE FROM report_event_projection WHERE event_key=:key"),
+                    {"key": event_key},
+                )
+                await connection.execute(
+                    text("DELETE FROM callback_report_event WHERE batch_id=:id"), {"id": batches[0]}
+                )
+        await _cleanup(engine, app_id=app_id, batch_ids=batches, chunk_ids=chunks)
+        if path == "report":
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text("DELETE FROM report_event WHERE event_key=:key"), {"key": event_key}
+                )
+        await engine.dispose()
 
 
 @pytest.mark.asyncio
