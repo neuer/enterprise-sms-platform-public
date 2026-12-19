@@ -1,3 +1,4 @@
+import { createViewRouter } from "./view-router"
 import { flushPromises, mount } from "@vue/test-utils"
 import ElementPlus from "element-plus"
 import { describe, expect, it, vi } from "vitest"
@@ -9,7 +10,6 @@ const api = vi.hoisted(() => ({
   downloadImportInvalidFile: vi.fn(),
 }))
 vi.mock("../src/api/webMessages", () => api)
-vi.mock("vue-router", () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock("../src/api/templates", () => ({ listTemplates: vi.fn().mockResolvedValue([]) }))
 vi.mock("../src/api/signs", () => ({ listSigns: vi.fn().mockResolvedValue([]) }))
 vi.mock("../src/api/dashboard", () => ({
@@ -20,7 +20,7 @@ import SendView from "../src/views/SendView.vue"
 describe("review: 定时发送安全边界", () => {
   it.each(["", "invalid date"])("定时缺少有效时间 %s 时不得发出立即发送请求", async (scheduledAt) => {
     api.sendWebMessage.mockClear()
-    const wrapper = mount(SendView, { global: { plugins: [ElementPlus] } })
+    const wrapper = mount(SendView, { global: { plugins: [ElementPlus, createViewRouter()] } })
     try {
       await flushPromises()
       const vm = wrapper.vm as unknown as {

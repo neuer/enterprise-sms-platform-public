@@ -37,7 +37,6 @@ import { useSessionStore } from "../stores/session"
 
 const { confirmAuditedAction, captureCurrent } = useConfirmActions()
 const session = useSessionStore()
-// 测试环境未安装路由时 useRoute 返回 undefined；仅用于消费 /batches?batch_no= 深链。
 const route = useRoute()
 
 const drawer = ref(false)
@@ -214,7 +213,7 @@ function reset(): void {
 onMounted(() => {
   void load()
   // 深链 /batches?batch_no=xxx：从回复页等入口直达批次详情抽屉
-  const target = typeof route?.query.batch_no === "string" ? route.query.batch_no.trim() : ""
+  const target = typeof route.query.batch_no === "string" ? route.query.batch_no.trim() : ""
   if (target) {
     const signal = deepLinkRead.start()
     const isCurrent = captureCurrent()

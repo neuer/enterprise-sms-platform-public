@@ -18,7 +18,6 @@ import { formatNumber } from "../lib/format"
 import { formatDateTime } from "../lib/time"
 import { useSendDraft } from "./send/useSendDraft"
 
-// 测试环境未安装路由时 useRouter 返回 undefined，跳转入口做空值守卫。
 const router = useRouter()
 
 const {
@@ -141,7 +140,7 @@ async function loadUiPolicy(): Promise<void> {
 /** 模板管理「用于发送」入口：/send?template_id=N 预选已审核模板；未通过审核或不存在则不预选。 */
 function applyTemplateQuery(): void {
   if (busy.value || isDisposed()) return
-  const raw = router?.currentRoute?.value?.query?.template_id
+  const raw = router.currentRoute.value.query.template_id
   const id = Array.isArray(raw) ? raw[0] : raw
   if (!id) return
   const template = templates.value.find((item) => String(item.id) === id && item.vendor_state === "approved")
@@ -170,11 +169,11 @@ async function copyBatchNo(): Promise<void> {
 }
 
 function goBatches(): void {
-  void router?.push("/batches")
+  void router.push("/batches")
 }
 
 function goOpsQueue(): void {
-  void router?.push("/ops?tab=queue")
+  void router.push("/ops?tab=queue")
 }
 
 onSessionClearing(

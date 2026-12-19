@@ -1,3 +1,4 @@
+import { createViewRouter } from "./view-router"
 import { flushPromises, mount } from "@vue/test-utils"
 import ElementPlus, { ElMessage, ElMessageBox } from "element-plus"
 import { createPinia, setActivePinia } from "pinia"
@@ -58,11 +59,15 @@ function vnodeText(value: unknown): string {
   return String(value)
 }
 
+function mountTemplate(pinia: ReturnType<typeof createPinia>, attachTo?: HTMLElement) {
+  return mount(TemplateView, { attachTo, global: { plugins: [pinia, ElementPlus, createViewRouter()] } })
+}
+
 describe("模板管理", () => {
   it("内容列内联渲染变量片，状态列区分待审核双阶段", async () => {
     mockList([template])
     const pinia = applyRole("operator")
-    const wrapper = mount(TemplateView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountTemplate(pinia)
     await flushPromises()
 
     expect(wrapper.find(".template-filter-bar").exists()).toBe(true)
@@ -90,7 +95,7 @@ describe("模板管理", () => {
   it("待审核未绑定厂商编号时不提供手动同步入口", async () => {
     mockList([{ ...template, id: 9, vendor_template_id: null }])
     const pinia = applyRole("operator")
-    const wrapper = mount(TemplateView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountTemplate(pinia)
     await flushPromises()
 
     expect(wrapper.get(".template-table").text()).toContain("提交厂商中…")
@@ -102,7 +107,7 @@ describe("模板管理", () => {
   it("审批员只能查看模板且不会看到任何写操作", async () => {
     mockList([template])
     const pinia = applyRole("approver")
-    const wrapper = mount(TemplateView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountTemplate(pinia)
     await flushPromises()
 
     expect(wrapper.find("[data-testid='new-template']").exists()).toBe(false)
@@ -116,7 +121,7 @@ describe("模板管理", () => {
   it("操作员可看到模板写操作", async () => {
     mockList([template])
     const pinia = applyRole("operator")
-    const wrapper = mount(TemplateView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountTemplate(pinia)
     await flushPromises()
 
     expect(wrapper.get("[data-testid='new-template']").text()).toContain("新建模板")
@@ -144,7 +149,7 @@ describe("模板管理", () => {
     vi.stubGlobal("fetch", fetchMock)
     vi.spyOn(ElMessage, "success").mockImplementation(() => ({ close: () => undefined }))
     const pinia = applyRole("operator")
-    const wrapper = mount(TemplateView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountTemplate(pinia)
     await flushPromises()
 
     expect(wrapper.get("[data-testid='template-sync-2']").text()).toContain("同步")
@@ -161,7 +166,7 @@ describe("模板管理", () => {
   it("状态筛选包含草稿选项并展示各状态计数", async () => {
     mockList([template, { ...template, id: 5, vendor_state: "draft" }])
     const pinia = applyRole("operator")
-    const wrapper = mount(TemplateView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountTemplate(pinia)
     await flushPromises()
 
     const toolbar = wrapper.get(".template-filter-bar")
@@ -185,7 +190,7 @@ describe("模板管理", () => {
   it("关键词按名称与内容前端过滤", async () => {
     mockList([template, { ...template, id: 6, name: "停机公告", content: "系统维护{1}" }])
     const pinia = applyRole("operator")
-    const wrapper = mount(TemplateView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountTemplate(pinia)
     await flushPromises()
 
     await wrapper.get("[data-testid='template-keyword']").setValue("停机")
@@ -229,7 +234,7 @@ describe("模板管理", () => {
   it("模板作为全局资源时不展示兼容 dept 字段", async () => {
     mockList([{ ...template, id: 4, dept: "历史部门" }])
     const operatorPinia = applyRole("operator")
-    const operatorWrapper = mount(TemplateView, { global: { plugins: [operatorPinia, ElementPlus] } })
+    const operatorWrapper = mountTemplate(operatorPinia)
     await flushPromises()
     expect(operatorWrapper.get(".template-table thead").text()).not.toContain("部门")
     expect(operatorWrapper.find(".template-mobile-list dl").exists()).toBe(false)
@@ -237,7 +242,7 @@ describe("模板管理", () => {
     operatorWrapper.unmount()
 
     const adminPinia = applyRole("admin")
-    const wrapper = mount(TemplateView, { global: { plugins: [adminPinia, ElementPlus] } })
+    const wrapper = mountTemplate(adminPinia)
     await flushPromises()
     expect(wrapper.get(".template-table thead").text()).not.toContain("部门")
     expect(wrapper.find(".template-mobile-list dl").exists()).toBe(false)
@@ -248,7 +253,7 @@ describe("模板管理", () => {
   it("编辑器变量随内容自动识别并保留已设长度，非法与断档占位内联报错", async () => {
     mockList([template])
     const pinia = applyRole("operator")
-    const wrapper = mount(TemplateView, { attachTo: document.body, global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountTemplate(pinia, document.body)
     await flushPromises()
 
     await wrapper.get("[data-testid='new-template']").trigger("click")
@@ -287,7 +292,7 @@ describe("模板管理", () => {
   it("模板编辑与发送共用码点限制，并在提交前拦截无法传参的模板", async () => {
     mockList([])
     const pinia = applyRole("operator")
-    const wrapper = mount(TemplateView, { attachTo: document.body, global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountTemplate(pinia, document.body)
     await flushPromises()
     try {
       await wrapper.get("[data-testid='new-template']").trigger("click")
@@ -320,7 +325,7 @@ describe("模板管理", () => {
   it("已绑定的驳回模板保留原因且要求新建", async () => {
     mockList([{ ...template, id: 7, vendor_state: "rejected", vendor_reject_reason: "含未报备营销内容" }])
     const pinia = applyRole("operator")
-    const wrapper = mount(TemplateView, { attachTo: document.body, global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountTemplate(pinia, document.body)
     await flushPromises()
 
     expect(wrapper.get(".template-table").text()).toContain("含未报备营销内容")
@@ -344,7 +349,7 @@ describe("模板管理", () => {
     vi.stubGlobal("fetch", fetchMock)
     const warning = vi.spyOn(ElMessage, "warning").mockImplementation(() => ({ close: () => undefined }))
     const pinia = applyRole("operator")
-    const wrapper = mount(TemplateView, { attachTo: document.body, global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountTemplate(pinia, document.body)
     await flushPromises()
 
     await wrapper.get("[data-testid='new-template']").trigger("click")
@@ -377,7 +382,7 @@ describe("模板管理", () => {
     vi.spyOn(ElMessageBox, "confirm").mockRejectedValue("cancel")
     const error = vi.spyOn(ElMessage, "error")
     const pinia = applyRole("operator")
-    const wrapper = mount(TemplateView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountTemplate(pinia)
     await flushPromises()
 
     await wrapper.get("[data-testid='template-delete-2']").trigger("click")
@@ -405,7 +410,7 @@ describe("模板管理", () => {
     vi.stubGlobal("fetch", fetchMock)
     const error = vi.spyOn(ElMessage, "error").mockImplementation(() => ({ close: () => undefined }))
     const pinia = applyRole("operator")
-    const wrapper = mount(TemplateView, { global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mountTemplate(pinia)
     await flushPromises()
 
     await wrapper.get("[data-testid='template-sync-1']").trigger("click")

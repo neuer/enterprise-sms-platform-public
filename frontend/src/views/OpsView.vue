@@ -30,13 +30,12 @@ const route = useRoute()
 
 const router = useRouter()
 
-function tabFromQuery(raw: unknown): TabName | null {
+function tabFromQuery(raw: unknown): TabName {
   const value = Array.isArray(raw) ? raw[0] : raw
-  if (typeof value !== "string") return null
-  return OPS_TABS.includes(value as TabName) ? (value as TabName) : null
+  return OPS_TABS.find((tab) => tab === value) ?? "alerts"
 }
 
-const activeTab = ref<TabName>(tabFromQuery(route.query.tab) ?? "alerts")
+const activeTab = ref<TabName>(tabFromQuery(route.query.tab))
 
 const visitedTabs = ref<TabName[]>([activeTab.value])
 
@@ -62,10 +61,9 @@ watch(activeTab, (value) => {
   void router.replace({ query })
 })
 watch(
-  () => route.query.tab,
-  (raw) => {
-    const next = tabFromQuery(raw)
-    if (next && next !== activeTab.value) activeTab.value = next
+  () => tabFromQuery(route.query.tab),
+  (next) => {
+    activeTab.value = next
   },
 )
 onMounted(() => void queueState.load())

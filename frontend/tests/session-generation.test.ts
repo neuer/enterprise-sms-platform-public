@@ -1,3 +1,4 @@
+import { ElButton } from "element-plus"
 import { flushPromises, mount } from "@vue/test-utils"
 import { createPinia, setActivePinia } from "pinia"
 import { createMemoryHistory, createRouter } from "vue-router"
@@ -203,7 +204,7 @@ describe("会话代际与跨标签页 Refresh 写回", () => {
     vi.stubGlobal("fetch", held.fetch)
     await router.push("/dashboard")
     await router.isReady()
-    const wrapper = mount(App, { global: { plugins: [pinia, router] } })
+    const wrapper = mount(App, { global: { plugins: [pinia, router, ElButton] } })
     const pending = session.revalidateOnResume()
     await waitForHeldRefresh(held)
 

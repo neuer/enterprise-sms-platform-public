@@ -15,7 +15,7 @@ const props = withDefaults(
     ariaLabel?: string
     testId?: string
   }>(),
-  { disabled: undefined },
+  { rows: undefined, disabled: undefined, placeholder: undefined, ariaLabel: undefined, testId: undefined },
 )
 
 const emit = defineEmits<{

@@ -1,3 +1,4 @@
+import { createViewRouter } from "./view-router"
 import { flushPromises, mount } from "@vue/test-utils"
 import ElementPlus from "element-plus"
 import { createPinia, setActivePinia } from "pinia"
@@ -34,7 +35,10 @@ describe.each([
       dept: "测试",
       role: "admin",
     })
-    const wrapper = mount(component, { attachTo: document.body, global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mount(component, {
+      attachTo: document.body,
+      global: { plugins: [pinia, ElementPlus, createViewRouter()] },
+    })
     try {
       await flushPromises()
       const open = async (name: string) => {

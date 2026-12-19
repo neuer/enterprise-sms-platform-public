@@ -21,7 +21,6 @@ import { MAX_TEMPLATE_PARAMS, useTemplateWorkspace } from "./template/useTemplat
 const EDITOR_FOOTNOTE = "提交后进入厂商人工审核，期间不可编辑；审核结果由轮询同步，也可在列表手动同步。"
 
 const isMobile = useMobileLayout()
-// 测试环境未安装路由时 useRouter 返回 undefined，「用于发送」跳转入口做空值守卫。
 const router = useRouter()
 const { confirmAuditedAction, captureCurrent } = useConfirmActions()
 const {
@@ -84,7 +83,7 @@ function rowSub(row: SmsTemplate): VendorReviewSub {
 
 /** 已通过模板的唯一出路：跳人工发送并预选该模板（纯前端路由，/send 读取 query）。 */
 function useForSend(item: SmsTemplate): void {
-  void router?.push({ path: "/send", query: { template_id: String(item.id) } })
+  void router.push({ path: "/send", query: { template_id: String(item.id) } })
 }
 
 onMounted(load)
