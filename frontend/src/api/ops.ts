@@ -83,24 +83,10 @@ export function listUncertain(query: PageQuery = {}, signal?: AbortSignal): Prom
   return apiRequest<OpsPage<UncertainItem>>(`/admin/chunks/uncertain?${pageParams(query)}`, { method: "GET", signal })
 }
 
-/**
- * 与生成契约 UncertainResolutionModel 的唯一差异：契约因服务端默认值 1 把
- * effect_generation 标为必选，本类型历史上标为可选；为不收紧既有消费方保留手写。
- */
-export interface UncertainResolutionItem {
-  id: number
-  chunk_id: number
-  batch_id: number
-  action: string
-  state: UncertainResolutionState
-  proposer_account_id: number
-  confirmer_account_id: number | null
-  child_batch_id: number | null
-  source_dept?: string | null
-  source_channel?: string | null
-  source_category?: string | null
-  effect_generation?: number
-  effect_error?: string | null
+// 兼容未返回默认 effect_generation 的响应。
+type Resolution = components["schemas"]["UncertainResolutionModel"]
+export type UncertainResolutionItem = Omit<Resolution, "effect_generation"> & {
+  effect_generation?: Resolution["effect_generation"]
 }
 
 export const proposeUncertainResolution = (chunkId: number, action: UncertainResolutionAction) =>

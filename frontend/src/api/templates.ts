@@ -5,11 +5,7 @@ export type TemplateState = components["schemas"]["Template"]["vendor_state"]
 /** 契约未提供命名 schema，取 Template.var_specs 的内联元素类型。 */
 export type VarSpec = components["schemas"]["Template"]["var_specs"][number]
 export type SmsTemplate = components["schemas"]["Template"]
-export interface TemplatePayload {
-  name: string
-  content: string
-  var_specs: VarSpec[]
-}
+export type TemplatePayload = Pick<SmsTemplate, "name" | "content" | "var_specs">
 
 export const listTemplates = (signal?: AbortSignal) =>
   apiRequest<SmsTemplate[]>("/templates", { method: "GET", signal })

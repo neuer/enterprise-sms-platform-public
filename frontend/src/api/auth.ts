@@ -1,6 +1,7 @@
 import { AUTH_JSON_MAX_BYTES, HttpBodyError, fetchJsonWithDeadline } from "./httpDeadline"
 import { detectSessionMode, type SessionMode } from "./sessionMode"
 import { beginRefreshTabBinding, clearRefreshTabBinding, getRefreshTabBinding, getSessionMode } from "./sessionTokens"
+import type { components } from "./types.gen"
 
 export type { SessionMode }
 
@@ -13,13 +14,9 @@ const AUTH_REQUEST_TIMEOUT_MS = 30_000
 export const PASSWORD_AUTH_REQUEST_TIMEOUT_MS = 55_000
 const REFRESH_REQUEST_TIMEOUT_MS = 10_000
 
-export type UserRole = "admin" | "approver" | "operator" | "viewer"
-
-export interface AuthProvider {
-  code: string
-  name: string
-  auth_flow: "password" | "redirect"
-}
+export type PlatformUser = components["schemas"]["AuthUser"]
+export type UserRole = PlatformUser["role"]
+export type AuthProvider = components["schemas"]["AuthProvider"]
 
 export interface PasswordPolicy {
   min_length: number
@@ -29,39 +26,10 @@ export interface PasswordPolicy {
   description: string
 }
 
-export interface PlatformUser {
-  account_id: number
-  identity_id: number
-  provider_code: string
-  username: string
-  display_name: string
-  dept: string
-  role: UserRole
-}
-
-export interface RefreshLoginSuccess {
-  session_mode: "refresh"
-  token: string
-  expires_in: number
-  refresh_expires_in: number
-  user: PlatformUser
-}
-
-export interface AccessOnlyLoginSuccess {
-  session_mode: "access_only"
-  token: string
-  expires_in: number
-  user: PlatformUser
-}
-
-export type LoginSuccess = RefreshLoginSuccess | AccessOnlyLoginSuccess
-
-export interface PasswordChangeRequired {
-  change_token: string
-  expires_in: 600
-  next_action: "change_password"
-}
-
+export type RefreshLoginSuccess = components["schemas"]["RefreshLoginSuccess"]
+export type AccessOnlyLoginSuccess = components["schemas"]["AccessOnlyLoginSuccess"]
+export type LoginSuccess = components["schemas"]["LoginSuccess"]
+export type PasswordChangeRequired = components["schemas"]["PasswordChangeRequired"]
 export type LoginResponse = LoginSuccess | PasswordChangeRequired
 
 interface ApiErrorBody {

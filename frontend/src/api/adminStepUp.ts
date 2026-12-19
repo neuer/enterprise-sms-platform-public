@@ -1,29 +1,13 @@
 import { PASSWORD_AUTH_REQUEST_TIMEOUT_MS } from "./auth"
 import { apiRequest } from "./client"
+import type { components } from "./types.gen"
 
-export type AdminOperation =
-  | "config_update"
-  | "security_daily_config_update"
-  | "app_create"
-  | "app_update"
-  | "app_disable"
-  | "app_rotate_key"
-  | "app_revoke_old_key"
-  | "app_rotate_callback_secret"
-  | "user_create_admin"
-  | "user_role_change"
-  | "user_password_reset"
-  | "user_status_change"
-  | "provider_role_mapping_change"
-  | "provider_save_draft"
-  | "provider_enable_disable"
-export interface AdminIntent {
-  operation: AdminOperation
-  target_id: string
-  parameters: Record<string, unknown>
-}
+type StepUpRequest = components["schemas"]["AdminStepUpRequest"]
+export type AdminOperation = StepUpRequest["operation"]
+export type AdminIntent = Pick<StepUpRequest, "operation" | "target_id" | "parameters">
+
 export async function issueAdminStepUp(intent: AdminIntent, password: string): Promise<string> {
-  const result = await apiRequest<{ token: string; expires_in: number }>(
+  const result = await apiRequest<components["schemas"]["AdminStepUpResponse"]>(
     "/admin/step-up",
     {
       method: "POST",

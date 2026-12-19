@@ -27,20 +27,12 @@ from app.services.raw_spill import (
     RawSpillStore,
     SpillQuotaExceeded,
     capture_reservation_bytes,
+    discard_header_only_stream,
+    manage_raw_spill_stream,
     max_internal_frames,
 )
-from app.services.reply_ingest import (
-    ReplyIngestService,
-)
-from app.services.reply_ingest import (
-    _discard_unused_stream as discard_unused_reply,
-)
-from app.services.report_ingest import (
-    ReportIngestService,
-)
-from app.services.report_ingest import (
-    _discard_unused_stream as discard_unused_report,
-)
+from app.services.reply_ingest import ReplyIngestService
+from app.services.report_ingest import ReportIngestService
 from app.settings import (
     RAW_SPILL_CAPTURE_OVERHEAD_BYTES,
     RAW_SPILL_CONTROL_FRAME_BUDGET_BYTES,
@@ -446,8 +438,8 @@ def test_discard_unused_does_not_drop_announced_stream(tmp_path: Path) -> None:
     stream.announce(http_status=429, content_encoding="identity")
     assert stream.has_announced is True
     assert stream.has_captured_bytes is False
-    discard_unused_report(stream)
-    discard_unused_reply(stream)
+    with manage_raw_spill_stream(stream):
+        discard_header_only_stream(stream)
     assert stream.path.exists()
     assert store.list_reservations()
     recovered = store.list_pending_streams(make_crypto(b"r"))

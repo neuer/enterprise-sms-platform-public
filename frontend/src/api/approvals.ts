@@ -11,39 +11,9 @@ export type ApprovalAction = "approve" | "reject"
 
 export type ApprovalCounts = components["schemas"]["ApprovalCounts"]
 
-/**
- * 契约 components.schemas.ApprovalListItem 的 category 为宽松 string；前端按审批业务实际
- * 窄化为 Category（notice/market），CategoryTag 的 MessageCategory prop 与 laneLabel(Category)
- * 均依赖该窄化，直接替换为生成类型会破坏视图类型兼容，故保留手写。
- */
-export interface ApprovalListItem {
-  id: number
-  batch_no: string
-  category: Category
-  applicant: string
-  applicant_account_id: number | null
-  dept: string
-  total: number
-  segments: number
-  estimated_segments: number
-  scheduled_at: string | null
-  trigger_threshold: number | null
-  trigger_threshold_source: "snapshot" | "legacy_unknown"
-  status: ApprovalStatus
-  approver: string | null
-  reason: string | null
-  expires_at: string
-  decided_at: string | null
-  created_at: string
-  batch_status: string
-  deferred_reason: string | null
-  generation: number
-}
-
-/** 同 ApprovalListItem：契约 ApprovalDetail 的 category 同为 string，保留手写以维持 Category 窄化。 */
-export interface ApprovalDetail extends ApprovalListItem {
-  content: string
-}
+// 审批只涉及通知和营销，沿用页面对 category 的窄类型。
+export type ApprovalListItem = components["schemas"]["ApprovalListItem"] & { category: Category }
+export type ApprovalDetail = components["schemas"]["ApprovalDetail"] & { category: Category }
 
 export interface ApprovalQuery {
   status: ApprovalStatus

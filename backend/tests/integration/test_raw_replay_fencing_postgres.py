@@ -825,3 +825,38 @@ async def test_mark_error_cannot_promote_persisted_never_eligibility() -> None:
                     {"ids": raw_ids},
                 )
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["report", "reply"])
+async def test_raw_writes_reject_other_source_even_with_current_lease(source: str) -> None:
+    """即使持有同一租约，也不得跨来源修改索引或结束处理。"""
+
+    database_url = make_url(os.environ["OUTBOX_POSTGRES_DSN"])
+    settings = _settings(database_url)
+    reports, replies = SqlReportRepository(settings), SqlReplyRepository(settings)
+    owner, other = (reports, replies) if source == "report" else (replies, reports)
+    raw_id = await owner.persist_raw(
+        payload_enc=b"ciphertext-only",
+        payload_sha256="c" * 64,
+        key_version=1,
+        http_status=200,
+        content_encoding="identity",
+        custom_ids=[],
+        item_count=0,
+    )
+    lease = owner._leases[raw_id]
+    try:
+        with pytest.raises(RawLeaseLost):
+            await other.update_metadata(raw_id, custom_ids=[], item_count=1, lease=lease)
+        with pytest.raises(RawLeaseLost):
+            await other.mark_processed(raw_id, lease=lease, system_audit_intent=True)
+        with pytest.raises(RawLeaseLost):
+            await other.mark_error(raw_id, "ValueError", lease=lease)
+        await owner.mark_processed(raw_id)
+        assert raw_id not in owner._leases
+    finally:
+        async with owner._engine().begin() as connection:
+            await connection.execute(
+                text("DELETE FROM raw_vendor_log WHERE id=:id"), {"id": raw_id}
+            )
