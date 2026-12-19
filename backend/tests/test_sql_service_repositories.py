@@ -811,7 +811,6 @@ async def test_blacklist_repository_persists_hmac_rows_and_count_only_audit(
             FakeResult(rows=[]),
             FakeResult(),
             FakeResult(),
-            FakeResult(),
             FakeResult(rows=[{"database_user": "sms_accept", "txid": 7}]),
             FakeResult(),
             FakeResult(),
@@ -921,13 +920,18 @@ async def test_blacklist_rotation_renames_canonical_digest_and_replaces_aliases(
     update_sql, update_params = next(
         call for call in connection.calls if "UPDATE blacklist SET" in call[0]
     )
-    assert update_params[0]["current"] == "a" * 64  # type: ignore[index]
-    assert update_params[0]["canonical"] == "b" * 64  # type: ignore[index]
+    assert isinstance(update_params, dict)
+    assert update_params["current"] == ["a" * 64]
+    assert update_params["canonical"] == ["b" * 64]
     alias_call = next(
         call for call in connection.calls if "INSERT INTO blacklist_hmac_alias" in call[0]
     )
     assert "INSERT INTO blacklist_hmac_alias" in alias_call[0]
-    assert {row["digest"] for row in alias_call[1]} == {"a" * 64, "b" * 64}  # type: ignore[union-attr]
+    assert alias_call[1] == {
+        "canonical": ["b" * 64, "b" * 64],
+        "version": [1, 2],
+        "digest": ["a" * 64, "b" * 64],
+    }
 
 
 @pytest.mark.asyncio

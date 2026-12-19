@@ -268,7 +268,6 @@ async def test_sql_optout_reprotects_phone_and_persists_all_hmac_aliases() -> No
             FakeResult(rows=[]),
             FakeResult(),
             FakeResult(),
-            FakeResult(),
             FakeResult(rows=[{"database_user": "sms_accept", "txid": 7}]),
             FakeResult(),
             FakeResult(),
@@ -297,7 +296,9 @@ async def test_sql_optout_reprotects_phone_and_persists_all_hmac_aliases() -> No
     alias_call = next(
         call for call in connection.calls if "INSERT INTO blacklist_hmac_alias" in call[0]
     )
-    assert len(alias_call[1]) == 2
+    assert isinstance(alias_call[1], dict)
+    assert alias_call[1]["version"] == [1, 2]
+    assert len(alias_call[1]["digest"]) == 2
     audit_call = connection.calls[-1]
     assert "INSERT INTO audit_log" in audit_call[0]
     assert "phone" not in str(audit_call[1].get("after"))
@@ -348,7 +349,6 @@ async def test_sql_optout_audit_failure_propagates(
             ),
             FakeResult(),
             FakeResult(rows=[]),
-            FakeResult(),
             FakeResult(),
             FakeResult(),
             FakeResult(rows=[{"database_user": "sms_accept", "txid": 7}]),

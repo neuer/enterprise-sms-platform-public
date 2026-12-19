@@ -138,6 +138,27 @@ async def test_blacklist_add_deduplicates_to_hmac_and_audits_count_only() -> Non
 
 
 @pytest.mark.asyncio
+async def test_large_blacklist_can_cancel_before_any_write_or_cache_invalidation() -> None:
+    repository, cache = FakeRepository(), FakeCache()
+    service = BlacklistService(repository, cache, make_rotated_crypto())
+    task = asyncio.create_task(
+        service.add(
+            [f"15{index:09d}" for index in range(2_000)],
+            source="import",
+            remark=None,
+            principal=PRINCIPAL,
+            ip="10.0.0.8",
+        )
+    )
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not repository.entries and not repository.audits
+    assert cache.invalidations == 0
+
+
+@pytest.mark.asyncio
 async def test_blacklist_add_reports_updated_when_hmac_already_listed() -> None:
     repository = FakeRepository()
     service = BlacklistService(repository, FakeCache(), make_crypto(b"b"))

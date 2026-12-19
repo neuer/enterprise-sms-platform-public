@@ -316,7 +316,10 @@ class BlacklistService:
             suffix = f" 等共 {len(invalid_lines)}" if len(invalid_lines) > 5 else ""
             raise ValueError(f"第 {shown}{suffix} 行号码格式错误，应为 11 位手机号")
         entries_by_hmac: dict[str, BlacklistEntry] = {}
-        for phone in phones:
+        for index, phone in enumerate(phones):
+            # 先在缓存锁和数据库事务外分段准备，避免大批量加密占满事件循环。
+            if index and index % 500 == 0:
+                await asyncio.sleep(0)
             result = self.crypto.protect_new_phone(phone, table="blacklist", seen=entries_by_hmac)
             if result is None:
                 continue
