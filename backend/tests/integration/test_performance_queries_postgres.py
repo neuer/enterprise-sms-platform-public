@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from app.core.jobtrack import JobSpec
 from app.services.approval_repository import SqlApprovalRepository
 from app.services.batch_query import BatchAccessScope, BatchQueryService
+from app.services.blacklist import BLACKLIST_DIGESTS_SQL, BLACKLIST_HITS_SQL
 from app.services.blacklist_repository import SqlBlacklistRepository
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.current_alerts_repository import SqlCurrentAlertRepository
@@ -209,6 +210,61 @@ def _plan_nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
         node,
         *(descendant for child in node.get("Plans", []) for descendant in _plan_nodes(child)),
     ]
+
+
+async def test_blacklist_point_lookup_matches_snapshot_without_scanning_alias_table(
+    facts: Any,
+) -> None:
+    """下发复核与全量缓存命中相同的摘要，允许无别名及不连续的历史版本。"""
+
+    bound, crypto, _, _ = facts
+    for table in ("blacklist", "blacklist_hmac_alias"):
+        await bound.execute(
+            text(f"CREATE TEMP TABLE {table} (LIKE public.{table} INCLUDING ALL) ON COMMIT DROP")
+        )
+    missing = "f" * 64
+    assert not (await bound.execute(text(BLACKLIST_HITS_SQL), {"digests": [missing]})).all()
+    owner = crypto.protect_phone(f"15{1:09d}", table="blacklist")
+    await bound.execute(
+        text(
+            "INSERT INTO blacklist(phone_hmac,phone_enc,phone_mask,key_version,created_by) "
+            "VALUES (:digest,:enc,:mask,:version,'tester')"
+        ),
+        {
+            "digest": owner.phone_hmac, "enc": owner.phone_enc,
+            "mask": owner.phone_mask, "version": owner.key_version,
+        },
+    )
+    # 仅在临时索引表构造无号码内容的合成键。主键首列分布取稀疏版本。
+    await bound.execute(
+        text(
+            """
+            INSERT INTO blacklist_hmac_alias(blacklist_digest,hmac_key_version,hmac_digest)
+            SELECT lpad(to_hex(i),64,'0'),v,lpad(to_hex(10000*v+i),64,'0')
+            FROM generate_series(1,4000) i CROSS JOIN (VALUES (1),(19),(32767)) AS ring(v)
+            """
+        )
+    )
+    await bound.execute(text("ANALYZE blacklist_hmac_alias"))
+    candidates = [owner.phone_hmac, missing, *(f"{10000*v+27:064x}" for v in (1, 19, 32767))]
+    params = {"digests": candidates}
+    expected = await bound.execute(
+        text(
+            f"SELECT hmac_digest FROM ({BLACKLIST_DIGESTS_SQL}) AS snapshot "
+            "WHERE hmac_digest=ANY(CAST(:digests AS char(64)[]))"
+        ),
+        params,
+    )
+    hits = await bound.execute(text(BLACKLIST_HITS_SQL), params)
+    assert set(hits.scalars()) == set(expected.scalars()) == set(candidates) - {missing}
+    plan = await bound.scalar(
+        text("EXPLAIN (ANALYZE, FORMAT JSON) " + BLACKLIST_HITS_SQL), params
+    )
+    assert not any(
+        node.get("Relation Name") == "blacklist_hmac_alias"
+        and node["Node Type"] == "Seq Scan" and node["Actual Loops"]
+        for node in _plan_nodes(plan[0]["Plan"])
+    )
 
 
 async def test_ready_day_reads_markers_without_scanning_messages(facts: Any) -> None:
