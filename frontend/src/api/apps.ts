@@ -1,7 +1,6 @@
 import { adminStepUpHeaders } from "./adminStepUp"
 import { apiRequest } from "./client"
-import type { MessageCategory } from "../lib/labels"
-import type { components } from "./types.gen"
+import type { components, paths } from "./types.gen"
 
 export type FrequencyOverride = components["schemas"]["FrequencyOverride"]
 
@@ -27,67 +26,16 @@ export function parseFrequencyOverride(input: string): FrequencyOverride | null 
   return Object.fromEntries(entries) as FrequencyOverride
 }
 
-/**
- * 与生成契约 App 的实质差异：契约把 default_sign、freq_override、allowed_ips、
- * ip_allowlist_exempt_until、unlimited_quota_exempt_until、admission_exempt_note、
- * callback_url、old_key_prefix、old_key_expires_at 标为可选（服务端默认值所致）；
- * 运行时响应恒返回这些字段，本类型按实际响应收紧为必选，故保留手写。
- */
-export interface ManagedApp {
-  id: number
-  name: string
-  dept: string
-  allowed_categories: MessageCategory[]
-  default_sign: string | null
-  daily_quota: number
-  rate_limit_per_min: number
-  recipient_limit_per_min: number
-  segment_limit_per_min: number
-  max_in_flight_chunks: number
-  allow_market_api_bulk: boolean
-  blacklist_check: boolean
-  freq_override: FrequencyOverride | null
-  allowed_ips: string[]
-  /** 只读。仅已确认且已完成受控迁移的原空名单生效。 */
+type AppRecord = components["schemas"]["App"]
+type AppUpdate = paths["/api/v1/web/admin/apps/{id}"]["put"]["requestBody"]["content"]["application/json"]
+
+// 页面按运行时响应读取全部字段，只有迁移标志允许缺省，不能作为可写字段。
+export type ManagedApp = Required<Omit<AppRecord, "catalog_unrestricted_source">> & {
   catalog_unrestricted_source?: boolean
-  ip_allowlist_exempt_until: string | null
-  unlimited_quota_exempt_until: string | null
-  admission_exempt_note: string | null
-  callback_url: string | null
-  callback_report_enabled: boolean
-  status: 0 | 1
-  /** 当前 API Key 的 8 位前缀（非密元数据；已停用应用为字面量 revoked0） */
-  api_key_prefix: string
-  /** 宽限期旧 Key 前缀；null 表示无旧 Key */
-  old_key_prefix: string | null
-  /** 宽限期旧 Key 到期时间（ISO）；null 表示无旧 Key */
-  old_key_expires_at: string | null
-  callback_secret_configured: boolean
-  created_at: string
-  updated_at: string
 }
 
-export interface AppPayload {
-  name?: string
-  dept: string
-  allowed_categories: MessageCategory[]
-  default_sign: string | null
-  daily_quota: number
-  rate_limit_per_min: number
-  recipient_limit_per_min: number
-  segment_limit_per_min: number
-  max_in_flight_chunks: number
-  allow_market_api_bulk: boolean
-  blacklist_check: boolean
-  freq_override: FrequencyOverride | null
-  allowed_ips: string[]
-  ip_allowlist_exempt_until: string | null
-  unlimited_quota_exempt_until: string | null
-  admission_exempt_note: string | null
-  callback_url: string | null
-  callback_report_enabled: boolean
-  status?: 0 | 1
-}
+// 表单总是提交完整配置。名称只在新建时必填，状态可省略。
+export type AppPayload = Required<Omit<AppUpdate, "status">> & Pick<AppUpdate, "status"> & { name?: string }
 
 const MAX_RECIPIENTS_PER_REQUEST = 10_000
 

@@ -237,14 +237,19 @@ def test_single_spa_consumes_required_runtime_and_approval_facts() -> None:
     send = read("frontend/src/views/SendView.vue")
     apps = read("frontend/src/views/AppManagementView.vue")
 
-    for field in (
-        "segments",
-        "estimated_segments",
-        "scheduled_at",
-        "trigger_threshold",
-        "trigger_threshold_source",
-    ):
-        assert field in approval_api
+    generated = read("frontend/src/api/types.gen.ts")
+    for model in ("ApprovalListItem", "ApprovalDetail"):
+        assert f'export type {model} = components["schemas"]["{model}"]' in approval_api
+        fields = re.search(rf"\b{model}:\s*\{{(.*?)\n\s*\}};", generated, re.S)
+        assert fields is not None, model
+        for field in (
+            "segments",
+            "estimated_segments",
+            "scheduled_at",
+            "trigger_threshold",
+            "trigger_threshold_source",
+        ):
+            assert re.search(rf"\b{field}\s*:", fields[1]), (model, field)
     # 审批规则展示由 approval-view 组件用例验证，不绑定函数或文件位置。
 
     assert "channel_monitor" in dashboard

@@ -1,43 +1,14 @@
 import { apiRequest, authorizedBlob, ApiRequestError, DOWNLOAD_TIMEOUT_MS } from "./client"
 import type { paths } from "./types.gen"
 
-/**
- * 契约类型逐步迁移说明：`types.gen.ts` 由 `npm run gen:api-types` 从根 openapi.yaml
- * 生成（CI 对生成产物做零漂移门禁，禁止手改）。src/api/ 下其余手写 interface 后续按
- * 模块逐个替换为 paths/operations 生成类型引用，迁移时以 SendResult 为范例。
- */
-
 export type Category = "notice" | "market"
 
-export interface SegmentPart {
-  used: number
-  capacity: number
-  partial: boolean
-}
-
-export interface QuotaSummary {
-  used: number
-  limit: number
-  remaining: number | null
-}
-
-/**
- * 对应 POST /api/v1/web/billing/preview 200 的内联响应（无命名 schema）。
- * 契约把 deferred_reason/quota 标为可选（服务端默认值所致），本类型按运行时
- * 恒返回收紧为必选，故保留手写；SegmentPart/QuotaSummary 同为内联匿名对象，无生成对应物。
- */
-export interface BillingPreview {
-  final_length: number
-  est_segments: number
-  quota_cost: number
-  segment_parts: SegmentPart[]
-  next_segment_at: number
-  approval_required: boolean
-  unsubscribe_appended: boolean
-  final_content: string
-  deferred_reason: string | null
-  quota: QuotaSummary | null
-}
+// 预览始终返回 deferred_reason 和 quota，值可为 null，字段不可省略。
+export type BillingPreview = Required<
+  paths["/api/v1/web/billing/preview"]["post"]["responses"]["200"]["content"]["application/json"]
+>
+export type SegmentPart = BillingPreview["segment_parts"][number]
+export type QuotaSummary = NonNullable<BillingPreview["quota"]>
 
 /**
  * 导入任务状态：逐字段对应 GET /api/v1/web/messages/import/{import_id} 200

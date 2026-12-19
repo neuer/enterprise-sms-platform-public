@@ -1,4 +1,4 @@
-"""状态报告原始密文落地、解析回写与 unmatched 保留。"""
+"""回执和上行回复共用的原报文采集流程，以及回执解析和业务回写。"""
 
 from __future__ import annotations
 
@@ -7,18 +7,21 @@ import hashlib
 import logging
 import re
 import time
-from collections.abc import Callable, Mapping, Sequence
+from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, ClassVar, Protocol
 from zoneinfo import ZoneInfo
 
-from app.services.alert import alert_reference, emit_alert_best_effort
+from app.services.alert import AlertSink, alert_reference
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.masking import mask_phone_text
+from app.services.raw_capture_alerts import RawCaptureAlerts, RawSource
 from app.services.raw_lease import (
     MarkProcessedOptions,
+    RawLeaseHeartbeat,
     RawLeaseLost,
     RawProcessingLease,
     bind_raw_lease_heartbeat,
@@ -34,7 +37,6 @@ from app.services.raw_spill import (
     RawSpillStore,
     RecoverRoundBudget,
     SpillQuotaExceeded,
-    discard_header_only_stream,
     durable_persist_capture_state,
     is_non_replayable_capture,
     iter_records_for_recover,
@@ -59,12 +61,6 @@ if TYPE_CHECKING:
 
 VENDOR_LOCAL_TIME = re.compile(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?")
 SHANGHAI_TIMEZONE = ZoneInfo("Asia/Shanghai")
-
-
-def _discard_unused_stream(stream: object) -> None:
-    """仅释放 announce 前的 header-only 租约；已 announce 的捕获留给恢复。"""
-
-    discard_header_only_stream(stream)
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,7 +102,7 @@ class ReportGateway(Protocol):
     async def get_report_raw(self, body_sink: object | None = None) -> RawPulledPayload: ...
 
 
-class ReportRepository(Protocol):
+class RawRepository(Protocol):
     async def persist_raw(self, **values: object) -> int: ...
 
     async def update_metadata(
@@ -119,16 +115,6 @@ class ReportRepository(Protocol):
     ) -> None: ...
 
     async def filter_known_custom_ids(self, custom_ids: list[str]) -> list[str]: ...
-
-    async def apply_report(
-        self,
-        raw_id: int,
-        report: ProtectedReport,
-    ) -> ReportApplyResult | None: ...
-
-    async def failure_rate_candidate(self, batch_id: int) -> FailureRateAlert | None: ...
-
-    async def persist_unmatched(self, raw_id: int, report: ProtectedReport) -> None: ...
 
     async def mark_processed(
         self,
@@ -148,28 +134,32 @@ class ReportRepository(Protocol):
     ) -> None: ...
 
 
-class AlertEmitter(Protocol):
-    async def emit(
+class ReportRepository(RawRepository, Protocol):
+    async def apply_report(
         self,
-        *,
-        alert_type: str,
-        level: str,
-        title: str,
-        detail: dict[str, object],
-        dedup_key: str,
-    ) -> None: ...
+        raw_id: int,
+        report: ProtectedReport,
+    ) -> ReportApplyResult | None: ...
+
+    async def failure_rate_candidate(self, batch_id: int) -> FailureRateAlert | None: ...
+
+    async def persist_unmatched(self, raw_id: int, report: ProtectedReport) -> None: ...
 
 
-def _normalized(item: Mapping[str, object]) -> dict[str, object]:
+def normalize_vendor_item(item: Mapping[str, object]) -> dict[str, object]:
     return {str(key).strip(): value for key, value in item.items()}
 
 
-def _collect_vendor_custom_ids(data: Sequence[Mapping[str, object]]) -> list[str]:
+def collect_vendor_custom_ids(data: Sequence[Mapping[str, object]]) -> list[str]:
     """逐条校验 customId；非法或空值跳过，避免一条坏数据打断整批索引。"""
 
     collected: set[str] = set()
     for item in data:
-        raw = _normalized(item).get("customId")
+        # 与逐条解析的键名去空白规则一致，后者覆盖前者，索引阶段无须复制整条记录。
+        raw = None
+        for key, value in item.items():
+            if str(key).strip() == "customId":
+                raw = value
         if not isinstance(raw, str):
             continue
         try:
@@ -179,6 +169,34 @@ def _collect_vendor_custom_ids(data: Sequence[Mapping[str, object]]) -> list[str
         if normalized:
             collected.add(normalized)
     return sorted(collected)
+
+
+def parse_vendor_time(raw: str, field: str) -> datetime:
+    """保留厂商显式时区；只允许规定的无时区格式按上海时间解释。"""
+
+    try:
+        timestamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError(f"{field} format is invalid") from None
+    if timestamp.tzinfo is None:
+        if VENDOR_LOCAL_TIME.fullmatch(raw) is None:
+            raise ValueError(f"{field} must include timezone")
+        timestamp = timestamp.replace(tzinfo=SHANGHAI_TIMEZONE)
+    if timestamp.utcoffset() is None:
+        raise ValueError(f"{field} timezone must define an offset")
+    return timestamp
+
+
+def inbound_task_id(crypto: CryptoService, value: object) -> tuple[str, str]:
+    """空或非法 taskId 仍保留事件；原值仅在内存参与去重，持久化只用伪标识。"""
+
+    if not isinstance(value, str):
+        raise ValueError("taskId must be a string")
+    normalized = value.strip()
+    try:
+        return protect_vendor_task_id(crypto, normalized)
+    except ValueError:
+        return normalized, degrade_vendor_identifier(crypto, normalized, domain="vendor-task-id")
 
 
 def _message_status(report_status: int) -> str:
@@ -218,7 +236,7 @@ def _report_event_key(
 def parse_report_item(crypto: CryptoService, item: Mapping[str, object]) -> ProtectedReport:
     """将单条 GetReport 明文项立即保护为无明文手机号的报告事实对象。"""
 
-    value = _normalized(item)
+    value = normalize_vendor_item(item)
     required = {
         "taskId",
         "customId",
@@ -237,16 +255,7 @@ def parse_report_item(crypto: CryptoService, item: Mapping[str, object]) -> Prot
     raw_report_time = value["reportTime"]
     if not isinstance(raw_report_time, str):
         raise ValueError("reportTime must be a string")
-    try:
-        report_time = datetime.fromisoformat(raw_report_time.replace("Z", "+00:00"))
-    except ValueError:
-        raise ValueError("reportTime format is invalid") from None
-    if report_time.tzinfo is None:
-        if VENDOR_LOCAL_TIME.fullmatch(raw_report_time) is None:
-            raise ValueError("reportTime must include timezone")
-        report_time = report_time.replace(tzinfo=SHANGHAI_TIMEZONE)
-    if report_time.utcoffset() is None:
-        raise ValueError("reportTime timezone must define an offset")
+    report_time = parse_vendor_time(raw_report_time, "reportTime")
     phone = str(value["phone"])
     # 报告携带的号码密文只在 unmatched_report 的授权导出边界解密；
     # 匹配报告使用 sms_message 原始四元组，不解密该副本。
@@ -254,24 +263,7 @@ def parse_report_item(crypto: CryptoService, item: Mapping[str, object]) -> Prot
     hmac_candidates = crypto.hmac_candidates(phone)
     phone_hmacs = tuple(hmac_candidates.values())
     report_desc = mask_phone_text(str(value["reportDescription"]))[:128]
-    raw_task_value = value["taskId"]
-    if not isinstance(raw_task_value, str):
-        raise ValueError("taskId must be a string")
-    normalized_task = raw_task_value.strip()
-    try:
-        raw_task_id, vendor_task_id = protect_vendor_task_id(
-            crypto,
-            normalized_task,
-        )
-    except ValueError:
-        # 空/非法 taskId 不再整条丢弃：匹配不依赖 taskId，原值只进入
-        # 事件摘要与 HMAC 伪标识，报告事实照常保留。
-        raw_task_id = normalized_task
-        vendor_task_id = degrade_vendor_identifier(
-            crypto,
-            normalized_task,
-            domain="vendor-task-id",
-        )
+    raw_task_id, vendor_task_id = inbound_task_id(crypto, value["taskId"])
     raw_custom_value = value["customId"]
     if not isinstance(raw_custom_value, str):
         raise ValueError("customId must be a string")
@@ -316,42 +308,379 @@ def parse_report_item(crypto: CryptoService, item: Mapping[str, object]) -> Prot
     )
 
 
-def _as_int(value: object) -> int:
-    if isinstance(value, bool):
-        return int(value)
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str) and value:
-        return int(value)
-    return 0
-
-
-def _attr_int(target: object, name: str) -> int:
-    return _as_int(getattr(target, name, 0))
-
-
-
 LOGGER = logging.getLogger(__name__)
 
 
-class ReportIngestService:
-    """先提交 raw 密文，再解析；任何解析错误保留 processed=false。"""
+class RawIngestService[Gateway, Repository: RawRepository](ABC):
+    """按来源隔离采集和恢复。加密落库成功后，才把解析交给对应的业务处理器。"""
+
+    _source: ClassVar[RawSource]
+    _operation: ClassVar[str]
+    _logger: ClassVar[logging.Logger]
 
     def __init__(
         self,
-        gateway: ReportGateway | None,
-        repository: ReportRepository,
+        gateway: Gateway | None,
+        repository: Repository,
         crypto: CryptoService,
         *,
-        alerts: AlertEmitter | None = None,
+        alerts: AlertSink | None = None,
         spill: RawSpillStore | None = None,
     ) -> None:
         self.gateway = gateway
         self.repository = repository
         self.crypto = crypto
         self.alerts = alerts
+        self.capture_alerts = RawCaptureAlerts(self._source, alerts, self._logger)
         self.spill = spill
         self._spill_degraded = False
+
+    @abstractmethod
+    def _pull(self, gateway: Gateway, stream: RawSpillStream | None) -> Awaitable[RawPulledPayload]:
+        """只向当前来源的厂商接口拉取一次。"""
+
+    @abstractmethod
+    async def process_existing(self, raw_id: int, data: object) -> int:
+        """解析已独立提交的原报文。"""
+
+    @abstractmethod
+    def _parse(self, item: Mapping[str, object]) -> object:
+        """按来源进行单条解析和敏感数据保护。"""
+
+    def validate_existing(self, data: object) -> None:
+        """重评估复用当前逐项解析器，只在内存校验，不写业务事实。"""
+
+        if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
+            raise VendorProtocolError(f"{self._operation}.data must be an object array")
+        for item in data:
+            try:
+                self._parse(item)
+            except (ValueError, KeyError, TypeError):
+                raise VendorProtocolError(f"vendor {self._source} item parsing failed") from None
+
+    async def _index_items(
+        self, raw_id: int, data: object, lease: RawProcessingLease | None
+    ) -> list[dict[str, object]]:
+        """轮询、恢复和重放都重建索引，使已知 customId 可供核对未知发送结果。"""
+
+        if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
+            raise ValueError(f"{self._operation}.data must be an object array")
+        custom_ids = await self.repository.filter_known_custom_ids(collect_vendor_custom_ids(data))
+        await self.repository.update_metadata(
+            raw_id,
+            custom_ids=custom_ids,
+            item_count=len(data),
+            **({} if lease is None else {"lease": lease}),
+        )
+        return data
+
+    async def _finish_raw(
+        self,
+        raw_id: int,
+        skipped: int,
+        *,
+        beat: RawLeaseHeartbeat | None,
+        lease: RawProcessingLease | None,
+        system_audit_intent: bool,
+    ) -> None:
+        """有坏条目时保留原报文待重放，全部完成才在有效租约下写成功终态。"""
+
+        if skipped:
+            await self.repository.mark_error(
+                raw_id, f"skipped {skipped} invalid {self._source} items", lease=lease
+            )
+            await self.capture_alerts.skipped(raw_id, skipped)
+            return
+        options: MarkProcessedOptions = {}
+        if lease is not None:
+            options["lease"] = lease
+        if system_audit_intent:
+            options["system_audit_intent"] = True
+        if beat is not None:
+            beat.raise_if_lost()
+        await self.repository.mark_processed(raw_id, **options)
+
+    async def _persist_lost_payload(
+        self,
+        raw_payload: bytes,
+        *,
+        status_code: int,
+        complete: bool,
+        stream: RawSpillStream | None = None,
+    ) -> None:
+        # raw_vendor_log.http_status 约束为 100..599；异常路径缺失或越界时
+        # 记 200（响应体已被读到才可能超限），否则兜底落库必然违约失败。
+        if not 100 <= status_code <= 599:
+            status_code = 200
+        capture_state = CAPTURE_COMPLETE_TOO_LARGE if complete else CAPTURE_TRUNCATED
+        raw_id = await self._commit_raw(
+            raw_payload,
+            http_status=status_code,
+            content_encoding="identity",
+            capture_state=capture_state,
+            stream=stream,
+        )
+        await self._mark_capture_error(raw_id, capture_state)
+
+    async def _mark_capture_error(self, raw_id: int, capture_state: str) -> None:
+        """当轮拉取与崩溃恢复对同一类异常保留相同的失败原因和告警。"""
+
+        if capture_state == CAPTURE_TRUNCATED:
+            await self.repository.mark_error(
+                raw_id, f"{self._source} truncated vendor response beyond recovery limit"
+            )
+            await self.capture_alerts.truncated()
+        elif capture_state == CAPTURE_PROTOCOL_INVALID:
+            await self.repository.mark_error(
+                raw_id, f"{self._source} protocol-invalid vendor response"
+            )
+            await self.capture_alerts.protocol_invalid()
+        elif capture_state == CAPTURE_COMPLETE_TOO_LARGE:
+            await self.repository.mark_error(
+                raw_id, f"{self._source} oversized payload persisted after consume gap"
+            )
+            await self.capture_alerts.oversized_complete()
+        elif capture_state == CAPTURE_UNKNOWN_LEGACY:
+            await self.repository.mark_error(
+                raw_id, f"{self._source} unknown-legacy unauthenticated spill"
+            )
+            await self.capture_alerts.unknown_legacy()
+
+    async def _spill_write(
+        self,
+        *,
+        payload_sha256: str,
+        key_version: int,
+        http_status: int,
+        content_encoding: str,
+        payload_enc: bytes,
+        capture_state: str = CAPTURE_COMPLETE,
+    ) -> Path | None:
+        """secondary spill 必须回报成败；失败只告警，不得当作已形成持久副本。"""
+
+        if self.spill is None:
+            return None
+        try:
+            return self.spill.write(
+                source=self._source,
+                payload_sha256=payload_sha256,
+                key_version=key_version,
+                http_status=http_status,
+                content_encoding=content_encoding,
+                payload_enc=payload_enc,
+                crypto=self.crypto,
+                capture_state=capture_state,
+            )
+        except SpillQuotaExceeded:
+            self._spill_degraded = True
+            await self.capture_alerts.spill_quota()
+            return None
+        except Exception as exc:
+            self._spill_degraded = True
+            self._logger.error(
+                "raw spill write failed",
+                extra={"source": self._source, "error_type": type(exc).__name__},
+            )
+            await self.capture_alerts.spill_failed(type(exc).__name__)
+            return None
+
+    async def _commit_raw(
+        self,
+        raw_payload: bytes,
+        *,
+        http_status: int,
+        content_encoding: str,
+        capture_state: str,
+        stream: RawSpillStream | None,
+    ) -> int:
+        """PostgreSQL 提交成功前不得删除 stream，除非 secondary spill 已 fsync。"""
+
+        payload_sha256 = hashlib.sha256(raw_payload).hexdigest()
+        encrypted = self.crypto.encrypt_bound_bytes(
+            raw_payload,
+            EncryptionContext(
+                domain="vendor-raw",
+                table="raw_vendor_log",
+                column="payload_enc",
+                object_id=f"{self._source}:{payload_sha256}",
+            ),
+        )
+        spill_path = await self._spill_write(
+            payload_sha256=payload_sha256,
+            key_version=encrypted.key_version,
+            http_status=http_status,
+            content_encoding=content_encoding,
+            payload_enc=encrypted.payload,
+            capture_state=capture_state,
+        )
+        if spill_path is not None and stream is not None:
+            stream.discard()
+        try:
+            raw_id = await self.repository.persist_raw(
+                payload_enc=encrypted.payload,
+                payload_sha256=payload_sha256,
+                key_version=encrypted.key_version,
+                http_status=http_status,
+                content_encoding=content_encoding,
+                custom_ids=[],
+                item_count=0,
+                capture_state=capture_state,
+            )
+        except Exception as error:
+            await self.capture_alerts.consume_gap(type(error).__name__)
+            raise
+        if stream is not None:
+            stream.discard()
+        if spill_path is not None:
+            spill_path.unlink(missing_ok=True)
+        self._spill_remove(self._source, payload_sha256)
+        return raw_id
+
+    def _spill_remove(self, source: str, payload_sha256: str) -> None:
+        """DB 已落库后清理 spill；清理失败无害，只记日志。"""
+
+        if self.spill is None:
+            return
+        try:
+            self.spill.remove(source, payload_sha256)
+        except OSError as exc:
+            self._logger.warning(
+                "raw spill cleanup failed",
+                extra={"source": source, "error_type": type(exc).__name__},
+            )
+
+    async def recover_spills(self) -> int:
+        """把落库前崩溃留下的加密 spill 恢复进 raw_vendor_log。"""
+
+        if self.spill is None:
+            return 0
+        reclaim = getattr(self.spill, "reclaim_idle", None)
+        if callable(reclaim):
+            result = await asyncio.to_thread(reclaim, self._source, self.crypto)
+            if result:
+                await self.capture_alerts.header_only(result)
+            await self.capture_alerts.recovered(result)
+        recovered = 0
+        attempted = 0
+        used_bytes = 0
+        started_at = time.monotonic()
+        budget = getattr(self.spill, "recover_budget", None) or RecoverRoundBudget()
+        for record in iter_records_for_recover(self.spill, self.crypto, self._source):
+            if budget.exhausted(recovered=attempted, used_bytes=used_bytes, started_at=started_at):
+                break
+            attempted += 1
+            used_bytes += int(getattr(record, "recover_weight_bytes", 0) or len(record.payload_enc))
+            if not spill_file_identity_matches(record):
+                self._logger.warning(
+                    "raw spill recover skipped identity mismatch",
+                    extra={"source": self._source, "kind": "spill"},
+                )
+                continue
+            capture_state = durable_persist_capture_state(record)
+            try:
+                raw_id = await self.repository.persist_raw(
+                    payload_enc=record.payload_enc,
+                    payload_sha256=record.payload_sha256,
+                    key_version=record.key_version,
+                    http_status=record.http_status,
+                    content_encoding=record.content_encoding,
+                    custom_ids=[],
+                    item_count=0,
+                    capture_state=capture_state,
+                    acquire_processing_lease=capture_state != CAPTURE_COMPLETE,
+                )
+            except Exception as error:
+                await self.capture_alerts.consume_gap(type(error).__name__)
+                continue
+            if capture_state != CAPTURE_COMPLETE:
+                await self._mark_capture_error(raw_id, capture_state)
+            if record.quarantined:
+                await self.capture_alerts.quarantine(record.stream_id)
+            if record.path.name.endswith((".cq", ".cq.wip")):
+                remover = getattr(self.spill, "remove_claimed_cipherq", None)
+                if callable(remover):
+                    remover(record.path)
+                else:
+                    record.path.unlink(missing_ok=True)
+            else:
+                record.path.unlink(missing_ok=True)
+                self._spill_remove(record.source, record.payload_sha256)
+            if record.stream_id:
+                self.spill.remove_stream(record.source, record.stream_id)
+            recovered += 1
+        await self.capture_alerts.recovered(getattr(self.spill, "last_reclaim", None))
+        return recovered
+
+    async def poll_once(self, *, check_lease: Callable[[], None] | None = None) -> int:
+        if self.gateway is None:
+            raise RuntimeError(f"{self._source} gateway is not configured")
+        self._spill_degraded = False
+        await self.recover_spills()
+        if check_lease is not None:
+            check_lease()
+        stream = None
+        if self.spill is not None:
+            try:
+                stream = self.spill.open_stream(self._source, self.crypto)
+            except SpillQuotaExceeded:
+                await self.capture_alerts.spill_quota()
+                raise
+        try:
+            with manage_raw_spill_stream(stream):
+                pulled = await self._pull(self.gateway, stream)
+        except VendorResponseTooLarge as error:
+            if error.raw_body:
+                await self._persist_lost_payload(
+                    error.raw_body,
+                    status_code=error.status_code if error.status_code is not None else 0,
+                    complete=error.complete,
+                    stream=stream,
+                )
+            else:
+                await self.capture_alerts.consume_gap(type(error).__name__)
+            raise
+        except Exception as error:
+            await self.capture_alerts.consume_gap(type(error).__name__)
+            raise
+        capture_state = CAPTURE_PROTOCOL_INVALID if pulled.protocol_invalid else CAPTURE_COMPLETE
+        raw_id = await self._commit_raw(
+            pulled.raw_payload,
+            http_status=pulled.status_code,
+            content_encoding=pulled.content_encoding,
+            capture_state=capture_state,
+            stream=stream,
+        )
+        if check_lease is not None:
+            check_lease()
+        if is_non_replayable_capture(capture_state):
+            await self._mark_capture_error(raw_id, capture_state)
+            raise RuntimeError(f"{self._source} vendor response protocol-invalid")
+        try:
+            data = decode_pulled_payload(pulled, self._operation)
+        except Exception as error:
+            await self.repository.mark_error(
+                raw_id,
+                f"{type(error).__name__}: vendor response parsing failed",
+                exc=error,
+            )
+            raise
+        processed = await self.process_existing(raw_id, data)
+        if self._spill_degraded:
+            raise RawSpillDegraded(f"{self._source} raw spill write degraded")
+        return processed
+
+
+class ReportIngestService(RawIngestService[ReportGateway, ReportRepository]):
+    """先提交 raw 密文，再解析；任何解析错误保留 processed=false。"""
+
+    _source = "report"
+    _operation = "GetReport"
+    _logger = LOGGER
+
+    def _pull(
+        self, gateway: ReportGateway, stream: RawSpillStream | None
+    ) -> Awaitable[RawPulledPayload]:
+        return gateway.get_report_raw(body_sink=stream)
 
     async def _alert_failure_rate(self, batch_id: int) -> None:
         if self.alerts is None:
@@ -381,330 +710,8 @@ class ReportIngestService:
                 extra={"batch_id": batch_id, "error_type": type(exc).__name__},
             )
 
-    async def _persist_lost_payload(
-        self,
-        source: str,
-        raw_payload: bytes,
-        *,
-        status_code: int,
-        complete: bool,
-        stream: RawSpillStream | None = None,
-    ) -> None:
-        # raw_vendor_log.http_status 约束为 100..599；异常路径缺失或越界时
-        # 记 200（响应体已被读到才可能超限），否则兜底落库必然违约失败。
-        if not 100 <= status_code <= 599:
-            status_code = 200
-        capture_state = CAPTURE_COMPLETE_TOO_LARGE if complete else CAPTURE_TRUNCATED
-        payload_sha256 = hashlib.sha256(raw_payload).hexdigest()
-        encrypted = self.crypto.encrypt_bound_bytes(
-            raw_payload,
-            EncryptionContext(
-                domain="vendor-raw",
-                table="raw_vendor_log",
-                column="payload_enc",
-                object_id=f"{source}:{payload_sha256}",
-            ),
-        )
-        raw_id = await self._commit_raw(
-            source=source,
-            payload_sha256=payload_sha256,
-            key_version=encrypted.key_version,
-            http_status=status_code,
-            content_encoding="identity",
-            payload_enc=encrypted.payload,
-            capture_state=capture_state,
-            stream=stream,
-        )
-        if complete:
-            await self.repository.mark_error(
-                raw_id, f"{source} oversized payload persisted after consume gap"
-            )
-            await self._alert_oversized_complete(source)
-        else:
-            await self.repository.mark_error(
-                raw_id, f"{source} truncated vendor response beyond recovery limit"
-            )
-            await self._alert_truncated(source)
-
-    async def _spill_write(
-        self,
-        *,
-        source: str,
-        payload_sha256: str,
-        key_version: int,
-        http_status: int,
-        content_encoding: str,
-        payload_enc: bytes,
-        capture_state: str = CAPTURE_COMPLETE,
-    ) -> Path | None:
-        """secondary spill 必须回报成败；失败只告警，不得当作已形成持久副本。"""
-
-        if self.spill is None:
-            return None
-        try:
-            return self.spill.write(
-                source=source,
-                payload_sha256=payload_sha256,
-                key_version=key_version,
-                http_status=http_status,
-                content_encoding=content_encoding,
-                payload_enc=payload_enc,
-                crypto=self.crypto,
-                capture_state=capture_state,
-            )
-        except SpillQuotaExceeded:
-            self._spill_degraded = True
-            await self._alert_spill_quota(source)
-            return None
-        except Exception as exc:
-            self._spill_degraded = True
-            LOGGER.error(
-                "raw spill write failed",
-                extra={"source": source, "error_type": type(exc).__name__},
-            )
-            await emit_alert_best_effort(
-                self.alerts,
-                logger=LOGGER,
-                log_message="raw spill alert unavailable",
-                log_extra={"source": source},
-                alert_type="vendor_raw_spill_failed",
-                level="crit",
-                title="raw spill 写盘失败，崩溃兜底暂不可用",
-                detail={"source": source, "error_type": type(exc).__name__},
-                dedup_key=f"vendor_raw_spill_failed:{source}",
-            )
-            return None
-
-    async def _commit_raw(
-        self,
-        *,
-        source: str,
-        payload_sha256: str,
-        key_version: int,
-        http_status: int,
-        content_encoding: str,
-        payload_enc: bytes,
-        capture_state: str,
-        stream: RawSpillStream | None,
-    ) -> int:
-        """PostgreSQL 提交成功前不得删除 stream，除非 secondary spill 已 fsync。"""
-
-        spill_path = await self._spill_write(
-            source=source,
-            payload_sha256=payload_sha256,
-            key_version=key_version,
-            http_status=http_status,
-            content_encoding=content_encoding,
-            payload_enc=payload_enc,
-            capture_state=capture_state,
-        )
-        if spill_path is not None and stream is not None:
-            stream.discard()
-        try:
-            raw_id = await self.repository.persist_raw(
-                payload_enc=payload_enc,
-                payload_sha256=payload_sha256,
-                key_version=key_version,
-                http_status=http_status,
-                content_encoding=content_encoding,
-                custom_ids=[],
-                item_count=0,
-                capture_state=capture_state,
-            )
-        except Exception as error:
-            await self._alert_consume_gap(source, type(error).__name__)
-            raise
-        if stream is not None:
-            stream.discard()
-        if spill_path is not None:
-            spill_path.unlink(missing_ok=True)
-        self._spill_remove(source, payload_sha256)
-        return raw_id
-
-    def _spill_remove(self, source: str, payload_sha256: str) -> None:
-        """DB 已落库后清理 spill；清理失败无害，只记日志。"""
-
-        if self.spill is None:
-            return
-        try:
-            self.spill.remove(source, payload_sha256)
-        except OSError as exc:
-            LOGGER.warning(
-                "raw spill cleanup failed",
-                extra={"source": source, "error_type": type(exc).__name__},
-            )
-
-    def validate_existing(self, data: object) -> None:
-        """重评估复用当前逐项解析器，只在内存校验，不写业务事实。"""
-
-        if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
-            raise VendorProtocolError("GetReport.data must be an object array")
-        for item in data:
-            try:
-                self._parse(item)
-            except (ValueError, KeyError, TypeError):
-                raise VendorProtocolError("vendor report item parsing failed") from None
-
     def _parse(self, item: Mapping[str, object]) -> ProtectedReport:
         return parse_report_item(self.crypto, item)
-
-    async def recover_spills(self) -> int:
-        """把落库前崩溃留下的加密 spill 恢复进 raw_vendor_log。"""
-
-        if self.spill is None:
-            return 0
-        reclaim = getattr(self.spill, "reclaim_idle", None)
-        if callable(reclaim):
-            result = await asyncio.to_thread(reclaim, "report", self.crypto)
-            if result:
-                await self._alert_header_only("report", result)
-            await self._alert_artifact_quarantine("report", result)
-            await self._alert_cipherq_manifest_only("report", result)
-        recovered = 0
-        attempted = 0
-        used_bytes = 0
-        started_at = time.monotonic()
-        budget = getattr(self.spill, "recover_budget", None) or RecoverRoundBudget()
-        for record in iter_records_for_recover(self.spill, self.crypto, "report"):
-            if budget.exhausted(recovered=attempted, used_bytes=used_bytes, started_at=started_at):
-                break
-            size = int(getattr(record, "recover_weight_bytes", 0) or len(record.payload_enc))
-            if not spill_file_identity_matches(record):
-                LOGGER.warning(
-                    "raw spill recover skipped identity mismatch",
-                    extra={"source": "report", "kind": "spill"},
-                )
-                attempted += 1
-                used_bytes += size
-                continue
-            capture_state = durable_persist_capture_state(record)
-            try:
-                raw_id = await self.repository.persist_raw(
-                    payload_enc=record.payload_enc,
-                    payload_sha256=record.payload_sha256,
-                    key_version=record.key_version,
-                    http_status=record.http_status,
-                    content_encoding=record.content_encoding,
-                    custom_ids=[],
-                    item_count=0,
-                    capture_state=capture_state,
-                    acquire_processing_lease=capture_state != CAPTURE_COMPLETE,
-                )
-            except Exception as error:
-                await self._alert_consume_gap("report", type(error).__name__)
-                attempted += 1
-                used_bytes += size
-                continue
-            if capture_state == CAPTURE_TRUNCATED:
-                await self.repository.mark_error(
-                    raw_id, "report truncated vendor response beyond recovery limit"
-                )
-                await self._alert_truncated("report")
-            elif capture_state == CAPTURE_PROTOCOL_INVALID:
-                await self.repository.mark_error(raw_id, "report protocol-invalid vendor response")
-                await self._alert_protocol_invalid("report")
-            elif capture_state == CAPTURE_COMPLETE_TOO_LARGE:
-                await self.repository.mark_error(
-                    raw_id, "report oversized payload persisted after consume gap"
-                )
-                await self._alert_oversized_complete("report")
-            elif capture_state == CAPTURE_UNKNOWN_LEGACY:
-                await self.repository.mark_error(
-                    raw_id, "report unknown-legacy unauthenticated spill"
-                )
-                await self._alert_unknown_legacy("report")
-            if record.quarantined:
-                await self._alert_quarantine("report", record.stream_id)
-            if record.path.name.endswith((".cq", ".cq.wip")):
-                remover = getattr(self.spill, "remove_claimed_cipherq", None)
-                if callable(remover):
-                    remover(record.path)
-                else:
-                    record.path.unlink(missing_ok=True)
-            else:
-                record.path.unlink(missing_ok=True)
-                self._spill_remove(record.source, record.payload_sha256)
-            if record.stream_id:
-                self.spill.remove_stream(record.source, record.stream_id)
-            attempted += 1
-            used_bytes += size
-            recovered += 1
-        await self._alert_artifact_quarantine("report", getattr(self.spill, "last_reclaim", None))
-        await self._alert_cipherq_manifest_only("report", getattr(self.spill, "last_reclaim", None))
-        return recovered
-
-    async def poll_once(self, *, check_lease: Callable[[], None] | None = None) -> int:
-        if self.gateway is None:
-            raise RuntimeError("report gateway is not configured")
-        self._spill_degraded = False
-        await self.recover_spills()
-        if check_lease is not None:
-            check_lease()
-        stream = None
-        if self.spill is not None:
-            try:
-                stream = self.spill.open_stream("report", self.crypto)
-            except SpillQuotaExceeded:
-                await self._alert_spill_quota("report")
-                raise
-        try:
-            with manage_raw_spill_stream(stream):
-                pulled = await self.gateway.get_report_raw(body_sink=stream)
-        except VendorResponseTooLarge as error:
-            if error.raw_body:
-                await self._persist_lost_payload(
-                    "report",
-                    error.raw_body,
-                    status_code=error.status_code if error.status_code is not None else 0,
-                    complete=error.complete,
-                    stream=stream,
-                )
-            else:
-                await self._alert_consume_gap("report", type(error).__name__)
-            raise
-        except Exception as error:
-            await self._alert_consume_gap("report", type(error).__name__)
-            raise
-        payload_sha256 = hashlib.sha256(pulled.raw_payload).hexdigest()
-        encrypted = self.crypto.encrypt_bound_bytes(
-            pulled.raw_payload,
-            EncryptionContext(
-                domain="vendor-raw",
-                table="raw_vendor_log",
-                column="payload_enc",
-                object_id=f"report:{payload_sha256}",
-            ),
-        )
-        capture_state = CAPTURE_PROTOCOL_INVALID if pulled.protocol_invalid else CAPTURE_COMPLETE
-        raw_id = await self._commit_raw(
-            source="report",
-            payload_sha256=payload_sha256,
-            key_version=encrypted.key_version,
-            http_status=pulled.status_code,
-            content_encoding=pulled.content_encoding,
-            payload_enc=encrypted.payload,
-            capture_state=capture_state,
-            stream=stream,
-        )
-        if check_lease is not None:
-            check_lease()
-        if is_non_replayable_capture(capture_state):
-            await self.repository.mark_error(raw_id, "report protocol-invalid vendor response")
-            await self._alert_protocol_invalid("report")
-            raise RuntimeError("report vendor response protocol-invalid")
-        try:
-            data = decode_pulled_payload(pulled, "GetReport")
-        except Exception as error:
-            await self.repository.mark_error(
-                raw_id,
-                f"{type(error).__name__}: vendor response parsing failed",
-                exc=error,
-            )
-            raise
-        processed = await self.process_existing(raw_id, data)
-        if self._spill_degraded:
-            raise RawSpillDegraded("report raw spill write degraded")
-        return processed
 
     async def process_existing(
         self,
@@ -729,21 +736,9 @@ class ReportIngestService:
                 changed_batches.clear()
 
             try:
-                if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
-                    raise ValueError("GetReport.data must be an object array")
-                # custom_ids 索引元数据在共享路径重建：spill 恢复与人工/自动重放
-                # 落库的 raw 同样要对 uncertain 定位可见（规则 4 数据源）。
-                custom_ids = await self.repository.filter_known_custom_ids(
-                    _collect_vendor_custom_ids(data)
-                )
-                await self.repository.update_metadata(
-                    raw_id,
-                    custom_ids=custom_ids,
-                    item_count=len(data),
-                    **({} if lease is None else {"lease": lease}),
-                )
+                items = await self._index_items(raw_id, data, lease)
                 skipped = 0
-                for index, item in enumerate(data):
+                for index, item in enumerate(items):
                     if beat is not None:
                         beat.raise_if_lost()
                     if index and (index % 100 == 0 or time.monotonic() >= alert_deadline):
@@ -786,220 +781,7 @@ class ReportIngestService:
                 )
                 raise
             await flush_failure_rates()
-            if skipped:
-                await self.repository.mark_error(
-                    raw_id,
-                    f"skipped {skipped} invalid report items",
-                    lease=lease,
-                )
-                await self._alert_skipped(raw_id, skipped, source="report")
-                return len(data)
-            mark_kwargs: MarkProcessedOptions = {}
-            if lease is not None:
-                mark_kwargs["lease"] = lease
-            if system_audit_intent:
-                mark_kwargs["system_audit_intent"] = True
-            if beat is not None:
-                beat.raise_if_lost()
-            await self.repository.mark_processed(raw_id, **mark_kwargs)
-            return len(data)
-
-    async def _alert_consume_gap(self, source: str, error_type: str) -> None:
-        await emit_alert_best_effort(
-            self.alerts,
-            logger=LOGGER,
-            log_message="vendor raw persist alert unavailable",
-            log_extra={"source": source},
-            alert_type="vendor_raw_persist_failed",
-            level="crit",
-            title="厂商拉走即消费响应未能落库，需人工介入",
-            detail={"source": source, "error_type": error_type},
-            dedup_key=f"vendor_raw_persist_failed:{source}",
-        )
-
-    async def _alert_truncated(self, source: str) -> None:
-        await self._emit_capture_alert(
-            source,
-            alert_type="vendor_raw_truncated",
-            title="厂商拉走即消费响应被截断，不得当作正常可重放 raw",
-        )
-
-    async def _alert_protocol_invalid(self, source: str) -> None:
-        await self._emit_capture_alert(
-            source,
-            alert_type="vendor_raw_protocol_invalid",
-            title="厂商拉走即消费响应协议异常，不得当作正常可重放 raw",
-        )
-
-    async def _alert_unknown_legacy(self, source: str) -> None:
-        await self._emit_capture_alert(
-            source,
-            alert_type="vendor_raw_unknown_legacy",
-            title="未认证 raw spill 已进入人工盘点，不得默认 complete 或自动重放",
-        )
-
-    async def _alert_quarantine(self, source: str, stream_id: str) -> None:
-        """terminal 失败的 quarantine 告警不可被恢复路径静默吞掉。"""
-
-        if self.alerts is None:
-            LOGGER.error(
-                "vendor raw stream quarantined without alert sink",
-                extra={"source": source},
+            await self._finish_raw(
+                raw_id, skipped, beat=beat, lease=lease, system_audit_intent=system_audit_intent
             )
-            return
-        reference, reference_detail = alert_reference("stream_id", stream_id)
-        await emit_alert_best_effort(
-            self.alerts,
-            logger=LOGGER,
-            log_message="vendor raw quarantine alert unavailable",
-            log_extra={"source": source},
-            alert_type="vendor_raw_stream_quarantined",
-            level="crit",
-            title="raw spill terminal 不完整，已认证 chunk 已隔离为截断事实",
-            detail={"source": source, **reference_detail},
-            dedup_key=f"vendor_raw_stream_quarantined:{source}:{reference}",
-        )
-
-    async def _alert_oversized_complete(self, source: str) -> None:
-        await self._emit_capture_alert(
-            source,
-            alert_type="vendor_raw_oversized_complete",
-            title="厂商拉走即消费响应完整但超过自动解析上限",
-        )
-
-    async def _alert_spill_quota(self, source: str) -> None:
-        await self._emit_capture_alert(
-            source,
-            alert_type="vendor_raw_spill_quota_exceeded",
-            title="raw spill 配额已满，已停止继续拉取以防消费缺口",
-        )
-
-    async def _alert_artifact_quarantine(self, source: str, result: object) -> None:
-        """不可认证/损坏/孤儿对象离开活动配额必须可观测；载荷不含 PII 或路径。"""
-
-        isolated = _attr_int(result, "isolated")
-        temps = _attr_int(result, "temps_reclaimed")
-        expired = _attr_int(result, "quarantine_expired")
-        dropped = _attr_int(result, "quarantine_capacity_dropped")
-        key_unavailable = _attr_int(result, "key_unavailable")
-        transient_io = _attr_int(result, "transient_io")
-        auth_failed = _attr_int(result, "auth_failed")
-        if (
-            isolated < 1
-            and temps < 1
-            and expired < 1
-            and dropped < 1
-            and key_unavailable < 1
-            and transient_io < 1
-        ):
-            return
-        if self.alerts is None:
-            LOGGER.error(
-                "vendor raw nonactive quarantine without alert sink",
-                extra={"source": source},
-            )
-            return
-        await emit_alert_best_effort(
-            self.alerts,
-            logger=LOGGER,
-            log_message="vendor raw nonactive quarantine alert unavailable",
-            log_extra={"source": source},
-            alert_type="vendor_raw_nonactive_quarantine",
-            level="crit",
-            title="raw spill 不可恢复对象已隔离到非活动配额，活动拉取容量已释放",
-            detail={
-                "source": source,
-                "isolated": isolated,
-                "temps_reclaimed": temps,
-                "unauthenticated_partial": _attr_int(result, "unauthenticated_partial"),
-                "orphans": _attr_int(result, "orphans"),
-                "quarantine_expired": expired,
-                "quarantine_capacity_dropped": dropped,
-                "key_unavailable": key_unavailable,
-                "transient_io": transient_io,
-                "auth_failed": auth_failed,
-            },
-            dedup_key=f"vendor_raw_nonactive_quarantine:{source}",
-        )
-        if dropped < 1:
-            return
-        await emit_alert_best_effort(
-            self.alerts,
-            logger=LOGGER,
-            log_message="vendor raw quarantine capacity alert unavailable",
-            log_extra={"source": source},
-            alert_type="vendor_raw_quarantine_capacity",
-            level="crit",
-            title="raw spill 非活动隔离已达容量，已丢弃最旧无 PII 证据",
-            detail={"source": source, "dropped": dropped},
-            dedup_key=f"vendor_raw_quarantine_capacity:{source}",
-        )
-
-    async def _alert_cipherq_manifest_only(self, source: str, result: object) -> None:
-        """清单无密文必须有确定终态告警；载荷不含路径或密文。"""
-
-        dropped = _attr_int(result, "cipherq_manifest_only")
-        if dropped < 1 or self.alerts is None:
-            return
-        await emit_alert_best_effort(
-            self.alerts,
-            logger=LOGGER,
-            log_message="vendor raw cipherq manifest-only alert unavailable",
-            log_extra={"source": source},
-            alert_type="vendor_raw_cipherq_manifest_only",
-            level="crit",
-            title="raw spill cipherq 清单缺少密文，已记确定终态",
-            detail={"source": source, "dropped": dropped},
-            dedup_key=f"vendor_raw_cipherq_manifest_only:{source}",
-        )
-
-    async def _alert_header_only(self, source: str, result: object) -> None:
-        """超龄 header-only 回收必须可观测，避免配额耗尽后静默停轮询。"""
-
-        cleaned = _as_int(getattr(result, "header_cleaned", getattr(result, "total", result)))
-        if cleaned < 1 or self.alerts is None:
-            return
-        await emit_alert_best_effort(
-            self.alerts,
-            logger=LOGGER,
-            log_message="vendor raw header-only alert unavailable",
-            log_extra={"source": source},
-            alert_type="vendor_raw_header_only",
-            level="crit",
-            title="raw spill 存在超龄 header-only 残留，已回收以免耗尽拉取配额",
-            detail={
-                "source": source,
-                "cleaned": cleaned,
-                "header_only": _attr_int(result, "header_only"),
-                "partial_header": _attr_int(result, "partial_header"),
-                "corrupt_header": _attr_int(result, "corrupt_header"),
-                "incomplete_frames": _attr_int(result, "incomplete_frames"),
-            },
-            dedup_key=f"vendor_raw_header_only:{source}",
-        )
-
-    async def _emit_capture_alert(self, source: str, *, alert_type: str, title: str) -> None:
-        await emit_alert_best_effort(
-            self.alerts,
-            logger=LOGGER,
-            log_message="vendor raw capture alert unavailable",
-            log_extra={"source": source, "alert_type": alert_type},
-            alert_type=alert_type,
-            level="crit",
-            title=title,
-            detail={"source": source},
-            dedup_key=f"{alert_type}:{source}",
-        )
-
-    async def _alert_skipped(self, raw_id: int, skipped: int, *, source: str) -> None:
-        await emit_alert_best_effort(
-            self.alerts,
-            logger=LOGGER,
-            log_message="raw skip alert unavailable",
-            log_extra={"raw_id": raw_id},
-            alert_type="raw_item_skipped",
-            level="crit",
-            title="厂商回执存在无法解析的条目，raw 保持可重放",
-            detail={"raw_id": raw_id, "skipped_count": skipped, "source": source},
-            dedup_key=f"raw_item_skipped:{source}:{raw_id}",
-        )
+            return len(items)

@@ -32,24 +32,10 @@ export type AdminUserRole = UserRole
 
 export type LdapProviderConfig = components["schemas"]["LdapProviderConfig"]
 
-// 保留手写：生成契约 AuthProviderAdmin 的 draft_config/active_config 是
-// { [key: string]: unknown } 白名单字典（服务端按认证源动态裁剪字段）；本页仅管理
-// AD/LDAP 认证源，表单 hydrate（Object.assign(adForm, draft_config)）与草稿编辑依赖
-// LdapProviderConfig 的精确字段类型。其余字段与生成 schema 逐字段一致。
-export interface AuthProviderAdmin {
-  code: string
-  name: string
-  kind: string
-  enabled: boolean
+// 本页只管理 AD/LDAP，配置字段从通用字典收紧为 LDAP 表单。
+export type AuthProviderAdmin = Omit<components["schemas"]["AuthProviderAdmin"], "draft_config" | "active_config"> & {
   draft_config: LdapProviderConfig
   active_config: LdapProviderConfig | null
-  draft_version: number
-  tested_version: number | null
-  active_version: number | null
-  last_tested_at: string | null
-  last_test_status: string | null
-  bind_secret_available: boolean
-  ca_available: boolean
 }
 
 export type AuthProviderTestResult = components["schemas"]["AuthProviderTestResult"]

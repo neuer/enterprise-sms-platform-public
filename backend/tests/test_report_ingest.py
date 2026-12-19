@@ -197,6 +197,15 @@ async def test_report_parser_tolerates_vendor_custom_id_key_typo() -> None:
     assert len(repository.events[2][1].custom_id) == 64
 
 
+def test_custom_id_index_matches_parser_when_stripped_keys_collide() -> None:
+    items = [
+        {"customId": "older", "customId ": "kept"},
+        {" customId": "discarded", "customId": ""},
+        {"customId": "ignored", " customId ": None},
+    ]
+    assert report_ingest_module.collect_vendor_custom_ids(items) == ["kept"]
+
+
 @pytest.mark.asyncio
 async def test_phone_like_task_id_degrades_to_pseudonym_and_still_applies() -> None:
     item = report() | {"taskId": "13800138000"}
@@ -774,8 +783,9 @@ async def test_report_sql_error_summary_never_persists_driver_parameters(
 ) -> None:
     from uuid import uuid4
 
-    from app.services import report_repository as module
+    from app.services import raw_repository
     from app.services.raw_lease import RawProcessingLease
+    from app.services.report_repository import SqlReportRepository
 
     persisted: dict[str, Any] = {}
 
@@ -786,9 +796,9 @@ async def test_report_sql_error_summary_never_persists_driver_parameters(
     async def commit(engine: Any, sql: str, params: dict[str, Any], **kwargs: Any) -> None:
         persisted.update(params)
 
-    repository = module.SqlReportRepository(SimpleNamespace())
+    repository = SqlReportRepository(SimpleNamespace())
     monkeypatch.setattr(repository, "_engine", Engine)
-    monkeypatch.setattr(module, "commit_fenced_raw_update", commit)
+    monkeypatch.setattr(raw_repository, "commit_fenced_raw_update", commit)
     await repository.mark_error(
         1,
         "OperationalError: parameters=('synthetic-secret-13800138000',)",

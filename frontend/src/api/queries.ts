@@ -154,24 +154,20 @@ export function rescheduleBatch(batchNo: string, scheduledAt: string): Promise<v
   })
 }
 
-export function resendFailedBatch(batchNo: string): Promise<{
+interface ResendResult {
   batch_no: string
   resend_of: string
   accepted: number
   status: string
   idempotent: boolean
-}> {
+}
+
+export function resendFailedBatch(batchNo: string): Promise<ResendResult> {
   return apiRequestAbs(`/api/v1/messages/batches/${encodeURIComponent(batchNo)}/resend-failed`, { method: "POST" })
 }
 
-export interface ResendSupplementPreview {
-  intent_id: string
-  covered_failed: number
-  uncovered_failed: number
-  child_batch_no: string | null
-  phone_masks: string[]
-  created: boolean
-}
+export type ResendSupplementPreview =
+  paths["/api/v1/messages/batches/{batch_no}/resend-supplement"]["post"]["responses"]["200"]["content"]["application/json"]
 
 export function previewResendSupplement(batchNo: string): Promise<ResendSupplementPreview> {
   return apiRequestAbs(`/api/v1/messages/batches/${encodeURIComponent(batchNo)}/resend-supplement`, {
@@ -179,16 +175,7 @@ export function previewResendSupplement(batchNo: string): Promise<ResendSuppleme
   })
 }
 
-export function confirmResendSupplement(
-  batchNo: string,
-  intentId: string,
-): Promise<{
-  batch_no: string
-  resend_of: string
-  accepted: number
-  status: string
-  idempotent: boolean
-}> {
+export function confirmResendSupplement(batchNo: string, intentId: string): Promise<ResendResult> {
   return apiRequestAbs(
     `/api/v1/messages/batches/${encodeURIComponent(batchNo)}/resend-supplement/${encodeURIComponent(intentId)}`,
     { method: "POST" },

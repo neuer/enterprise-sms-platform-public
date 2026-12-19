@@ -37,11 +37,8 @@ export function retryCallback(id: number): Promise<void> {
   return apiRequest<void>(`/admin/callbacks/${id}/retry`, { method: "POST" })
 }
 
-export interface FinishedRecovery {
-  task_id: number
-  event_id: string
-  created: boolean
-}
+export type FinishedRecovery =
+  paths["/api/v1/web/admin/callbacks/{id}/recover-finished"]["post"]["responses"]["200"]["content"]["application/json"]
 
 export function recoverFinishedCallback(id: number): Promise<FinishedRecovery> {
   return apiRequest<FinishedRecovery>(`/admin/callbacks/${id}/recover-finished`, { method: "POST" })

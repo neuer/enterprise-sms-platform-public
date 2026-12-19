@@ -129,13 +129,13 @@ async def test_business_uuid_alert_is_persisted_and_deduplicated(
         report = ReportIngestService(None, repository, cast(Any, None), alerts=alerts)
 
         async def emit() -> None:
-            await report._alert_quarantine("report", raw)
+            await report.capture_alerts.quarantine(raw)
 
     elif source == "reply":
         reply = ReplyIngestService(None, repository, cast(Any, None), alerts=alerts)
 
         async def emit() -> None:
-            await reply._alert_quarantine(raw)
+            await reply.capture_alerts.quarantine(raw)
 
     else:
         uncertain = SqlUncertainRepository(
