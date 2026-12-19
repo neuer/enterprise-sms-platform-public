@@ -151,7 +151,7 @@ async def test_tracked_but_not_allowlisted_job_is_404_without_audit() -> None:
 
 
 @pytest.mark.asyncio
-async def test_security_daily_generate_manual_trigger_is_allowlisted() -> None:
+async def test_retired_security_daily_cannot_be_triggered_even_with_stale_job_metadata() -> None:
     events: list[str] = []
     service = JobOpsService(
         FakeJobRepository(events),
@@ -165,29 +165,32 @@ async def test_security_daily_generate_manual_trigger_is_allowlisted() -> None:
         clock=lambda: NOW,
     )
 
-    await service.trigger(
-        "security_daily_generate",
-        actor="admin01",
-        ip="10.0.0.8",
-        principal=ADMIN,
-    )
-
-    assert events == [
-        "audit:security_daily_generate:admin01:10.0.0.8:1",
-        "send:app.tasks.security_daily_generate:bulk",
-    ]
+    with pytest.raises(JobNotFound):
+        await service.trigger(
+            "security_daily_generate",
+            actor="admin01",
+            ip="10.0.0.8",
+            principal=ADMIN,
+        )
+    assert events == []
 
 
 def test_every_beat_job_spec_and_route_key_pair_is_triggerable() -> None:
     """跟踪名、路由键与允许清单三方一致，杜绝手动触发死路（#345/#346）。"""
 
+    from app.core.broker_authorization import TASK_ROLES
     from app.core.jobtrack import JOB_SPECS
     from app.services.outbox import MANUAL_JOB_TASK_NAMES
     from app.tasks import register_task_modules
     from app.tasks.scheduler import build_beat_schedule
 
     register_task_modules()
-    for value in build_beat_schedule({}).values():
+    schedule = build_beat_schedule({})
+    assert "security_daily_generate" not in JOB_SPECS
+    assert "app.tasks.security_daily_generate" not in MANUAL_JOB_TASK_NAMES | TASK_ROLES.keys()
+    assert "app.tasks.security_daily_generate" not in {item["task"] for item in schedule.values()}
+    assert {"poll-report", "aggregate-stats", "anomaly-scan"} <= schedule.keys()
+    for value in schedule.values():
         task_name = str(value["task"])
         if task_name not in MANUAL_JOB_TASK_NAMES:
             continue

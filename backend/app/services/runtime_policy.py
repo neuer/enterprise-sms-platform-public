@@ -161,25 +161,6 @@ CONFIG_SPECS: dict[str, ConfigSpec] = {
     "usage_ledger_retention_days": ConfigSpec(
         "90", "int", GROUP_LIFECYCLE, maximum=3_650
     ),
-    "security_daily_enabled": ConfigSpec("false", "bool", GROUP_SECURITY),
-    "security_daily_recipient_count": ConfigSpec(
-        "0", "int", GROUP_SECURITY, maximum=3, allow_zero=True
-    ),
-    "security_daily_config_version": ConfigSpec(
-        "1", "int", GROUP_SECURITY, maximum=9_223_372_036_854_775_807
-    ),
-    "security_daily_config_publish_state": ConfigSpec(
-        "file_committed", "str", GROUP_SECURITY
-    ),
-    "security_daily_config_file_version": ConfigSpec(
-        "1", "int", GROUP_SECURITY, maximum=9_223_372_036_854_775_807
-    ),
-    "security_daily_config_operation_id": ConfigSpec("", "str", GROUP_SECURITY),
-    "security_daily_resend_api_key": ConfigSpec("", "str", GROUP_SECURITY),
-    "security_daily_recipient_set_digest": ConfigSpec(
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "str", GROUP_SECURITY
-    ),
-    "security_daily_resend_configured": ConfigSpec("false", "bool", GROUP_SECURITY),
     "api_key_unclassified_algorithms": ConfigSpec("", "str", GROUP_SECURITY),
 }
 

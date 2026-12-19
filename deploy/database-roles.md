@@ -19,7 +19,7 @@ NOREPLICATION`：
 | `sms_scheduler` | beat 与 Outbox dispatcher | job 追踪、Outbox 投递和调度告警 |
 | `sms_metrics` | `/metrics` 聚合 | 列级只读 `SELECT`（以 `schema.sql` GRANT 段为权威；metrics 列级授权在 0037/0038，不是 0035；0104 补 `sms_uncertain_resolution.source_channel/effect_error` 与 `sms_uncertain_child.recovered`；0117 补人工处置完成时间和 Outbox 延期判定所需的事件类型、受控错误码及下次执行时间），无批次号、自定义 ID、手机号、正文或任何写权限 |
 
-运行角色授权以 `schema.sql` 末尾 GRANT 段为权威。目前由唯一 Alembic 基线 `0001_schema_v16` 执行，本文其余历史编号仅记录权限演进来源。`sms_owner` 的
+运行角色授权以 `schema.sql` 末尾 GRANT 段为权威。当前由冻结基线 `0001_schema_v16` 及后续增量迁移执行，本文其余历史编号仅记录权限演进来源。`sms_owner` 的
 default privileges 明确不向运行角色授权，因此新增表或序列必须在同一迁移中更新
 矩阵并回写 schema.sql GRANT 段；不得使用 `GRANT ... ON ALL TABLES` 或 `ON ALL SEQUENCES` 给运行角色补权限。
 
@@ -43,10 +43,10 @@ Bind Outbox 事件只自动尝试一次：超时或 worker 丢失时进入 dead-
 所有运行角色在 `audit_log` 上都没有 `UPDATE`、`DELETE` 或 `TRUNCATE`。callback 角色没有账号、
 Provider、应用 Key 或 `sys_config` 写权限。
 
-安全日报生成只读视图 `security_daily_audit_evidence` 仅暴露
-`created_at/actor/actor_subject_kind/role/ip/action/object_type/object_id`
-非载荷列，`sms_send` 与 `sms_accept` 持有该视图 SELECT，用于生成脱敏审计摘要；
-审计主表的 `before_val/after_val` 载荷仍不对任何运行 worker 开放。
+`0002_retire_security_daily` 移除原 `security_daily_audit_evidence` 视图。
+`security_daily_report`、`security_daily_delivery_request`、`security_daily_recipient` 和
+`security_daily_config_archive` 及其序列仅供所有者保管。七个运行角色均不得读写。
+`sys_config` 的行级策略禁止运行角色查看或恢复 `security_daily_` 前缀的配置。审计主表载荷仍不对运行 worker 开放。
 
 历史人工重发核验复用视图 `uncertain_resend_creation_evidence`（迁移 0110），仅向
 `sms_send` 暴露带 `uncertain_resend=true` 标记的内部 `message_send` 审计的
@@ -56,11 +56,6 @@ Provider、应用 Key 或 `sys_config` 写权限。
 内部重发审计沿用 realtime worker 已挂载的签名域，仅允许 `sms_send/realtime` 的
 `system_resend:<resolution_id>` 写 `message_send`。数据库同时核验可信 child 关系、
 批准状态及 generation；原有审计 HMAC 与不可修改权限保持生效。
-
-自动日报任务运行在 bulk worker（`sms_send`），因此 `sms_send` 除
-`security_daily_report` 外，还持有 `security_daily_delivery_request` 的
-SELECT/INSERT/UPDATE（迁移 0041 起报告表、0051 起投递请求表），用于生成记录并
-提交自动投递；人工生成与投递仍由 API 的 `sms_accept` 身份执行。
 
 运行连接固定 `search_path=pg_catalog,public`。provision 同时撤销数据库的 PUBLIC
 `TEMPORARY` 与 `CONNECT`，public schema 的 PUBLIC `CREATE` 也被撤销，避免临时对象或

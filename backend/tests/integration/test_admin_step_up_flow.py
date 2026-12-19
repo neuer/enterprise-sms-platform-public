@@ -16,17 +16,17 @@ from fastapi import FastAPI
 from redis.asyncio import Redis
 from sqlalchemy import text
 
-from app.api import admin, admin_step_up, apps, security_daily
+from app.api import admin, admin_step_up, apps
 from app.core.audit import insert_audit
 from app.core.auth.backends import InvalidCredentials, SessionStateUnavailable
 from app.core.auth.jwt import JwtService
 from app.core.auth.local import LocalPasswordProvider
 from app.core.auth.passwords import LocalPasswordHasher
-from app.core.auth.principal_context import bind_audit_principal
+from app.core.auth.principal_context import audit_principal_scope, bind_audit_principal
 from app.core.auth.runtime import get_auth_facade
 from app.core.auth.service import RedisKeyValue
 from app.core.auth.users import SqlUserRepository
-from app.core.correlation import CorrelationIdMiddleware
+from app.core.correlation import CorrelationIdMiddleware, correlation_scope
 from app.core.errors import ApiError, api_error_handler
 from app.core.runtime_resources import database_engine
 from app.services.admin import AdminService
@@ -35,7 +35,6 @@ from app.services.admin_step_up import AdminStepUpService, _key, admin_intent
 from app.services.app_contract import AppCreateRequest, AppUpdateRequest
 from app.services.app_management import AppManagementService, CallbackUrlValidator
 from app.services.app_repository import SqlAppRepository
-from app.services.security_daily import FileSecurityDailyControl, SecurityDailyService
 from tests.integration.auth_flow_fixtures import (
     PrefixedRedisKeyValue,
 )
@@ -44,9 +43,6 @@ from tests.integration.auth_flow_fixtures import (
 )
 from tests.integration.auth_flow_fixtures import (
     config_context as config_context,
-)
-from tests.integration.auth_flow_fixtures import (
-    daily_context as daily_context,
 )
 from tests.integration.auth_flow_fixtures import (
     flow_owner as flow_owner,
@@ -80,7 +76,7 @@ class GrantStore(PrefixedRedisKeyValue):
 
 
 @pytest.fixture
-async def flow(config_context, daily_context, tmp_path):  # noqa: F811
+async def flow(config_context):  # noqa: F811
     owner, principal, settings, updates, _ = config_context
     async with owner.begin() as c:
         await c.execute(
@@ -150,11 +146,6 @@ async def flow(config_context, daily_context, tmp_path):  # noqa: F811
         SqlAppRepository(settings), make_crypto(b"a"), CallbackUrlValidator("10.0.0.0/8")
     )
     app.dependency_overrides[apps.get_app_management_service] = lambda: app_service
-    daily_repo = daily_context[2]
-    daily_control = FileSecurityDailyControl(tmp_path / "control", tmp_path / "config")
-    daily_service = SecurityDailyService(daily_repo, daily_control)
-    app.dependency_overrides[security_daily.get_security_daily_service] = lambda: daily_service
-    app.include_router(security_daily.router)
     app.include_router(apps.router)
     app.include_router(admin.router)
     app.include_router(admin_step_up.router)
@@ -189,8 +180,6 @@ async def flow(config_context, daily_context, tmp_path):  # noqa: F811
             tokens=tokens,
             access=access,
             revision=updates[0].expected_updated_at.isoformat(),
-            daily_repo=daily_repo,
-            daily_control=daily_control,
         )
     finally:
         await client.aclose()
@@ -440,62 +429,18 @@ async def test_real_app_route_matrix(flow, operation, actor_kind):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["success", "revoked"])
-async def test_real_daily_route_publishes_only_after_authorized_commit(flow, case):
-    current = await flow.daily_repo.configuration()
-    body = {
-        "enabled": False,
-        "recipients": ["synthetic@example.test"],
-        "resend_api_key": "",
-        "expected_config_version": current.config_version,
-    }
-    path = "/api/v1/web/admin/security-daily/config"
-    absent = await flow.client.put(path, json=body)
-    assert absent.status_code == 401, absent.text
-    assert not flow.daily_control.config_path.exists()
-    parameters = {
-        "enabled": False,
-        "recipients": body["recipients"],
-        "api_key_action": "clear",
-        "expected_config_version": current.config_version,
-    }
-    grant = await issue_operation(flow, "security_daily_config_update", "default", parameters)
-    if case == "revoked":
-
-        async def revoke():
-            async with flow.owner.begin() as c:
-                await c.execute(
-                    text("UPDATE user_account SET status=0 WHERE id=:id"),
-                    {"id": flow.principal.account_id},
-                )
-
-        flow.step.after_consume = revoke
-    response = await flow.client.put(path, json=body, headers={"X-Admin-Step-Up": grant})
-    if case == "success":
-        assert response.status_code == 200, response.text
-        assert response.json()["config_version"] == current.config_version + 1
-        assert await flow.daily_control.published_config_version() == current.config_version + 1
-        auto_config = await flow.daily_repo.auto_delivery_configuration()
-        assert auto_config.publish_state == "file_committed"
-        replay = await flow.client.put(path, json=body, headers={"X-Admin-Step-Up": grant})
-        assert replay.status_code == 401
-    else:
-        assert response.status_code == 401, response.text
-        assert not flow.daily_control.config_path.exists()
-        assert await flow.daily_repo.configuration() == current
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("mismatch", ["ip", "operation", "session"])
 async def test_real_grant_binding_mismatches_rejected(flow, mismatch):
     if mismatch == "ip":
         claims = await flow.tokens.verify(flow.access)
-        grant = await flow.step.issue(
-            claims=claims,
-            password=PASSWORD,
-            ip="127.0.0.2",
-            intent=admin_intent("config_update", "default", {"items": config_items(flow)}),
-        )
+        # 直接签发不经过 HTTP 中间件，在这里显式提供已认证的审计上下文。
+        with audit_principal_scope(claims.principal), correlation_scope():
+            grant = await flow.step.issue(
+                claims=claims,
+                password=PASSWORD,
+                ip="127.0.0.2",
+                intent=admin_intent("config_update", "default", {"items": config_items(flow)}),
+            )
     elif mismatch == "operation":
         grant = await issue_operation(
             flow, "app_disable", "1", {"expected_updated_at": flow.revision}

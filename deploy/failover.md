@@ -114,21 +114,20 @@ release/lifecycle/runtime 状态，证据归档后整 VM 退役。开发、测�
 匹配 manifest，`SHA256SUMS` 必须无重复且精确覆盖三份 payload 与 manifest。官方入口会对
 全部三份 payload 做全文件哈希，而不只检查 database；任一不符即停止，不得补写清单绕过。
 
-恢复机上首先记录 unit 启用状态，然后停止平台及所有维护/报告 timer：
+恢复机上先按[下线手册](../docs/runbooks/security-daily-retirement.md)检查旧日报任务，保持停用。记录当前 unit 启用状态，然后停止平台及所有维护 timer：
 
 ```bash
 sudo systemctl show --property=Id --property=UnitFileState \
   sms-platform.service sms-partition-maintenance.timer sms-backup.timer \
-  sms-restore-drill.timer sms-lifecycle-status.timer security-report-collector.timer
+  sms-restore-drill.timer sms-lifecycle-status.timer
 sudo systemctl disable --now \
   sms-platform.service sms-partition-maintenance.timer sms-backup.timer \
-  sms-restore-drill.timer sms-lifecycle-status.timer security-report-collector.timer
+  sms-restore-drill.timer sms-lifecycle-status.timer
 ! sudo systemctl is-active --quiet sms-platform.service
 ! sudo systemctl is-active --quiet sms-backup.timer
 ! sudo systemctl is-active --quiet sms-restore-drill.timer
 ! sudo systemctl is-active --quiet sms-lifecycle-status.timer
 ! sudo systemctl is-active --quiet sms-partition-maintenance.timer
-! sudo systemctl is-active --quiet security-report-collector.timer
 ```
 
 按 snapshot manifest 的 `recovery_crypto_generation_id` 从离机 escrow 取回并放入

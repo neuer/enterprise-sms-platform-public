@@ -242,11 +242,8 @@ services:
     volumes:
       - importdata:/var/lib/sms/imports
       - exportdata:/var/lib/sms/exports
-      # 非凭据的目录/来源批准文件；API 无写权限，不与 mailer 配置共用。
+      # 非凭据的目录/来源批准文件；API 无写权限。
       - ${SMS_AUTH_POLICY_DIR:-./auth-policy}:/run/auth-policy:ro
-      # API 写入脱敏日报控制请求，并同步管理员在 UI 配置的 mailer 配置。
-      - ${SMS_SECURITY_REPORT_CONTROL_DIR:-./security-report-control}:/run/security-report:rw
-      - ${SMS_SECURITY_REPORT_CONFIG_DIR:-./security-report-config}:/run/security-report-config:rw
     healthcheck:
       test: ["CMD", "python", "-m", "app.healthcheck", "ready"]
       interval: 10s
@@ -341,8 +338,6 @@ services:
     volumes:
       - exportdata:/var/lib/sms/exports
       - importdata:/var/lib/sms/imports
-      # 消费脱敏日报快照，并在自动生成成功后写入投递请求；仍不挂载 Resend 配置目录。
-      - ${SMS_SECURITY_REPORT_CONTROL_DIR:-./security-report-control}:/run/security-report:rw
 
   worker-callback:
     <<: *backend
@@ -455,8 +450,6 @@ services:
       # 与 Nginx API/import 并发预算对齐：2*12MiB + 14*1MiB < 64MiB。
       - /tmp/client_temp:rw,noexec,nosuid,nodev,size=64m,uid=101,gid=101,mode=0700
     volumes:
-      # 脱敏访问日志持久化：nginx(101) 写入独立目录，主机采集器(host root)只读聚合。
-      - ${SMS_SECURITY_REPORT_NGINX_DIR:-./security-report-nginx}:/var/log/nginx:rw
       # 受信 TLS 终结器部署合同由 sms-compose 在 up 前渲染；禁止运行时再人工覆盖。
       - ${SMS_TRUSTED_PROXY_CONF:-/usr/local/share/sms-platform/trusted-proxies.conf}:/etc/nginx/trusted-proxies.conf:ro
     ports: ["${WEB_BIND_IP:-127.0.0.1}:${WEB_PORT:-18080}:8080"] # 明文 HTTP 上游；生产只允许本机或显式批准的 TLS 终结器访问

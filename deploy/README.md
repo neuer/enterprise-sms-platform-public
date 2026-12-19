@@ -1,9 +1,11 @@
 # 生产部署索引
 
+> 旧环境升级至 `0002_retire_security_daily` 前，请先[确认主机采集和独立日报邮件投递已停用](../docs/runbooks/security-daily-retirement.md)。
+
 历史 `0080–0116` 离线迁移例外与 `cold_cutover` 入口已退役。`release status` 读取本机现有版本状态。现役发布范围以 [维护入口](../MAINTENANCE.md#生产发布) 为准。
 
 > **V1 正式路径说明（优先于本文后续历史兼容示例）：**
-> V1 正常发布路径收口为 GitHub Release Gate 构建扫描并生成 `release-gate.json` attestation，发布负责人核验精确 commit 与四个 `image@sha256:RepoDigest` 的候选证据，由 `/var/lib/sms-platform/releases` 单机状态目录与 `current.json` 指针维护激活版本。首次采用前必须通过**独立 OS 变更**预建 `/etc/sms-platform/platform.env`（`root:root 0600`）、`/etc/sms-platform/secrets`（`root:root 0700`，规范子项 `0600`）与 `/var/lib/sms-platform/security-report` 的审核后所有权/模式；单机生产控制统一由 `/opt/sms-platform/deploy/sms-compose` 与 `/usr/local/sbin/sms-compose` 软链承载。
+> V1 正常发布路径收口为 GitHub Release Gate 构建扫描并生成 `release-gate.json` attestation，发布负责人核验精确 commit 与四个 `image@sha256:RepoDigest` 的候选证据，由 `/var/lib/sms-platform/releases` 单机状态目录与 `current.json` 指针维护激活版本。首次采用前必须通过**独立 OS 变更**预建 `/etc/sms-platform/platform.env`（`root:root 0600`）、`/etc/sms-platform/secrets`（`root:root 0700`，规范子项 `0600`）；单机生产控制统一由 `/opt/sms-platform/deploy/sms-compose` 与 `/usr/local/sbin/sms-compose` 软链承载。
 
 API 容器固定运行两个 Uvicorn worker，以保留测试环境专项性能基线所需的并发余量。两个 worker 都在 API lifespan 内启动任务心跳服务，但 PostgreSQL 会话级 advisory lock 只允许一个进程执行巡检；领导进程退出或数据库连接中断后锁自动释放，存活进程在下一轮接管。不得把该巡检迁移为 beat 任务，也不得通过降低性能阈值替代容量基线。
 
@@ -287,7 +289,7 @@ development archive、G2、快速更新和数据镜像验证会自动进入一�
 
 ### 证据生成
 
-在受保护主线精确提交的完整 CI 通过后，按[维护入口](../MAINTENANCE.md)触发 Release Gate。工作流的 `build-scan` 任务调用 `scripts/verify_release.sh` 一次构建四个成品镜像并逐个执行 Trivy，核对镜像 ID 和阻断级别结果。报告绑定归档、扫描结果与 CycloneDX SBOM 的 SHA-256。每个发布候选都对同批 PostgreSQL 与 Redis 成品执行 `scripts/verify_data_images.sh` 持久化测试。独立 mailer 也须通过检查。工作流分别为 `release-gate.json`、`data-images.json` 生成 attestation 并归档。
+在受保护主线精确提交的完整 CI 通过后，按[维护入口](../MAINTENANCE.md)触发 Release Gate。工作流的 `build-scan` 任务调用 `scripts/verify_release.sh` 一次构建四个成品镜像并逐个执行 Trivy，核对镜像 ID 和阻断级别结果。报告绑定归档、扫描结果与 CycloneDX SBOM 的 SHA-256。每个发布候选都对同批 PostgreSQL 与 Redis 成品执行 `scripts/verify_data_images.sh` 持久化测试。工作流分别为 `release-gate.json`、`data-images.json` 生成 attestation 并归档。
 
 内网发布机只使用该次运行的原始报告与归档。提升工具在四个成品入库后以 `RELEASE_SOURCE_REPORT` 指向已验签的候选报告，调用同一个脚本按 `linux/amd64` 回拉最终 RepoDigest，复核四个镜像 ID 并另存 `promoted.json`。同一成品复用本次候选的扫描结果。不得覆盖来源报告或用本地构建代替工作流产物。
 

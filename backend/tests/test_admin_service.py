@@ -405,6 +405,7 @@ class CatalogRepository(FakeRepository):
         return (
             *base,
             ConfigRow("security_daily_enabled", "true", "bool", "日报开关", None, None),
+            ConfigRow("security_daily_resend_api_key", "legacy", "str", None, None, None),
             ConfigRow("__internal_marker", "1", "str", "内部", None, None),
         )
 
@@ -444,12 +445,12 @@ async def test_general_config_catalog_hides_security_daily_and_internal_keys() -
     )
     assert {item.key for item in saved} == listed
     assert {item.key for item in kept} == listed
-    assert "security_daily_enabled" not in listed
+    assert not any(key.startswith("security_daily_") for key in listed)
     assert "__internal_marker" not in listed
     assert "callback_retry_schedule" in listed
     webhook = next(item for item in kept if item.key == "alert_wecom_webhook")
     assert webhook.value is None and webhook.configured is True
-    with pytest.raises(InvalidAdminQuery, match="安全日报"):
+    with pytest.raises(InvalidAdminQuery, match="未知配置"):
         await service.update_configs(
             (ConfigUpdate("security_daily_enabled", "false", REVISION),),
             principal=ADMIN,

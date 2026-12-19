@@ -86,7 +86,6 @@ const ROUTES = [
   "callbacks",
   "ops",
   "ops?tab=jobs",
-  "security-daily",
   "audit",
 ]
 const OVERLAYS = [

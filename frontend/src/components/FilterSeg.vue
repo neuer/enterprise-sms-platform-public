@@ -2,7 +2,7 @@
 /**
  * 分段筛选控件单点：role="group" + 选项按钮组。点同值不重复 emit；
  * 点选后是否重查由父级 handler 决定（点选即重查的页面把既有 setter 接到 update:modelValue 上）。
- * 计数徽标等按钮附加内容经 #option 插槽渲染；样式变体经 class（filter-seg--compact/--pill/--chips）承载。
+ * 计数徽标等按钮附加内容经 #option 插槽渲染；样式变体经 class（filter-seg--pill/--chips）承载。
  */
 export interface FilterSegOption<V> {
   label: string

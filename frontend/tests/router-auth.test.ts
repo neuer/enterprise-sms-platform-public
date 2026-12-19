@@ -94,6 +94,12 @@ describe("认证路由判定", () => {
     session.clear()
   })
 
+  it("旧安全日报地址仅匹配通用回退路由，运维中心仍可用", () => {
+    expect(router.hasRoute("security-daily")).toBe(false)
+    expect(router.resolve("/security-daily").matched.at(-1)?.redirect).toBe("/dashboard")
+    expect(router.resolve("/ops").name).toBe("ops")
+  })
+
   it("路由元数据与后端角色矩阵一致", () => {
     const routes = Object.fromEntries(router.getRoutes().map((route) => [route.path, route.meta]))
 
@@ -149,7 +155,6 @@ describe("认证路由判定", () => {
         items: [
           { label: "回调任务", path: "/callbacks", marker: "调", roles: ["admin"] },
           { label: "运维中心", path: "/ops", marker: "运", roles: ["admin"] },
-          { label: "安全日报", path: "/security-daily", marker: "安", roles: ["admin"] },
           { label: "审计日志", path: "/audit", marker: "录", roles: ["admin"] },
         ],
       },

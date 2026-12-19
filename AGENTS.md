@@ -30,8 +30,7 @@
 
 标注“静态门禁”的规则由 `scripts/check_invariants.py` 自动检查，新增同类规则优先落成测试或约束（D122）。
 
-1. **运行凭据默认只通过 Docker secrets 文件读取**，清单与挂载边界见 [deploy/secrets.md](deploy/secrets.md)；禁止入环境变量明文、日志或普通 API 响应（callback_secret 仅允许 AES-GCM 密文入库）。settings 读取后去除行尾换行，DB DSN 必须用 SQLAlchemy `URL.create` 组装。告警企业微信 Webhook 由 API 用部署公钥封装为密文配置，仅 callback worker 持投递私钥。明文配置仅有一项例外：
-   - 安全日报：管理员可在 `/security-daily` 配置 Resend Key 与最多 3 个收件人，Key 明文存专用 `sys_config` 并同步到独立 mailer；不得用于其他凭据，审计记录启停、配置状态和收件人数，禁止记录 Key 和地址（[PRD](PRD.md)）。
+1. **运行凭据默认只通过 Docker secrets 文件读取**，清单与挂载边界见 [deploy/secrets.md](deploy/secrets.md)；禁止入环境变量明文、日志或普通 API 响应（callback_secret 仅允许 AES-GCM 密文入库）。settings 读取后去除行尾换行，DB DSN 必须用 SQLAlchemy `URL.create` 组装。告警企业微信 Webhook 由 API 用部署公钥封装为密文配置，仅 callback worker 持投递私钥。安全日报及其明文配置例外已按 D130 退役，历史凭据不得向运行角色开放。
 2. **手机号永不明文持久化**：逐号码记录必须经 `services/crypto.py` 生成 `phone_enc`/`phone_hmac`/`phone_mask`/`key_version`；精确查询走 phone_hmac；文件、JSONB、缓存与日志同样不得留明文。对外解密只允许“详情按角色查看”与“授权导出”；在线业务的受控解密限于 raw 解析/重放、callback 投递、发送下发（含授权重发和下发前黑名单复核）及退订入黑名单。退订号码经 `protect_phone` 按黑名单用途重加密。历史回复去重审计仅限[手册规定的获批隔离恢复环境](docs/runbooks/vendor-event-dedup-repair.md)，只输出分组和事件标识、掩码与数量。严禁把明文再次写入任何持久层（静态门禁：schema 四列）
 3. 所有厂商 HTTP 必须经选定 adapter（当前 `vendor/zhihui.py`），业务代码不得直接 httpx 调厂商（静态门禁）；统一超时 10s、连接池、结构化日志。仅当调用前确定性不可用，或协议明确拒绝且 `safe_to_failover=true` 时允许切换供应商；`uncertain`/`submitted` 后禁止自动切换
 4. **Send 超时/网络异常 = 结果未知**：chunk 置 `uncertain`，**严禁自动重发或自动换供应商**；由 reconcile 通过 raw_vendor_log.custom_ids 定位并受控解密确认后修复。这是防重复下发的生命线

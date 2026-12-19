@@ -47,7 +47,6 @@ TASK_ROLES: dict[str, frozenset[str]] = {
             "app.tasks.dispatch_imports",
             "app.tasks.housekeeping",
             "app.tasks.aggregate_stats",
-            "app.tasks.security_daily_generate",
         ),
         frozenset({"bulk"}),
     ),

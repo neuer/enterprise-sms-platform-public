@@ -18,7 +18,6 @@
 @import "./workspace/config.css" layer(pages);
 @import "./workspace/audit.css" layer(pages);
 @import "./workspace/apps.css" layer(pages);
-@import "./workspace/security-daily.css" layer(pages);
 @import "./workspace/contrast.css" layer(pages);
 @import "./workspace/overrides-light.css" layer(theme-light);
 @import "./workspace/touch.css" layer(touch);

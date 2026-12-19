@@ -176,15 +176,8 @@ def _render_and_restart_web(project: str, mode: str, cidrs: str) -> None:
 
 def _access_log_tail(project: str, lines: int = 80) -> str:
     return subprocess.check_output(
-        [
-            "docker",
-            "exec",
-            f"{project}-web-1",
-            "tail",
-            "-n",
-            str(lines),
-            "/var/log/nginx/access.log",
-        ],
+        ["docker", "logs", "--tail", str(lines), f"{project}-web-1"],
+        stderr=subprocess.PIPE,
         text=True,
     )
 

@@ -4,8 +4,7 @@
 > 生产 26 件权威 secret 的根目录是 `/etc/sms-platform/secrets`，必须由独立
 > OS 变更预建为 `root:root 0700`，规范清单中的每个普通单链接文件为
 > `root:root 0600`；非密钥平台环境文件固定为
-> `/etc/sms-platform/platform.env` (`root:root 0600`)。同一采用变更还必须预建
-> `/var/lib/sms-platform/security-report`的审核后所有权/模式。生产包装器优先使用上述环境文件和权威凭据目录；其中任一缺失时回退到 checkout 的对应位置。安全日报目录单独校验，首次采用前须逐项确认宿主路径已就绪。
+> `/etc/sms-platform/platform.env` (`root:root 0600`)。生产包装器优先使用上述环境文件和权威凭据目录，其中任一缺失时回退到 checkout 的对应位置。
 > V1 目标正常发布使用内部 Git + 私有 Registry + 发布证据，单机通过 `/usr/local/sbin/sms-compose` 执行受控发布与轮换。
 
 ## 硬性边界

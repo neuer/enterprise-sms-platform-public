@@ -1,6 +1,6 @@
 /* 触屏命中区单点（Apple HIG 44pt；WCAG 2.5.8 下限 24px）：本文件只放尺寸，必须在 workspace.css
    末位导入——排在它之后的分片会以同优先级规则把命中区压回桌面紧凑尺寸。页面分片以复合选择器
-   声明的紧凑尺寸（如安全日报日期框）在此按同等优先级显式放大，不在各分片里分别处理。 */
+   声明的紧凑尺寸在此按同等优先级显式放大，不在各分片里分别处理。 */
 @media (pointer: coarse), (max-width: 760px) {
   .nav-link,
   .topbar button,
@@ -12,7 +12,6 @@
   .el-select__wrapper,
   .el-date-editor,
   .filter-seg button,
-  .security-daily-date .el-input__wrapper,
   .el-drawer__close-btn,
   .el-dialog__headerbtn,
   .el-message-box__headerbtn,
@@ -57,8 +56,7 @@
     justify-content: center;
   }
 
-  .filter-seg,
-  .security-daily-date .el-input__wrapper {
+  .filter-seg {
     height: auto;
   }
 

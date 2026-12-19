@@ -33,7 +33,7 @@
 | FR-18/18a 应用用户 | T1.5/T4.5a | app、user_account、auth_identity、local_credential | web/admin/apps、web/admin/users、web/admin/users/{account_id}/sessions/revoke | UAT 01-04/23/29 |
 | FR-19 参数与认证源 | T4.5b | sys_config、services/auth_provider.py | web/admin/configs、web/admin/auth-providers/{provider_code} | UAT 临时参数恢复 |
 | FR-19a 真实联调退役 | D128 | development/test 强制 VENDOR_MOCK=1 | 已移除 | 配置、路由与部署静态检查 |
-| FR-19b 安全日报 | — | services/security_daily/、独立采集器与 mailer | web/admin/security-daily/config、web/admin/security-daily/reports | test_security_daily_api.py、test_security_daily_mailer_idempotency.py、测试手册 10.3 |
+| FR-19b 主机安全日报与邮件退役 | D130 | 0002 归档旧配置，收回权限并关闭旧任务 | 已移除 | 路由、调度、部署与 PostgreSQL 存量升级测试 |
 | FR-20 审计 | T4.6 | audit_log只增 | web/admin/audit-logs | UAT 04/10/21/22/27+附加 |
 | FR-21 生命周期 | T4.7 | housekeeping + owner DBA流程 | 无 | G2/移交检查 |
 | FR-22/22a 加密/OTP | T1.0/T1.6/T4.2 | services/crypto.py/masking.py | web/messages/{id}/phone/decrypt、web/reports/export | UAT 21/22/24/25 |

@@ -40,6 +40,7 @@ INTERNAL_COMPOSE_ENV_WAS_SET=0
 SOURCE_SECRETS_OVERRIDE_WAS_SET=0
 [[ ${SMS_SOURCE_SECRETS_ROOT+x} ]] && SOURCE_SECRETS_OVERRIDE_WAS_SET=1
 PATH_OVERRIDE_WAS_SET=0
+# 旧版目录覆盖项仍须拒绝，避免透传给旧发布或恢复工具。
 for NAME in SMS_AUTH_POLICY_DIR SMS_SECURITY_REPORT_CONTROL_DIR SMS_SECURITY_REPORT_CONFIG_DIR SMS_SECURITY_REPORT_NGINX_DIR; do
   [[ ${!NAME+x} ]] && PATH_OVERRIDE_WAS_SET=1
 done
@@ -54,7 +55,6 @@ LOCK_RUNNER="$ROOT/deploy/scripts/run_with_lifecycle_lock.py"
 RELEASE_MANAGER="$ROOT/deploy/scripts/release_manager.py"
 HOST_PYTHON_PREFLIGHT="$ROOT/deploy/scripts/host_python_preflight.py"
 LIFECYCLE_MANAGER="$ROOT/deploy/scripts/lifecycle_manager.py"
-SECURITY_REPORT_COLLECTOR="$ROOT/deploy/scripts/collect_security_daily_evidence.py"
 STORAGE_PREFLIGHT="$ROOT/deploy/scripts/storage_preflight.py"
 REDIS_TLS_PREFLIGHT="$ROOT/deploy/scripts/redis_tls_preflight.py"
 REDIS_HA_PREFLIGHT="$ROOT/deploy/scripts/redis_ha_preflight.py"
@@ -84,7 +84,6 @@ fi
 COMPOSE=(docker compose --env-file "$PLATFORM_ENV_FILE" -f "$BASE_COMPOSE_FILE")
 PRODUCTION_REDIS_HA_MODE=""
 EXPECTED_PRODUCTION_METRICS_ALLOWED_CIDRS="172.31.250.1/32"
-PRODUCTION_SECURITY_REPORT_ROOT="/var/lib/sms-platform/security-report"
 ROTATE_WAIT_TIMEOUT=120
 BACKEND_SERVICES=(redis redis-auth redis-control api worker-realtime worker-report worker-bulk worker-callback outbox-dispatcher beat)
 export SMS_RUNTIME_SECRETS_DIR="$RUNTIME_ROOT/current"
@@ -102,7 +101,7 @@ usage() {
   echo "usage: sms-compose up [args...] | down [--remove-orphans] [-v|--volumes (development only)] | rotate backend | run --rm migrate | partition-maintenance [--dry-run] | init-admin --show-temporary-password [--username NAME] [--display-name NAME] | config|ps|logs" >&2
   echo "enroll-first-app | catalog-enroll | catalog-import (interactive)" >&2
   echo "release bootstrap --digest SHA --confirm-empty-host | prepare/upgrade --digest SHA | activate --release-id ID | rollback/recover/status [--release-id ID]" >&2
-  echo "production root units only: host-lifecycle backup|drill|restore-drill|status|backup-status; security-report" >&2
+  echo "production root units only: host-lifecycle backup|drill|restore-drill|status|backup-status" >&2
   echo "development only: cp [args...]" >&2
 }
 
@@ -157,26 +156,6 @@ require_dir_meta() {
     echo "sms-compose: directory metadata is unsafe: $1" >&2
     return 1
   }
-}
-
-configure_security_report_paths() {
-  if [[ "$SECRETS_MODE" != production || "$PRODUCTION_SMOKE" == 1 ]]; then
-    export SMS_SECURITY_REPORT_CONTROL_DIR="$ROOT/deploy/security-report-control"
-    export SMS_SECURITY_REPORT_CONFIG_DIR="$ROOT/deploy/security-report-config"
-    export SMS_SECURITY_REPORT_NGINX_DIR="$ROOT/deploy/security-report-nginx"
-    return 0
-  fi
-  local sr="$PRODUCTION_SECURITY_REPORT_ROOT"
-  require_dir_meta "$sr" "0:0:755:directory" || return $?
-  require_dir_meta "$sr/control" "0:0:755:directory" || return $?
-  require_dir_meta "$sr/control/incoming" "0:10001:750:directory" || return $?
-  require_dir_meta "$sr/control/requests" "10001:10001:700:directory" || return $?
-  require_dir_meta "$sr/control/results" "10001:10001:700:directory" || return $?
-  require_dir_meta "$sr/config" "10001:10001:700:directory" || return $?
-  require_dir_meta "$sr/nginx" "101:101:750:directory" || return $?
-  export SMS_SECURITY_REPORT_CONTROL_DIR="$sr/control"
-  export SMS_SECURITY_REPORT_CONFIG_DIR="$sr/config"
-  export SMS_SECURITY_REPORT_NGINX_DIR="$sr/nginx"
 }
 
 configure_auth_policy_path() {
@@ -247,7 +226,6 @@ configure_compose_topology() {
   done
   [[ "$PATH_OVERRIDE_WAS_SET" == 0 ]] || { echo "sms-compose: shell path overrides are forbidden in production" >&2; return 1; }
 
-  configure_security_report_paths || return $?
   configure_auth_policy_path || return $?
   COMPOSE+=( -f "$PRODUCTION_STORAGE_COMPOSE_FILE" -f "$PRODUCTION_RESTART_COMPOSE_FILE" )
   [[ "$PRODUCTION_REDIS_HA_MODE" == isolated-standalone ]] && COMPOSE+=( -f "$REDIS_TLS_COMPOSE_FILE" )
@@ -831,14 +809,6 @@ run_locked_operation() {
     db-lifecycle) run_db_lifecycle_op "$@" ;;
     probe-workers) [[ $# -eq 0 ]] || return 2; run_worker_probes ;;
     probe-web-readyz) [[ $# -eq 0 ]] || return 2; run_web_readyz_probe ;;
-    security-report)
-      [[ $# -eq 0 && "$SECRETS_MODE" == production ]] || return 2
-      configure_security_report_paths || return $?
-      local fixed_output=()
-      [[ "$PRODUCTION_SMOKE" != 1 ]] && fixed_output=(--fixed-production-output)
-      "${CONTROL_PYTHON[@]}" "$SECURITY_REPORT_COLLECTOR" \
-        --auth-log /var/log/auth.log --web-log "$SMS_SECURITY_REPORT_NGINX_DIR/access.log" \
-        --output-dir "$SMS_SECURITY_REPORT_CONTROL_DIR/incoming" "${fixed_output[@]}" ;;
     *) echo "sms-compose: private locked operation is invalid" >&2; return 2 ;;
   esac
 }
@@ -906,7 +876,6 @@ case "$ACTION" in
     [[ "$SECRETS_MODE" != production || ( "${SMS_LIFECYCLE_LOCKED:-}" == 1 && "${SMS_LIFECYCLE_LOCK_FD:-}" =~ ^[0-9]+$ ) ]] || { usage; exit 2; }
     run_with_lifecycle_lock db-lifecycle "$@" ;;
   probe-workers | probe-web-readyz) [[ $# -eq 0 ]] || { usage; exit 2; }; run_with_lifecycle_lock "$ACTION" ;;
-  security-report) [[ "$SECRETS_MODE" == production && $# -eq 0 ]] || { usage; exit 2; }; run_with_lifecycle_lock security-report ;;
   config | ps | logs)
     if [[ "$SECRETS_MODE" == production ]]; then
       validate_production_diagnostic_args "$ACTION" "$@" || {

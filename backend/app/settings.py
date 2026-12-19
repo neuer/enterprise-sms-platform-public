@@ -181,8 +181,6 @@ class Settings(BaseSettings):
     raw_spill_max_cipherq_files: int = 64
     raw_spill_max_cipherq_bytes: int = RAW_SPILL_MIN_TOTAL_BYTES
     raw_spill_cipherq_retention_s: float = 86400.0
-    security_daily_control_dir: Path = Path("/run/security-report")
-    security_daily_config_dir: Path = Path("/run/security-report-config")
 
     vendor_secret_name_file: Path = Path("/run/secrets/vendor_secret_name")
     vendor_secret_key_file: Path = Path("/run/secrets/vendor_secret_key")

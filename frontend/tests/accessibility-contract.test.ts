@@ -11,7 +11,6 @@ const datePickerViews = [
   "SendView.vue",
   "ReplyView.vue",
   "MessageView.vue",
-  "SecurityDailyView.vue",
 ].map((name) => readFileSync(resolve(process.cwd(), "src/views", name), "utf8"))
 
 function channel(value: number): number {
@@ -83,17 +82,9 @@ describe("无障碍样式契约", () => {
     const layers = readFileSync(resolve(process.cwd(), "src/styles/layers.css"), "utf8")
     expect(/@layer ([^;]+);/.exec(layers)![1].split(",").at(-1)!.trim()).toBe("touch")
     const touch = readFileSync(resolve(process.cwd(), "src/styles/workspace/touch.css"), "utf8")
-    for (const selector of [
-      ".nav-link",
-      ".filter-seg button",
-      ".el-drawer__close-btn",
-      ".security-daily-date .el-input__wrapper",
-    ]) {
+    for (const selector of [".nav-link", ".filter-seg button", ".el-drawer__close-btn"]) {
       expect(touch).toContain(selector)
     }
-    expect(css).not.toMatch(
-      /@media \(max-width: 760px\)[^@]*\.security-daily-fld \.filter-seg button[^}]*min-height:\s*30px/s,
-    )
   })
 
   it("尊重用户的 reduced-motion 偏好", () => {
@@ -159,7 +150,7 @@ describe("无障碍样式契约", () => {
       0,
     )
 
-    expect(pickerCount).toBe(9)
+    expect(pickerCount).toBe(7)
     expect(themedPickerCount).toBe(pickerCount)
   })
 

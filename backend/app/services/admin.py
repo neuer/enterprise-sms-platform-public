@@ -121,20 +121,7 @@ class AdminRepository(Protocol):
     async def load_auth_session_policy(self) -> AuthSessionPolicy: ...
 
 
-SENSITIVE_CONFIG_KEYS = frozenset({"alert_wecom_webhook", "security_daily_resend_api_key"})
-UI_ONLY_CONFIG_KEYS = frozenset(
-    {
-        "security_daily_enabled",
-        "security_daily_config_version",
-        "security_daily_config_publish_state",
-        "security_daily_config_file_version",
-        "security_daily_config_operation_id",
-        "security_daily_recipient_count",
-        "security_daily_recipient_set_digest",
-        "security_daily_resend_configured",
-        "security_daily_resend_api_key",
-    }
-)
+SENSITIVE_CONFIG_KEYS = frozenset({"alert_wecom_webhook"})
 BEAT_CONFIG_KEYS = BEAT_STARTUP_ONLY_KEYS
 
 
@@ -165,34 +152,30 @@ class AdminService:
     @staticmethod
     def _item(row: ConfigRow) -> ConfigItem:
         sensitive = row.key in SENSITIVE_CONFIG_KEYS
-        spec = CONFIG_SPECS.get(row.key)
+        spec = CONFIG_SPECS[row.key]
         return ConfigItem(
             key=row.key,
             value=None if sensitive else row.value,
             value_type=row.value_type,
             description=row.description,
-            group=spec.group if spec is not None else "发送策略",
+            group=spec.group,
             sensitive=sensitive,
             configured=bool(row.value),
             beat_restart_required=row.key in BEAT_CONFIG_KEYS,
             updated_by=row.updated_by,
             updated_at=row.updated_at,
-            default=spec.default if spec is not None else "",
-            min_value=(spec.minimum if spec is not None and spec.value_type == "int" else None),
-            max_value=(spec.maximum if spec is not None and spec.value_type == "int" else None),
+            default=spec.default,
+            min_value=(spec.minimum if spec.value_type == "int" else None),
+            max_value=(spec.maximum if spec.value_type == "int" else None),
         )
 
     def _project_configs(
         self,
         rows: tuple[ConfigRow, ...] | list[ConfigRow],
     ) -> tuple[ConfigItem, ...]:
-        """通用参数目录：排除安全日报专用键和内部键，敏感值仍只返回 configured。"""
+        """只展示注册表中的参数，敏感值仅返回是否已配置。"""
 
-        return tuple(
-            self._item(row)
-            for row in rows
-            if row.key not in UI_ONLY_CONFIG_KEYS and not row.key.startswith("__")
-        )
+        return tuple(self._item(row) for row in rows if row.key in CONFIG_SPECS)
 
     async def list_configs(self) -> tuple[ConfigItem, ...]:
         return self._project_configs(await self.repository.list_configs())
@@ -251,10 +234,8 @@ class AdminService:
         normalized: list[ConfigUpdate] = []
         for item in updates:
             row = known.get(item.key)
-            if row is None:
+            if row is None or item.key not in CONFIG_SPECS:
                 raise InvalidAdminQuery(f"未知配置: {item.key}")
-            if item.key in UI_ONLY_CONFIG_KEYS:
-                raise InvalidAdminQuery("安全日报 Resend Key 只能在安全日报配置页维护")
             if item.value is None:
                 if item.key not in SENSITIVE_CONFIG_KEYS:
                     raise InvalidAdminQuery(f"配置 {item.key} 缺少值")
@@ -350,7 +331,7 @@ def canonical_config_intent_items(items: object) -> list[dict[str, str]]:
         if not isinstance(item, dict) or not isinstance(item.get("key"), str):
             raise InvalidAdminQuery("配置授权参数无效")
         key = item["key"]
-        if key not in CONFIG_SPECS or key in UI_ONLY_CONFIG_KEYS or key in seen:
+        if key not in CONFIG_SPECS or key in seen:
             raise InvalidAdminQuery("配置授权键无效或重复")
         seen.add(key)
         sensitive = key in SENSITIVE_CONFIG_KEYS
@@ -382,7 +363,7 @@ def normalize_config_updates(updates: tuple[ConfigUpdate, ...]) -> tuple[ConfigU
     """服务与仓储使用同一静态注册表校验，实际存储值即授权规范值。"""
     normalized = []
     for item in updates:
-        if item.key not in CONFIG_SPECS or item.key in UI_ONLY_CONFIG_KEYS:
+        if item.key not in CONFIG_SPECS:
             raise InvalidAdminQuery("配置键无效")
         value = item.value
         if value is None:

@@ -93,7 +93,6 @@ elif cmd == "cleanup":
         "deploy/scripts/redis_ha_preflight.py",
         "deploy/scripts/redis_tls_rotation_guard.py",
         "deploy/scripts/lifecycle_manager.py",
-        "deploy/scripts/collect_security_daily_evidence.py",
         "scripts/verify_web_transport.py",
     ):
         _write_exec(
@@ -402,7 +401,7 @@ def test_production_safety_boundaries_and_release_lifecycle(tmp_path: Path) -> N
     assert _run(proj, {**env, "FAIL_RECREATE": "1"}, "rotate", "backend").returncode != 0
     assert _run(proj, env, "partition-maintenance").returncode == 0
     assert _run(proj, env, "host-lifecycle", "backup").returncode == 0
-    assert _run(proj, env, "security-report").returncode == 0
+    assert _run(proj, env, "security-report").returncode == 2
     assert _run(proj, env, "probe-workers").returncode == 0
     assert _run(proj, env, "probe-web-readyz").returncode == 0
 

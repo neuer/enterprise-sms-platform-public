@@ -11,7 +11,6 @@ from fastapi.testclient import TestClient
 
 import app.api.messages as messages_api
 import app.api.ops as ops_api
-import app.api.security_daily as security_daily_api
 import app.api.sensitive_words as sensitive_api
 import app.api.web_messages as web_messages_api
 from app.core.auth.jwt import JwtClaims
@@ -27,9 +26,6 @@ from app.services.ops import AlertQuery, OpsPage, RawLogQuery, UnmatchedQuery
 from app.services.ops_repository import SqlOpsRepository
 from app.services.outbox import OutboxEventPage
 from app.services.outbox_repository import SqlOutboxRepository
-from app.services.security_daily.contract import SecurityDailyPage, SecurityDailyQuery
-from app.services.security_daily.service import SecurityDailyService
-from app.services.security_daily_repository import SqlSecurityDailyRepository
 from app.services.sensitive import SensitiveWordManager, SensitiveWordPage
 from app.services.sensitive_repository import SqlSensitiveWordRepository
 
@@ -83,7 +79,6 @@ def _assert_invalid(response: Any) -> None:
     ("method", "path", "body"),
     [
         ("get", "/api/v1/web/admin/sensitive-words", None),
-        ("get", "/api/v1/web/admin/security-daily/reports", None),
         ("get", "/api/v1/web/admin/alerts", None),
         ("get", "/api/v1/web/admin/outbox/events", None),
         ("get", "/api/v1/web/admin/raw-logs", None),
@@ -105,11 +100,6 @@ def test_authenticated_overflow_pages_are_rejected_before_queries(
         async def list_page(self, **_filters: object) -> SensitiveWordPage:
             counter.hit()
             return SensitiveWordPage(total=0, items=[])
-
-    class DailyService:
-        async def list_reports(self, query: SecurityDailyQuery) -> SecurityDailyPage:
-            counter.hit()
-            return SecurityDailyPage((), 0, query.page, query.page_size)
 
     class OpsRepository:
         async def list_alerts(self, query: AlertQuery) -> OpsPage[Any]:
@@ -162,13 +152,11 @@ def test_authenticated_overflow_pages_are_rejected_before_queries(
 
     client = _app(
         sensitive_api.router,
-        security_daily_api.router,
         ops_api.router,
         web_messages_api.router,
         messages_api.router,
         overrides={
             sensitive_api.get_sensitive_word_manager: lambda: SensitiveManager(),
-            security_daily_api.get_security_daily_service: lambda: DailyService(),
             ops_api.get_ops_repository: lambda: OpsRepository(),
             ops_api.get_outbox_repository: lambda: OutboxRepository(),
             ops_api.get_ops_service: lambda: OpsService(),
@@ -243,7 +231,6 @@ def test_page_max_still_reaches_the_query() -> None:
 @pytest.mark.asyncio
 async def test_repositories_reject_overflow_before_opening_sql() -> None:
     sensitive = SqlSensitiveWordRepository.__new__(SqlSensitiveWordRepository)
-    daily = SqlSecurityDailyRepository.__new__(SqlSecurityDailyRepository)
     ops = SqlOpsRepository.__new__(SqlOpsRepository)
     outbox = SqlOutboxRepository.__new__(SqlOutboxRepository)
     messages = SqlOperationsQueryRepository.__new__(SqlOperationsQueryRepository)
@@ -252,13 +239,11 @@ async def test_repositories_reject_overflow_before_opening_sql() -> None:
     def refuse_sql(self: object) -> Any:
         raise AssertionError("sql engine opened")
 
-    for target in (sensitive, daily, ops, outbox, messages, batches):
+    for target in (sensitive, ops, outbox, messages, batches):
         target._engine = refuse_sql.__get__(target, type(target))  # type: ignore[attr-defined]
 
     with pytest.raises(ValueError, match="out of bounds"):
         await sensitive.list_page(keyword=None, page=PAGE_MAX + 1, size=1)
-    with pytest.raises(ValueError, match="out of bounds"):
-        await daily.list_reports(SecurityDailyQuery(None, None, None, None, None, PAGE_MAX + 1, 20))
     with pytest.raises(ValueError, match="out of bounds"):
         await ops.list_alerts(AlertQuery(None, None, None, None, 2**63, 1))
     with pytest.raises(ValueError, match="out of bounds"):
@@ -312,7 +297,3 @@ async def test_services_reject_overflow_before_repositories() -> None:
             size=20,
             scope=BatchAccessScope(all_departments=True),
         )
-
-    daily = SecurityDailyService(Exploding(), Exploding())
-    with pytest.raises(ValueError, match="out of bounds"):
-        await daily.list_reports(SecurityDailyQuery(None, None, None, None, None, 0, 20))
