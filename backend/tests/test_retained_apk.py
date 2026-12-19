@@ -110,7 +110,7 @@ def test_python_runtime_images_retain_fixed_sqlite(architecture: str) -> None:
 @pytest.mark.parametrize("architecture", ["x86_64", "aarch64"])
 @pytest.mark.parametrize("component", ["api", "postgres"])
 def test_krb5_libs_retained_for_images_that_ship_it(architecture: str, component: str) -> None:
-    """api 与 postgres 基础层自带的 krb5-libs 1.22.2-r1 有未修复缺陷，需 1.22.3-r0 覆盖。"""
+    """API、mailer 和 PostgreSQL 使用与基础镜像同系列的 Kerberos 安全更新。"""
     manifest = json.loads((ASSETS / "manifest.json").read_text())
     versions = [
         record["version"]
@@ -119,7 +119,7 @@ def test_krb5_libs_retained_for_images_that_ship_it(architecture: str, component
         and record["architecture"] == architecture
         and record["package"] == "krb5-libs"
     ]
-    assert versions == ["1.22.3-r0"]
+    assert versions == ["1.22.4-r0"]
 
 
 @pytest.mark.parametrize("architecture", ["x86_64", "aarch64"])
