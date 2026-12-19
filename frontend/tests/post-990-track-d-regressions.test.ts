@@ -8,7 +8,6 @@ import { SESSION_CLEARING_EVENT } from "../src/api/sessionEvents"
 import { invalidateSessionGeneration } from "../src/api/sessionGeneration"
 import { resetAccessSessionModule } from "../src/api/sessionTokens"
 import AdminStepUpDialog from "../src/components/AdminStepUpDialog.vue"
-import SecurityDailyConfigDialog from "../src/components/SecurityDailyConfigDialog.vue"
 import { useOpsQueue } from "../src/composables/useOpsQueue"
 import { useSessionStore } from "../src/stores/session"
 import AppManagementView from "../src/views/AppManagementView.vue"
@@ -22,7 +21,6 @@ import OpsRawTab from "../src/views/ops/OpsRawTab.vue"
 import OpsUncertainTab from "../src/views/ops/OpsUncertainTab.vue"
 import OpsUnmatchedTab from "../src/views/ops/OpsUnmatchedTab.vue"
 import ReplyView from "../src/views/ReplyView.vue"
-import SecurityDailyView from "../src/views/SecurityDailyView.vue"
 import TemplateView from "../src/views/TemplateView.vue"
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -191,7 +189,7 @@ describe("Track D 回归：会话清理与空串错误消除 (P2-10)", () => {
     replyWrapper.unmount()
   })
 
-  it("ApprovalView 与 SecurityDailyView 在会话清理时立即清空敏感详情、收件人与预览文本", async () => {
+  it("ApprovalView 在会话清理时立即清空敏感详情与审批意见", async () => {
     const approvalItem = {
       id: 11,
       batch_no: "WB202608190011",
@@ -215,25 +213,6 @@ describe("Track D 回归：会话清理与空串错误消除 (P2-10)", () => {
       deferred_reason: null,
       generation: 1,
     }
-    const dailyReport = {
-      id: 21,
-      report_date: "2026-07-15",
-      period_start: "2026-07-15T00:00:00+08:00",
-      period_end: "2026-07-15T23:59:59+08:00",
-      status: "attention",
-      generation_source: "manual",
-      generation_status: "ready",
-      delivery_status: "not_sent",
-      generated_at: "2026-07-16T08:00:00+08:00",
-      delivered_at: null,
-      recipient_count: 1,
-      retry_count: 0,
-      last_error: null,
-      last_error_at: null,
-      updated_at: "2026-07-16T08:00:00+08:00",
-      payload: null,
-      timeline: [],
-    }
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: string) => {
@@ -248,59 +227,13 @@ describe("Track D 回归：会话清理与空串错误消除 (P2-10)", () => {
             items: [approvalItem],
           })
         }
-        if (url.endsWith("/security-daily/config")) {
-          return jsonResponse({
-            enabled: true,
-            recipients: ["sec-lead@example.com"],
-            resend_api_key_configured: true,
-            config_version: 3,
-            sender_domain: "reports.neuer.cn",
-            sender_address: "security-daily@reports.neuer.cn",
-          })
-        }
-        if (url.endsWith("/security-daily/overview")) {
-          return jsonResponse({
-            enabled: true,
-            configuration_state: "ready",
-            schedule_time: "08:00",
-            timezone: "Asia/Shanghai",
-            period_description: "汇总前一自然日",
-            last_generated_at: "2026-07-16T08:00:00+08:00",
-            last_delivered_at: null,
-            next_scheduled_at: "2026-07-17T08:00:00+08:00",
-            latest_failure: null,
-            delivery_status: "not_sent",
-            recipient_count: 1,
-            resend_configured: true,
-            sender_domain: "reports.neuer.cn",
-            sender_address: "security-daily@reports.neuer.cn",
-          })
-        }
-        if (url.endsWith("/security-daily/reports/21/preview")) {
-          return jsonResponse({
-            report_date: "2026-07-15",
-            status: "attention",
-            available: true,
-            message: null,
-            html: "",
-            text: "机密安全日报纯文本预览",
-            payload: null,
-          })
-        }
-        if (url.endsWith("/security-daily/reports/21")) {
-          return jsonResponse(dailyReport)
-        }
-        return jsonResponse({ items: [dailyReport], total: 1, page: 1, page_size: 20 })
+        throw new Error("未预期的审批请求")
       }),
     )
 
     Object.defineProperty(HTMLElement.prototype, "scrollTo", { configurable: true, value: vi.fn() })
     const pinia = applyAdminSession()
     const approvalWrapper = mount(ApprovalView, { global: { plugins: [pinia, ElementPlus] } })
-    const dailyWrapper = mount(SecurityDailyView, {
-      attachTo: document.body,
-      global: { plugins: [pinia, ElementPlus] },
-    })
     await flushPromises()
 
     const approvalVm = approvalWrapper.vm as unknown as {
@@ -315,34 +248,6 @@ describe("Track D 回归：会话清理与空串错误消除 (P2-10)", () => {
     approvalVm.decisionReason = "敏感审批意见"
     expect(approvalVm.detail?.content).toBe("机密待审短信正文内容")
 
-    const dailyVm = dailyWrapper.vm as unknown as {
-      openReport: (id: number) => Promise<void>
-      openPreview: () => Promise<void>
-      openConfiguration: () => void
-      drawerOpen: boolean
-      previewOpen: boolean
-      configOpen: boolean
-      selected: unknown
-      previewText: string
-      reports: unknown[]
-      total: number
-    }
-    await dailyVm.openReport(21)
-    await dailyVm.openPreview()
-    await dailyWrapper
-      .findAll("button")
-      .find((btn) => btn.text().includes("配置邮件"))!
-      .trigger("click")
-    await flushPromises()
-
-    const configDialogVm = dailyWrapper.findComponent(SecurityDailyConfigDialog).vm as unknown as {
-      configApiKey: string
-      configRecipients: string
-    }
-    configDialogVm.configApiKey = "re_live_secret"
-    expect(configDialogVm.configRecipients).toContain("sec-lead@example.com")
-    expect(dailyVm.previewText).toBe("机密安全日报纯文本预览")
-
     useSessionStore(pinia).clear()
     await flushPromises()
 
@@ -352,18 +257,7 @@ describe("Track D 回归：会话清理与空串错误消除 (P2-10)", () => {
     expect(approvalVm.items).toEqual([])
     expect(approvalVm.total).toBe(0)
 
-    expect(dailyVm.configOpen).toBe(false)
-    expect(dailyVm.drawerOpen).toBe(false)
-    expect(dailyVm.previewOpen).toBe(false)
-    expect(dailyVm.selected).toBeNull()
-    expect(dailyVm.previewText).toBe("")
-    expect(dailyVm.reports).toEqual([])
-    expect(dailyVm.total).toBe(0)
-    expect(configDialogVm.configApiKey).toBe("")
-    expect(configDialogVm.configRecipients).toBe("")
-
     approvalWrapper.unmount()
-    dailyWrapper.unmount()
   })
 })
 
@@ -573,7 +467,7 @@ describe("Track D 回归：前端状态竞争与 UI 残留 (P2-11)", () => {
 })
 
 describe("Track D 回归：登出与会话退役在途写操作不误弹「会话已切换」(P3-2)", () => {
-  it("应用启用预检、认证源操作、审批决策、安全日报生成与运维写操作被会话退役中止时不弹错误 Toast", async () => {
+  it("应用启用预检、认证源操作、审批决策与运维写操作被会话退役中止时不弹错误 Toast", async () => {
     vi.spyOn(ElMessageBox, "confirm").mockResolvedValue("confirm" as never)
     const errorToast = vi.spyOn(ElMessage, "error")
 
@@ -652,7 +546,7 @@ describe("Track D 回归：登出与会话退役在途写操作不误弹「会�
     expect(errorToast).not.toHaveBeenCalled()
     appWrapper.unmount()
 
-    // 3. ConfigAuthProviderPanel 保存草稿、ApprovalView 决策、SecurityDailyView 生成、Ops 各 Tab 写操作遭遇会话切换中止时不弹 Toast
+    // 3. ConfigAuthProviderPanel 保存草稿、ApprovalView 决策、Ops 各 Tab 写操作遭遇会话切换中止时不弹 Toast
     const writeGate = deferred()
     vi.stubGlobal(
       "fetch",
@@ -732,26 +626,6 @@ describe("Track D 回归：登出与会话退役在途写操作不误弹「会�
                   generation: 1,
                 },
               ],
-            }),
-          )
-        }
-        if (url.endsWith("/security-daily/overview")) {
-          return Promise.resolve(
-            jsonResponse({
-              enabled: true,
-              configuration_state: "ready",
-              schedule_time: "08:00",
-              timezone: "Asia/Shanghai",
-              period_description: "汇总前一自然日",
-              last_generated_at: null,
-              last_delivered_at: null,
-              next_scheduled_at: null,
-              latest_failure: null,
-              delivery_status: null,
-              recipient_count: 1,
-              resend_configured: true,
-              sender_domain: "reports.neuer.cn",
-              sender_address: "security-daily@reports.neuer.cn",
             }),
           )
         }
@@ -864,7 +738,6 @@ describe("Track D 回归：登出与会话退役在途写操作不误弹「会�
     const pinia = applyAdminSession()
     const configWrapper = mount(ConfigView, { global: { plugins: [pinia, ElementPlus] } })
     const approvalWrapper = mount(ApprovalView, { global: { plugins: [pinia, ElementPlus] } })
-    const dailyWrapper = mount(SecurityDailyView, { global: { plugins: [pinia, ElementPlus] } })
     const jobsWrapper = mount(OpsJobsTab, { props: { active: true }, global: { plugins: [pinia, ElementPlus] } })
     const outboxWrapper = mount(OpsOutboxTab, { props: { active: true }, global: { plugins: [pinia, ElementPlus] } })
     const rawWrapper = mount(OpsRawTab, { props: { active: true }, global: { plugins: [pinia, ElementPlus] } })
@@ -886,7 +759,6 @@ describe("Track D 回归：登出与会话退役在途写操作不误弹「会�
         onQuick: (item: { id: number; generation: number }, action: "approve") => void
       }
     ).onQuick({ id: 31, generation: 1 }, "approve")
-    const genFlight = (dailyWrapper.vm as unknown as { generateReport: () => Promise<void> }).generateReport()
     const jobFlight = jobsWrapper.get("[data-testid='job-trigger-poll_report']").trigger("click")
     const outboxFlight = outboxWrapper.get("[data-testid='outbox-retry-evt-dead-1']").trigger("click")
     const rawFlight = rawWrapper
@@ -898,14 +770,13 @@ describe("Track D 回归：登出与会话退役在途写操作不误弹「会�
 
     useSessionStore(pinia).clear()
     writeGate.reject(new DOMException("会话已切换", "AbortError"))
-    await Promise.all([saveDraftFlight, genFlight, jobFlight, outboxFlight, rawFlight, uncertainFlight])
+    await Promise.all([saveDraftFlight, jobFlight, outboxFlight, rawFlight, uncertainFlight])
     await flushPromises()
 
     expect(errorToast).not.toHaveBeenCalled()
 
     configWrapper.unmount()
     approvalWrapper.unmount()
-    dailyWrapper.unmount()
     jobsWrapper.unmount()
     outboxWrapper.unmount()
     rawWrapper.unmount()

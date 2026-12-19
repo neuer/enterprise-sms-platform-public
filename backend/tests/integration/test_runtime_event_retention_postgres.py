@@ -23,6 +23,8 @@ from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 import app.settings
+from app.core.correlation import correlation_scope
+from app.core.runtime_resources import bind_connection_system_audit
 from app.services.housekeeping import LifecyclePolicy
 from app.services.housekeeping_repository import SqlHousekeepingRepository
 from app.services.metrics_repository import (
@@ -45,11 +47,12 @@ ROLES = (
     "sms_metrics",
 )
 BASELINE_REVISION = "0001_schema_v16"
+HEAD_REVISION = "0002_retire_security_daily"
 BACKEND = Path(__file__).resolve().parents[2]
 
 
 def migration_config(directory: Path) -> Config:
-    """复制单一基线迁移与权威 schema.sql，验证真实 Alembic 升级与禁回退合同。"""
+    """复制完整迁移链与权威 schema.sql，验证真实 Alembic 升级与禁回退合同。"""
     source = BACKEND / "migrations"
     shutil.copytree(source, directory / "migrations", ignore=shutil.ignore_patterns("__pycache__"))
     (directory / "schema.sql").write_text(
@@ -444,6 +447,100 @@ async def test_runtime_roles_cannot_bypass_functions_and_metrics_can_read(
             )
 
 
+@pytest.mark.authorization
+async def test_daily_retirement_preserves_history_and_only_closes_daily_jobs(
+    migration_database: tuple[AsyncEngine, URL], tmp_path: Path,
+) -> None:
+    """用带有旧配置、审计和未决队列任务的真实 0001 库验证下线。"""
+    owner, _ = migration_database
+    config = migration_config(tmp_path)
+    await asyncio.to_thread(command.upgrade, config, BASELINE_REVISION)
+    async with owner.begin() as db:
+        await db.execute(text("""
+            UPDATE sys_config SET value=CASE key
+              WHEN 'security_daily_enabled' THEN 'true' ELSE 'synthetic' END
+            WHERE key IN ('security_daily_enabled','security_daily_resend_api_key')
+        """))
+        old_config = (await db.execute(text("""
+            SELECT * FROM sys_config WHERE starts_with(key,'security_daily_') ORDER BY key
+        """))).all()
+        assert len(old_config) == 9
+        await db.execute(text("""
+            INSERT INTO security_daily_recipient(position,address)
+            VALUES (1,'archived@example.invalid')
+        """))
+        await db.execute(text("""
+            WITH report AS (
+              INSERT INTO security_daily_report(report_date,period_start,period_end,status)
+              VALUES (current_date,now()-interval '1 day',now(),'normal')
+              RETURNING id,report_date
+            )
+            INSERT INTO security_daily_delivery_request
+              (request_id,report_id,report_date,action,dedup_key,requested_by,config_version)
+            SELECT gen_random_uuid(),id,report_date,'send','archive-test','test',1 FROM report
+        """))
+        with correlation_scope():
+            await bind_connection_system_audit(
+                db, actor_name="security-report-collector",
+                action="security_daily_generated", producer_domain="bulk",
+            )
+            await db.execute(text("""
+                INSERT INTO audit_log(actor,actor_subject_kind,action)
+                VALUES ('security-report-collector','system','security_daily_generated')
+            """))
+        await db.execute(text("""
+            INSERT INTO outbox_event
+              (id,dedup_key,event_type,aggregate_type,aggregate_id,task_name,queue,args,state)
+            SELECT gen_random_uuid(),'job.trigger:'||job||':'||gen_random_uuid()::text,
+                   'job.trigger','job',job,'app.tasks.outbox.trigger_job','bulk',
+                   jsonb_build_array('app.tasks.'||job),state
+            FROM (VALUES ('security_daily_generate','pending'),
+                         ('security_daily_generate','dead'),
+                         ('aggregate_stats','pending')) AS tasks(job,state)
+        """))
+    await asyncio.to_thread(command.upgrade, config, "head")
+    async with owner.begin() as db:
+        assert (await db.execute(text(
+            "SELECT * FROM security_daily_config_archive ORDER BY key"
+        ))).all() == old_config
+        assert await db.scalar(text(
+            "SELECT count(*) FROM sys_config WHERE starts_with(key,'security_daily_')"
+        )) == 0
+        assert await db.scalar(text("""
+            SELECT count(*) FROM security_daily_report r
+            JOIN security_daily_delivery_request d ON d.report_id=r.id
+            WHERE d.state='pending'
+        """)) == 1
+        assert await db.scalar(text("SELECT count(*) FROM security_daily_recipient")) == 1
+        assert await db.scalar(text(
+            "SELECT count(*) FROM audit_log WHERE action='security_daily_generated'"
+        )) == 1
+        assert await db.scalar(text("SELECT to_regclass('security_daily_audit_evidence')")) is None
+        assert await db.scalar(text("""
+            SELECT count(*) FROM outbox_event
+            WHERE aggregate_id='security_daily_generate' AND state='completed'
+              AND last_error='security_daily_retired' AND completed_at IS NOT NULL
+        """)) == 2
+        assert await db.scalar(text(
+            "SELECT state FROM outbox_event WHERE aggregate_id='aggregate_stats'"
+        )) == "pending"
+        for role in ROLES:
+            assert not await db.scalar(text("""
+                SELECT bool_or(has_table_privilege(
+                    :role, rel, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'
+                ) OR has_any_column_privilege(:role, rel, 'SELECT,INSERT,UPDATE,REFERENCES'))
+                FROM unnest(ARRAY['security_daily_report','security_daily_recipient',
+                     'security_daily_delivery_request','security_daily_config_archive']) AS t(rel)
+            """), {"role": role})
+            assert not await db.scalar(text("""
+                SELECT has_sequence_privilege(
+                    :role,'security_daily_report_id_seq','USAGE,SELECT,UPDATE'
+                )
+            """), {"role": role})
+        await db.execute(text("SET LOCAL ROLE sms_accept"))
+        assert await db.scalar(text("SELECT count(*) FROM sys_config WHERE key='vendor_qps'")) == 1
+
+
 async def test_real_alembic_baseline_creates_runtime_tables_and_rejects_downgrade(
     migration_database: tuple[AsyncEngine, URL], tmp_path: Path,
 ) -> None:
@@ -475,7 +572,7 @@ async def test_real_alembic_baseline_creates_runtime_tables_and_rejects_downgrad
             }
 
     before = await snapshot()
-    assert before["version"] == BASELINE_REVISION
+    assert before["version"] == HEAD_REVISION
     assert before["lease_rows"] == 2
     assert before["failure_totals"] == {("finalize", "db_deadlock"): 2}
     with pytest.raises(RuntimeError, match="baseline downgrade is intentionally disabled"):

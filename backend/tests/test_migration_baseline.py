@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 from pathlib import Path
 from types import ModuleType
@@ -12,20 +13,21 @@ BACKEND = ROOT / "backend"
 
 
 def load_baseline() -> ModuleType:
-    revisions = sorted((BACKEND / "migrations/versions").glob("*.py"))
-    assert [path.name for path in revisions] == ["0001_schema_v16.py"], (
-        "未投产阶段仅保留单一 schema.sql 基线迁移 0001_schema_v16.py"
-    )
-    spec = importlib.util.spec_from_file_location("baseline_revision", revisions[0])
+    path = BACKEND / "migrations/versions/0001_schema_v16.py"
+    spec = importlib.util.spec_from_file_location("baseline_revision", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-def test_only_canonical_baseline_revision_exists() -> None:
+def test_frozen_baseline_revision_preserves_original_schema() -> None:
     module = load_baseline()
 
+    snapshot = BACKEND / "migrations/versions/0001_schema_v16.sql"
+    assert hashlib.sha256(snapshot.read_bytes()).hexdigest() == (
+        "df2476a2c780c364092999cb723d694ca501759ca810415442829e48147c29a1"
+    )
     assert module.revision == "0001_schema_v16"
     assert module.down_revision is None
     assert module.branch_labels is None
@@ -42,7 +44,7 @@ def test_first_migration_executes_lossless_schema_slices(monkeypatch: pytest.Mon
     assert len(executed) > 1
     assert all(isinstance(statement, ExecutableDDLElement) for statement in executed)
     assert "".join(str(statement) for statement in executed) == (
-        ROOT / "schema.sql"
+        BACKEND / "migrations/versions/0001_schema_v16.sql"
     ).read_text(encoding="utf-8")
     assert module.down_revision is None
 

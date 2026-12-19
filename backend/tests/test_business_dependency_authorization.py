@@ -16,7 +16,6 @@ from app.core.errors import ApiError, api_error_handler
 CASES = [
     ("signs", "/api/v1/web/signs", "get_settings", "operator"),
     ("templates", "/api/v1/web/templates", "get_settings", "operator"),
-    ("security_daily", "/api/v1/web/admin/security-daily/config", "get_settings", "admin"),
     ("web_messages", "/api/v1/web/batches", "get_settings", "viewer"),
     ("apps", "/api/v1/web/admin/apps", "get_settings", "admin"),
     ("auth_providers", "/api/v1/web/admin/auth-providers/ad", "get_settings", "admin"),

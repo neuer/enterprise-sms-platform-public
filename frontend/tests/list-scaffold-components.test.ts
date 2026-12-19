@@ -124,10 +124,10 @@ describe("FilterSeg", () => {
   it("class 透传合并到根节点（变体类承载紧凑/胶囊/分组样式）", () => {
     const wrapper = mount(FilterSeg, {
       props: { modelValue: "", options, label: "来源筛选" },
-      attrs: { class: "filter-seg--compact" },
+      attrs: { class: "filter-seg--pill" },
     })
     const root = wrapper.get("[role='group']")
     expect(root.classes()).toContain("filter-seg")
-    expect(root.classes()).toContain("filter-seg--compact")
+    expect(root.classes()).toContain("filter-seg--pill")
   })
 })

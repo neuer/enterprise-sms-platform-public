@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 import base64
-import importlib.util
 import json
-import sys
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from typing import Any, cast
 from uuid import UUID
 
@@ -39,25 +37,12 @@ from tests.test_send_pipeline import FakeUsageLedger
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = ROOT / "schema.sql"
-MAILER = ROOT / "deploy" / "scripts" / "send_security_daily_report_resend.py"
 LEASE_ID = UUID("20000000-0000-4000-8000-000000000099")
 
 
 def _crypto(byte: bytes = b"k") -> CryptoService:
     encoded = base64.b64encode(byte * 32).decode()
     return CryptoService.from_secret_values(encoded, encoded)
-
-
-def _mailer_module() -> ModuleType:
-    scripts = str(MAILER.parent)
-    if scripts not in sys.path:
-        sys.path.insert(0, scripts)
-    spec = importlib.util.spec_from_file_location("security_scan_mailer", MAILER)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
 
 
 def _fingerprint_pipeline(crypto: CryptoService) -> SendPipeline:
@@ -329,65 +314,6 @@ async def test_runtime_sqlalchemy_engine_hides_bound_parameters(
             "search_path": "pg_catalog,public",
         },
     }
-
-
-def test_mailer_rejects_request_bound_to_stale_configuration(tmp_path: Path) -> None:
-    module = _mailer_module()
-    config_file = tmp_path / "resend.json"
-    config_file.write_text(
-        json.dumps(
-            {
-                "api_key": "re_test_value",
-                "recipients": ["security@example.com"],
-                "config_version": 2,
-            }
-        ),
-        encoding="utf-8",
-    )
-    configuration = module.read_mailer_configuration(config_file)
-
-    assert configuration.config_version == 2
-    assert "config_version" in module.ControlRequest.__dataclass_fields__
-
-    control_dir = tmp_path / "control"
-    request_dir = control_dir / "requests"
-    request_dir.mkdir(parents=True)
-    payload = json.loads(
-        (ROOT / "deploy/templates/security_daily_report.sample.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    request_path = request_dir / "request.json"
-    request_path.write_text(
-        json.dumps(
-            {
-                "request_id": "20000000-0000-4000-8000-000000000001",
-                "report_date": payload["report_date"],
-                "action": "send",
-                "config_version": 1,
-                "payload": payload,
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    class NoNetwork:
-        calls = 0
-
-        def post(self, **_values: object) -> tuple[int, bytes]:
-            self.calls += 1
-            return 200, b'{"id":"unexpected"}'
-
-    transport = NoNetwork()
-    state = module.process_control_request(
-        request_path,
-        control_dir=control_dir,
-        config_file=config_file,
-        transport=transport,
-    )
-
-    assert state == "failed"
-    assert transport.calls == 0
 
 
 @pytest.mark.asyncio

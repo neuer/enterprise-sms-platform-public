@@ -201,7 +201,7 @@ async def restore_catalog(
         await db.execute(text("SET LOCAL lock_timeout='5s'"))
         await db.execute(text("SET LOCAL statement_timeout='30s'"))
         head = (await db.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-        if head != "0001_schema_v16":
+        if head != "0002_retire_security_daily":
             raise ValueError("unexpected target")
         await db.execute(text(
             "SELECT pg_advisory_xact_lock(hashtext('sms-platform:first-api-app'))"

@@ -59,7 +59,6 @@ UNITS = {
     ("host-lifecycle", "backup"): "sms-backup",
     ("host-lifecycle", "backup-status"): "sms-lifecycle-status",
     ("partition-maintenance",): "sms-partition-maintenance",
-    ("security-report",): "security-report-collector",
 }
 MOUNTS = {
     "pgdata": ("postgres/pgdata", "/var/lib/postgresql/data", ("postgres",)),

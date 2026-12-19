@@ -22,7 +22,7 @@
   color: var(--slate);
 }
 
-/* 深色渐变横幅（审批熔断/安全日报概览）在亮底下反白为令牌浅色渐变，文字随令牌。 */
+/* 深色渐变横幅（审批熔断）在亮底下反白为令牌浅色渐变，文字随令牌。 */
 [data-theme="light"] .circuit-banner {
   color: var(--tx-hi);
   background: linear-gradient(
@@ -39,14 +39,6 @@
     color-mix(in srgb, var(--verdi) 6%, #ffffff)
   );
 }
-[data-theme="light"] .security-daily-state {
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--verdi) 10%, #ffffff),
-    color-mix(in srgb, var(--verdi) 6%, #ffffff)
-  );
-}
-
 /* MARKET 小徽章 10px：亮底上琥珀着色减半，保证文字 AA。 */
 [data-theme="light"] .cat-tag.market {
   background: color-mix(in srgb, var(--amber) 7%, transparent);

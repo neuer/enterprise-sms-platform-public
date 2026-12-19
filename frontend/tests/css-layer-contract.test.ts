@@ -167,7 +167,6 @@ const PAGE_VIEWS: Record<string, string[]> = {
   "src/styles/workspace/config.css": ["ConfigView"],
   "src/styles/workspace/audit.css": ["AuditView"],
   "src/styles/workspace/apps.css": ["AppManagementView"],
-  "src/styles/workspace/security-daily.css": ["SecurityDailyView"],
 }
 const SHARED_PAGES_SHARDS = ["src/styles/workspace/shared.css", "src/styles/workspace/shared-overlays.css"]
 /** 工作区对比度修正必须排在 pages 层最后，否则盖不住各页同特异性的 color。 */

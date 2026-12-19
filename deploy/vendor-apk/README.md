@@ -13,8 +13,7 @@ Python/PostgreSQL 基础层固定到 Alpine 3.24.3，Redis 7 基础层固定到 
 分别包含 musl 1.2.6-r3 / 1.2.5-r12 与 zlib 1.3.2-r1 安全修复。
 Redis 新基础层已包含 libcrypto3/libssl3 3.3.7-r2，另以 1.37.0-r15 覆盖 busybox/busybox-binsh/ssl_client（修复 CVE-2026-140044）。
 后端锁文件及 pyasn1 >=0.6.5 的依赖下限同时修复 ASN.1 解码拒绝服务问题。
-独立 mailer 与 API 使用同一 Python 基础层，共用 api 目录的保留包。
-API、mailer 与 PostgreSQL 使用 krb5-libs 1.22.4-r0。API、mailer、
+API 与 PostgreSQL 使用 krb5-libs 1.22.4-r0。API、
 Web 与 PostgreSQL 均保留 libcrypto3/libssl3 3.5.10-r0（修复 CVE-2026-124709）。
 Web 与 PostgreSQL 另保留 libxslt 1.1.43-r4 和 libxml2 2.13.9-r5，后者修复基础层 2.13.9-r2 的已知漏洞。
 
@@ -23,8 +22,8 @@ Web 与 PostgreSQL 另保留 libxslt 1.1.43-r4 和 libxml2 2.13.9-r5，后者修
 
 | 组件 | 包 | x86_64 | aarch64 |
 | --- | --- | --- | --- |
-| API、mailer、Web、PostgreSQL | busybox、busybox-binsh、ssl_client | 1.37.0-r35 | 1.37.0-r32 |
-| API、mailer | sqlite-libs | 3.54.1-r1 | 3.54.1-r0 |
+| API、Web、PostgreSQL | busybox、busybox-binsh、ssl_client | 1.37.0-r35 | 1.37.0-r32 |
+| API | sqlite-libs | 3.54.1-r1 | 3.54.1-r0 |
 
 表中两种架构均保留 BusyBox 对 CVE-2026-140044 的修复，以及 SQLite 对
 CVE-2026-119373、CVE-2026-119374 和 CVE-2026-119379 的修复。
@@ -41,6 +40,6 @@ G2 与发布 Trivy/SBOM。依赖变更所需的同 SHA 独立重建另行执行�
 扫描代替。已保留的包不保证未来无漏洞；每日 CI 和发布门禁使用更新的漏洞数据库。
 新增漏洞时重新执行上述更新流程，不使用忽略未修复漏洞或降低严重性阈值的方法通过。
 
-mailer 由独立 Compose 部署，单独保留最终镜像扫描与 SHA 证据；核心发布 manifest、
+核心发布 manifest、
 离线索引和回退仍严格包含 api/web/postgres/redis 四个镜像。共享测试更新对未分类
 部署资产继续失败关闭，本目录的存在不授权修改数据镜像或执行部署。

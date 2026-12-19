@@ -534,7 +534,7 @@ def test_phone_query_strings_are_excluded_from_access_logs() -> None:
     compose = load_compose()
 
     assert "log_format pii_safe" in config
-    assert "access_log /var/log/nginx/access.log pii_safe" in config
+    assert "access_log /dev/stdout pii_safe" in config
     log_format = config.split("log_format pii_safe", 1)[1].split(";", 1)[0]
     assert "$time_local" in log_format
     assert "$uri" in log_format
@@ -766,10 +766,10 @@ def test_lifecycle_partition_maintenance_stays_in_owner_migrate_boundary() -> No
     assert "COPY backend/scripts_support ./scripts_support" in read_repo_text("backend/Dockerfile")
 
 
-def test_independent_mailer_installs_the_api_retained_packages() -> None:
-    """mailer 与 API 同基础层，必须固定 sha256 digest 并在断网步骤安装同一份安全更新包。"""
-    mailer = read_repo_text("deploy/security-report/Dockerfile")
-    _assert_from_lines_pin_sha256(mailer)
-    assert "RUN --network=none --mount=type=bind,source=deploy/vendor-apk,target=/apks,ro" in mailer
-    assert "sh /install-retained-apk.sh api" in mailer
-    assert "RUN apk add" not in mailer
+def test_retired_daily_collector_and_mailer_have_no_deployment_entry() -> None:
+    compose = read_repo_text("deploy/docker-compose.yml")
+    assert "security-report" not in compose
+    assert "SMS_SECURITY_REPORT_" not in compose
+    assert not (ROOT / "deploy/security-report/docker-compose.yml").exists()
+    assert not list((ROOT / "deploy/systemd").glob("security-report-collector.*"))
+    assert not list((ROOT / "deploy/scripts").glob("*security_daily*.py"))

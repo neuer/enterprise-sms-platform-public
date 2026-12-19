@@ -447,7 +447,6 @@ def test_release_workflow_is_manual_or_tag_only_and_fail_closed() -> None:
         'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"',
         "scripts/release_metadata.py",
         "bash scripts/verify_release.sh",
-        "scripts/verify_image_security.py --scope mailer",
         "release-evidence/images",
         "release-evidence/scans",
         "--sbom-dir",

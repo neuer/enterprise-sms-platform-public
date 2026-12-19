@@ -21,15 +21,12 @@ from app.core.auth.jwt import (
     JwtClaims,
     eval_memory_jwt_script,
 )
-from app.core.auth.principal_context import audit_principal_scope
 from app.core.auth.service import RedisKeyValue
 from app.core.auth.session_policy import eval_memory_session_policy
 from app.core.auth.users import SqlUserRepository
-from app.core.correlation import correlation_scope
 from app.core.runtime_resources import close_runtime_resources
 from app.services.admin import ConfigUpdate, config_write_parameters
 from app.services.admin_step_up import admin_intent
-from app.services.security_daily_repository import SqlSecurityDailyRepository
 from tests.integration.audit_fixtures import _create_admin
 
 EXPORT_AUTH_POSTGRES_MARK = pytest.mark.skipif(
@@ -384,98 +381,6 @@ async def config_context(
                 await set_role_login(c, role, prior_password, can_login)
             await _restore_signing_key(c, "principal", prior_key)
             await _restore_signing_key(c, "system:api", prior_system_api_key)
-
-
-async def daily_snapshot(
-    owner: AsyncEngine,
-    principal: SecurityPrincipal,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
-    """读取安全日报当前配置、收件人与审计计数快照。"""
-    async with owner.connect() as c:
-        configs = (
-            (
-                await c.execute(
-                    text(
-                        "SELECT key,value,updated_by,updated_at FROM sys_config "
-                        "WHERE starts_with(key,'security_daily_') ORDER BY key"
-                    )
-                )
-            )
-            .mappings()
-            .all()
-        )
-        recipients = (
-            (
-                await c.execute(
-                    text(
-                        "SELECT position,address FROM security_daily_recipient "
-                        "ORDER BY position"
-                    )
-                )
-            )
-            .mappings()
-            .all()
-        )
-        audit_count = await c.scalar(
-            text("SELECT count(*) FROM audit_log WHERE actor_account_id=:id"),
-            {"id": principal.account_id},
-        )
-        return (
-            [dict(row) for row in configs],
-            [dict(row) for row in recipients],
-            int(audit_count or 0),
-        )
-
-
-@pytest.fixture
-async def daily_context(
-    config_context: tuple[AsyncEngine, SecurityPrincipal, Any, Any, Any],
-) -> AsyncIterator[tuple[AsyncEngine, SecurityPrincipal, SqlSecurityDailyRepository]]:
-    """包裹安全日报仓储并在测试结束后还原 sys_config 与收件人表。"""
-    owner, principal, settings, _, _ = config_context
-    before = await daily_snapshot(owner, principal)
-    async with owner.connect() as c:
-        max_audit_id = int(
-            (await c.scalar(text("SELECT COALESCE(max(id), 0) FROM audit_log"))) or 0
-        )
-    repo = SqlSecurityDailyRepository(cast(Any, settings))
-    try:
-        with audit_principal_scope(principal), correlation_scope():
-            yield owner, principal, repo
-    finally:
-        async with owner.begin() as c:
-            await c.execute(
-                text(
-                    "DELETE FROM audit_log WHERE id > :max_id "
-                    "AND actor='security-daily-config' "
-                    "AND action='security_daily_config_update'"
-                ),
-                {"max_id": max_audit_id},
-            )
-            await c.execute(
-                text(
-                    "DELETE FROM sys_config WHERE starts_with(key,'security_daily_') "
-                    "AND NOT (key=ANY(:keys))"
-                ),
-                {"keys": [row["key"] for row in before[0]]},
-            )
-            for row in before[0]:
-                await c.execute(
-                    text(
-                        "UPDATE sys_config SET value=:value,updated_by=:updated_by,"
-                        "updated_at=:updated_at WHERE key=:key"
-                    ),
-                    row,
-                )
-            await c.execute(text("DELETE FROM security_daily_recipient"))
-            for row in before[1]:
-                await c.execute(
-                    text(
-                        "INSERT INTO security_daily_recipient(position,address) "
-                        "VALUES(:position,:address)"
-                    ),
-                    row,
-                )
 
 
 @pytest.fixture

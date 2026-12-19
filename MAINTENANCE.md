@@ -89,8 +89,9 @@ Alembic 的在线执行和离线 SQL 都在迁移事务开始时设置 `lock_tim
 再按原维护入口重试；不得通过去掉期限或约束、改写审计事实、跳过 revision 强行成功。
 已经发布的迁移保持不变；升级前应结合目标版本及数据规模安排维护窗口。
 
-当前尚未投产阶段已将历史增量迁移归零为单一基线 `0001_schema_v16`，直接由唯一权威
-`schema.sql` 建库并显式禁用基线自动回滚（`baseline downgrade is intentionally disabled`）。
+`0001_schema_v16` 使用[冻结基线](backend/migrations/versions/0001_schema_v16.sql)，后续增量迁移与根目录 `schema.sql` 同步维护。
+`0002_retire_security_daily` 隔离旧日报数据，禁止自动回退至含投递凭据的旧版本。
+存量环境升级前须按[下线手册](docs/runbooks/security-daily-retirement.md)确认旧采集器与独立邮件进程已停用。
 构建时 `scripts/release_metadata.py` 检查迁移图，记录唯一 head 和全部可达 revision。生产按实际数据库版本、上一成功清单及目标迁移图交叉核对。迁移兼容性须独立演练，缺失路径或分叉旧库单独接管，禁止直接 stamp。
 
 ## 按需测试部署
@@ -136,7 +137,7 @@ PR 合并只表示仓库集成完成，不代表测试服务器已更新。
 历史离线迁移包和 `cold_cutover` 入口已退役；既有发布记录可用 `release status` 查询。
 
 1. 最终候选必须是受保护 `main` 的精确 SHA。发布工作流在 `main` 手动触发或由与 VERSION 一致的 `v*` 标签触发，核验该提交属于 `main` 历史且对应 CI 已通过。Release Gate 只负责制品生成及其安全证据，质量与 G2 复用该提交的 CI 结果。
-2. 工作流一次构建四个最终镜像，分别生成 Trivy、SBOM、归档和摘要。独立验证数据镜像持久化及 mailer，通过后分别为 `release-gate.json` 和 `data-images.json` 签发 attestation。本流程只构建一次，未证明可重复构建（`reproducibility_proven=false` 是证据边界说明，报告没有这个布尔字段）。
+2. 工作流一次构建四个最终镜像，分别生成 Trivy、SBOM、归档和摘要。独立验证数据镜像持久化，通过后分别为 `release-gate.json` 和 `data-images.json` 签发 attestation。本流程只构建一次，未证明可重复构建（`reproducibility_proven=false` 是证据边界说明，报告没有这个布尔字段）。
 3. 启用[共用发布机定时器](deploy/delivery/README.md)后，内网每五分钟检查成功的正式发布。发布机按[Harbor 操作手册](deploy/README.md#四镜像统一发布)核验 CI、签名、提交和全部文件，入库后按 digest 回拉四个镜像，最后写入 OCI 清单。未启用定时器时使用同一手动入库路径，同一项目禁止两条入口并发。禁止手工 `docker load`、裸上传、现场构建和按 tag 部署。
 4. **预生产机可选。** 无预生产机时使用 `publish-only`，凭入库记录和同一摘要的[候选验收证据](deploy/README.md#候选验收与生产批准)申请生产变更，无需预生产回执。有独立接收端且已选择完整交付时，须核对双方回执。两种方式都由发布负责人核实当前基线、候选 OCI 摘要、证据摘要和维护窗口，按批准的变更单独立授权。入库或验收成功均不会自动部署生产。
 5. 全新空主机使用 `sudo /usr/local/sbin/sms-compose release bootstrap --digest "$DIGEST" --confirm-empty-host`。日常使用 `release upgrade --digest "$DIGEST"`，也可先 `release prepare --digest "$DIGEST"` 再 `release activate --release-id "$ID"`。预拉取在生命周期锁外完成。登记和切换在锁内复核实际库版本、现役容器、运行配置、本机镜像和备份。迁移与数据镜像变更须使用专项窗口。控制文件不匹配时暂停常规升级，另行演练并批准宿主基线交接。

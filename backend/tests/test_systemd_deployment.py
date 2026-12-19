@@ -22,7 +22,6 @@ DRILL_SERVICE = ROOT / "deploy" / "systemd" / "sms-restore-drill.service"
 DRILL_TIMER = ROOT / "deploy" / "systemd" / "sms-restore-drill.timer"
 STATUS_SERVICE = ROOT / "deploy" / "systemd" / "sms-lifecycle-status.service"
 STATUS_TIMER = ROOT / "deploy" / "systemd" / "sms-lifecycle-status.timer"
-SECURITY_COLLECTOR_SERVICE = ROOT / "deploy" / "systemd" / "security-report-collector.service"
 SECRET_NAMES = {
     "vendor_secret_name",
     "vendor_secret_key",
@@ -189,7 +188,7 @@ def test_backup_restore_services_are_fail_closed_retried_and_hardened() -> None:
     assert "preproduction isolated restore drill" in drill_service
     assert "isolated database restore engineering deadline" in drill_service
     assert "12h RTO" not in drill_service
-    for lock_service in (BACKUP_SERVICE, DRILL_SERVICE, STATUS_SERVICE, SECURITY_COLLECTOR_SERVICE):
+    for lock_service in (BACKUP_SERVICE, DRILL_SERVICE, STATUS_SERVICE):
         assert "/run/sms-platform" in read_asset(lock_service)
     status_service = read_asset(STATUS_SERVICE)
     assert "latest production backup integrity and RPO check" in status_service
@@ -263,7 +262,6 @@ def test_persistent_timer_jobs_never_implicitly_restart_stopped_platform() -> No
         PARTITION_SERVICE,
         BACKUP_SERVICE,
         DRILL_SERVICE,
-        SECURITY_COLLECTOR_SERVICE,
     ):
         service = read_asset(path)
         assert "Requisite=sms-platform.service" in service
@@ -271,28 +269,8 @@ def test_persistent_timer_jobs_never_implicitly_restart_stopped_platform() -> No
         assert "Requires=sms-platform.service" not in service
 
 
-def test_security_collector_uses_the_snapshot_wrapper_and_ubuntu_auth_log() -> None:
-    service = read_asset(SECURITY_COLLECTOR_SERVICE)
-
-    assert "ExecStart=/usr/local/sbin/sms-compose security-report" in service
-    assert "/opt/sms-platform/deploy/scripts" not in service
-    assert "backend/.venv" not in service
-    assert "ReadOnlyPaths=-/var/log/auth.log" in service
-    assert "ReadOnlyPaths=/var/lib/sms-platform/security-report/nginx" in service
-    assert "MemoryMax=384M" in service
-    assert (
-        "CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_CHOWN CAP_FOWNER "
-        "CAP_SETUID CAP_SETGID"
-    ) in service
-    assert (
-        "ReadWritePaths=/var/lib/sms-platform/security-report/control/incoming"
-        in service
-    )
-    assert "/opt/sms-platform/deploy/security-report-control/incoming" not in service
-
-
 def test_root_timer_units_execute_only_the_fixed_snapshot_launcher() -> None:
-    for path in (BACKUP_SERVICE, DRILL_SERVICE, STATUS_SERVICE, SECURITY_COLLECTOR_SERVICE):
+    for path in (BACKUP_SERVICE, DRILL_SERVICE, STATUS_SERVICE):
         service = read_asset(path)
         executable_lines = [
             line
@@ -356,5 +334,3 @@ def test_systemd_runbook_serializes_release_mutations_with_unit_lifecycle() -> N
         "RemainAfterExit=yes",
     ):
         assert token in runbook
-
-

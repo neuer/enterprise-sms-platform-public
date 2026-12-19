@@ -160,11 +160,6 @@ def build_beat_schedule(config: dict[str, str]) -> BeatSchedule:
             "schedule": usage_projection_seconds,
             "options": {"queue": "realtime"},
         },
-        "security-daily-generate": {
-            "task": "app.tasks.security_daily_generate",
-            "schedule": 60,
-            "options": {"queue": "bulk"},
-        },
     }
 
 

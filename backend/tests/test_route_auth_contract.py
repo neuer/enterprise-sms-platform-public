@@ -84,7 +84,7 @@ def test_business_factories_depend_on_a_verified_actor() -> None:
     modules = {
         "app.api." + name
         for name in (
-            "apps", "admin", "ops", "signs", "templates", "security_daily",
+            "apps", "admin", "ops", "signs", "templates",
             "vendor_test", "web_messages", "replies", "reports", "messages",
         )
     }
@@ -107,3 +107,9 @@ def test_business_factories_depend_on_a_verified_actor() -> None:
         for child in route.dependant.dependencies:
             inspect(child)
     assert len(checked) >= 35
+
+
+def test_security_daily_admin_routes_are_retired() -> None:
+    paths = {route.path for route in _api_routes(app)}
+    assert not any(path.startswith("/api/v1/web/admin/security-daily") for path in paths)
+    assert {"/api/v1/web/admin/configs", "/api/v1/web/admin/audit-logs"} <= paths

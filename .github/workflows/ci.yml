@@ -535,18 +535,15 @@ jobs:
             G2_TIMING_FILE="$G2_TIMING_FILE" \
             G2_COLD_BUILD="$G2_COLD_BUILD" \
             bash scripts/verify_all.sh "${g2_args[@]}"
-      - name: Scan the exact G2 images and independent mailer
+      - name: Scan the exact G2 images
         run: |
           python3 scripts/verify_image_security.py --scope g2 --output "$RUNNER_TEMP/g2-image-security"
-          python3 scripts/verify_image_security.py --scope mailer --output "$RUNNER_TEMP/mailer-image-security"
       - name: Upload image security evidence
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-security-${{ github.sha }}-${{ github.run_attempt }}-${{ matrix.part }}
-          path: |
-            ${{ runner.temp }}/g2-image-security
-            ${{ runner.temp }}/mailer-image-security
+          path: ${{ runner.temp }}/g2-image-security
           if-no-files-found: error
           retention-days: 30
       - name: Render G2 timing summary

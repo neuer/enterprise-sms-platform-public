@@ -4,7 +4,7 @@ import { JOB_DESCRIPTIONS, jobDescription } from "../src/lib/jobDescriptions"
 
 describe("后台任务中文用途说明", () => {
   it("覆盖所有已注册任务说明", () => {
-    expect(Object.keys(JOB_DESCRIPTIONS)).toHaveLength(18)
+    expect(Object.keys(JOB_DESCRIPTIONS)).toHaveLength(17)
     for (const description of Object.values(JOB_DESCRIPTIONS)) {
       expect(description.trim()).not.toBe("")
     }
@@ -26,7 +26,6 @@ describe("后台任务中文用途说明", () => {
       sync_signs: "同步待处理签名的厂商状态",
       sync_templates: "同步待处理模板的厂商状态",
       reconcile_usage_projection: "恢复超时预留；确认漂移后按事实账本覆盖 Redis 投影并复核",
-      security_daily_generate: "生成每日安全日报并按页面配置投递给收件人",
     })
   })
 

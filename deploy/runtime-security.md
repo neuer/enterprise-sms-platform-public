@@ -10,7 +10,7 @@
 | Web user 路由 | 后端维护者 | 显式 Bearer dependency | `test_route_auth_contract.py` |
 | 生产 API 文档 | 安全责任人 | 固定关闭，不设运行时旁路 | 生产 Settings 下 docs/ReDoc/OpenAPI 均为 `None` |
 
-部署凭据由 Docker secrets 文件提供；管理员配置的 Resend Key 遵循安全日报专用例外；配置检查、日志和错误响应不得输出
+部署凭据由 Docker secrets 文件提供。配置检查、日志和错误响应不得输出
 secret 值、内部地址或拓扑详情。
 
 ## 环境模式

@@ -4,13 +4,11 @@
 .blacklist-heading,
 .user-heading,
 .config-heading,
-.callback-heading,
-.security-daily-heading {
+.callback-heading {
   align-items: end;
 }
 
-/* 黑名单/敏感词/用户与角色/系统参数/运维中心/回调任务/审计日志共享检索条选择器：ops-* 、callback-* 与 audit-* 均并入同一组，按页复制即缺陷；
-   安全日报检索条为页级紧凑专属样式（见文件尾部安全日报区），仅页头/结果面板/分页/确认框/规则条继续并入共享组。 */
+/* 黑名单/敏感词/用户与角色/系统参数/运维中心/回调任务/审计日志共享检索条选择器：ops-* 、callback-* 与 audit-* 均并入同一组，按页复制即缺陷。 */
 .reply-filter-bar,
 .blacklist-filter-bar,
 .sensitive-filter-bar,
@@ -67,7 +65,6 @@
 .batch-fld > span,
 .message-fld > span,
 .report-fld > span,
-.security-daily-fld > span,
 .template-fld > span,
 .sign-fld > span {
   color: var(--tx-3);
@@ -107,7 +104,7 @@
 }
 
 /* 分段筛选控件 FilterSeg 的唯一样式（组件见 src/components/FilterSeg.vue，模板手抄即缺陷）。
-   变体：--compact 安全日报紧凑条；--pill 面板头切换（发送页 / 报表趋势指标）；--chips 批次状态分组。 */
+   变体：--pill 面板头切换（发送页 / 报表趋势指标）；--chips 批次状态分组。 */
 .filter-seg {
   display: flex;
   overflow: hidden;
@@ -147,15 +144,6 @@
 
 .filter-seg button.on i {
   color: var(--on-accent);
-}
-
-.filter-seg--compact {
-  height: 30px;
-}
-
-.filter-seg--compact button {
-  padding: 0 8px;
-  font-size: var(--fs-xs);
 }
 
 .filter-seg--pill {
@@ -347,7 +335,6 @@
 .user-results,
 .ops-results,
 .callback-results,
-.security-daily-results,
 .audit-results,
 .message-results {
   padding: 2px 8px 8px;
@@ -512,8 +499,7 @@
   .user-heading,
   .config-heading,
   .ops-heading,
-  .callback-heading,
-  .security-daily-heading {
+  .callback-heading {
     align-items: start;
   }
 
@@ -987,8 +973,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.sign-table .el-table__row,
-.security-daily-table .el-table__row {
+.sign-table .el-table__row {
   cursor: pointer;
 }
 

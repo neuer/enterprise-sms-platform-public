@@ -63,7 +63,6 @@ TASK_MODULES = (
     "app.tasks.housekeeping",
     "app.tasks.usage_projection",
     "app.tasks.imports",
-    "app.tasks.security_daily",
     "app.tasks.worker_probe",
 )
 broker_url = (

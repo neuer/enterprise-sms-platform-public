@@ -23,13 +23,13 @@ export interface UsePagedListOptions<T, R extends PagedListResult<T>> {
   onLoaded?: (result: R) => void
   /** 新鲜失败写入错误后的追加副作用（清空派生态等）；陈旧失败不触发。 */
   onError?: (error: unknown) => void
-  /** 覆盖错误文案提取（如安全日报带错误码的 apiErrorMessage）。 */
+  /** 覆盖错误文案提取。 */
   formatError?: (error: unknown) => string
   /** 错误改走 ElMessage 浮层而非 errorMessage 内联（详情抽屉遮挡页面 alert 的场景）。 */
   toastError?: boolean
   /** 发起加载前清空展示行，但保留上次权威 total，避免分页组件把当前页钳回第 1 页。 */
   clearOnLoad?: boolean
-  /** 加载失败时清空 items/total（号码搜索、安全日报的既有语义）；默认保留上一次成功结果。 */
+  /** 加载失败时清空 items/total（如号码搜索）；默认保留上一次成功结果。 */
   clearOnError?: boolean
   /** 与列表页脚相同的页大小。有值时，空页或总数缩小由这里改一次，不靠分页组件回跳。 */
   pageSize?: number

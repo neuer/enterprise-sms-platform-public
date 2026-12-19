@@ -44,7 +44,7 @@ sudo /opt/sms-handover/deploy/scripts/legacy_handover.py inspect --digest "$DIGE
 | 用途 | 允许转交的完整参数 |
 | --- | --- |
 | 正常启动与停止 | `up -d --remove-orphans`、`down --remove-orphans` |
-| 生产定时任务 | `host-lifecycle backup`、`host-lifecycle backup-status`、`partition-maintenance`、`security-report` |
+| 生产定时任务 | `host-lifecycle backup`、`host-lifecycle backup-status`、`partition-maintenance` |
 
 - 启动和定时动作要求 `start-permit` 的内容为已批准 `baseline.json` 原始字节的 SHA-256，64 位小写十六进制加一个换行。启动前还要复核四个镜像缓存。工具不能签发许可。
 - 同目录的 `hold` 一旦存在即阻止启动和定时动作，不能自行停止正在运行的服务。旧基线仍匹配且没有中断记录时允许原服务正常停止。出现 `pending.json` 时拒绝全部转交。出现 `handover.json` 时，禁止常规启动、停止和定时动作。只有下文两个稳定阶段可由原备份单元执行受控备份。损坏的符号链接也按中断处理。保护记录的变更必须在同一生命周期锁内持久化，由另行批准的接管流程负责。不得手工删记录解锁。

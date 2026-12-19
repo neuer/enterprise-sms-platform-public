@@ -25,7 +25,6 @@ from app.services.export_step_up import ReauthenticationFacade, StepUpStore
 ADMIN_STEP_UP_TTL_SECONDS = 300
 AdminOperation = Literal[
     "config_update",
-    "security_daily_config_update",
     "app_create",
     "app_update",
     "app_disable",
@@ -50,12 +49,6 @@ return 1
 _FIELDS = {
     "catalog_import": {"sha256"},
     "config_update": {"items"},
-    "security_daily_config_update": {
-        "enabled",
-        "recipients",
-        "api_key_action",
-        "expected_config_version",
-    },
     "app_create": {"config"},
     "app_update": {"config", "expected_updated_at"},
     "app_disable": {"expected_updated_at"},
@@ -166,27 +159,6 @@ def admin_intent(
                 )
         except (TypeError, ValueError):
             raise ApiError(422, "INVALID_PARAM", "应用二次认证参数无效", None) from None
-    if operation == "security_daily_config_update":
-        from app.services.security_daily.contract import validate_resend_recipients
-
-        try:
-            raw_recipients = values["recipients"]
-            if (
-                target_id != "default"
-                or type(values["enabled"]) is not bool
-                or not isinstance(values["api_key_action"], str)
-                or values["api_key_action"] not in {"keep", "replace", "clear"}
-                or type(values["expected_config_version"]) is not int
-                or not 1 <= values["expected_config_version"] < 9007199254740991
-                or not isinstance(raw_recipients, list)
-            ):
-                raise ValueError("invalid configuration")
-            recipient_strs = [item for item in raw_recipients if isinstance(item, str)]
-            if len(recipient_strs) != len(raw_recipients):
-                raise ValueError("invalid configuration")
-            values["recipients"] = list(validate_resend_recipients(recipient_strs))
-        except (TypeError, ValueError):
-            raise ApiError(422, "INVALID_PARAM", "安全日报二次认证参数无效", None) from None
     if operation == "config_update":
         from app.services.admin import canonical_config_intent_items
 

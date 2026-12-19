@@ -208,7 +208,6 @@ VENDOR_LIVE_PROTECTED_EXACT: frozenset[str] = frozenset(
         "backend/Dockerfile",
         "deploy/docker-compose.yml",
         "deploy/.env.example",
-        "deploy/scripts/send_security_daily_report_resend.py",
         "deploy/sms-compose",
         "scripts/check_invariants.py",
         "scripts/check_invariants_domains.py",
@@ -241,11 +240,7 @@ VENDOR_LIVE_PROTECTED_PREFIXES: tuple[str, ...] = (
 def protected_change_category(path: str) -> ProtectedChangeCategory | None:
     """返回 CI 门禁使用的受保护路径类别。"""
 
-    if (
-        path in VENDOR_LIVE_PROTECTED_EXACT
-        or path.startswith("deploy/security-report/")
-        or path.startswith(VENDOR_LIVE_PROTECTED_PREFIXES)
-    ):
+    if path in VENDOR_LIVE_PROTECTED_EXACT or path.startswith(VENDOR_LIVE_PROTECTED_PREFIXES):
         return "vendor-live"
     return security_domain_category(path)
 

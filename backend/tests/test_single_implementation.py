@@ -73,5 +73,6 @@ def test_repository_schedule_is_fully_resolved_and_tracked() -> None:
     for path in sorted((app / "tasks").rglob("*.py")):
         tasks.update(celery_task_tracking(path.read_text(encoding="utf-8")))
 
-    assert len(scheduled) >= 18
+    assert len(scheduled) == 17
+    assert "app.tasks.security_daily_generate" not in scheduled | tasks.keys()
     assert untracked_scheduled_tasks(scheduled, tasks) == ([], [])

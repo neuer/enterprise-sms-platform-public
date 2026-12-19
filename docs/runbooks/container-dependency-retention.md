@@ -25,14 +25,7 @@ ImageID 及漏洞库更新时间（必须在过去 24 小时内）。任何缺�
 原始扫描报告只存在于私有临时目录，公共 CI 制品仅上传白名单聚合结果与 SBOM。
 源码检查在扫描前后执行，不能把脏工作树或其他提交的镜像标记为候选通过。
 
-mailer 使用 `--scope mailer` 独立冷构建与扫描，并在无网络、无配置挂载的容器内验证
-UID 10001 和 TLS CA。该过程不发送邮件、不读取 Resend 配置。mailer 证据独立上传；
-主 release manifest、离线镜像索引及回退集合仍严格为 api/web/postgres/redis。
-mailer 同时保留已扫描的 `mailer.tar` 及归档哈希，供独立交付使用。部署者必须先核对
-候选 SHA、报告 passed、归档哈希及加载后的 image ID，再将 `SMS_SECURITY_REPORT_IMAGE`
-设为报告中的精确 `sha256:...`，使用 Compose `up --no-build`。本地开发的默认 `:local`
-构建不继承这些证据。不得扫描一个 mailer 后重新 build 并宣称新产物通过；此流程
-仅产生候选制品，不代表已部署或已完成邮件投递验收。
+发布清单、离线镜像索引和回退集合均只包含 api、web、postgres、redis 四个镜像。
 
 正式发布继续执行 `scripts/verify_release.sh` 的同一次构建/归档/扫描/SBOM 合同，
 当前 Release Gate 工作流仅执行一次候选构建，独立可重复构建须另行调用 `scripts/verify_reproducible_build.sh`。G2 的扫描不能替代正式发布证据；若重新

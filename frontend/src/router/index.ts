@@ -182,12 +182,6 @@ const router = createRouter({
       meta: { title: "运维中心", group: "运维", roles: ["admin"], nav: { marker: "运", order: 160 } },
     },
     {
-      path: "/security-daily",
-      name: "security-daily",
-      component: () => import("../views/SecurityDailyView.vue"),
-      meta: { title: "安全日报", group: "运维", roles: ["admin"], nav: { marker: "安", order: 170 } },
-    },
-    {
       path: "/templates",
       name: "templates",
       component: () => import("../views/TemplateView.vue"),

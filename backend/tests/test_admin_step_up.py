@@ -354,3 +354,18 @@ def test_role_mapping_intent_accepts_255_char_trimmed_group() -> None:
         },
     )
     assert intent.operation == "provider_role_mapping_change"
+
+
+def test_retired_daily_configuration_cannot_receive_a_grant() -> None:
+    with pytest.raises(ApiError) as error:
+        admin_intent(
+            "security_daily_config_update",
+            "default",
+            {
+                "enabled": False,
+                "recipients": [],
+                "api_key_action": "keep",
+                "expected_config_version": 1,
+            },
+        )
+    assert error.value.status_code == 422

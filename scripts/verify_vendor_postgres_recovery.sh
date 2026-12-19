@@ -155,17 +155,18 @@ SQL
     docker exec -i "$container" psql -qAt \
       -U sms_owner -d "$database" -v ON_ERROR_STOP=1 <<'SQL'
 BEGIN;
+-- 模拟存量键被所有者意外重新写入，所有运行角色仍须拒绝读取。
+INSERT INTO sys_config(key, value) VALUES ('security_daily_resend_api_key', 'synthetic');
 UPDATE sys_config
 SET value=CASE key
   -- 本测试只验证 RLS/SECURITY DEFINER 可见性，不解密凭据；使用非敏感的
   -- 合成信封标记，避免绕过生产中禁止 Webhook 明文落库的约束。
   WHEN 'alert_wecom_webhook' THEN 'sealed:v1:synthetic-non-secret'
-  WHEN 'security_daily_resend_api_key' THEN 'synthetic-resend-key'
   WHEN 'alert_mail_to' THEN 'security@example.invalid'
   ELSE value
 END
 WHERE key IN (
-  'alert_wecom_webhook','security_daily_resend_api_key','alert_mail_to'
+  'alert_wecom_webhook','alert_mail_to'
 );
 SET ROLE sms_auth;
 SELECT
@@ -189,7 +190,7 @@ RESET ROLE;
 ROLLBACK;
 SQL
   )"
-  expected_role_boundary=$'f|f|t|t\nt|f|t|t\nt|t'
+  expected_role_boundary=$'f|f|t|t\nt|f|t|t\nt|f'
   if [[ "$role_boundary_result" != "$expected_role_boundary" ]]; then
     printf 'sys_config 敏感行运行角色隔离异常\n' >&2
     exit 1

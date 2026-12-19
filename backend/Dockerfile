@@ -2,7 +2,7 @@ FROM ghcr.io/astral-sh/uv:0.7.12@sha256:4faec156e35a5f345d57804d8858c6ba1cf6352c
 
 FROM python:3.12-alpine@sha256:e6dae589c1c05976188fd3bd019afd091445fc533ed2ea29001beddc7368a9c8 AS builder
 
-# Dependencies are built by uv (the mailer uses only stdlib); remove unused installers.
+# Dependencies are built by uv; remove unused installers.
 RUN python -m pip uninstall --yes pip \
     && rm -rf /usr/local/lib/python3.12/ensurepip
 
@@ -19,7 +19,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 
 FROM python:3.12-alpine@sha256:e6dae589c1c05976188fd3bd019afd091445fc533ed2ea29001beddc7368a9c8
 
-# Dependencies are built by uv (the mailer uses only stdlib); remove unused installers.
+# Dependencies are built by uv; remove unused installers.
 RUN python -m pip uninstall --yes pip \
     && rm -rf /usr/local/lib/python3.12/ensurepip
 

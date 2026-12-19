@@ -158,7 +158,6 @@ def _parse_run_args() -> argparse.Namespace:
             "db-lifecycle",
             "probe-workers",
             "probe-web-readyz",
-            "security-report",
         ),
         required=True,
     )

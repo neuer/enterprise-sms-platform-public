@@ -588,7 +588,9 @@ def test_tampered_evidence(tmp_path: Path, path: str) -> None:
 
 
 def test_promotion_attestation_and_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    doc = release(1)
+    # 此用例从当前仓库生成真实发布元数据，模拟镜像的标签也必须指向同一 head。
+    head, revisions = meta.migration_graph(ROOT)
+    doc = release(1, rev=head, migration_revisions=revisions)
     project = store(tmp_path / "harbor-project", PROJECT)
     seen: list[str] = []
     commit = doc["git_sha"]

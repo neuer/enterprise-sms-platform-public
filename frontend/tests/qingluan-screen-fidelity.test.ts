@@ -117,7 +117,7 @@ describe("青鸾 Console 17 屏结构保真", () => {
     // 告警面板题右侧的 .ops-seg 必须保持横向 flex：.ops-panel-title > div 的网格规则不得把它压成竖排
     expect(workspace).toMatch(/\.ops-alert-title\s*>\s*\.filter-seg\s*\{[^}]*display:\s*flex/s)
     expect(workspace).toMatch(
-      /\.user-rules,\s*\.config-rules,\s*\.ops-rules,\s*\.callback-rules,\s*\.security-daily-rules,\s*\.audit-rules\s*\{[^}]*display:\s*flex/s,
+      /\.user-rules,\s*\.config-rules,\s*\.ops-rules,\s*\.callback-rules,\s*\.audit-rules\s*\{[^}]*display:\s*flex/s,
     )
   })
 
@@ -280,7 +280,7 @@ describe("青鸾 Console 17 屏结构保真", () => {
     )
     expect(workspace).toMatch(/\.filter-seg\s*\{[^}]*border-radius:\s*7px/s)
     expect(workspace).toMatch(
-      /\.user-rules,\s*\.config-rules,\s*\.ops-rules,\s*\.callback-rules,\s*\.security-daily-rules,\s*\.audit-rules\s*\{[^}]*display:\s*flex/s,
+      /\.user-rules,\s*\.config-rules,\s*\.ops-rules,\s*\.callback-rules,\s*\.audit-rules\s*\{[^}]*display:\s*flex/s,
     )
     expect(workspace).toMatch(/\.user-heading p:not\(\.eyebrow\)[\s\S]*?font-size:\s*var\(--fs-sm\)/s)
   })
@@ -338,69 +338,7 @@ describe("青鸾 Console 17 屏结构保真", () => {
     )
     expect(workspace).toMatch(/\.filter-seg\s*\{[^}]*border-radius:\s*7px/s)
     expect(workspace).toMatch(
-      /\.user-rules,\s*\.config-rules,\s*\.ops-rules,\s*\.callback-rules,\s*\.security-daily-rules,\s*\.audit-rules\s*\{[^}]*display:\s*flex/s,
-    )
-  })
-
-  it("安全日报使用页级紧凑单行检索条、常驻规则条与事实带台账", () => {
-    const view = source("src/views/SecurityDailyView.vue")
-    const workspace = readWorkspaceCss()
-    expect(view).toContain("security-daily-filter-bar")
-    expect(view).toContain("<FilterSeg")
-    expect(view).toContain("security-daily-fld")
-    expect(view).toContain("security-daily-filter-go")
-    expect(view).toContain("security-daily-privacy")
-    expect(view).toContain("security-daily-rules")
-    expect(view).toContain("security-daily-results")
-    expect(view).toContain("security-daily-overview")
-    expect(view).toContain("security-daily-state")
-    expect(view).toContain("security-daily-facts")
-    expect(view).toContain('data-testid="security-daily-status-seg"')
-    expect(view).toContain('data-testid="security-daily-generation-seg"')
-    expect(view).toContain('data-testid="security-daily-delivery-seg"')
-    expect(view).toContain('data-testid="security-daily-date-from"')
-    expect(view).toContain('data-testid="security-daily-date-to"')
-    expect(view).toContain('data-testid="security-daily-search"')
-    expect(view).toContain('data-testid="security-daily-reset"')
-    expect(view).toContain("confirmAuditedAction")
-    expect(view).not.toContain("ElMessageBox.confirm")
-    expect(view).toContain("<ListPagination")
-    expect(view).toContain("本次操作已记入审计")
-    expect(view).not.toContain('import "../styles/workspace.css"')
-    expect(view).not.toContain("<el-segmented")
-    expect(view).not.toContain("filter-grid")
-    expect(view).not.toContain("filter-toolbar")
-    expect(view).not.toContain("<el-card")
-    expect(view).not.toContain("security-daily-filters")
-    expect(view).not.toContain("security-daily-state-card")
-    expect(view).not.toContain("card-heading")
-    // 概览两段式：状态横条（右侧下次调度 mono em）+ 8 格事实 flex 横排带
-    expect(view).toMatch(
-      /<div class="security-daily-state">[\s\S]*<em v-if="overview\.next_scheduled_at">[\s\S]*<dl class="security-daily-facts">/,
-    )
-    expect(workspace).toMatch(/\.security-daily-state\s*\{[^}]*display:\s*flex[^}]*linear-gradient\(90deg/s)
-    expect(workspace).toMatch(/\.security-daily-facts\s*\{[^}]*display:\s*flex[^}]*flex-wrap:\s*wrap/s)
-    expect(workspace).toMatch(/\.security-daily-facts > div\s*\{[^}]*min-width:\s*150px/s)
-    // 标签内联 + 查询/重置同行 + 说明细字在条下一行
-    expect(view).toMatch(
-      /<form\s+class="security-daily-filter-bar[^"]*"[\s\S]*<div class="security-daily-filter-go[^"]*">[\s\S]*<\/form>\s*<p class="security-daily-privacy"\s*>/,
-    )
-    expect(workspace).toMatch(/\.security-daily-filter-bar\s*\{[^}]*display:\s*flex[^}]*flex-wrap:\s*wrap/s)
-    expect(workspace).toMatch(/\.security-daily-fld\s*\{[^}]*display:\s*flex[^}]*align-items:\s*center/s)
-    expect(workspace).toMatch(/\.security-daily-fld > span[,\s][^{]*\{[^}]*white-space:\s*nowrap/s)
-    expect(workspace).toMatch(/\.security-daily-date\s*\{[^}]*width:\s*112px/s)
-    expect(workspace).toMatch(/\.filter-seg--compact\s*\{[^}]*height:\s*30px/s)
-    expect(workspace).toMatch(/\.security-daily-filter-go\s*\{[^}]*margin-left:\s*auto/s)
-    expect(workspace).toMatch(/\.security-daily-privacy\s*\{[^}]*font-size:\s*var\(--fs-xs\)/s)
-    // 检索条不再并入 reply-* 共享尺寸组；规则条仍与 user-rules 同组
-    expect(workspace).not.toMatch(/\.callback-filter-bar,\s*\.security-daily-filter-bar/)
-    expect(workspace).not.toMatch(/\.callback-seg,\s*\.security-daily-seg/)
-    expect(workspace).toMatch(
-      /\.user-rules,\s*\.config-rules,\s*\.ops-rules,\s*\.callback-rules,\s*\.security-daily-rules,\s*\.audit-rules\s*\{[^}]*display:\s*flex/s,
-    )
-    // 760px 断点整体纵排
-    expect(workspace).toMatch(
-      /@media \(max-width: 760px\)[\s\S]*\.security-daily-filter-bar\s*\{\s*flex-direction:\s*column/s,
+      /\.user-rules,\s*\.config-rules,\s*\.ops-rules,\s*\.callback-rules,\s*\.audit-rules\s*\{[^}]*display:\s*flex/s,
     )
   })
 
@@ -443,10 +381,10 @@ describe("青鸾 Console 17 屏结构保真", () => {
       /\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
     )
     expect(workspace).toMatch(
-      /\.reply-results,\s*\.blacklist-results,\s*\.sensitive-results,\s*\.user-results,\s*\.ops-results,\s*\.callback-results,\s*\.security-daily-results,\s*\.audit-results,\s*\.message-results\s*\{/s,
+      /\.reply-results,\s*\.blacklist-results,\s*\.sensitive-results,\s*\.user-results,\s*\.ops-results,\s*\.callback-results,\s*\.audit-results,\s*\.message-results\s*\{/s,
     )
     expect(workspace).toMatch(
-      /\.user-rules,\s*\.config-rules,\s*\.ops-rules,\s*\.callback-rules,\s*\.security-daily-rules,\s*\.audit-rules\s*\{[^}]*display:\s*flex/s,
+      /\.user-rules,\s*\.config-rules,\s*\.ops-rules,\s*\.callback-rules,\s*\.audit-rules\s*\{[^}]*display:\s*flex/s,
     )
     expect(workspace).toMatch(/\.batch-more-trigger,\s*\.audit-more-trigger\s*\{/s)
     expect(workspace).toMatch(/:where\(\.list-pagination\)\s*\{/s)

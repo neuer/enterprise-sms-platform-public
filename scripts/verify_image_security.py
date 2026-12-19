@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""扫描 G2 已构建镜像或独立 mailer；证据绑定干净源码 SHA 与实际 image ID。"""
+"""扫描 G2 已构建镜像；证据绑定干净源码 SHA 与实际 image ID。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -166,18 +165,13 @@ def scan_image(name: str, image: str, sha: str, scratch: Path, output: Path) -> 
             sys.executable, str(ROOT / "scripts/canonicalize_sbom.py"), str(sbom_raw), str(sbom)
         )
         evidence["sbom_sha256"] = digest(sbom)
-    if name == "mailer" and evidence["outcome"] == "passed":
-        retained_archive = output / "mailer.tar"
-        shutil.move(str(archive), retained_archive)
-        evidence["archive_sha256"] = digest(retained_archive)
-    else:
-        archive.unlink()
+    archive.unlink()
     return evidence
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scope", choices=("g2", "mailer"), required=True)
+    parser.add_argument("--scope", choices=("g2",), required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if os.environ.get("SMS_DOCKER_PUBLIC_SESSION") != "1":
@@ -199,38 +193,6 @@ def main() -> int:
             raise ValueError("evidence output must be a new absolute directory")
         args.output.mkdir(parents=True, mode=0o700)
         images = [(name, f"sms-platform-{name}:local") for name in CORE]
-        if args.scope == "mailer":
-            image = f"sms-platform-security-report-mailer:scan-{sha}"
-            command(
-                "docker",
-                "build",
-                "--pull",
-                "--no-cache",
-                "--platform",
-                "linux/amd64",
-                "--build-arg",
-                f"GIT_SHA={sha}",
-                "--file",
-                "deploy/security-report/Dockerfile",
-                "--tag",
-                image,
-                ".",
-            )
-            # 无网络、无配置挂载，验证标准库 TLS 的信任根与非 root 运行身份。
-            command(
-                "docker",
-                "run",
-                "--rm",
-                "--network",
-                "none",
-                "--entrypoint",
-                "python",
-                image,
-                "-c",
-                "import os,ssl; assert os.getuid()==10001; "
-                "assert ssl.create_default_context().get_ca_certs()",
-            )
-            images = [("mailer", image)]
         with tempfile.TemporaryDirectory(prefix="sms-image-scan-") as directory:
             results = [
                 scan_image(name, image, sha, Path(directory), args.output) for name, image in images

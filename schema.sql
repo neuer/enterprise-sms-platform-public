@@ -1,7 +1,7 @@
 -- ============================================================
 -- 企业短信管理平台 schema.sql  (PostgreSQL 16)
--- 当前 Alembic 基线 0001_schema_v16 直接读取下列 DDL。下方 v1.x 条目是历史变更记录，
--- 其中编号不再作为现役迁移执行。当前隔离恢复探针检查 15 个密文字段。
+-- 现行结构对应 0002_retire_security_daily。0001_schema_v16.sql 是冻结的升级起点。
+-- 0002：归档安全日报与投递配置，撤销运行权限，保留历史审计。以下 v1.x 为历史记录。
 -- v1.6.116  2026-11-14
 -- v1.6.116：0139 删除已下线真实联调的五张专用表及其专属授权、序列。
 --          历史审计与普通短信事实保留；恢复探针覆盖剩余 16 个密文字段。
@@ -3044,11 +3044,7 @@ CREATE TABLE stat_scope_day (
     CONSTRAINT ck_stat_scope_day_version CHECK (aggregation_version >= 1)
 );
 
--- ─────────────── 服务器安全日报 ───────────────
--- payload 只允许 render_security_daily_report.py 契约定义的脱敏 JSON；
--- Resend Key 与收件地址由安全日报管理员页面维护，独立 mailer 只读取同步配置。
--- v1.6.43：日报记录逐条保留；自动路径每天仅一条（部分唯一索引），
--- 手动“立即生成”每次新增记录，历史记录不覆盖。
+-- 退役归档。以下三表保留原始关联与主键，仅所有者可访问，运行角色无授权。
 CREATE TABLE security_daily_report (
     id                BIGSERIAL PRIMARY KEY,
     report_date       DATE NOT NULL,
@@ -3139,6 +3135,12 @@ CREATE TABLE sys_config (
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- 与运行配置物理分离。历史配置按原值归档，不对任何运行角色授权。
+CREATE TABLE security_daily_config_archive (
+    LIKE sys_config INCLUDING INDEXES,
+    CHECK (starts_with(key, 'security_daily_'))
+);
+
 INSERT INTO sys_config (key, value, value_type, description) VALUES
 ('local_temporary_password_ttl_hours', '24', 'int', '临时密码有效期(小时)，1–168；仅影响新建和重置'),
 ('approval_threshold',        '100',   'int',  'Web通知类触发审批的号码数阈值'),
@@ -3211,17 +3213,6 @@ INSERT INTO sys_config (key, value, value_type, description) VALUES
 -- v1.6.44 新增
 ('approval_scan_seconds',   '300',   'int',  '审批过期扫描间隔(秒,重启beat生效)'),
 ('scheduled_scan_seconds',  '60',    'int',  '定时批次扫描间隔(秒,重启beat生效)'),
--- v1.6.39 新增
-('security_daily_enabled','false','bool','服务器安全日报生成与手动投递开关'),
-('security_daily_recipient_count','0','int','独立 mailer 当前收件人数，仅保存数量'),
-('security_daily_resend_configured','false','bool','独立 mailer Resend Key 与收件人配置状态'),
-('security_daily_recipient_set_digest','e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855','str','安全日报收件集合不可逆摘要'),
-('security_daily_config_version','1','int','安全日报发信配置单调版本'),
-('security_daily_config_publish_state','file_committed','str','安全日报配置发布状态'),
-('security_daily_config_file_version','1','int','安全日报已发布到 mailer 文件的配置版本'),
-('security_daily_config_operation_id','','str','安全日报最近一次配置发布操作标识'),
--- v1.6.40 新增：安全日报配置页允许管理员维护 Resend Key。
-('security_daily_resend_api_key','','str','安全日报 Resend API Key（管理员配置页）'),
 -- v1.6.77 新增
 ('api_key_unclassified_algorithms','','str','未分类历史 API Key 摘要允许的候选算法，逗号分隔；空则不得验证未分类行');
 
@@ -3254,16 +3245,18 @@ SELECT 1, 1, CAST(value AS INTEGER), 1
 FROM sys_config
 WHERE key = 'ad_session_max_age_minutes';
 
--- v1.6.46：两类 reusable notification credential 不再随 sys_config 全表权限横向暴露。
+-- 禁止运行角色重新写入或读取退役的日报配置。企业微信凭据仅受理与回调角色可见。
 ALTER TABLE sys_config ENABLE ROW LEVEL SECURITY;
 CREATE POLICY sys_config_accept_all ON sys_config
-    FOR ALL TO sms_accept USING (true) WITH CHECK (true);
+    FOR ALL TO sms_accept
+    USING (NOT starts_with(key, 'security_daily_'))
+    WITH CHECK (NOT starts_with(key, 'security_daily_'));
 CREATE POLICY sys_config_callback_select ON sys_config
     FOR SELECT TO sms_callback
-    USING (key <> 'security_daily_resend_api_key');
+    USING (NOT starts_with(key, 'security_daily_'));
 CREATE POLICY sys_config_nonsecret_select ON sys_config
     FOR SELECT TO sms_auth, sms_send, sms_export, sms_scheduler
-    USING (key NOT IN ('alert_wecom_webhook','security_daily_resend_api_key'));
+    USING (key <> 'alert_wecom_webhook' AND NOT starts_with(key, 'security_daily_'));
 
 CREATE FUNCTION alert_channel_availability()
 RETURNS TABLE(wecom_configured boolean, smtp_configured boolean)
@@ -3563,13 +3556,7 @@ BEGIN
            AND NEW.action IN (
              'account_source_conflict','auth_account_locked','auth_ip_banned'))
           OR (session_user='sms_accept' AND (
-            (NEW.actor='security-report-collector' AND NEW.action IN (
-              'security_daily_generated','security_daily_generation_unavailable'))
-            OR (NEW.actor='security-report-mailer'
-                AND NEW.action='security_daily_delivery_result')
-            OR (NEW.actor='security-daily-config'
-                AND NEW.action='security_daily_config_update')
-            OR (NEW.actor IN (
+            (NEW.actor IN (
                   'system:usage-projection','system:usage-projection-auto',
                   'operator:usage-projection-cli')
                 AND NEW.action='usage_projection_rebuild')))))
@@ -3621,13 +3608,7 @@ BEGIN
               AND NEW.action='usage_projection_rebuild')
           OR (NEW.actor='dispatch-blacklist' AND NEW.action='dispatch_excluded')))
       OR (context_domain='bulk' AND session_user='sms_send' AND (
-          (NEW.actor='security-report-collector' AND NEW.action IN (
-            'security_daily_generated','security_daily_generation_unavailable'))
-          OR (NEW.actor='import-parser' AND NEW.action='message_import')
-          OR (NEW.actor='security-report-scheduler'
-              AND NEW.action IN ('security_daily_send','security_daily_retry'))
-          OR (NEW.actor='security-report-mailer'
-              AND NEW.action='security_daily_delivery_result')
+          (NEW.actor='import-parser' AND NEW.action='message_import')
           OR (NEW.actor IN ('system:usage-projection','system:usage-projection-auto')
               AND NEW.action='usage_projection_rebuild')
           OR (NEW.actor='dispatch-blacklist' AND NEW.action='dispatch_excluded')));
@@ -3648,14 +3629,6 @@ REVOKE ALL ON FUNCTION enforce_live_audit_principal() FROM PUBLIC;
 CREATE TRIGGER trg_audit_require_live_principal
 BEFORE INSERT ON audit_log
 FOR EACH ROW EXECUTE FUNCTION enforce_live_audit_principal();
-
--- v1.6.41：日报采集器不获得审计主表访问权；只读视图只暴露非载荷列，
--- 且仅对生成日报的 sms_send 角色授 SELECT。
-CREATE VIEW security_daily_audit_evidence AS
-SELECT created_at, actor, actor_subject_kind, role, ip, action, object_type, object_id
-FROM audit_log;
-GRANT SELECT ON security_daily_audit_evidence TO sms_send;
-GRANT SELECT ON security_daily_audit_evidence TO sms_accept;
 
 -- v1.6.96：历史 uncertain child 核验只读内部创建证据，不开放审计正文。
 CREATE VIEW uncertain_resend_creation_evidence AS
@@ -3754,8 +3727,6 @@ GRANT SELECT ON
     usage_reservation, usage_frequency_subject, usage_frequency_alias,
     usage_quota_entry, usage_frequency_entry, usage_projection,
     usage_projection_drift, stat_daily, sys_config, audit_log, export_task,
-    security_daily_report, security_daily_delivery_request,
-    security_daily_recipient,
     alembic_version,
     sms_uncertain_resolution, sms_uncertain_child,
     usage_chunk_allocation, usage_chunk_release,
@@ -3788,9 +3759,6 @@ GRANT SELECT, INSERT, UPDATE ON sms_resend_supplement, sms_resend_supplement_mem
     TO sms_accept;
 GRANT SELECT, INSERT ON stat_dirty_date TO sms_accept;
 GRANT SELECT ON stat_scope_day TO sms_accept;
-GRANT INSERT, UPDATE ON
-    security_daily_report, security_daily_delivery_request TO sms_accept;
-GRANT SELECT, INSERT, DELETE, UPDATE ON security_daily_recipient TO sms_accept;
 GRANT INSERT ON callback_task, alert_log TO sms_accept;
 GRANT INSERT ON callback_batch_event TO sms_accept;
 GRANT DELETE ON callback_authority_lease TO sms_accept;
@@ -3850,7 +3818,7 @@ GRANT USAGE, SELECT ON SEQUENCE
     import_phone_id_seq, approval_id_seq, sms_template_id_seq, sms_sign_id_seq,
     sensitive_word_id_seq, audit_log_id_seq,
     callback_task_id_seq, callback_batch_event_id_seq, alert_log_id_seq,
-    usage_projection_version_seq, security_daily_report_id_seq,
+    usage_projection_version_seq,
     sms_uncertain_resolution_id_seq, send_inflight_reservation_id_seq,
     send_inflight_reconcile_fact_id_seq
 TO sms_accept;
@@ -3880,8 +3848,7 @@ GRANT SELECT ON
     balance_snapshot, alert_log, outbox_event, usage_reservation,
     usage_frequency_subject, usage_frequency_alias, usage_quota_entry,
     usage_frequency_entry, usage_projection, usage_projection_drift, stat_daily,
-    sys_config, security_daily_report, security_daily_delivery_request,
-    security_daily_recipient,
+    sys_config,
     sms_uncertain_resolution, sms_uncertain_child, sms_vendor_attempt,
     usage_chunk_allocation, usage_chunk_release,
     send_inflight_balance, send_inflight_reservation,
@@ -3905,8 +3872,6 @@ GRANT INSERT, UPDATE, DELETE ON
     send_inflight_reconcile_fact,
     send_admission_state, send_runtime_heartbeat
 TO sms_send;
-GRANT INSERT, UPDATE ON security_daily_report TO sms_send;
-GRANT SELECT, INSERT, UPDATE ON security_daily_delivery_request TO sms_send;
 GRANT UPDATE, DELETE ON import_task TO sms_send;
 GRANT INSERT, DELETE ON import_phone TO sms_send;
 GRANT DELETE ON idempotency_record TO sms_send;
@@ -3934,7 +3899,7 @@ GRANT USAGE, SELECT ON SEQUENCE
     approval_id_seq, balance_snapshot_id_seq, alert_log_id_seq,
     worker_lease_event_id_seq, audit_log_id_seq, callback_task_id_seq, callback_batch_event_id_seq,
     import_phone_id_seq,
-    usage_projection_version_seq, security_daily_report_id_seq,
+    usage_projection_version_seq,
     sms_uncertain_resolution_id_seq, sms_vendor_attempt_id_seq,
     send_inflight_reservation_id_seq, send_inflight_reconcile_fact_id_seq
 TO sms_send;
