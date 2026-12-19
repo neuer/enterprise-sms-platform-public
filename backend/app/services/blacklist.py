@@ -317,7 +317,10 @@ class BlacklistService:
             raise ValueError(f"第 {shown}{suffix} 行号码格式错误，应为 11 位手机号")
         entries_by_hmac: dict[str, BlacklistEntry] = {}
         for phone in phones:
-            protected = self.crypto.protect_phone(phone, table="blacklist")
+            result = self.crypto.protect_new_phone(phone, table="blacklist", seen=entries_by_hmac)
+            if result is None:
+                continue
+            protected, candidates = result
             entries_by_hmac[protected.phone_hmac] = BlacklistEntry(
                 protected.phone_hmac,
                 protected.phone_enc,
@@ -325,7 +328,7 @@ class BlacklistService:
                 protected.key_version,
                 source,
                 remark,
-                hmac_candidates=tuple(self.crypto.hmac_candidates(phone).items()),
+                hmac_candidates=tuple(candidates.items()),
             )
         entries = list(entries_by_hmac.values())
 

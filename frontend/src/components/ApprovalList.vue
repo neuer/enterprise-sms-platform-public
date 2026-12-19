@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { formatNumber } from "../lib/format"
 import { triggerRule, formatSegments } from "../lib/approvalText"
+import { APPROVAL_REASON_MAX } from "../lib/approvalReview"
+import { codePointLength, exceedsCodePoints } from "../lib/codePoints"
 
 import { computed, ref } from "vue"
 
@@ -17,7 +19,6 @@ import StatusTag from "./StatusTag.vue"
 
 import { formatDateTime, formatDurationHms } from "../lib/time"
 
-const REASON_MAX_LENGTH = 256
 const URGENT_THRESHOLD_MS = 2 * 3600_000
 const SOON_THRESHOLD_MS = 6 * 3600_000
 
@@ -145,7 +146,7 @@ const quickConfirmDisabled = computed(() => {
   if (props.decidingId !== null || quickTarget.value === null) return true
   const reason = quickReason.value.trim()
   if (quickTarget.value.action === "reject" && !reason) return true
-  return reason.length > REASON_MAX_LENGTH
+  return exceedsCodePoints(reason, APPROVAL_REASON_MAX)
 })
 
 function confirmQuick(item: ApprovalListItem): void {
@@ -237,7 +238,8 @@ function confirmQuick(item: ApprovalListItem): void {
                   v-model="quickReason"
                   type="textarea"
                   :rows="3"
-                  maxlength="256"
+                  :maxlength="APPROVAL_REASON_MAX"
+                  :count-graphemes="codePointLength"
                   show-word-limit
                   placeholder="审批意见（选填，≤256 字）"
                   data-testid="approval-quick-reason-approve"
@@ -284,7 +286,8 @@ function confirmQuick(item: ApprovalListItem): void {
                   v-model="quickReason"
                   type="textarea"
                   :rows="3"
-                  maxlength="256"
+                  :maxlength="APPROVAL_REASON_MAX"
+                  :count-graphemes="codePointLength"
                   show-word-limit
                   placeholder="审批意见（驳回必填，≤256 字）"
                   data-testid="approval-quick-reason-reject"

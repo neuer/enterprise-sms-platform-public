@@ -9,7 +9,7 @@ import pytest
 from openpyxl import Workbook
 
 import app.services.imports as imports_module
-from app.services.crypto import ProtectedPhone
+from app.services.crypto import EncryptedValue, EncryptionContext
 from app.services.imports import (
     ImportFormatError,
     ImportLimits,
@@ -544,19 +544,20 @@ async def test_duplicate_runs_skip_encryption_and_empty_blacklist_reads(
     phone = "13800138000"
     candidates = crypto.hmac_candidates(phone)
     calls = 0
-    protect = crypto.protect_phone
+    encrypt = crypto.encrypt_bound_text
 
-    def count_protected(value: str, *, table: str) -> ProtectedPhone:
+    def count_encrypted(value: str, context: EncryptionContext) -> EncryptedValue:
         nonlocal calls
         calls += 1
-        return protect(value, table=table)
+        assert context.table == "import_phone"
+        return encrypt(value, context)
 
     class Matcher:
         async def matches(self, digests: set[str]) -> set[str]:
             assert digests == set(candidates.values())
             return {candidates[1]}
 
-    monkeypatch.setattr(crypto, "protect_phone", count_protected)
+    monkeypatch.setattr(crypto, "encrypt_bound_text", count_encrypted)
     payload = b"phone\n" + (phone + "\n").encode() * 1002 + b"x\n"
     result = await ImportParser(crypto, Matcher()).parse(
         "phones.csv", BytesIO(payload), size=len(payload)

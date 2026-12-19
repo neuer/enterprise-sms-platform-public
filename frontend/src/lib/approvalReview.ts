@@ -2,6 +2,8 @@ import type { ApprovalListItem, DecisionOutcome } from "../api/approvals"
 import type { Category } from "../api/webMessages"
 import { formatDateTime } from "./time"
 
+export const APPROVAL_REASON_MAX = 256
+
 /** 打开确认时冻结的审阅版本。轮询到的新对象不能替换它。 */
 export interface ApprovalReview {
   id: number

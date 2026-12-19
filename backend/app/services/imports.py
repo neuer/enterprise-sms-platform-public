@@ -606,15 +606,14 @@ class ImportParser:
             if PHONE_PATTERN.fullmatch(value) is None:
                 removed.append(RemovedPhone("***********", source_row, "invalid"))
             else:
-                candidates = self.crypto.hmac_candidates(value)
-                active = candidates[self.crypto.active_version]
-                if active in seen:
+                result = self.crypto.protect_new_phone(value, table="import_phone", seen=seen)
+                if result is None:
                     mask = self.crypto.mask_phone(value)
                     removed.append(RemovedPhone(mask, source_row, "duplicate"))
                 else:
-                    protected = self.crypto.protect_phone(value, table="import_phone")
-                    seen.add(active)
-                    candidates_by_active[active] = frozenset(candidates.values())
+                    protected, candidates = result
+                    seen.add(protected.phone_hmac)
+                    candidates_by_active[protected.phone_hmac] = frozenset(candidates.values())
                     valid.append(
                         ImportPhone(
                             protected.phone_enc,

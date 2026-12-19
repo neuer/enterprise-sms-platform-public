@@ -17,6 +17,7 @@ import PhoneMask from "../components/PhoneMask.vue"
 import { useDebouncedEntries } from "../composables/useDebouncedEntries"
 import { usePagedList } from "../composables/usePagedList"
 import { isSessionAbortError, onSessionClearing, useSessionActionGuard } from "../composables/useSessionGenerationGuard"
+import { codePointLength } from "../lib/codePoints"
 import { useConfirmActions } from "../lib/confirm"
 import { errorText } from "../lib/error"
 import { BLACKLIST_SOURCE_LABELS } from "../lib/labels"
@@ -355,7 +356,13 @@ onMounted(() => void load())
           备注
           <i class="blacklist-field-hint">可选 · ≤128 字 · 不得含号码</i>
         </template>
-        <el-input v-model="remark" data-testid="blacklist-remark" maxlength="128" placeholder="8 月投诉清单补录" />
+        <el-input
+          v-model="remark"
+          data-testid="blacklist-remark"
+          maxlength="128"
+          :count-graphemes="codePointLength"
+          placeholder="8 月投诉清单补录"
+        />
       </el-form-item>
     </el-form>
     <template #footer>

@@ -530,9 +530,13 @@ class AcceptanceStagesMixin(AcceptanceIdempotencyMixin):
         frequency_hmac_by_active: dict[str, str] = {}
         frequency_aliases_by_active: dict[str, dict[int, str]] = {}
         for phone in phones:
-            item = self.crypto.protect_phone(phone)
+            result = self.crypto.protect_new_phone(
+                phone, table="sms_message", seen=frequency_aliases_by_active
+            )
+            if result is None:
+                continue
+            item, aliases = result
             protected.append(item)
-            aliases = self.crypto.hmac_candidates(phone)
             frequency_hmac_by_active[item.phone_hmac] = aliases[min(aliases)]
             frequency_aliases_by_active[item.phone_hmac] = aliases
             if blacklist_required:

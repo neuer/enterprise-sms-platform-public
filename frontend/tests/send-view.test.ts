@@ -299,7 +299,7 @@ describe("人工发送工作台", () => {
 
   it("网络重试复用同一幂等键，修改内容后轮换新键", async () => {
     sessionStorage.setItem("sms_token", "jwt")
-    const sentBodies: Array<{ biz_id: string }> = []
+    const sentBodies: Array<{ biz_id: string; remark?: string }> = []
     const fetch = vi.fn(async (url: string, init?: RequestInit) => {
       const target = String(url)
       if (target.endsWith("/templates") || target.endsWith("/reports/dashboard")) {
@@ -347,12 +347,17 @@ describe("人工发送工作台", () => {
     vm.form.content = "维护通知"
     await wrapper.vm.$nextTick()
 
+    const remark = "𠮷".repeat(200)
+    const remarkInput = wrapper.get<HTMLInputElement>("input[placeholder^='发送备注']")
+    expect(remarkInput.element.hasAttribute("maxlength")).toBe(false)
+    await remarkInput.setValue(remark)
     await wrapper.get("[data-testid='send-button']").trigger("click")
     await flushPromises()
     await wrapper.get("[data-testid='send-button']").trigger("click")
     await flushPromises()
 
     expect(sentBodies).toHaveLength(2)
+    expect(sentBodies.map((payload) => payload.remark)).toEqual([remark, remark])
     expect(sentBodies[0].biz_id).toBe(sentBodies[1].biz_id)
     // 契约 biz_id 最长 32 字符：UUID 必须去掉连字符，否则服务端 400 INVALID_PARAM。
     expect(sentBodies[0].biz_id).toMatch(/^[0-9a-f]{32}$/)

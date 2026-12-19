@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+from collections.abc import Container
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Protocol
@@ -182,7 +183,7 @@ class CryptoService:
         if set(aes_keys) != set(hmac_keys) or active_version not in aes_keys:
             raise ValueError("AES/HMAC keyring version mismatch")
         self._aes_keys = dict(aes_keys)
-        self._hmac_keys = dict(hmac_keys)
+        self._hmac_keys = dict(sorted(hmac_keys.items()))
         self._ciphers = {ver: AESGCM(key) for ver, key in self._aes_keys.items()}
         self.active_version = active_version
 
@@ -458,8 +459,15 @@ class CryptoService:
     def hmac_candidates(self, phone: str) -> dict[int, str]:
         """为轮换期精确查询生成所有可用版本索引值。"""
 
-        self._validate_phone(phone)
-        return {version: self.phone_hmac(phone, version) for version in sorted(self._hmac_keys)}
+        return self._phone_candidates(phone, self.phone_hmac(phone))
+
+    def _phone_candidates(self, phone: str, active: str) -> dict[int, str]:
+        """复用本服务刚算出的活动索引，按版本顺序补齐历史索引。"""
+
+        return {
+            version: active if version == self.active_version else self.phone_hmac(phone, version)
+            for version in self._hmac_keys
+        }
 
     def idempotency_fingerprint(
         self,
@@ -517,9 +525,26 @@ class CryptoService:
     ) -> ProtectedPhone:
         """一次性生成逐号码持久化四元组。"""
 
-        self._validate_phone(phone)
-        version = self.active_version
-        phone_hmac = self.phone_hmac(phone, version)
+        return self._protect_indexed_phone(phone, self.phone_hmac(phone), table, column)
+
+    def protect_new_phone(
+        self,
+        phone: str,
+        *,
+        table: str,
+        seen: Container[str],
+    ) -> tuple[ProtectedPhone, dict[int, str]] | None:
+        """按本批活动索引去重，仅为新号码生成四元组和全版本索引。"""
+
+        active = self.phone_hmac(phone)
+        if active in seen:
+            return None
+        protected = self._protect_indexed_phone(phone, active, table, "phone_enc")
+        return protected, self._phone_candidates(phone, active)
+
+    def _protect_indexed_phone(
+        self, phone: str, phone_hmac: str, table: str, column: str
+    ) -> ProtectedPhone:
         encrypted = self.encrypt_bound_text(
             phone,
             EncryptionContext(

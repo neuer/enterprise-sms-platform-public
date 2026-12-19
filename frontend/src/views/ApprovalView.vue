@@ -8,6 +8,7 @@ import ListPagination from "../components/ListPagination.vue"
 import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import MobileFilterToggle from "../components/MobileFilterToggle.vue"
 import {
+  APPROVAL_REASON_MAX,
   REVIEW_STALE_TEXT,
   deciderLabel,
   drawerStatusLine as drawerStatusText,
@@ -320,7 +321,8 @@ onMounted(() => {
           v-model="decisionReason"
           type="textarea"
           :rows="3"
-          maxlength="256"
+          :maxlength="APPROVAL_REASON_MAX"
+          :count-graphemes="codePointLength"
           show-word-limit
           placeholder="审批意见（通过选填 · 驳回必填，≤256 字）"
           data-testid="drawer-decision-reason"
