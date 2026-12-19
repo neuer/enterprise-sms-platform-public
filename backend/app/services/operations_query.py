@@ -15,7 +15,7 @@ from app.core.auth.accounts import SecurityPrincipal
 from app.core.query_bounds import ensure_page_offset
 from app.core.sql_repository import SqlRepositoryBase
 from app.services.batch_query import BatchAccessScope
-from app.services.blacklist import BLACKLIST_DIGESTS_SQL
+from app.services.blacklist import BLACKLIST_OWNERS_SQL
 from app.services.content_protection import (
     decrypt_batch_display_content,
     decrypt_reply_content,
@@ -252,9 +252,9 @@ class SqlOperationsQueryRepository(SqlRepositoryBase):
             text(
                 f"""
                 SELECT bl.source FROM blacklist bl
-                JOIN ({BLACKLIST_DIGESTS_SQL}) AS ba
-                  ON ba.blacklist_digest=bl.phone_hmac
-                WHERE ba.hmac_digest=ANY(CAST(:phone_hmacs AS char(64)[]))
+                WHERE bl.phone_hmac IN (
+                  {BLACKLIST_OWNERS_SQL.format(digest="ANY(CAST(:phone_hmacs AS char(64)[]))")}
+                )
                   AND EXISTS (
                     SELECT 1 FROM sms_message m
                     JOIN sms_batch b ON b.id=m.batch_id

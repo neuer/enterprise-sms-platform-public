@@ -26,27 +26,30 @@ BLACKLIST_DIGESTS_SQL = """
     SELECT phone_hmac,phone_hmac FROM blacklist
 """
 
-# 下发复核只查一个分片。别名主键以版本开头，依次定位下一版本的首条记录，
-# 再按 (版本, 摘要) 精确查询。版本从同一数据库快照读取，覆盖不连续的历史版本。
-BLACKLIST_HITS_SQL = """
-    WITH RECURSIVE versions(version) AS (
-      SELECT min(hmac_key_version) FROM blacklist_hmac_alias
-      UNION ALL
-      SELECT (
-        SELECT min(hmac_key_version) FROM blacklist_hmac_alias
-        WHERE hmac_key_version>v.version
-      )
-      FROM versions v WHERE v.version IS NOT NULL
-    )
+# 别名主键以版本开头。按摘要匹配时先定位每个版本的首条记录，再查 (版本, 摘要)。
+# 两个分支都显式限定摘要，避免预编译通用计划按每条回复反复扫描整张别名表。
+# digest 只填固定列或绑定参数表达式。调用方按存在性或归属判断，允许同一归属多次命中。
+BLACKLIST_OWNERS_SQL = """
+    SELECT phone_hmac FROM blacklist WHERE phone_hmac={digest}
+    UNION ALL
+    SELECT ba.blacklist_digest FROM blacklist_hmac_alias ba
+    WHERE ba.hmac_digest={digest} AND ba.hmac_key_version=ANY(ARRAY(
+        WITH RECURSIVE versions(version) AS (
+          SELECT min(hmac_key_version) FROM blacklist_hmac_alias
+          UNION ALL
+          SELECT (
+            SELECT min(hmac_key_version) FROM blacklist_hmac_alias
+            WHERE hmac_key_version>v.version
+          )
+          FROM versions v WHERE v.version IS NOT NULL
+        )
+        SELECT version FROM versions WHERE version IS NOT NULL
+    ))
+"""
+BLACKLIST_HITS_SQL = f"""
     SELECT candidate.digest
     FROM unnest(CAST(:digests AS char(64)[])) AS candidate(digest)
-    WHERE EXISTS (
-      SELECT 1 FROM blacklist WHERE phone_hmac=candidate.digest
-      UNION ALL
-      SELECT 1 FROM blacklist_hmac_alias
-      WHERE hmac_key_version=ANY(ARRAY(SELECT version FROM versions WHERE version IS NOT NULL))
-        AND hmac_digest=candidate.digest
-    )
+    WHERE EXISTS ({BLACKLIST_OWNERS_SQL.format(digest="candidate.digest")})
 """
 
 BLACKLIST_KEY = "blacklist:phone_hmacs"

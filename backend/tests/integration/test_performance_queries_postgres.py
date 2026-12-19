@@ -24,10 +24,12 @@ from app.services.blacklist_repository import SqlBlacklistRepository
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.current_alerts_repository import SqlCurrentAlertRepository
 from app.services.dashboard_repository import SqlDashboardRepository
+from app.services.reply_query import PAGE_SIZE, ReplyDisposition, SqlReplyQueryRepository
 from app.services.reporting_repository import READINESS_SQL
 from app.services.sensitive_repository import SqlSensitiveWordRepository
 from app.services.stats import SHANGHAI, success_rate, success_rate_sql
 from app.services.stats_repository import AGGREGATE_SQL, BACKFILL_SQL, SqlStatsRepository
+from tests.support.crypto_fixtures import make_rotated_crypto
 
 pytestmark = pytest.mark.skipif(
     "OUTBOX_POSTGRES_DSN" not in os.environ,
@@ -265,6 +267,124 @@ async def test_blacklist_point_lookup_matches_snapshot_without_scanning_alias_ta
         and node["Node Type"] == "Seq Scan" and node["Actual Loops"]
         for node in _plan_nodes(plan[0]["Plan"])
     )
+
+
+async def test_reply_disposition_keeps_department_and_does_not_rescan_aliases(facts: Any) -> None:
+    """同秒回复跨页不重漏，处置筛选命中主记录与旧别名，不按回复行重复扫别名表。"""
+
+    bound, _, _, _ = facts
+    for table in ("blacklist", "blacklist_hmac_alias", "sms_reply", "reply_event"):
+        await bound.execute(
+            text(f"CREATE TEMP TABLE {table} (LIKE public.{table} INCLUDING ALL) ON COMMIT DROP")
+        )
+    current = make_rotated_crypto()
+    old = make_rotated_crypto(active_version=1)
+    for n in range(2):
+        phone = f"15{n:09d}"
+        entry = current.protect_phone(phone, table="blacklist")
+        await bound.execute(
+            text(
+                "INSERT INTO blacklist(phone_hmac,phone_enc,phone_mask,key_version,created_by) "
+                "VALUES (:digest,:enc,:mask,:version,'tester')"
+            ),
+            {
+                "digest": entry.phone_hmac,
+                "enc": entry.phone_enc,
+                "mask": entry.phone_mask,
+                "version": entry.key_version,
+            },
+        )
+        if n == 1:
+            await bound.execute(
+                text("INSERT INTO blacklist_hmac_alias VALUES (:owner,1,:alias)"),
+                {"owner": entry.phone_hmac, "alias": old.phone_hmac(phone)},
+            )
+    # 缩小哈希可用空间，用临时索引键复现大表下的计划选择。
+    await bound.execute(text("SET LOCAL work_mem='64kB'"))
+    await bound.execute(
+        text(
+            "INSERT INTO blacklist_hmac_alias "
+            "SELECT lpad(to_hex(i),64,'0'),19,lpad(to_hex(i+5000),64,'0') "
+            "FROM generate_series(1,4000) i"
+        )
+    )
+    records = []
+    for i in range(1, 121):
+        n = i % 4
+        crypto = old if n == 1 else current
+        event = f"{i:064x}"
+        phone = f"15{n:09d}"
+        protected = crypto.protect_phone(phone, table="sms_reply")
+        records.append(
+            {
+                "id": i,
+                "batch": 2 if i % 5 == 0 else 1,
+                "event": event,
+                "optout": n != 3,
+                "digest": protected.phone_hmac,
+                "mask": protected.phone_mask,
+                "version": protected.key_version,
+                "enc": protected.phone_enc,
+                "event_enc": crypto.protect_phone(phone, table="reply_event").phone_enc,
+                "content": crypto.encrypt_bound_packed_text(
+                    "退订" if n != 3 else "普通",
+                    EncryptionContext(
+                        domain="reply-content",
+                        table="reply_event",
+                        column="content_enc",
+                        object_id=event,
+                    ),
+                ),
+            }
+        )
+    await bound.execute(
+        text(
+            "INSERT INTO reply_event(event_key,event_key_version,vendor_task_id,phone_enc,"
+            "phone_hmac,phone_mask,key_version,content_enc,is_optout,reply_time) "
+            "VALUES (:event,1,repeat('e',64),:event_enc,:digest,:mask,"
+            ":version,:content,:optout,now())"
+        ),
+        records,
+    )
+    await bound.execute(
+        text(
+            "INSERT INTO sms_reply(id,event_key,batch_id,phone_enc,phone_hmac,phone_mask,"
+            "key_version,created_at) VALUES (:id,:event,:batch,:enc,:digest,:mask,:version,now())"
+        ),
+        records,
+    )
+    for table in ("blacklist", "blacklist_hmac_alias", "sms_reply", "reply_event"):
+        await bound.execute(text(f"ANALYZE {table}"))
+    await bound.execute(text("SET LOCAL plan_cache_mode=force_generic_plan"))
+    repo = SqlReplyQueryRepository(crypto=current)
+    repo._engine = lambda: bound  # type: ignore[method-assign]
+    cases: dict[ReplyDisposition, tuple[int, ...]] = {
+        "all": (0, 1, 2, 3),
+        "blacklisted": (0, 1),
+        "pending_optout": (2,),
+    }
+    for disposition, groups in cases.items():
+        expected = [i for i in range(120, 0, -1) if i % 5 and i % 4 in groups]
+        for offset in range(0, len(expected), PAGE_SIZE):
+            page = 1 + offset // PAGE_SIZE
+            result = await repo.list_page(
+                dept="A", phone_hmacs=(), start=None, end=None, page=page, disposition=disposition
+            )
+            assert result.total == len(expected)
+            assert [item.id for item in result.items] == expected[offset : offset + PAGE_SIZE]
+            assert all(item.blacklisted == (item.id % 4 in (0, 1)) for item in result.items)
+            if page == 1:
+                for sql, params in bound.calls[-2:]:
+                    for mode in ("ANALYZE", "GENERIC_PLAN"):
+                        plan = await bound.scalar(
+                            text(f"EXPLAIN ({mode}, FORMAT JSON) " + sql), params
+                        )
+                        assert not any(
+                            node.get("Relation Name") == "blacklist_hmac_alias"
+                            and node["Node Type"] == "Seq Scan"
+                            and (mode == "GENERIC_PLAN" or node["Actual Loops"] > 1)
+                            for node in _plan_nodes(plan[0]["Plan"])
+                        )
 
 
 async def test_ready_day_reads_markers_without_scanning_messages(facts: Any) -> None:
