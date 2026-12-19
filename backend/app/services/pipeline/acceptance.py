@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -23,7 +22,7 @@ from app.core.bounded_executor import run_bounded
 from app.core.sensitive_text import reject_phone_in_text
 from app.services.billing import calculate_segments
 from app.services.category import CategoryPolicy, coerce_market_dispatch
-from app.services.crypto import ProtectedPhone
+from app.services.crypto import PHONE_PATTERN, ProtectedPhone
 from app.services.freq import FrequencyLimits
 from app.services.idempotency import IdempotencyScope, usage_request_key
 from app.services.masking import mask_phone_text, mask_verify_otp
@@ -44,7 +43,6 @@ from app.services.usage_ledger.common import FrequencyDecisionItem, shanghai_day
 # 与入口共用日志器名，日志路由与告警过滤保持不变。
 LOGGER = logging.getLogger("app.services.pipeline")
 SHANGHAI = ZoneInfo("Asia/Shanghai")
-PHONE_NUMBER = re.compile(r"^1\d{10}$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,8 +198,12 @@ class AcceptanceStagesMixin(AcceptanceIdempotencyMixin):
         if request.scheduled_at <= now:
             raise ValueError("scheduled_at must be in the future")
         horizon = now + timedelta(days=self.config.max_schedule_ahead_days)
-        if request.scheduled_at > horizon:
-            raise ValueError(f"scheduled_at 不能超过 {self.config.max_schedule_ahead_days} 天")
+        # 先限制原始日期，避免极端输入在顺延时溢出。和改期一样校验最终投递时间。
+        if request.scheduled_at <= horizon:
+            _, _, effective = self._schedule(request)
+            if effective is not None and effective <= horizon:
+                return
+        raise ValueError(f"scheduled_at 不能超过 {self.config.max_schedule_ahead_days} 天")
 
     async def _validate_acceptance(self, acceptance: _Acceptance) -> None:
         """入参、幂等指纹、号码来源与数量、白名单和请求级限流；不产生预留。"""
@@ -231,7 +233,7 @@ class AcceptanceStagesMixin(AcceptanceIdempotencyMixin):
         recipient_count = len(request.mobiles)
         if not 1 <= recipient_count <= recipient_limit:
             raise ValueError(f"mobiles count must be 1..{recipient_limit}")
-        if any(PHONE_NUMBER.fullmatch(phone) is None for phone in request.mobiles):
+        if any(PHONE_PATTERN.fullmatch(phone) is None for phone in request.mobiles):
             raise ValueError("手机号格式无效")
         if not request.biz_id:
             await self._authorize_new_send(request, app=app)

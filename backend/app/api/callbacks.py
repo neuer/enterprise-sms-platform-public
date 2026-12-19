@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from app.api.auth import ERROR_RESPONSE
 from app.api.authorization import AdminActor
+from app.api.parameters import BigintId
 from app.core.audit import audited
 from app.core.errors import ApiError
 from app.core.query_bounds import PAGE_MAX
@@ -85,7 +86,7 @@ async def list_callbacks(
     repository: Annotated[SqlCallbackRepository, Depends(get_callback_repository)],
     actor: AdminActor,
     status: Annotated[CallbackStatus | None, Query()] = None,
-    app_id: Annotated[int | None, Query(ge=1)] = None,
+    app_id: Annotated[BigintId | None, Query()] = None,
     event: Annotated[Literal["batch.finished", "message.report"] | None, Query()] = None,
     batch_no: Annotated[str | None, Query(max_length=32)] = None,
     page: Annotated[int, Query(ge=1, le=PAGE_MAX)] = 1,
@@ -111,7 +112,7 @@ async def list_callbacks(
 )
 @audited("callback_retry")
 async def retry_callback(
-    id: int,
+    id: BigintId,
     repository: Annotated[SqlCallbackRepository, Depends(get_callback_repository)],
     actor: AdminActor,
 ) -> Response:
@@ -137,7 +138,7 @@ async def retry_callback(
 )
 @audited("callback_finished_recover")
 async def recover_finished_callback(
-    id: int,
+    id: BigintId,
     recovery: Annotated[FinishedRecoveryService, Depends(get_finished_recovery)],
     actor: AdminActor,
 ) -> FinishedRecoveryModel:

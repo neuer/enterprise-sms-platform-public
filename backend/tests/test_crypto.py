@@ -124,7 +124,7 @@ def test_keyrings_must_match_and_keys_must_be_32_bytes() -> None:
         )
 
 
-@pytest.mark.parametrize("phone", ["", "1380013800", "23800138000", "1380013800a"])
+@pytest.mark.parametrize("phone", ["", "1380013800", "23800138000", "1380013800a", "1" + "０" * 10])
 def test_phone_mask_and_hmac_reject_invalid_numbers(phone: str) -> None:
     service = CryptoService.from_secret_values(b64(b"a"), b64(b"h"))
 

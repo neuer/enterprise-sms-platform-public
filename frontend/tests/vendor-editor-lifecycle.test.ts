@@ -51,6 +51,8 @@ describe.each([
       await flushPromises()
       expect(pending).toHaveLength(1)
       expect(wrapper.get<HTMLInputElement>(`.${kind}-form input`).element.disabled).toBe(true)
+      if (kind === "template")
+        expect(wrapper.get<HTMLTextAreaElement>(".template-form textarea").element.disabled).toBe(true)
       await wrapper.get(`.${kind}-editor-foot button:first-child`).trigger("click")
       await flushPromises()
       await open("草稿乙")

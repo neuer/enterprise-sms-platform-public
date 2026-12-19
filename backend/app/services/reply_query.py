@@ -10,6 +10,7 @@ from typing import Literal, Protocol
 from sqlalchemy import text
 
 from app.core.auth.accounts import SecurityPrincipal
+from app.core.query_bounds import ensure_page_offset
 from app.core.sql_repository import SqlRepositoryBase
 from app.services.blacklist import BlacklistEntry
 from app.services.blacklist_repository import upsert_blacklist_entries
@@ -92,8 +93,7 @@ class ReplyQueryService:
         dept: str | None,
         disposition: ReplyDisposition = "all",
     ) -> ReplyPage:
-        if page < 1:
-            raise ValueError("page must be positive")
+        ensure_page_offset(page, PAGE_SIZE)
         for moment in (start, end):
             if moment is not None and (moment.tzinfo is None or moment.utcoffset() is None):
                 raise ValueError("query time must include timezone")
@@ -152,11 +152,14 @@ class SqlReplyQueryRepository(SqlRepositoryBase):
         dept: str | None,
         disposition: ReplyDisposition = "all",
     ) -> ReplyPage:
+        ensure_page_offset(page, PAGE_SIZE)
         where = """
           (CAST(:dept AS text) IS NULL OR b.dept=CAST(:dept AS text))
           AND (:has_phone=false OR r.phone_hmac = ANY(CAST(:phone_hmacs AS char(64)[])))
-          AND (CAST(:start AS timestamptz) IS NULL OR r.reply_time>=CAST(:start AS timestamptz))
-          AND (CAST(:end AS timestamptz) IS NULL OR r.reply_time<=CAST(:end AS timestamptz))
+          AND (CAST(:start AS timestamptz) IS NULL OR
+            COALESCE(r.reply_time,r.created_at)>=CAST(:start AS timestamptz))
+          AND (CAST(:end AS timestamptz) IS NULL OR
+            COALESCE(r.reply_time,r.created_at)<=CAST(:end AS timestamptz))
           AND (
             CAST(:disposition AS text)='all'
             OR (CAST(:disposition AS text)='blacklisted' AND EXISTS(
@@ -195,7 +198,7 @@ class SqlReplyQueryRepository(SqlRepositoryBase):
                 text(
                     """
                         SELECT r.id,r.phone_mask,trim(r.event_key) event_key,
-                          e.content_enc,b.batch_no,r.reply_time,
+                          e.content_enc,b.batch_no,COALESCE(r.reply_time,r.created_at) reply_time,
                           EXISTS(
                             SELECT 1 FROM blacklist_hmac_alias ba
                             WHERE ba.hmac_digest=r.phone_hmac
@@ -205,7 +208,7 @@ class SqlReplyQueryRepository(SqlRepositoryBase):
                         LEFT JOIN sms_batch b ON b.id=r.batch_id
                         WHERE """
                     + where
-                    + " ORDER BY r.reply_time DESC NULLS LAST,r.created_at DESC "
+                    + " ORDER BY reply_time DESC,r.created_at DESC,r.id DESC "
                     "LIMIT :limit OFFSET :offset"
                 ),
                 params,

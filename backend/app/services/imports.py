@@ -1,4 +1,4 @@
-"""CSV/XLSX 手机号流式导入、三列保护与无 PII 剔除清单。"""
+"""CSV/XLSX 手机号流式导入、四列保护与无 PII 剔除清单。"""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import IO, BinaryIO, Protocol, cast
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
-from app.services.crypto import CryptoService
+from app.services.crypto import PHONE_PATTERN, CryptoService
 from app.services.runtime_policy import RuntimePolicy
 
 _EOCD_SIGNATURE = b"PK\x05\x06"
@@ -448,6 +448,22 @@ class BlacklistMatcher(Protocol):
     async def matches(self, candidates: set[str]) -> set[str]: ...
 
 
+async def filter_import_chunk(chunk: ImportParseChunk, blacklist: BlacklistMatcher) -> ImportResult:
+    """按全部密钥版本匹配黑名单，同步解析与后台任务都按原行号返回剔除项。"""
+
+    candidates = chunk.candidates_by_active
+    blocked = await blacklist.matches(set().union(*candidates.values())) if candidates else set()
+    accepted: list[ImportPhone] = []
+    removed = list(chunk.removed)
+    for item in chunk.valid:
+        if candidates[item.phone_hmac].isdisjoint(blocked):
+            accepted.append(item)
+        else:
+            removed.append(RemovedPhone(item.phone_mask, item.source_row, "blacklist"))
+    removed.sort(key=lambda item: item.source_row)
+    return ImportResult(accepted, removed)
+
+
 class ImportParser:
     def __init__(
         self,
@@ -546,22 +562,9 @@ class ImportParser:
         valid: list[ImportPhone] = []
         removed: list[RemovedPhone] = []
         for chunk in self.iter_chunks(filename, source, size=size):
-            blocked_candidates = await self.blacklist.matches(
-                set().union(*chunk.candidates_by_active.values())
-                if chunk.candidates_by_active
-                else set()
-            )
-            blocked_active = {
-                active
-                for active, candidates in chunk.candidates_by_active.items()
-                if not candidates.isdisjoint(blocked_candidates)
-            }
-            for item in chunk.valid:
-                if item.phone_hmac in blocked_active:
-                    removed.append(RemovedPhone(item.phone_mask, item.source_row, "blacklist"))
-                else:
-                    valid.append(item)
-            removed.extend(chunk.removed)
+            result = await filter_import_chunk(chunk, self.blacklist)
+            valid.extend(result.valid)
+            removed.extend(result.removed)
         return ImportResult(valid, removed)
 
     def iter_chunks(
@@ -600,27 +603,28 @@ class ImportParser:
             data_rows += 1
             if data_rows > self.limits.max_rows:
                 raise ImportTooLarge("导入文件超过行数限制")
-            try:
-                protected = self.crypto.protect_phone(value, table="import_phone")
-            except ValueError:
+            if PHONE_PATTERN.fullmatch(value) is None:
                 removed.append(RemovedPhone("***********", source_row, "invalid"))
-                continue
-            if protected.phone_hmac in seen:
-                removed.append(RemovedPhone(protected.phone_mask, source_row, "duplicate"))
-                continue
-            seen.add(protected.phone_hmac)
-            candidates_by_active[protected.phone_hmac] = frozenset(
-                self.crypto.hmac_candidates(value).values()
-            )
-            valid.append(
-                ImportPhone(
-                    protected.phone_enc,
-                    protected.phone_hmac,
-                    protected.phone_mask,
-                    protected.key_version,
-                    source_row,
-                )
-            )
+            else:
+                candidates = self.crypto.hmac_candidates(value)
+                active = candidates[self.crypto.active_version]
+                if active in seen:
+                    mask = self.crypto.mask_phone(value)
+                    removed.append(RemovedPhone(mask, source_row, "duplicate"))
+                else:
+                    protected = self.crypto.protect_phone(value, table="import_phone")
+                    seen.add(active)
+                    candidates_by_active[active] = frozenset(candidates.values())
+                    valid.append(
+                        ImportPhone(
+                            protected.phone_enc,
+                            protected.phone_hmac,
+                            protected.phone_mask,
+                            protected.key_version,
+                            source_row,
+                        )
+                    )
+            # 全部无效或重复时也要按行数分批，让后台任务及时复核并续租。
             if len(valid) + len(removed) >= chunk_size:
                 yield emit()
         if valid or removed:

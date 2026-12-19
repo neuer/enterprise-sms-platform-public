@@ -24,6 +24,7 @@ from app.api.authorization import (
     require_admin_actor,
     require_approver_actor,
 )
+from app.api.parameters import JsonBigintId, Phone
 from app.core.audit import AuditEvent, audited, insert_audit
 from app.core.auth.accounts import PlatformAccount
 from app.core.auth.export_authorization import ExportDownloadAuthorization
@@ -32,6 +33,7 @@ from app.core.auth.users import load_security_session_from_connection
 from app.core.client_ip import trusted_client_ip
 from app.core.errors import ApiError
 from app.core.jobtrack import JOB_SPECS
+from app.core.query_bounds import PAGE_MAX
 from app.core.runtime_resources import database_engine, redis_client
 from app.core.sensitive_text import reject_phone_in_text
 from app.services.crypto import CryptoService
@@ -101,14 +103,14 @@ class ExportFiltersModel(BaseModel):
         "expired",
         "needs_review",
     ] | None = None
-    app_id: int | None = Field(default=None, ge=1)
+    app_id: JsonBigintId | None = None
     dept: str | None = Field(default=None, max_length=128)
     batch_no: str | None = Field(
         default=None,
         max_length=32,
         description="32 位小写 hex 批次引用允许数字片段；其他值不得包含手机号",
     )
-    phone: str | None = Field(default=None, pattern=r"^1\d{10}$")
+    phone: Phone | None = None
     is_test: bool | None = None
 
     @field_validator("batch_no")
@@ -510,7 +512,7 @@ async def get_reporting_stats(
     is_test: Annotated[bool | None, BeforeValidator(_blank_is_test_means_all), Query()] = None,
     start: date | None = None,
     end: date | None = None,
-    page: Annotated[int, Query(ge=1, le=1_000_000)] = 1,
+    page: Annotated[int, Query(ge=1, le=PAGE_MAX)] = 1,
     size: Annotated[int, Query(ge=1, le=100)] = 20,
     sort: ReportSort = "period_start",
     order: ReportOrder = "desc",

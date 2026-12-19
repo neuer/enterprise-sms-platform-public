@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime
 
+import pytest
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
@@ -417,6 +418,19 @@ def test_missing_generation_is_conflict_without_transition() -> None:
         "/api/v1/web/approvals/3/decision",
         headers={"Authorization": "Bearer jwt"},
         json={"action": "approve"},
+    )
+    assert response.status_code == 409
+    assert response.json()["code"] == "STATE_CONFLICT"
+    assert repository.transitioned == []
+
+
+@pytest.mark.parametrize("generation", [True, "1", 1.0, 2**31])
+def test_non_integer_or_overflow_generation_never_decides(generation: object) -> None:
+    repository = RecordingRepository()
+    response = TestClient(make_app(make_real_service(repository))).post(
+        "/api/v1/web/approvals/3/decision",
+        headers={"Authorization": "Bearer jwt"},
+        json={"action": "approve", "expected_generation": generation},
     )
     assert response.status_code == 409
     assert response.json()["code"] == "STATE_CONFLICT"

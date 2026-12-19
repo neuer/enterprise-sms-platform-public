@@ -78,46 +78,44 @@ MARKER_SQL = text(
     """
 )
 
+# 只有早于首个快照的消息能改变补算起点。按原始时间戳过滤以便裁剪月分区。
 BACKFILL_SQL = text(
     """
-    WITH bounds AS (
-      SELECT LEAST(
-        (SELECT min(stat_date) FROM stat_daily),
-        (SELECT min((created_at AT TIME ZONE 'Asia/Shanghai')::date) FROM sms_message)
+    WITH first_snapshot AS MATERIALIZED (
+      SELECT min(stat_date) AS first_day FROM stat_daily
+    ), bounds AS MATERIALIZED (
+      SELECT COALESCE(
+        (SELECT (min(created_at) AT TIME ZONE 'Asia/Shanghai')::date FROM sms_message
+         WHERE created_at < COALESCE(
+           first_day::timestamp AT TIME ZONE 'Asia/Shanghai', 'infinity'::timestamptz
+         )),
+        first_day
       ) AS horizon_start,
       (clock_timestamp() AT TIME ZONE 'Asia/Shanghai')::date AS today
-    )
-    SELECT days.stat_date::date AS stat_date
-    FROM bounds
-    CROSS JOIN LATERAL generate_series(
-      CASE WHEN bounds.horizon_start IS NULL THEN DATE '0001-01-02'
-           ELSE bounds.horizon_start END,
-      CASE WHEN bounds.horizon_start IS NULL THEN DATE '0001-01-01'
-           ELSE bounds.today END,
-      interval '1 day'
-    ) AS days(stat_date)
-    WHERE bounds.horizon_start IS NOT NULL
-      AND NOT EXISTS (
+      FROM first_snapshot
+    ), missing AS MATERIALIZED (
+      SELECT days.day::date AS stat_date
+      FROM bounds
+      CROSS JOIN LATERAL generate_series(
+        bounds.horizon_start::timestamp, bounds.today::timestamp, interval '1 day'
+      ) AS days(day)
+      WHERE NOT EXISTS (
         SELECT 1 FROM stat_scope_day marker
-        WHERE marker.stat_date=days.stat_date::date
+        WHERE marker.stat_date=days.day::date
           AND marker.aggregation_version>=:scope_version
       )
-      AND (
-        EXISTS (
-          SELECT 1 FROM sms_message message
-          WHERE message.created_at>=(
-            days.stat_date::date::timestamp AT TIME ZONE 'Asia/Shanghai'
-          )
-            AND message.created_at<(
-              (days.stat_date::date + 1)::timestamp AT TIME ZONE 'Asia/Shanghai'
-            )
-        )
-        OR NOT EXISTS (
-          SELECT 1 FROM stat_daily snapshot
-          WHERE snapshot.stat_date=days.stat_date::date
-        )
+    )
+    SELECT stat_date FROM missing
+    WHERE NOT EXISTS (
+        SELECT 1 FROM stat_daily snapshot
+        WHERE snapshot.stat_date=missing.stat_date
       )
-    ORDER BY days.stat_date
+      OR EXISTS (
+        SELECT 1 FROM sms_message message
+        WHERE message.created_at>=(missing.stat_date::timestamp AT TIME ZONE 'Asia/Shanghai')
+          AND message.created_at<((missing.stat_date + 1)::timestamp AT TIME ZONE 'Asia/Shanghai')
+      )
+    ORDER BY stat_date
     LIMIT :limit
     """
 )

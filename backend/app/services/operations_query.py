@@ -391,7 +391,7 @@ class SqlOperationsQueryRepository(SqlRepositoryBase):
                 text(
                     f"""
                         SELECT * FROM (
-                          SELECT m.created_at ts,'out' direction,b.category,
+                          SELECT m.created_at ts,'out' direction,m.id event_id,b.category,
                             trim(b.batch_no) batch_no,
                             b.display_content_enc batch_content_enc,
                             NULL::bytea reply_content_enc,
@@ -412,7 +412,7 @@ class SqlOperationsQueryRepository(SqlRepositoryBase):
                             AND (CAST(:end AS timestamptz) IS NULL OR m.created_at<=:end)
                             AND {predicate}
                           UNION ALL
-                          SELECT COALESCE(r.reply_time,r.created_at) ts,'in' direction,
+                          SELECT COALESCE(r.reply_time,r.created_at) ts,'in' direction,r.id,
                             b.category,trim(b.batch_no) batch_no,
                             NULL::bytea batch_content_enc,e.content_enc reply_content_enc,
                             trim(r.event_key) content_object_id,NULL status,
@@ -428,7 +428,7 @@ class SqlOperationsQueryRepository(SqlRepositoryBase):
                             AND (CAST(:end AS timestamptz) IS NULL
                               OR COALESCE(r.reply_time,r.created_at)<=:end)
                             AND {predicate}
-                        ) events ORDER BY ts DESC,direction LIMIT :event_limit
+                        ) events ORDER BY ts DESC,direction,event_id DESC LIMIT :event_limit
                         """
                 ),
                 params,

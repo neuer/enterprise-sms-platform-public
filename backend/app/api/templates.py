@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.auth import ERROR_RESPONSE
 from app.api.authorization import ReaderActor, WriterActor
+from app.api.parameters import BigintId
 from app.core.audit import audited
 from app.core.client_ip import trusted_client_ip
 from app.core.correlation import REQUEST_ID_HEADER, current_correlation_id
@@ -20,7 +21,7 @@ from app.services.sensitive_read_audit import (
     SensitiveReadAuditor,
     get_sensitive_read_auditor,
 )
-from app.services.template import TemplateParamMismatch
+from app.services.template import MAX_TEMPLATE_PARAMS, TemplateParamMismatch
 from app.services.template_management import (
     TemplateManagementService,
     TemplateNotFound,
@@ -44,20 +45,20 @@ _TEMPLATE_API_ERRORS = (
 
 
 class VarSpecModel(BaseModel):
-    pos: int = Field(ge=1)
-    max_len: int = Field(ge=1, le=100)
+    pos: int = Field(strict=True, ge=1)
+    max_len: int = Field(strict=True, ge=1, le=100)
 
 
 class TemplatePayload(BaseModel):
     name: str = Field(min_length=1, max_length=64)
     content: str = Field(min_length=1, max_length=500)
-    var_specs: list[VarSpecModel] = Field(default_factory=list)
+    var_specs: list[VarSpecModel] = Field(default_factory=list, max_length=MAX_TEMPLATE_PARAMS)
 
 
 class TemplateUpdatePayload(BaseModel):
     name: str = Field(min_length=1, max_length=64)
     content: str = Field(min_length=1, max_length=500)
-    var_specs: list[VarSpecModel]
+    var_specs: list[VarSpecModel] = Field(max_length=MAX_TEMPLATE_PARAMS)
 
 
 class TemplateModel(BaseModel):
@@ -166,7 +167,7 @@ async def create_template(
 
 @router.get("/{id}", response_model=TemplateModel, responses={404: ERROR_RESPONSE})
 async def get_template(
-    id: int,
+    id: BigintId,
     request: Request,
     auditor: Annotated[SensitiveReadAuditor, Depends(get_template_read_auditor)],
     service: Annotated[TemplateManagementService, Depends(get_template_service)],
@@ -189,7 +190,7 @@ async def get_template(
 @router.put("/{id}", response_model=TemplateModel, responses={409: ERROR_RESPONSE})
 @audited("template_update")
 async def update_template(
-    id: int,
+    id: BigintId,
     payload: TemplateUpdatePayload,
     service: Annotated[TemplateManagementService, Depends(get_template_write_service)],
     claims: WriterActor,
@@ -212,7 +213,7 @@ async def update_template(
 @router.delete("/{id}", status_code=204, response_class=Response, responses={409: ERROR_RESPONSE})
 @audited("template_delete")
 async def delete_template(
-    id: int,
+    id: BigintId,
     service: Annotated[TemplateManagementService, Depends(get_template_write_service)],
     claims: WriterActor,
 ) -> Response:
@@ -232,7 +233,7 @@ async def delete_template(
 )
 @audited("template_sync")
 async def sync_template(
-    id: int,
+    id: BigintId,
     request: Request,
     service: Annotated[TemplateManagementService, Depends(get_template_write_service)],
     sender: Annotated[TemplateSyncSender, Depends(get_template_job_sender)],

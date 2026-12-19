@@ -3,18 +3,20 @@ import { computed, onMounted } from "vue"
 import { useRouter } from "vue-router"
 
 import type { SmsTemplate } from "../api/templates"
+import CodePointInput from "../components/CodePointInput.vue"
 import EmptyState from "../components/EmptyState.vue"
 import FilterSeg from "../components/FilterSeg.vue"
 import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import StatusTag from "../components/StatusTag.vue"
 import TemplateDetailDrawer from "../components/TemplateDetailDrawer.vue"
 import { useMobileLayout } from "../composables/useMobileLayout"
+import { codePointLength, CONTENT_CODE_POINT_MAX } from "../lib/codePoints"
 import { useConfirmActions } from "../lib/confirm"
 import { vRowActivate } from "../lib/directives"
 import { roleNames, vendorReviewSub, type VendorReviewSub } from "../lib/labels"
 import { canDelete, canEdit, canSync, canUse, stateLabel } from "../lib/templateDisplay"
 import { contentParts, type ContentPart } from "../lib/templatePreview"
-import { useTemplateWorkspace } from "./template/useTemplateWorkspace"
+import { MAX_TEMPLATE_PARAMS, useTemplateWorkspace } from "./template/useTemplateWorkspace"
 
 const EDITOR_FOOTNOTE = "提交后进入厂商人工审核，期间不可编辑；审核结果由轮询同步，也可在列表手动同步。"
 
@@ -283,7 +285,7 @@ onMounted(load)
     @remove="remove"
   />
 
-  <el-drawer v-model="editorOpen" class="template-drawer" size="min(560px, 94vw)" :teleported="false">
+  <el-drawer v-model="editorOpen" class="template-drawer" size="min(560px, 94vw)" :teleported="false" destroy-on-close>
     <template #header>
       <div class="template-drawer-head">
         <div class="template-drawer-title">{{ editingSource === null ? "新建模板" : "重新提交模板" }}</div>
@@ -299,31 +301,38 @@ onMounted(load)
         :closable="false"
         class="template-reject-banner"
       />
-      <el-form-item label="模板名称"><el-input v-model="form.name" maxlength="64" /></el-form-item>
+      <el-form-item label="模板名称">
+        <CodePointInput v-model="form.name" :max-code-points="64" aria-label="模板名称" />
+      </el-form-item>
       <el-form-item class="template-content-item" :error="contentIssue || undefined">
         <template #label>
           平台格式内容
-          <i>占位 {1}..{n} · 渲染后全长 ≤500 字</i>
+          <i
+            >{{ codePointLength(form.content) }}/{{ CONTENT_CODE_POINT_MAX }} 字 · 渲染后仍限
+            {{ CONTENT_CODE_POINT_MAX }} 字</i
+          >
         </template>
-        <el-input
+        <CodePointInput
           v-model="form.content"
-          type="textarea"
+          multiline
           :rows="7"
-          maxlength="500"
-          show-word-limit
+          :max-code-points="CONTENT_CODE_POINT_MAX"
+          aria-label="平台格式内容"
           placeholder="例如：尊敬的{1}，验证码{2}"
         />
       </el-form-item>
       <div class="template-spec-card">
         <div class="template-spec-head">
           <b>变量声明</b>
-          <span>随内容自动识别 · 已设长度保留</span>
+          <span>最多 {{ MAX_TEMPLATE_PARAMS }} 个变量，可重复使用</span>
         </div>
+        <span v-if="form.var_specs.length" class="variable-note"
+          >每个变量的长度上限可设为 1–100 字，超限无法发送。</span
+        >
         <div v-for="spec in form.var_specs" :key="spec.pos" class="variable-row">
           <code>{{ "{" + spec.pos + "}" }}</code>
-          <el-input-number v-model="spec.max_len" :min="1" :max="100" />
+          <el-input-number v-model="spec.max_len" :min="1" :max="100" :aria-label="`变量 ${spec.pos} 的长度上限`" />
           <span>字</span>
-          <span class="variable-note">渲染时参数超长即拒 · 范围 1–100</span>
         </div>
         <p v-if="!form.var_specs.length" class="variable-empty">内容中还没有占位变量，输入 {1} 起连续编号。</p>
       </div>

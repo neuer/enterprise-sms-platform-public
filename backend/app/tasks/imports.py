@@ -34,6 +34,7 @@ from app.services.imports import (
     ImportParser,
     ImportTooLarge,
     RemovedPhone,
+    filter_import_chunk,
 )
 from app.services.outbox import OutboxDeferred
 from app.services.runtime_policy import SqlRuntimePolicyLoader
@@ -173,34 +174,16 @@ async def _parse_claimed_import(
                 chunk = await run_bounded(_next_chunk, chunks, timeout_s=30)
                 if chunk is None:
                     break
-                blocked_candidates = await parser.blacklist.matches(
-                    set().union(*chunk.candidates_by_active.values())
-                    if chunk.candidates_by_active
-                    else set()
-                )
-                blocked_active = {
-                    active
-                    for active, candidates in chunk.candidates_by_active.items()
-                    if not candidates.isdisjoint(blocked_candidates)
-                }
-                accepted = tuple(
-                    item for item in chunk.valid if item.phone_hmac not in blocked_active
-                )
-                blocked = [
-                    RemovedPhone(item.phone_mask, item.source_row, "blacklist")
-                    for item in chunk.valid
-                    if item.phone_hmac in blocked_active
-                ]
-                if not await repository.append_parse_batch(claim, accepted):
+                result = await filter_import_chunk(chunk, parser.blacklist)
+                if not await repository.append_parse_batch(claim, tuple(result.valid)):
                     if defer_on_contended:
                         raise _defer_import_outbox("ImportParseActive")
                     return 0
-                valid_count += len(accepted)
-                blacklisted_count += len(blocked)
-                invalid_count += sum(item.reason == "invalid" for item in chunk.removed)
-                duplicate_count += sum(item.reason == "duplicate" for item in chunk.removed)
-                removed.extend(chunk.removed)
-                removed.extend(blocked)
+                valid_count += len(result.valid)
+                blacklisted_count += result.blacklisted
+                invalid_count += result.invalid
+                duplicate_count += result.duplicate
+                removed.extend(result.removed)
             removed_file = await run_bounded(
                 _write_removed,
                 settings.import_storage_dir,

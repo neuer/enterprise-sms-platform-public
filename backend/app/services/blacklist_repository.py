@@ -203,7 +203,7 @@ class SqlBlacklistRepository(SqlRepositoryBase):
                 text(
                     f"""
                         SELECT phone_hmac,phone_enc,phone_mask,key_version,source,remark,created_at
-                        FROM blacklist{where} ORDER BY created_at DESC
+                        FROM blacklist{where} ORDER BY created_at DESC,phone_hmac
                         LIMIT :limit OFFSET :offset
                         """  # noqa: S608
                 ),

@@ -5,7 +5,7 @@ import type { ManagedApp } from "../api/apps"
 import type { SmsSign } from "../api/signs"
 import StatusTag from "./StatusTag.vue"
 import { VENDOR_REVIEW_LABELS } from "../lib/labels"
-import { canAdoptSign, canDeleteSign, canEditSign, canSyncSign } from "../lib/signDisplay"
+import { canAdoptSign, canDeleteSign, canEditSign, canSyncSign, signDisplayLength } from "../lib/signDisplay"
 
 interface TrailStep {
   title: string
@@ -116,8 +116,7 @@ const detailTrail = computed<TrailStep[]>(() => {
         <span>发送效果预览（签名自动拼接于内容最前）</span>
         <p class="sign-preview-text">【{{ detail.name }}】您的验证码为 123456，5 分钟内有效，请勿泄露。</p>
         <small class="sign-proof-hint"
-          >计费长度含签名：本签名 +{{ detail.name.length + 2 }} 字（含方括号）· 含签名与退订语 ≤70 字计 1 条，唯一实现
-          services/billing.py</small
+          >本签名 +{{ signDisplayLength(detail.name) }} 字（含方括号）· 含签名与退订语 ≤70 字计 1 条</small
         >
       </div>
       <dl class="sign-fact-grid">
@@ -131,7 +130,7 @@ const detailTrail = computed<TrailStep[]>(() => {
           ><dt>规范签名</dt><dd>【{{ detail.name }}】</dd></div
         >
         <div
-          ><dt>计入计费长度</dt><dd class="mono-id">+{{ detail.name.length + 2 }} 字</dd></div
+          ><dt>计入计费长度</dt><dd class="mono-id">+{{ signDisplayLength(detail.name) }} 字</dd></div
         >
       </dl>
       <div v-if="isAdmin" class="sign-content-block" data-testid="sign-apps">

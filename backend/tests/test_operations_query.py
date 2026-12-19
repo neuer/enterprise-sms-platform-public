@@ -294,6 +294,7 @@ async def test_sql_timeline_decrypts_only_after_scope_filtering() -> None:
     union_sql = connection.calls[2][0]
     assert "UNION ALL" in union_sql and "send_content_enc" not in union_sql
     assert "LIMIT :event_limit" in union_sql
+    assert "ORDER BY ts DESC,direction,event_id DESC" in union_sql
     assert connection.calls[2][1]["event_limit"] == TIMELINE_EVENT_LIMIT + 1
     assert "phone_enc" not in union_sql and "验证码******" in timeline.events[0].content
     assert "b.dept=:scope_dept" in connection.calls[0][0]

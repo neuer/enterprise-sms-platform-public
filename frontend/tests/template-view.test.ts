@@ -284,6 +284,39 @@ describe("模板管理", () => {
     vi.unstubAllGlobals()
   })
 
+  it("模板编辑与发送共用码点限制，并在提交前拦截无法传参的模板", async () => {
+    mockList([])
+    const pinia = applyRole("operator")
+    const wrapper = mount(TemplateView, { attachTo: document.body, global: { plugins: [pinia, ElementPlus] } })
+    await flushPromises()
+    try {
+      await wrapper.get("[data-testid='new-template']").trigger("click")
+      await flushPromises()
+      const textarea = document.querySelector(".el-drawer textarea") as HTMLTextAreaElement
+      expect(textarea.hasAttribute("maxlength")).toBe(false)
+      textarea.value = "𠮷".repeat(500)
+      textarea.dispatchEvent(new Event("input"))
+      await flushPromises()
+      expect(document.body.textContent).toContain("500/500")
+      textarea.value += "超"
+      textarea.dispatchEvent(new Event("input"))
+      await flushPromises()
+      expect(textarea.value).toBe("𠮷".repeat(500))
+      expect(document.body.textContent).toContain("超限内容未写入")
+      textarea.value = Array.from({ length: 21 }, (_, n) => "{" + (n + 1) + "}").join("")
+      textarea.dispatchEvent(new Event("input"))
+      await vi.waitFor(() => expect(document.body.textContent).toContain("模板最多支持 20 个变量"))
+      expect(document.querySelectorAll(".variable-row").length).toBeLessThanOrEqual(20)
+      textarea.value = "{1}".repeat(21)
+      textarea.dispatchEvent(new Event("input"))
+      await vi.waitFor(() => expect(document.body.textContent).not.toContain("模板最多支持 20 个变量"))
+      expect(document.querySelectorAll(".variable-row")).toHaveLength(1)
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it("已绑定的驳回模板保留原因且要求新建", async () => {
     mockList([{ ...template, id: 7, vendor_state: "rejected", vendor_reject_reason: "含未报备营销内容" }])
     const pinia = applyRole("operator")

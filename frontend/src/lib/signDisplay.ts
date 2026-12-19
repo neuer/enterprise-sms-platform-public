@@ -1,4 +1,8 @@
 import type { SmsSign } from "../api/signs"
+import { codePointLength } from "./codePoints"
+
+/** 预览含外层方括号的签名长度，计费条数由服务端计算。 */
+export const signDisplayLength = (bareName: string): number => codePointLength(`【${bareName}】`)
 
 /** 已绑定厂商编号才可同步审核状态。 */
 export const canSyncSign = (item: SmsSign): boolean => item.vendor_sign_id !== null

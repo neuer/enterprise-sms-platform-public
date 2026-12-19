@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.api.admin_step_up import AdminStepUp, AdminStepUpToken
 from app.api.auth import ERROR_RESPONSE, bearer_scheme
 from app.api.authorization import AdminActor
+from app.api.parameters import BigintId
 from app.core.audit import audited
 from app.core.auth.runtime import get_auth_facade
 from app.core.auth.session_policy import AuthSessionPolicy
@@ -114,7 +115,7 @@ async def list_audit_logs(
     claims: AdminActor,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
     actor: Annotated[str | None, Query(max_length=64)] = None,
-    actor_account_id: Annotated[int | None, Query(ge=1)] = None,
+    actor_account_id: Annotated[BigintId | None, Query()] = None,
     correlation_id: UUID | None = None,
     action: Annotated[str | None, Query(max_length=48)] = None,
     exclude_action: Annotated[str | None, Query(max_length=48)] = None,

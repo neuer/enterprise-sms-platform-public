@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.auth import ERROR_RESPONSE
 from app.api.authorization import AdminActor, ReaderActor
+from app.api.parameters import BigintId
 from app.core.audit import audited
 from app.core.client_ip import trusted_client_ip
 from app.core.correlation import REQUEST_ID_HEADER, current_correlation_id
@@ -140,7 +141,7 @@ async def create_sign(
 
 @router.get("/{id}", response_model=SignModel, responses={404: ERROR_RESPONSE})
 async def get_sign(
-    id: int,
+    id: BigintId,
     service: Annotated[SignManagementService, Depends(get_sign_service)],
     claims: ReaderActor,
 ) -> SignModel:
@@ -153,7 +154,7 @@ async def get_sign(
 @router.put("/{id}", response_model=SignModel, responses={409: ERROR_RESPONSE})
 @audited("sign_update")
 async def update_sign(
-    id: int,
+    id: BigintId,
     payload: SignPayload,
     service: Annotated[SignManagementService, Depends(get_sign_write_service)],
     claims: AdminActor,
@@ -167,7 +168,7 @@ async def update_sign(
 @router.delete("/{id}", status_code=204, response_class=Response, responses={409: ERROR_RESPONSE})
 @audited("sign_delete")
 async def delete_sign(
-    id: int,
+    id: BigintId,
     service: Annotated[SignManagementService, Depends(get_sign_write_service)],
     claims: AdminActor,
 ) -> Response:
@@ -194,7 +195,7 @@ async def delete_sign(
 )
 @audited("sign_adopt")
 async def adopt_existing_sign(
-    id: int,
+    id: BigintId,
     payload: SignAdoptionPayload,
     request: Request,
     service: Annotated[SignManagementService, Depends(get_sign_write_service)],
@@ -222,7 +223,7 @@ async def adopt_existing_sign(
 )
 @audited("sign_sync")
 async def sync_sign(
-    id: int,
+    id: BigintId,
     request: Request,
     service: Annotated[SignManagementService, Depends(get_sign_write_service)],
     sender: Annotated[SignSyncSender, Depends(get_sign_job_sender)],

@@ -162,6 +162,8 @@ async def test_sql_query_filters_hmac_time_department_and_returns_mask_only() ->
     assert "phone_hmac = ANY" in connection.calls[0][0]
     assert "b.dept=CAST(:dept AS text)" in connection.calls[0][0]
     rows_sql = connection.calls[1][0]
+    assert "ORDER BY reply_time DESC,r.created_at DESC,r.id DESC" in rows_sql
+    assert all("COALESCE(r.reply_time,r.created_at)" in sql for sql, _ in connection.calls)
     assert "EXISTS" in rows_sql and "blacklist" in rows_sql
     assert "ba.hmac_digest=r.phone_hmac" in rows_sql
 

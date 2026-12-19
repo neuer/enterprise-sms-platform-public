@@ -19,7 +19,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from app.settings import get_settings
 
 LOGGER = logging.getLogger(__name__)
-PHONE_PATTERN = re.compile(r"^1\d{10}$")
+# 号码索引按 ASCII 编码，和浏览器的数字范围保持一致。
+PHONE_PATTERN = re.compile(r"^1\d{10}$", re.ASCII)
 NONCE_SIZE = 12
 TAG_SIZE = 16
 MAX_KEY_VERSION = 32767

@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from app.api.admin_step_up import AdminStepUp, AdminStepUpToken
 from app.api.auth import ERROR_RESPONSE, bearer_scheme
 from app.api.authorization import AdminActor
+from app.api.parameters import BigintId
 from app.core.audit import audited
 from app.core.client_ip import trusted_client_ip
 from app.core.errors import ApiError
@@ -209,7 +210,7 @@ async def create_app(
 
 @router.get("/{id}", response_model=AppResponse, responses={404: ERROR_RESPONSE})
 async def get_app(
-    id: int,
+    id: BigintId,
     request: Request,
     service: Annotated[AppManagementService, Depends(get_app_management_service)],
     claims: AdminActor,
@@ -231,7 +232,7 @@ async def get_app(
 )
 @audited("app_update")
 async def update_app(
-    id: int,
+    id: BigintId,
     payload: AppUpdateRequest,
     request: Request,
     service: Annotated[AppManagementService, Depends(get_app_management_service)],
@@ -289,7 +290,7 @@ async def update_app(
 )
 @audited("app_disable")
 async def disable_app(
-    id: int,
+    id: BigintId,
     request: Request,
     service: Annotated[AppManagementService, Depends(get_app_management_service)],
     claims: AdminActor,
@@ -329,7 +330,7 @@ async def disable_app(
 )
 @audited("app_rotate_key")
 async def rotate_key(
-    id: int,
+    id: BigintId,
     request: Request,
     response: Response,
     service: Annotated[AppManagementService, Depends(get_app_management_service)],
@@ -373,7 +374,7 @@ async def rotate_key(
 )
 @audited("app_revoke_old_key")
 async def revoke_old_key(
-    id: int,
+    id: BigintId,
     request: Request,
     service: Annotated[AppManagementService, Depends(get_app_management_service)],
     claims: AdminActor,
@@ -415,7 +416,7 @@ async def revoke_old_key(
 )
 @audited("app_rotate_callback_secret")
 async def rotate_callback_secret(
-    id: int,
+    id: BigintId,
     request: Request,
     response: Response,
     service: Annotated[AppManagementService, Depends(get_app_management_service)],

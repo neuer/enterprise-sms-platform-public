@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.api.admin_step_up import AdminStepUp, AdminStepUpToken
 from app.api.auth import ERROR_RESPONSE, bearer_scheme
 from app.api.authorization import bearer_token, verify_admin_credentials
+from app.api.parameters import BigintId
 from app.core.audit import audited
 from app.core.auth.accounts import AccountSourceConflict
 from app.core.auth.admin_authorization import AdminAuthorization
@@ -335,7 +336,7 @@ async def create_local_user(
 )
 @audited("role_override")
 async def update_user_role(
-    account_id: int,
+    account_id: BigintId,
     payload: RoleUpdateModel,
     request: Request,
     actor: Annotated[JwtClaims, Depends(require_admin)],
@@ -373,7 +374,7 @@ async def update_user_role(
 )
 @audited("account_status_change")
 async def update_user_status(
-    account_id: int,
+    account_id: BigintId,
     payload: StatusUpdateModel,
     request: Request,
     actor: Annotated[JwtClaims, Depends(require_admin)],
@@ -418,7 +419,7 @@ async def update_user_status(
 )
 @audited("local_password_reset")
 async def reset_user_password(
-    account_id: int,
+    account_id: BigintId,
     payload: PasswordResetModel,
     request: Request,
     actor: Annotated[JwtClaims, Depends(require_admin)],
@@ -455,7 +456,7 @@ async def reset_user_password(
 )
 @audited("force_logout")
 async def revoke_user_sessions(
-    account_id: int,
+    account_id: BigintId,
     request: Request,
     _actor: Annotated[JwtClaims, Depends(require_admin)],
     facade: Annotated[AuthFacade, Depends(get_auth_facade)],
