@@ -329,7 +329,7 @@ class SqlReportRepository(SqlRawRepository, _SqlReportApplyMixin, _SqlReportTime
                             f"""
                             SELECT m.id, m.created_at
                             FROM sms_message m
-                            JOIN sms_chunk c ON c.id=m.chunk_id
+                            JOIN sms_chunk c ON c.id=m.chunk_id AND c.batch_id=m.batch_id
                             WHERE m.batch_id=:batch_id
                               AND m.status='sent'
                               AND ({NO_REPORT_EVIDENCE} OR {TRUSTED_REPORT_EVIDENCE})
@@ -362,7 +362,7 @@ class SqlReportRepository(SqlRawRepository, _SqlReportApplyMixin, _SqlReportTime
                                 CAST(:created_ats AS timestamptz[])
                               ) AS p(id, created_at)
                               WHERE m.id=p.id AND m.created_at=p.created_at
-                                AND m.chunk_id=c.id
+                                AND m.chunk_id=c.id AND m.batch_id=c.batch_id
                                 AND m.batch_id=:batch_id
                                 AND m.status='sent'
                                 AND {NO_REPORT_EVIDENCE}

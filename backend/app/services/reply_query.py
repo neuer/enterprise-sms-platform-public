@@ -12,7 +12,7 @@ from sqlalchemy import text
 from app.core.auth.accounts import SecurityPrincipal
 from app.core.query_bounds import ensure_page_offset
 from app.core.sql_repository import SqlRepositoryBase
-from app.services.blacklist import BlacklistEntry
+from app.services.blacklist import BLACKLIST_DIGESTS_SQL, BlacklistEntry
 from app.services.blacklist_repository import upsert_blacklist_entries
 from app.services.content_protection import decrypt_reply_content
 from app.services.crypto import CryptoService
@@ -153,7 +153,11 @@ class SqlReplyQueryRepository(SqlRepositoryBase):
         disposition: ReplyDisposition = "all",
     ) -> ReplyPage:
         ensure_page_offset(page, PAGE_SIZE)
-        where = """
+        blacklisted = f"""EXISTS(
+          SELECT 1 FROM ({BLACKLIST_DIGESTS_SQL}) AS ba
+          WHERE ba.hmac_digest=r.phone_hmac
+        )"""
+        where = f"""
           (CAST(:dept AS text) IS NULL OR b.dept=CAST(:dept AS text))
           AND (:has_phone=false OR r.phone_hmac = ANY(CAST(:phone_hmacs AS char(64)[])))
           AND (CAST(:start AS timestamptz) IS NULL OR
@@ -162,17 +166,11 @@ class SqlReplyQueryRepository(SqlRepositoryBase):
             COALESCE(r.reply_time,r.created_at)<=CAST(:end AS timestamptz))
           AND (
             CAST(:disposition AS text)='all'
-            OR (CAST(:disposition AS text)='blacklisted' AND EXISTS(
-              SELECT 1 FROM blacklist_hmac_alias ba
-              WHERE ba.hmac_digest=r.phone_hmac
-            ))
+            OR (CAST(:disposition AS text)='blacklisted' AND {blacklisted})
             OR (CAST(:disposition AS text)='pending_optout' AND EXISTS(
               SELECT 1 FROM reply_event fe
               WHERE fe.event_key=r.event_key AND fe.is_optout
-            ) AND NOT EXISTS(
-              SELECT 1 FROM blacklist_hmac_alias ba
-              WHERE ba.hmac_digest=r.phone_hmac
-            ))
+            ) AND NOT {blacklisted})
           )
         """
         params = {
@@ -196,13 +194,10 @@ class SqlReplyQueryRepository(SqlRepositoryBase):
             )
             rows_result = await connection.execute(
                 text(
-                    """
+                    f"""
                         SELECT r.id,r.phone_mask,trim(r.event_key) event_key,
                           e.content_enc,b.batch_no,COALESCE(r.reply_time,r.created_at) reply_time,
-                          EXISTS(
-                            SELECT 1 FROM blacklist_hmac_alias ba
-                            WHERE ba.hmac_digest=r.phone_hmac
-                          ) AS blacklisted
+                          {blacklisted} AS blacklisted
                         FROM sms_reply r
                         JOIN reply_event e ON e.event_key=r.event_key
                         LEFT JOIN sms_batch b ON b.id=r.batch_id

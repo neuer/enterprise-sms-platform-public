@@ -15,6 +15,7 @@ from app.core.auth.accounts import SecurityPrincipal
 from app.core.query_bounds import ensure_page_offset
 from app.core.sql_repository import SqlRepositoryBase
 from app.services.batch_query import BatchAccessScope
+from app.services.blacklist import BLACKLIST_DIGESTS_SQL
 from app.services.content_protection import (
     decrypt_batch_display_content,
     decrypt_reply_content,
@@ -251,7 +252,7 @@ class SqlOperationsQueryRepository(SqlRepositoryBase):
             text(
                 f"""
                 SELECT bl.source FROM blacklist bl
-                JOIN blacklist_hmac_alias ba
+                JOIN ({BLACKLIST_DIGESTS_SQL}) AS ba
                   ON ba.blacklist_digest=bl.phone_hmac
                 WHERE ba.hmac_digest=ANY(CAST(:phone_hmacs AS char(64)[]))
                   AND EXISTS (
@@ -267,7 +268,7 @@ class SqlOperationsQueryRepository(SqlRepositoryBase):
                       CAST(:phone_hmacs AS char(64)[])
                     ) AND {predicate}
                   )
-                ORDER BY bl.created_at DESC LIMIT 1
+                ORDER BY bl.created_at DESC,bl.phone_hmac DESC LIMIT 1
                 """
             ),
             params,

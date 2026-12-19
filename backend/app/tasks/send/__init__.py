@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import UUID
@@ -526,9 +527,12 @@ class SendWorker(_SendErrorAndFailoverMixin):
                 return await self._abort_before_http(
                     chunk, vendor_id, generation, attempt_id, lease_epoch, outcome
                 )
+            # 厂商拒绝时也只能拆分本次实际获准下发的号码。
+            if decision.eligible_phones != chunk.phones:
+                chunk = replace(chunk, phones=decision.eligible_phones)
             vendor_invoked = True
             task_id = await gateway.send(
-                decision.eligible_phones,
+                chunk.phones,
                 chunk.content,
                 template_id=chunk.template_id,
                 sign_name=chunk.sign_name,

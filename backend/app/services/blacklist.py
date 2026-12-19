@@ -18,6 +18,14 @@ from app.core.redis_eval import RedisEval
 from app.core.sensitive_text import reject_phone_in_text
 from app.services.crypto import PHONE_PATTERN, CryptoService
 
+# 主表是事实源。旧记录可能缺少别名，常规记录的同值别名无需重复返回。
+BLACKLIST_DIGESTS_SQL = """
+    SELECT blacklist_digest,hmac_digest FROM blacklist_hmac_alias
+    WHERE hmac_digest<>blacklist_digest
+    UNION ALL
+    SELECT phone_hmac,phone_hmac FROM blacklist
+"""
+
 BLACKLIST_KEY = "blacklist:phone_hmacs"
 BLACKLIST_LOADED_KEY = "blacklist:phone_hmacs:loaded"
 BLACKLIST_LOCK_KEY = "blacklist:phone_hmacs:lock"

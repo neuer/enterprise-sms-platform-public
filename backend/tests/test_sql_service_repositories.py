@@ -1053,11 +1053,14 @@ async def test_report_repository_commits_raw_then_updates_matched_and_unmatched(
     assert await repository.apply_report(17, report) == ReportApplyResult(3, True)
     assert "ON CONFLICT(event_key) DO NOTHING" in connection.calls[0][0]
     assert "m.phone_hmac=ANY(CAST(:phone_hmacs AS char(64)[]))" in connection.calls[1][0]
+    assert "m.batch_id=c.batch_id" in connection.calls[1][0]
     assert connection.calls[1][1]["phone_hmacs"] == ["b" * 64, "a" * 64]  # type: ignore[index]
     assert "FOR UPDATE OF c" in connection.calls[2][0]
+    assert connection.calls[2][1] == {"id": 7, "batch_id": 3}
     assert "sms_batch" in connection.calls[3][0]
     assert "FOR UPDATE" in connection.calls[3][0]
     assert "FOR UPDATE OF m" in connection.calls[4][0]
+    assert "AND chunk_id=:chunk_id" in connection.calls[4][0]
     assert "report_event_projection" in connection.calls[5][0]
     assert connection.calls[6][1]["status"] == "delivered"  # type: ignore[index]
     assert "report_event_key" in connection.calls[6][0]
@@ -1262,11 +1265,12 @@ async def test_uncertain_repository_uses_gin_evidence_and_guarded_transition(
     assert candidates[0].payload_enc == b"raw"
     assert "custom_ids @>" in connection.calls[0][0]
 
-    connection = FakeConnection([FakeResult(rowcount=1), FakeResult()])
+    connection = FakeConnection([FakeResult(scalar=8), FakeResult()])
     bind_engine(monkeypatch, repository, connection)
     await repository.resolve_submitted(3, "task-1")
     assert len(connection.calls) == 2
     assert "status='uncertain'" in connection.calls[0][0]
+    assert connection.calls[1][1] == {"id": 3, "batch_id": 8}
 
     connection = FakeConnection([FakeResult(rowcount=0)])
     bind_engine(monkeypatch, repository, connection)
@@ -1346,6 +1350,7 @@ async def test_terminalize_unknown_locks_and_enqueues_final_callback(
     assert "SELECT id FROM sms_batch" in connection.calls[1][0]
     assert "unknown_terminal" in connection.calls[2][0]
     assert "status='unknown'" in connection.calls[3][0]
+    assert connection.calls[3][1] == {"chunk_id": 3, "batch_id": 8}
     assert "completed_unknown" in connection.calls[4][0]
     assert "phone_enc" not in "".join(sql for sql, _params in connection.calls)
     assert enqueued == [8]

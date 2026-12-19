@@ -291,6 +291,7 @@ async def _seed_parent(
     channel: str = "api",
     status: str = "submitting",
     phones: int = 4,
+    explicit_batch_id: int | None = None,
 ) -> tuple[int, int, ChunkPayload]:
     """构造含在途预留与 usage_chunk_allocation 的父级 chunk。"""
     from app.tasks.send import ChunkPayload
@@ -334,6 +335,12 @@ async def _seed_parent(
                 )
             ).scalar_one()
         )
+        if explicit_batch_id is not None:
+            await connection.execute(
+                text("UPDATE sms_batch SET id=:target WHERE id=:previous"),
+                {"target": explicit_batch_id, "previous": batch_id},
+            )
+            batch_id = explicit_batch_id
         if reserved is not None and app_id is not None:
             await bind_in_flight_reservation(
                 connection,

@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.core.runtime_resources import bind_connection_system_audit
 from app.core.transaction_locks import lock_transaction_keys
 from app.services.billing import calculate_quota_cost
+from app.services.blacklist import BLACKLIST_DIGESTS_SQL
 from app.services.category import policy_for_category
 from app.services.crypto import CryptoService
 from app.services.outbox import OutboxEventSpec
@@ -197,15 +198,10 @@ async def decide_dispatch(
     generation = await _read_generation(connection)
     hits = await connection.execute(
         text(
-            """
+            f"""
             SELECT candidate.digest
             FROM unnest(CAST(:digests AS char(64)[])) AS candidate(digest)
-            JOIN (
-              SELECT hmac_digest FROM blacklist_hmac_alias
-              WHERE hmac_digest<>blacklist_digest
-              UNION ALL
-              SELECT phone_hmac FROM blacklist
-            ) blocked ON blocked.hmac_digest=candidate.digest
+            JOIN ({BLACKLIST_DIGESTS_SQL}) AS blocked ON blocked.hmac_digest=candidate.digest
             """
         ),
         {"digests": digests},

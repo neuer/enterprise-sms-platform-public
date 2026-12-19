@@ -10,7 +10,12 @@ from app.core.auth.accounts import SecurityPrincipal
 from app.core.query_bounds import ensure_page_offset
 from app.core.runtime_resources import bind_connection_audit_subject
 from app.core.sql_repository import SqlRepositoryBase
-from app.services.blacklist import BlacklistEntry, BlacklistPage, BlacklistUpsertResult
+from app.services.blacklist import (
+    BLACKLIST_DIGESTS_SQL,
+    BlacklistEntry,
+    BlacklistPage,
+    BlacklistUpsertResult,
+)
 from app.services.dispatch_blacklist import bump_blacklist_generation, lock_blacklist_subjects
 
 
@@ -245,11 +250,7 @@ class SqlBlacklistRepository(SqlRepositoryBase):
         engine = self._engine()
         async with engine.connect() as connection:
             result = await connection.execute(
-                text(
-                    "SELECT hmac_digest FROM blacklist_hmac_alias "
-                    "WHERE hmac_digest<>blacklist_digest "
-                    "UNION ALL SELECT phone_hmac FROM blacklist"
-                )
+                text(f"SELECT hmac_digest FROM ({BLACKLIST_DIGESTS_SQL}) AS blocked")
             )
             return {str(value).strip() for value in result.scalars()}
 

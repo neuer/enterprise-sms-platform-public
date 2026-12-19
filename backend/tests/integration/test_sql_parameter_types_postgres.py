@@ -21,6 +21,7 @@ from app.services.batch_query import BatchAccessScope
 from app.services.blacklist import BlacklistEntry, BlacklistUpsertResult
 from app.services.blacklist_repository import SqlBlacklistRepository
 from app.services.crypto import CryptoService, EncryptionContext
+from app.services.operations_query import SqlOperationsQueryRepository
 from app.services.pipeline_repository import SqlPipelineStore
 from app.services.reply_query import SqlReplyQueryRepository
 from app.services.scheduling import SchedulingService, StateConflict
@@ -730,6 +731,30 @@ async def test_optout_admin_and_department_reencrypt_without_cross_department_wr
             )
         assert await _blacklist_count(owner, admin_hmac) == 1
         assert await _blacklist_count(owner, dept_hmac) == 1
+        # 历史主记录可能没有对应版本的别名。列表、筛选和时间线必须与下发复核一致。
+        async with owner.begin() as connection:
+            await connection.execute(
+                text("DELETE FROM blacklist_hmac_alias WHERE blacklist_digest=:hmac"),
+                {"hmac": admin_hmac},
+            )
+        for disposition, expected in (("all", 1), ("blacklisted", 1), ("pending_optout", 0)):
+            page = await repository.list_page(
+                phone_hmacs=(admin_hmac,),
+                start=None,
+                end=None,
+                page=1,
+                dept="研发部",
+                disposition=disposition,
+            )
+            assert page.total == len(page.items) == expected
+            assert all(item.blacklisted for item in page.items)
+        operations = SqlOperationsQueryRepository(_settings(accept_url), crypto)
+        for dept, visible in (("研发部", True), ("财务部", False)):
+            timeline = await operations.timeline(
+                phone_hmacs=(admin_hmac,), start=None, end=None, scope=BatchAccessScope(dept=dept)
+            )
+            assert timeline.badge.blacklisted is visible
+            assert timeline.badge.blacklist_source == ("reply_optout" if visible else None)
         async with owner.connect() as connection:
             stored = (
                 await connection.execute(

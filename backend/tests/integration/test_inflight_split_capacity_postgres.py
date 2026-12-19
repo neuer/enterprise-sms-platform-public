@@ -217,6 +217,84 @@ async def test_split_web_exception_does_not_bypass_unproven_or_app_bound_capacit
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("initial_status", ["submitting", "split_capacity_blocked"])
+async def test_split_large_batch_ids_and_retry_use_the_same_lock(
+    split_env: Any, initial_status: str
+) -> None:
+    batch_id = 2**40 + (1 if initial_status == "submitting" else 2)
+    _, parent_id, payload = await _seed_parent(
+        split_env,
+        app_id=None,
+        limit=8,
+        channel="web",
+        status=initial_status,
+        explicit_batch_id=batch_id,
+    )
+    with correlation_scope(uuid4()):
+        async with split_env.begin() as connection:
+            if initial_status == "split_capacity_blocked":
+                assert await retry_capacity_blocked_splits(connection) == 1
+            children = await complete_vendor_split(connection, payload)
+            assert len(children) == 2
+            assert await complete_vendor_split(connection, payload) == children
+    assert await _chunk_status(split_env, parent_id) == "failed"
+
+
+@pytest.mark.asyncio
+async def test_split_keeps_previously_excluded_and_other_batch_messages_out_of_children(
+    split_env: Any,
+) -> None:
+    app_id = await _insert_app(split_env, uuid4().hex[:16], limit=8)
+    _, parent_id, payload = await _seed_parent(split_env, app_id=app_id, limit=8)
+    _, _, another = await _seed_parent(split_env, app_id=app_id, limit=8, phones=1)
+    with correlation_scope(uuid4()):
+        async with split_env.connect() as connection:
+            await connection.execute(
+                text(
+                    """
+                    UPDATE sms_message SET status='other'
+                    WHERE batch_id=:batch AND id=(
+                      SELECT min(id) FROM sms_message WHERE batch_id=:batch
+                    )
+                    """
+                ),
+                {"batch": payload.batch_id},
+            )
+            await connection.execute(
+                text(
+                    "UPDATE usage_chunk_allocation SET recipient_count=3,segment_count=3 "
+                    "WHERE chunk_id=:parent"
+                ),
+                {"parent": parent_id},
+            )
+            await connection.execute(
+                text("UPDATE sms_message SET chunk_id=:parent WHERE batch_id=:other"),
+                {"parent": parent_id, "other": another.batch_id},
+            )
+            children = await complete_vendor_split(connection, payload)
+            assert len(children) == 2
+            counts = (
+                await connection.execute(
+                    text(
+                        """
+                        SELECT c.phone_count,a.recipient_count,a.segment_count,
+                          count(*) FILTER (WHERE m.batch_id=c.batch_id AND m.status='pending') n,
+                          count(*) total
+                        FROM sms_chunk c
+                        JOIN usage_chunk_allocation a ON a.chunk_id=c.id
+                        JOIN sms_message m ON m.chunk_id=c.id
+                        WHERE c.parent_chunk_id=:parent
+                        GROUP BY c.id,a.recipient_count,a.segment_count
+                        ORDER BY c.child_ordinal
+                        """
+                    ),
+                    {"parent": parent_id},
+                )
+            ).all()
+            assert counts == [(2, 2, 2, 2, 2), (1, 1, 1, 1, 1)]
+
+
+@pytest.mark.asyncio
 async def test_split_expands_reservation_and_balance_by_one(split_env: Any) -> None:
     engine = split_env
     nonce = uuid4().hex[:16]

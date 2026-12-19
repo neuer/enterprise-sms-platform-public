@@ -299,19 +299,21 @@ class SqlChunkStore(ChunkPayloadMixin, VendorFailoverMixin):
                         UPDATE sms_chunk SET status='submitted', vendor_task_id=:task_id,
                           submitted_at=now(),submitting_since=NULL,retry_not_before=NULL
                         WHERE id=:id AND status='submitting'
-                        RETURNING id
+                        RETURNING batch_id
                         """
                 ),
                 {"id": chunk_id, "task_id": task_pseudonym},
             )
-            if submitted.scalar_one_or_none() is None:
+            batch_id = submitted.scalar_one_or_none()
+            if batch_id is None:
                 return
             await connection.execute(
                 text(
-                    "UPDATE sms_message SET status='sent' WHERE chunk_id=:id "
-                        f"AND status='pending' AND {NO_REPORT_EVIDENCE}"
+                    "UPDATE sms_message SET status='sent' "
+                    "WHERE batch_id=:batch_id AND chunk_id=:id "
+                    f"AND status='pending' AND {NO_REPORT_EVIDENCE}"
                 ),
-                {"id": chunk_id},
+                {"id": chunk_id, "batch_id": int(batch_id)},
             )
 
     async def _finalize_failed_messages(
@@ -326,10 +328,11 @@ class SqlChunkStore(ChunkPayloadMixin, VendorFailoverMixin):
 
         messages = await connection.execute(
             text(
-                "UPDATE sms_message SET status='failed' WHERE chunk_id=:id "
+                "UPDATE sms_message SET status='failed' "
+                "WHERE batch_id=:batch_id AND chunk_id=:id "
                 f"AND status IN ('pending','sent') AND {NO_REPORT_EVIDENCE}"
             ),
-            {"id": chunk_id},
+            {"id": chunk_id, "batch_id": batch_id},
         )
         if messages.rowcount == 0:
             await reevaluate_confirmed_unused_batch(connection, batch_id)
