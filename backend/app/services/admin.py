@@ -214,8 +214,6 @@ class AdminService:
             raise InvalidAdminQuery(f"配置 {row.key} 类型不受支持")
         if row.key == "sensitive_hit_action" and value not in {"block", "audit"}:
             raise InvalidAdminQuery("敏感词策略只允许 block/audit")
-        if row.key == "unsubscribe_suffix" and (not value.strip() or len(value) > 500):
-            raise InvalidAdminQuery("营销退订语不能为空或超过 500 字")
         return value
 
     async def update_configs(

@@ -12,8 +12,8 @@ NOREPLICATION`：
 | 角色 | 调用方 | 允许范围 |
 |---|---|---|
 | `sms_auth` | API 认证、账号与 Provider 仓储 | 账号、身份、Provider、凭据、角色映射、锁定/封禁审计；只读应用 Key |
-| `sms_accept` | API 消息受理与管理接口 | 批次、导入、审批、模板、签名和策略 |
-| `sms_send` | realtime/report/bulk worker | 分片、消息、厂商事实、用量账本、发送恢复、统计、异步导入、生命周期清理，以及签名/模板厂商绑定结果更新 |
+| `sms_accept` | API 消息受理与管理接口 | 批次、审批、模板、签名和策略 |
+| `sms_send` | realtime/report/bulk worker | 分片、消息、厂商事实、用量账本、发送恢复、统计、生命周期清理，以及签名/模板厂商绑定结果更新 |
 | `sms_callback` | callback worker 与回调管理接口 | 回调事件、任务、租约、相关 Outbox 和告警 |
 | `sms_export` | 导出 API 与 bulk export worker | 固化范围内的消息/回执读取和导出任务租约 |
 | `sms_scheduler` | beat 与 Outbox dispatcher | job 追踪、Outbox 投递和调度告警 |
@@ -27,10 +27,12 @@ default privileges 明确不向运行角色授权，因此新增表或序列必�
 不得更新 `public_id/decrypted/filters/scope_dept/scope_resolved` 或创建者稳定主体字段。
 下载入口仍必须把授权 task id 与密文文件名/AAD 绑定，数据库角色收窄不是文件身份校验的替代。
 
-`sms_send` 对异步导入只允许读取并更新/删除 `import_task`、读取并插入/删除
-`import_phone`，另有 `user_account SELECT` 用于固化导入完成审计；对生命周期清理补充
+D131 后七个运行角色均无 `import_task`、`import_phone`、对应序列及 `retired_send_config_archive` 的访问权。
+`sms_send` 也不能读取 `app.allow_market_api_bulk`。旧号码保护和消费绑定只由受控迁移保留。
+
+`sms_send` 对生命周期清理补充
 `idempotency_record`、终态 `callback_task`、无主引用 `callback_report_event` 与已完成 `outbox_event` 的删除权限，并通过受限 `SECURITY DEFINER` 函数 `compact_lifecycle_ledgers(text,timestamptz,integer)` 按保留期批量清理已终态的 `usage_chunk_allocation`（保留无 `closed` 处置的 `unknown_terminal` 分片）与过期终态 `idempotency_claim`（运行角色仍无这两张表的直接 `DELETE` 权限）。
-导入任务 INSERT、导入号码 UPDATE 及审计 UPDATE/DELETE 均明确禁止。
+运行角色不得更新或删除审计记录。
 
 签名和模板的创建、正文修改及删除仍只属于 `sms_accept`。`sms_send` 仅取得列级 UPDATE：
 模板的厂商引用、审核状态、拒绝原因和更新时间，以及签名的厂商引用、审核状态和拒绝原因；

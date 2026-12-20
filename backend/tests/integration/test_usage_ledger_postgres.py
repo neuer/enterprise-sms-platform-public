@@ -86,7 +86,8 @@ async def _create_batch(
                   usage_reservation_id
                 ) VALUES(
                   :batch_no,:category,'api',:app_id,'integration','账本测试部',
-                  '[encrypted]',:ciphertext,:ciphertext,1,:quota_cost,'queued',1,
+                  '[encrypted]',:ciphertext,:ciphertext,1,:quota_cost,
+                  :status,1,
                   :reservation_id
                 ) RETURNING id
                 """
@@ -94,6 +95,7 @@ async def _create_batch(
             {
                 "batch_no": batch_no,
                 "category": category,
+                "status": "cancelled" if category == "market" else "queued",
                 "app_id": app_id,
                 "ciphertext": b"synthetic-ciphertext",
                 "quota_cost": quota_cost,
@@ -271,7 +273,7 @@ async def test_usage_facts_release_rebuild_rotation_and_drift_are_recoverable() 
             app_id=app_id,
             phone_hmac=digest_v2,
             hmac_aliases={1: digest_v1, 2: digest_v2},
-            limits=FrequencyLimits(1, 10, 1),
+            limits=FrequencyLimits(1, 10),
             now=now,
         )
         # 重复决策复用数据库唯一事实，不二次增长。
@@ -281,7 +283,7 @@ async def test_usage_facts_release_rebuild_rotation_and_drift_are_recoverable() 
             app_id=app_id,
             phone_hmac=digest_v2,
             hmac_aliases={1: digest_v1, 2: digest_v2},
-            limits=FrequencyLimits(1, 10, 1),
+            limits=FrequencyLimits(1, 10),
             now=now,
         )
         await service.reserve_quota(
@@ -354,7 +356,7 @@ async def test_usage_facts_release_rebuild_rotation_and_drift_are_recoverable() 
             app_id=app_id,
             phone_hmac=digest_v3,
             hmac_aliases={2: digest_v2, 3: digest_v3},
-            limits=FrequencyLimits(1, 10, 1),
+            limits=FrequencyLimits(1, 10),
             now=later,
         )
         await service.reserve_quota(
@@ -505,7 +507,7 @@ async def test_usage_facts_release_rebuild_rotation_and_drift_are_recoverable() 
             app_id=app_id,
             phone_hmac=digest_v3,
             hmac_aliases={2: digest_v2, 3: digest_v3},
-            limits=FrequencyLimits(1, 1, 1),
+            limits=FrequencyLimits(1, 1),
             now=following_day,
         )
         await service.reserve_quota(
@@ -2356,7 +2358,7 @@ async def test_expired_source_projection_merge_completes_terminal_release() -> N
             app_id=app_id,
             phone_hmac=digest_b,
             hmac_aliases={1: digest_a, 2: digest_b},
-            limits=FrequencyLimits(2, 10, 1),
+            limits=FrequencyLimits(2, 10),
             now=now,
         )
         current_minute = str(int(now.timestamp() // 60))
@@ -2767,7 +2769,7 @@ async def test_existing_facts_without_projection_do_not_restart_at_zero(
 
             async def reserve() -> UUID:
                 result = await ledger.start_reservation(
-                    request_key=f"acceptance:{uuid4()}", app_id=app, dept=dept, category="market"
+                    request_key=f"acceptance:{uuid4()}", app_id=app, dept=dept, category="verify"
                 )
                 return result.reservation_id
 
@@ -2775,18 +2777,18 @@ async def test_existing_facts_without_projection_do_not_restart_at_zero(
                 if dimension == "frequency":
                     assert await ledger.allow_frequency(
                         rid,
-                        "market",
+                        "verify",
                         app_id=app,
                         phone_hmac=digest,
                         hmac_aliases={1: digest},
-                        limits=FrequencyLimits(1, 10, 3),
+                        limits=FrequencyLimits(1, 10),
                     )
                 else:
                     await ledger.reserve_quota(
                         rid,
                         app_id=app,
                         dept=dept,
-                        category="market",
+                        category="verify",
                         date_key=date_key,
                         cost=4,
                         app_limit=5 if dimension == "app" else 0,
@@ -2803,8 +2805,8 @@ async def test_existing_facts_without_projection_do_not_restart_at_zero(
             key = {
                 "app": f"quota:app:{app}:{date_key}",
                 "dept": f"quota:dept:{dept}:{date_key}",
-                "volume": f"quota:volume:app:{app}:market:{date_key}",
-                "frequency": f"freq:m:{app}:{digest}:d",
+                "volume": f"quota:volume:app:{app}:verify:{date_key}",
+                "frequency": f"freq:v:{digest}:d",
             }[dimension]
             current = await connection.scalar(
                 text("DELETE FROM usage_projection WHERE dimension_key=:key RETURNING value"),
@@ -2828,18 +2830,18 @@ async def test_existing_facts_without_projection_do_not_restart_at_zero(
                 ),
                 {"key": key, "r": target},
             )
-            expected = (0, 1) if dimension == "frequency" else (3, 0)
+            expected = (0, 2) if dimension == "frequency" else (3, 0)
             assert facts.one() == (0, *(expected if retry else (0, 0)))
     finally:
         await engine.dispose()
 
 
-@pytest.mark.parametrize("category", ["verify", "market"])
-async def test_mixed_frequency_counts_respect_scope_rotation_and_replay(category: str) -> None:
-    """旧主体、轮换主体、新主体和重复项混排，验证全局及应用作用域、顺序和重放。"""
+async def test_mixed_frequency_counts_respect_scope_rotation_and_replay() -> None:
+    """旧主体、轮换主体、新主体和重复项混排，验证全局作用域、顺序和重放。"""
+    category = "verify"
     engine = create_async_engine(make_url(os.environ["OUTBOX_POSTGRES_DSN"]), hide_parameters=True)
     now = datetime.now(UTC)
-    limits = FrequencyLimits(1, 10, 1)
+    limits = FrequencyLimits(1, 10)
     digests = [_unique_digest(prefix) for prefix in ("ab", "cd", "ef", "01", "23")]
     first, second, third, rotated, extra = digests
     old = FrequencyDecisionItem(first, {1: first})
@@ -2867,7 +2869,7 @@ async def test_mixed_frequency_counts_respect_scope_rotation_and_replay(category
                 )
 
             assert await decide(await reserve(a), a, [old, other]) == [True, True]
-            assert await decide(await reserve(b), b, [other]) == [category == "market"]
+            assert await decide(await reserve(b), b, [other]) == [False]
             target = await reserve(a)
             assert await decide(target, a, [fresh, new_version, fresh]) == [True, False, True]
             mixed = [new_version, fresh, other, FrequencyDecisionItem(extra, {1: extra}), fresh]
@@ -2880,7 +2882,7 @@ async def test_mixed_frequency_counts_respect_scope_rotation_and_replay(category
                 ),
                 {"r": target},
             )
-            windows = 2 if category == "verify" else 1
+            windows = 2
             assert counts.one() == (4 * windows, 2 * windows, 4)
             assert await connection.scalar(
                 text(
@@ -2978,7 +2980,7 @@ async def test_frequency_many_sql_is_chunk_bounded_for_new_and_existing_subjects
             now=now,
         )
         reservation_ids.extend((first.reservation_id, second.reservation_id))
-        limits = FrequencyLimits(10, 100, 1)
+        limits = FrequencyLimits(10, 100)
         small_items = items_for(20, "small")
         large_items = items_for(80, "large")
         assert FREQUENCY_DECISION_CHUNK > 80

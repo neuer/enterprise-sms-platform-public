@@ -92,6 +92,8 @@ Alembic 的在线执行和离线 SQL 都在迁移事务开始时设置 `lock_tim
 `0001_schema_v16` 使用[冻结基线](backend/migrations/versions/0001_schema_v16.sql)，后续增量迁移与根目录 `schema.sql` 同步维护。
 `0002_retire_security_daily` 隔离旧日报数据，禁止自动回退至含投递凭据的旧版本。
 存量环境升级前须按[下线手册](docs/runbooks/security-daily-retirement.md)确认旧采集器与独立邮件进程已停用。
+`0003_retire_import_test_market` 收回号码文件导入权限并停止试发和营销发送。
+升级前按[发送功能下线手册](docs/runbooks/send-retirement.md)核实旧号码包已清理、旧批次已终结且没有未决重发。保留旧卷，禁止跳过检查或混跑新旧写者。
 构建时 `scripts/release_metadata.py` 检查迁移图，记录唯一 head 和全部可达 revision。生产按实际数据库版本、上一成功清单及目标迁移图交叉核对。迁移兼容性须独立演练，缺失路径或分叉旧库单独接管，禁止直接 stamp。
 
 ## 按需测试部署

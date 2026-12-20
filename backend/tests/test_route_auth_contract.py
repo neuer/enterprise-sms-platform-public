@@ -106,7 +106,9 @@ def test_business_factories_depend_on_a_verified_actor() -> None:
     for route in _api_routes(app):
         for child in route.dependant.dependencies:
             inspect(child)
-    assert len(checked) >= 35
+    assert len(checked) >= 33  # D131 移除了导入解析器与仓储依赖
+    paths = {route.path for route in _api_routes(app)}
+    assert not any(path.startswith("/api/v1/web/messages/import") for path in paths)
 
 
 def test_security_daily_admin_routes_are_retired() -> None:

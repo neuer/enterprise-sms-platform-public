@@ -46,10 +46,17 @@ export function paramsLiteral(language: DemoLanguage, params: string[]): string 
   return `[${quoted.join(", ")}]`
 }
 
+function demoCategory(app: ManagedApp): "verify" | "notice" | null {
+  if (app.allowed_categories.includes("notice")) return "notice"
+  return app.allowed_categories.includes("verify") ? "verify" : null
+}
+
 /** 生成与语言无关的请求 JSON（cURL 与 Java 文本块直接内嵌）。 */
 export function payloadJson(context: DemoContext): string {
+  const category = demoCategory(context.app)
+  if (!category) return ""
   return JSON.stringify({
-    category: "notice",
+    category,
     mobiles: DEMO_MOBILES,
     template_id: context.templateId,
     template_params: context.params,
@@ -59,6 +66,8 @@ export function payloadJson(context: DemoContext): string {
 
 /** 生成指定语言的模板发送 demo；API Key 一律使用环境变量占位，不嵌入明文。 */
 export function buildDemoScript(language: DemoLanguage, context: DemoContext): string {
+  const category = demoCategory(context.app)
+  if (!category) return ""
   const base = "https://sms.example.com/api/v1"
   const head = `// 应用：${context.app.name}（id=${context.app.id}）· 模板：${context.templateName}（id=${context.templateId}）`
   const warning = "// 正式接入必须使用已审核模板，直接内容会进入厂商人工审核"
@@ -93,7 +102,7 @@ export function buildDemoScript(language: DemoLanguage, context: DemoContext): s
       `    resp = requests.post(`,
       `        URL,`,
       `        json={`,
-      `            "category": "notice",`,
+      `            "category": "${category}",`,
       `            "mobiles": mobiles,`,
       `            "template_id": template_id,`,
       `            "template_params": template_params,`,
@@ -122,7 +131,7 @@ export function buildDemoScript(language: DemoLanguage, context: DemoContext): s
       `    "Content-Type": "application/json",`,
       `  },`,
       `  body: JSON.stringify({`,
-      `    category: "notice",`,
+      `    category: "${category}",`,
       `    mobiles: ${JSON.stringify(DEMO_MOBILES)},`,
       `    template_id: TEMPLATE_ID,`,
       `    template_params: ${params},`,
@@ -176,7 +185,7 @@ export function buildDemoScript(language: DemoLanguage, context: DemoContext): s
       ``,
       `func main() {`,
       `    payload, _ := json.Marshal(map[string]interface{}{`,
-      `        "category":        "notice",`,
+      `        "category":        "${category}",`,
       `        "mobiles":         []string{"138****8000"},`,
       `        "template_id":     ${context.templateId},`,
       `        "template_params": ${params},`,
@@ -197,7 +206,7 @@ export function buildDemoScript(language: DemoLanguage, context: DemoContext): s
     `<?php`,
     `$url = '${base}/messages/send';`,
     `$payload = json_encode([`,
-    `    'category' => 'notice',`,
+    `    'category' => '${category}',`,
     `    'mobiles' => ['138****8000'],`,
     `    'template_id' => ${context.templateId},`,
     `    'template_params' => ${params},`,

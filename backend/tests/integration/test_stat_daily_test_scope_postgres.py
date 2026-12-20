@@ -53,10 +53,10 @@ async def _insert_batch(
             text(
                 """
                 INSERT INTO sms_batch(
-                  batch_no,channel,dept,category,is_test,segments,
+                  batch_no,channel,dept,category,is_test,segments,status,
                   display_content_enc,send_content_enc
                 ) VALUES (
-                  :batch_no,'web',:dept,'notice',:is_test,:segments,
+                  :batch_no,'web',:dept,'notice',:is_test,:segments,'completed',
                   :payload,:payload
                 ) RETURNING id
                 """

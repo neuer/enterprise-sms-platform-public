@@ -88,7 +88,6 @@ DEV_USERS = (
 DEV_APPS = (
     DevApp("app-iam", "平台技术部", "verify"),
     DevApp("app-oa", "业务一部", "notice"),
-    DevApp("app-mkt", "市场部", "market"),
 )
 
 DEV_TEMPLATE = DevTemplate(

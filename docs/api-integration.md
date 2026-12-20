@@ -9,7 +9,7 @@
 报告轮询与对账全部由平台侧完成。接入方只需要：
 
 1. 由平台管理员创建"应用"并领取一次性明文 API Key；
-2. 按需配置：允许类别（verify/notice/market）、每日配额、每分钟限流、
+2. 按需配置：允许类别（verify/notice）、每日配额、每分钟限流、
    来源 IP 白名单、默认签名、结果回调；
 3. 在自己的系统中携带 `X-Api-Key` 请求头调用接口；
 4. 用返回的 `batch_no` 查询发送状态，或接收平台回调。
@@ -30,7 +30,7 @@
 | 应用（App） | 平台 API 接入方身份，创建时签发一个 API Key，轮换宽限期内新旧 Key 可并用 |
 | 批次（Batch） | 一次发送请求对应的唯一记录，返回 `batch_no` |
 | 消息（Message） | 批次内单个手机号的发送明细 |
-| 计费条（Segment） | 计费单位：最终内容（含签名与退订语）≤70 字为 1 条，超过按 67 字/条向上取整 |
+| 计费条（Segment） | 计费单位：最终内容（含签名）≤70 字为 1 条，超过按 67 字/条向上取整 |
 | `biz_id` | 接入方自有的业务幂等键；即时发送默认保护 24 小时，定时为 `scheduled_at+7` 天 |
 
 ## 2. 认证与密钥
@@ -76,7 +76,7 @@ Content-Type: application/json
 
 | 字段 | 类型 | 必填 | 约束 | 说明 |
 |---|---|---|---|---|
-| `category` | string | 是 | `verify` / `notice` / `market` | 消息类别，决定队列、时间窗、频控与黑名单策略 |
+| `category` | string | 是 | `verify` / `notice` | 验证码或通知，受应用授权限制 |
 | `mobiles` | string[] | 是 | 1–10000 个，格式 `^1\d{10}$` | 手机号列表 |
 | `content` | string | 与 `template_id` 二选一 | 1–500 字符 | 直接内容，正式接入按下文例外流程使用 |
 | `template_id` | int | 与 `content` 二选一 | 已审核模板 | 全局平台模板 ID（非厂商编号）；正式接入统一使用模板发送 |
@@ -145,22 +145,21 @@ Content-Type: application/json
 | `est_segments` | 单号码预估计费条 |
 | `quota_cost` | 本批扣减计费条 = `est_segments × accepted` |
 | `status` | 批次权威状态。首次受理多为 `queued`/`scheduled`；安全重放返回原批次当前状态，包括 `sending`、`completed`、`completed_unknown`、`cancelled`、`balance_blocked`。`completed_unknown` 表示存在未知结果，禁止自动重发 |
-| `deferred_reason` | `market_window` 表示按上海时间顺延至下一个窗口起点：早于开始时间取当日，达到结束时间取次日 |
-| `scheduled_at` | 实际计划发送时间（定时或顺延后） |
+| `deferred_reason` | 兼容字段，新受理始终为 null。历史批次的原值保留 |
+| `scheduled_at` | 预约发送时间，立即发送为空 |
 
 ### 3.3 类别策略
 
-| 策略 | verify 验证码 | notice 通知 | market 营销 |
-|---|---|---|---|
-| 队列 | realtime（高优先） | realtime | bulk |
-| 发送时间窗 | 不限 | 不限 | 默认 08:00–21:00，窗外自动转定时 |
-| 黑名单 | 不拦截 | 默认拦截（应用可关） | 强制拦截 |
-| 号码级频控 | 默认同号码 1 条/分钟、10 条/天（全局跨应用） | 不设号码级频控 | 默认同号码同应用 1 条/天 |
-| 审批 | 不适用 | 仅 Web 渠道触发 | 仅 Web 渠道触发 |
-| 退订语 | — | — | 按全局配置追加，默认开启 |
+| 策略 | verify 验证码 | notice 通知 |
+|---|---|---|
+| 队列 | realtime | realtime |
+| 黑名单 | 不拦截 | 默认拦截，应用可关闭 |
+| 号码级频控 | 同号码默认 1 条/分钟、10 条/天，跨应用全局计数 | 不设号码级频控 |
+| 审批 | 仅 API，不触发审批 | 仅 Web 渠道触发 |
 
-注意：**API 渠道发送不触发审批**。营销请求的输入号码数达到 `market_approval_threshold`（默认 50）时，应用必须具备 `allow_market_api_bulk` 预授权，否则返回 `403 FORBIDDEN`。营销短信在时间窗外受理会得到
-`status=scheduled`、`deferred_reason=market_window`，可在批次仍为 `scheduled` 时取消。
+**升级客户端时**，移除 `is_test`、`consent_confirmed` 和 `import_id`，包括布尔值为 false 的字段。发送 `market` 或带上述字段的请求返回 `400 INVALID_PARAM`。合法类别超出应用授权时返回 `403 CATEGORY_NOT_ALLOWED`。禁止在客户端把被拒的请求自动改成通知重试。
+
+历史营销或试发批次仍可在授权范围内查询、对账和接收回执，禁止重发、补发或从结果未知处置单新建批次。历史上只获营销授权的 Key 不会获得其他类别权限。旧号码文件上传、进度查询和剔除清单下载入口均已移除。
 
 ### 3.4 幂等与重试（重要）
 
@@ -172,7 +171,7 @@ Content-Type: application/json
 - 即时发送：`idempotency_record.expires_at = now()+24 hours`，Redis 索引 TTL 同样 24 小时；
 - 定时发送：实际计划时间 `scheduled_at + 7 days`。改期只延长或保留已有截止时间；
 - 窗口内按请求指纹识别重放，匹配时返回原 `batch_no` 且 `idempotent: true`，指纹冲突返回 409 `IDEMPOTENCY_CONFLICT`。计算指纹时号码按集合归一，同一绝对时刻的等价时区写法视为相同；
-- 首次受理与幂等重放的 `scheduled_at` 均以上海时区 ISO8601 `+08:00` 返回；营销顺延时取实际计划时刻；
+- 首次受理与幂等重放的 `scheduled_at` 均以上海时区 ISO8601 `+08:00` 返回；
 - 响应头 `Idempotency-Expires-At` 与可选字段 `idempotency_expires_at` 给出相同的截止时间，均使用上海时区 `+08:00`；
 - 到期后，只有原结果可验证、批次处于 `completed/rejected/expired/cancelled`、关联分片均为 `submitted/failed`、回调均为 `done/dead`，才允许复用。非空已完成批次还须有分片事实。缺少可信记录或仍有未知结果（包括 `completed_unknown`）时，单凭到期时间不能重新受理。
 
@@ -221,13 +220,12 @@ Content-Type: application/json
 
 - `scheduled_at` 必须带时区（推荐 `+08:00`），时间须在未来且不超过允许的提前天数（默认 90 天）；
 - 可对定时批次执行取消或改期（见第 5 节）；
-- 营销短信在时间窗外提交也会自动转为定时，`deferred_reason=market_window`。
 
 ## 4. 内容与模板规则
 
 - 手机号必须为 11 位大陆手机号（`^1\d{10}$`）；
 - 最终内容长度 ≤500 字符；模板参数超长会返回 `TEMPLATE_PARAM_MISMATCH`；
-- 计费条在服务端计算（含签名与退订语），接入方不要自行折算配额；
+- 计费条在服务端计算（含签名），接入方不要自行折算配额；
 - 默认启用 `verify_otp_mask`，验证码类正文中 4–8 位连续数字在持久化前等长打码，原文仍用于计费与下发；
 - 敏感词命中（block 策略）返回 `SENSITIVE_WORD`。
 
@@ -250,12 +248,12 @@ Content-Type: application/json
 - 每个参数长度不得超过对应 `max_len`（超长返回
    `422 TEMPLATE_PARAM_MISMATCH`，这是平台预防厂商侧 10002 的约定）；
 - 渲染后内容 ≤500 字符；
-- 计费条按渲染后的最终内容（含签名与退订语）计算，与直接内容一致。
+- 计费条按渲染后的最终内容（含签名）计算，与直接内容一致。
 
 ### 4.3 审核与人工介入说明
 
 - **API 渠道发送（含模板）不触发平台人工审批**；平台审批仅针对 Web 渠道
-  且达到系统配置阈值（默认 notice ≥100、market ≥50）的普通批量发送；
+  且达到系统配置阈值（默认 notice ≥100）的普通批量发送；
 - 模板在厂商绑定后持续同步审核状态。新请求只接受当前 `approved` 的模板，生产环境还会校验厂商编号；已受理批次保留当时冻结的发送内容与编号；
 - 敏感词、黑名单、频控等管控对模板渲染后的内容同样生效。
 
@@ -383,7 +381,7 @@ const data = await response.json();
 |---|---|---|
 | `INVALID_PARAM` | 400 | 参数格式错误（手机号、时间、内容长度等） |
 | `UNAUTHORIZED` | 401 | Key 缺失/错误/已过期/应用已停用 |
-| `FORBIDDEN` | 403 | 数据权限不足、营销批量发送未预授权或生产无限额度豁免已过期 |
+| `FORBIDDEN` | 403 | 数据权限不足或生产无限额度豁免已过期 |
 | `CATEGORY_NOT_ALLOWED` | 403 | 应用未开通该消息类别 |
 | `IP_NOT_ALLOWED` | 403 | 来源 IP 不在应用白名单（检查出口 IP 是否变化） |
 | `NOT_FOUND` | 404 | 批次不存在或不属于本应用 |
@@ -409,7 +407,7 @@ const data = await response.json();
 - [ ] 使用模板发送时已拿到 `template_id` 与参数规格（占位符数量、各参数 `max_len`）；
 - [ ] 已实现 `biz_id` 幂等与超时重试逻辑（同键重试）；
 - [ ] 已保存 `batch_no` 并实现状态查询或回调验签；
-- [ ] 定时/营销场景已验证时间窗与取消流程；
+- [ ] 通知预约已验证时间与取消流程，旧营销类别和试发字段已验证被拒绝；
 - [ ] 联调环境跑通 200 受理与错误码分支（401/403/429）。
 
 完整接口字段与示例见仓库根目录 `openapi.yaml`。

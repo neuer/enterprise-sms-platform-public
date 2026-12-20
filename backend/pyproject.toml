@@ -13,13 +13,11 @@ dependencies = [
   "fastapi>=0.115,<1",
   "httpx>=0.28,<1",
   "ldap3>=2.9,<3",
-  "openpyxl>=3.1,<4",
   "prometheus-client>=0.21,<1",
   "pyahocorasick>=2.1,<3",
   "pyasn1>=0.6.5,<0.7",
   "pydantic-settings>=2.7,<3",
   "pyjwt>=2.15.1,<3",
-  "python-multipart>=0.0.20,<1",
   "redis>=5.2,<7",
   "sqlalchemy[asyncio]>=2.0.36,<3",
   "uvicorn[standard]>=0.34,<1",
@@ -125,7 +123,7 @@ venv = ".venv"
 extraPaths = ["../scripts", "../deploy/scripts"]
 
 [[tool.mypy.overrides]]
-module = ["ldap3.*", "ahocorasick.*", "celery.*", "openpyxl.*", "yaml.*"]
+module = ["ldap3.*", "ahocorasick.*", "celery.*", "yaml.*"]
 ignore_missing_imports = true
 
 # vendor-live 冻结，随解冻处理：重试循环与 VendorControlState 的 str 字段需改保护文件才能收窄。

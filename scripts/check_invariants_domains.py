@@ -1,4 +1,4 @@
-"""业务安全域（Outbox/用量账本/租约围栏/厂商事件/异步导入）静态不变量检查。"""
+"""业务安全域（Outbox/用量账本/租约围栏/厂商事件/退役发送）静态不变量检查。"""
 
 from __future__ import annotations
 
@@ -231,10 +231,6 @@ def check_worker_fencing_invariants(ctx: InvariantContext) -> None:
         "mark_done",
     )
     ctx.require_fragments(
-        ctx.app / "services/import_file.py",
-        "fsync_directory",
-    )
-    ctx.require_fragments(
         ctx.app / "services/export_reconcile.py",
         "mark_unreadable",
         "list_root_artifacts",
@@ -287,61 +283,34 @@ def check_vendor_event_invariants(ctx: InvariantContext) -> None:
     )
 
 
-def check_import_reservation_invariants(ctx: InvariantContext) -> None:
-    """导入包必须先预留，并在批次事务内固化唯一消费批次。"""
+def check_retired_send_invariants(ctx: InvariantContext) -> None:
+    """禁止恢复旧发送入口和调度，历史消费绑定与数据约束继续保留。"""
 
-    ctx.require_fragments(
-        ctx.app / "services/import_repository.py",
-        "class ImportReservation",
-        "FOR UPDATE OF t",
-        "state='reserved'",
-        "reservation_expires_at>now()",
-        "state='consumed'",
-        "consumed_batch_id=:batch_id",
-    )
-    ctx.require_fragments(
-        ctx.app / "services/pipeline_repository.py",
-        "consume_import_reservation",
-        "command.import_reservation_id",
-    )
+    for path, forbidden in (
+        (ctx.root / "openapi.yaml", ("/api/v1/web/messages/import", "allow_market_api_bulk:")),
+        (ctx.root / "deploy/docker-compose.yml", ("importdata", "/var/lib/sms/imports")),
+        (ctx.app / "api/web_messages.py", ("UploadFile", "import_id:", "consent_confirmed:")),
+        (ctx.app / "tasks/scheduler.py", ("dispatch_imports",)),
+        (ctx.app / "core/broker_authorization.py", ("process_import", "dispatch_imports")),
+        (ctx.app / "services/outbox.py", ("process_import", "dispatch_imports")),
+        (ctx.app / "services/pipeline/contracts.py", (
+            "import_reservation_id", "is_test:", "consent_confirmed:", "market_approval_threshold",
+        )),
+    ):
+        if not path.is_file():
+            ctx.fail(path, "退役边界文件缺失")
+        elif any(fragment in path.read_text(encoding="utf-8") for fragment in forbidden):
+            ctx.fail(path, "不得恢复号码包导入、试发或营销发送入口")
     ctx.require_fragments(
         ctx.root / "schema.sql",
         "CONSTRAINT ck_import_task_reservation_state",
         "CONSTRAINT uk_import_reservation_id",
         "CONSTRAINT uk_import_consumed_batch",
-        "idx_import_reservation_expiry",
-        "payload_purged_at TIMESTAMPTZ",
-    )
-
-
-def check_async_import_invariants(ctx: InvariantContext) -> None:
-    """上传只登记密文源，worker 以租约分块解析且可崩溃恢复。"""
-
-    ctx.require_fragments(
-        ctx.app / "api/web_messages.py",
-        "status_code=202",
-        "parser.preflight",
-        "codec.stage",
-        "repository.attach_source",
-    )
-    ctx.require_fragments(
-        ctx.app / "services/import_repository.py",
-        "parse_status='processing'",
-        "parse_lease_id=:lease_id",
-        "parse_lease_expires_at>now()",
-        "ON CONFLICT(import_task_id,phone_hmac) DO NOTHING",
-    )
-    ctx.require_fragments(
-        ctx.app / "tasks/imports.py",
-        "run_bounded",
-        "append_parse_batch",
-        "release_parse",
-        'tracked_job("dispatch_imports", expect_interval_s=30)',
-    )
-    ctx.require_fragments(
-        ctx.root / "schema.sql",
         "CONSTRAINT ck_import_parse_status",
         "CONSTRAINT ck_import_parse_source",
         "CONSTRAINT ck_import_parse_lease",
-        "idx_import_parse_due",
+        "payload_purged_at TIMESTAMPTZ",
+        "CONSTRAINT ck_outbox_retired_import_closed",
+        "CONSTRAINT ck_batch_retired_send_terminal",
+        "CONSTRAINT ck_sys_config_retired_send",
     )

@@ -115,7 +115,7 @@ async def confirm_resend_supplement(
             0,
             "web",
             batch_actor.dept,
-            frozenset({"notice", "market"}),
+            frozenset({"notice"}),
             daily_quota=0,
         )
 
@@ -128,7 +128,7 @@ async def confirm_resend_supplement(
                 0,
                 "web",
                 request.resend_dept or app.dept,
-                frozenset({"notice", "market"}),
+                frozenset({"notice"}),
                 daily_quota=0,
             )
         if request.channel != ("api" if isinstance(batch_actor, ApiAppContext) else "web"):

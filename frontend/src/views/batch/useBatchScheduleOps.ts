@@ -145,7 +145,7 @@ export function useBatchScheduleOps(deps: {
       const confirmed = await deps.confirmAuditedAction({
         isCurrent: canConfirm,
         title: "确认改期",
-        body: `批次 ${batch} 申请改到上海时间 ${formatDateTime(requested)}。已有审批记录的网页批次需要重新审批，营销短信可能顺延至允许发送的时间。`,
+        body: `批次 ${batch} 申请改到上海时间 ${formatDateTime(requested)}。已有审批记录的网页批次需要重新审批。`,
         auditNote: "改期行为与操作人将写入审计日志。",
         confirmText: "确认改期",
       })

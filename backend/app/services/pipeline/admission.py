@@ -1,4 +1,4 @@
-"""发送受理的准入：类别策略、应用限流与发送成本、额度豁免、在途分片与营销批量。"""
+"""发送受理的准入：类别策略、应用限流与发送成本、额度豁免、在途分片。"""
 
 from __future__ import annotations
 
@@ -11,14 +11,13 @@ from app.core.auth.accounts import (
     UncertainEffectPrincipal,
 )
 from app.services.app_ratelimit import ApplicationRateLimiter
-from app.services.category import CategoryPolicy, policy_for_category
+from app.services.category import CategoryPolicy, policy_for_category, require_send_category
 from app.services.idempotency import (
     uncertain_resend_biz_id,
 )
 from app.services.pipeline.contracts import (
     InFlightLimitExceeded,
     InFlightQueryUnavailable,
-    MarketApiBulkForbidden,
     PipelineConfig,
     PipelineStore,
     QuotaExemptionExpired,
@@ -44,6 +43,7 @@ class SendAdmissionMixin:
         app: ApiAppContext,
         request: SendRequest,
     ) -> CategoryPolicy:
+        require_send_category(request.category, channel=request.channel)
         return policy_for_category(
             request.category,
             app.allowed_categories,
@@ -188,17 +188,3 @@ class SendAdmissionMixin:
             raise
         except Exception as exc:
             raise InFlightQueryUnavailable("在途分片预留不可用") from exc
-
-    def _enforce_market_api_bulk(
-        self,
-        app: ApiAppContext,
-        request: SendRequest,
-        recipient_count: int,
-    ) -> None:
-        if (
-            request.channel == "api"
-            and request.category == "market"
-            and recipient_count >= self.config.market_approval_threshold
-            and not app.allow_market_api_bulk
-        ):
-            raise MarketApiBulkForbidden("营销大批量 API 发送未预授权")

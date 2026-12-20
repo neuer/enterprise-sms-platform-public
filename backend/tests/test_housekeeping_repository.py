@@ -123,7 +123,7 @@ async def test_runtime_compaction_rejects_naive_cutoff() -> None:
 
 
 @pytest.mark.asyncio
-async def test_repository_loads_policy_and_lists_safe_import_file_metadata() -> None:
+async def test_repository_loads_policy_without_import_work() -> None:
     repo, connection = repository(
         [
             FakeResult(
@@ -133,26 +133,12 @@ async def test_repository_loads_policy_and_lists_safe_import_file_metadata() -> 
                     {"key": "job_history_days", "value": "31"},
                 ]
             ),
-            FakeResult(
-                [
-                    {
-                        "id": 4,
-                        "invalid_file": "safe.csv",
-                        "source_file": "source.smsx",
-                    }
-                ]
-            ),
         ]
     )
 
     assert await repo.policy() == LifecyclePolicy(91, 92, 31)
-    imports = await repo.expired_imports(cutoff=datetime.now(UTC), after_id=0, limit=50)
-
-    assert imports[0].invalid_file == "safe.csv"
-    assert imports[0].source_file == "source.smsx"
-    assert "reservation_expires_at<=CAST(:cutoff AS timestamptz)" in connection.calls[1][0]
-    assert "phone_enc" not in connection.calls[1][0].lower()
-    assert "LIMIT :limit" in connection.calls[1][0]
+    assert "imports" not in PLANS and "import_phones" not in PLANS
+    assert len(connection.calls) == 1
 
 
 @pytest.mark.asyncio

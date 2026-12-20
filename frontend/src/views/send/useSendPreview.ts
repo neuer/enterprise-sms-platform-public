@@ -1,19 +1,14 @@
 import { computed, ref, watch, type ComputedRef, type Ref } from "vue"
 
 import { ApiRequestError } from "../../api/client"
-import { previewBilling, type BillingPreview, type Category } from "../../api/webMessages"
+import { previewBilling, type BillingPreview } from "../../api/webMessages"
 import type { FinalContentParts, RiskLine } from "../../components/SendPrecheckCards.vue"
 import { isSessionAbortError, useSessionOriginGuard } from "../../composables/useSessionGenerationGuard"
 import { errorText } from "../../lib/error"
 
 /** 预检依赖的发送表单字段；与页面 form 同一 reactive 对象，只读。 */
 export interface SendPreviewForm {
-  category: Category
-  contentMode: "content" | "template"
-  content: string
   signName: string
-  isTest: boolean
-  consentConfirmed: boolean
 }
 
 export interface SendPreviewOptions {
@@ -24,7 +19,6 @@ export interface SendPreviewOptions {
   previewCount: ComputedRef<number>
   recipientsReady: ComputedRef<boolean>
   contentReady: ComputedRef<boolean>
-  renderedTemplate: ComputedRef<string>
   scheduledAtValue: ComputedRef<string>
   isDisposed: () => boolean
 }
@@ -35,7 +29,7 @@ export interface SendPreviewOptions {
  */
 export function useSendPreview(options: SendPreviewOptions) {
   const { form, preview, contentPayload, previewCount, recipientsReady, contentReady } = options
-  const { renderedTemplate, scheduledAtValue, isDisposed } = options
+  const { scheduledAtValue, isDisposed } = options
   const captureOrigin = useSessionOriginGuard()
   const previewLoading = ref(false)
   const previewError = ref("")
@@ -43,12 +37,9 @@ export function useSendPreview(options: SendPreviewOptions) {
 
   const previewKey = computed(() =>
     JSON.stringify({
-      category: form.category,
       ...contentPayload(),
       signName: form.signName,
       count: previewCount.value,
-      consent: form.consentConfirmed,
-      isTest: form.isTest,
     }),
   )
   const previewStale = ref(false)
@@ -57,9 +48,7 @@ export function useSendPreview(options: SendPreviewOptions) {
   let previewAbort: AbortController | undefined
   let previewGeneration = 0
 
-  const previewReady = computed(
-    () => contentReady.value && recipientsReady.value && (form.category !== "market" || form.consentConfirmed),
-  )
+  const previewReady = computed(() => contentReady.value && recipientsReady.value)
 
   function isValidPreview(value: BillingPreview | null): value is BillingPreview {
     const nonnegative = (n: number) => Number.isSafeInteger(n) && n >= 0
@@ -72,10 +61,8 @@ export function useSendPreview(options: SendPreviewOptions) {
       positive(value.quota_cost) &&
       positive(value.next_segment_at) &&
       typeof value.approval_required === "boolean" &&
-      typeof value.unsubscribe_appended === "boolean" &&
       typeof value.final_content === "string" &&
       value.final_content.length > 0 &&
-      (value.deferred_reason == null || value.deferred_reason === "market_window") &&
       Array.isArray(value.segment_parts) &&
       value.segment_parts.length === value.est_segments &&
       value.segment_parts.every(
@@ -121,12 +108,10 @@ export function useSendPreview(options: SendPreviewOptions) {
     try {
       const result = await previewBilling(
         {
-          category: form.category,
+          category: "notice",
           ...contentPayload(),
           sign_name: form.signName || undefined,
           accepted_count: previewCount.value,
-          consent_confirmed: form.consentConfirmed,
-          is_test: form.isTest,
         },
         controller.signal,
       )
@@ -141,7 +126,7 @@ export function useSendPreview(options: SendPreviewOptions) {
       if (
         error instanceof ApiRequestError &&
         ((error.status === 400 && error.code === "INVALID_PARAM") ||
-          (error.status === 422 && ["TEMPLATE_PARAM_MISMATCH", "CONSENT_REQUIRED"].includes(error.code)))
+          (error.status === 422 && error.code === "TEMPLATE_PARAM_MISMATCH"))
       ) {
         previewRejected.value = true
       }
@@ -172,7 +157,7 @@ export function useSendPreview(options: SendPreviewOptions) {
     void runPreview(previewKey.value)
   }
 
-  // 最终内容按构成拆分：签名 + 正文 + 服务端追加的退订语；对不上时整体平铺，不伪造高亮。
+  // 最终内容按构成拆分：签名 + 正文；对不上时整体平铺，不伪造高亮。
   const finalParts = computed<FinalContentParts | null>(() => {
     const current = preview.value
     if (!current) return null
@@ -183,14 +168,7 @@ export function useSendPreview(options: SendPreviewOptions) {
       const formatted = raw.startsWith("【") && raw.endsWith("】") ? raw : `【${raw}】`
       if (text.startsWith(formatted)) sign = formatted
     }
-    const rest = text.slice(sign.length)
-    if (current.unsubscribe_appended) {
-      const rendered = form.contentMode === "content" ? form.content : renderedTemplate.value
-      if (rendered && rest.startsWith(rendered) && rest.length > rendered.length) {
-        return { sign, body: rendered, suffix: rest.slice(rendered.length) }
-      }
-    }
-    return { sign, body: rest, suffix: "" }
+    return { sign, body: text.slice(sign.length) }
   })
 
   // ── 风险与合规行 ──
@@ -199,47 +177,15 @@ export function useSendPreview(options: SendPreviewOptions) {
     if (preview.value?.approval_required) {
       lines.push({
         tone: "warn",
-        title: form.category === "market" ? "达到营销审批阈值" : "达到通知审批阈值",
+        title: "达到通知审批阈值",
         desc: "提交后进入待审批队列，通过后排期发送；驳回自动回补配额。",
       })
     }
-    if (preview.value?.deferred_reason === "market_window" && !form.isTest && !scheduledAtValue.value) {
-      lines.push({
-        tone: "warn",
-        title: "当前处于营销时间窗外",
-        desc: "提交后将自动转为下一发送窗口起点定时，到点前可取消。",
-      })
-    } else if (
-      form.category === "market" &&
-      !form.isTest &&
-      !scheduledAtValue.value &&
-      preview.value &&
-      preview.value.deferred_reason === null
-    ) {
-      lines.push({
-        tone: "info",
-        title: "当前处于营销时间窗内",
-        desc: "以服务端配置的时间窗为准；窗外提交将转为下一发送窗口起点定时。",
-      })
-    }
-    if (preview.value?.unsubscribe_appended) {
-      lines.push({
-        tone: "ok",
-        title: "退订语已自动追加",
-        desc: "最终内容末尾由服务端补齐退订语，计费在追加后的文本上进行。",
-      })
-    }
-    if (form.isTest) {
-      lines.push({
-        tone: "info",
-        title: "测试发送",
-        desc: "豁免审批与营销时间窗；黑名单、敏感词、频控与配额照常执行。",
-      })
-    } else if (scheduledAtValue.value) {
+    if (scheduledAtValue.value) {
       lines.push({
         tone: "info",
         title: "定时发送",
-        desc: "到点前可在批次列表取消；营销定时落在窗外将顺延至窗口起点。",
+        desc: "到点前可在批次列表改期或取消。",
       })
     }
     return lines

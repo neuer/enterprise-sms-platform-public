@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 CASE_IDS = tuple(
     [f"{value:02d}" for value in range(5, 21)] + ["24", "25", "26", "27", "29"]
 )
-REQUIRED_APPS = frozenset({"app-iam", "app-oa", "app-mkt"})
+REQUIRED_APPS = frozenset({"app-iam", "app-oa"})
 SAFE_VARIABLE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SAFE_DATABASE_VALUE = re.compile(r"^[A-Za-z0-9_.:@+\-]+$")
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -127,35 +127,6 @@ def wait_for_freq_minute_slack(
     remaining = 60 - now.second - now.microsecond / 1_000_000
     if remaining < min_remaining_s:
         (time.sleep if sleeper is None else sleeper)(remaining + 0.05)
-
-
-def closed_market_window(now: datetime) -> tuple[str, datetime]:
-    """构造当前时刻之外的短窗口，并返回下一次窗口起点。"""
-
-    if now.tzinfo is None or now.utcoffset() is None:
-        raise ValueError("market window clock must be timezone-aware")
-    local = now.astimezone(SHANGHAI)
-    minute_of_day = local.hour * 60 + local.minute
-    if minute_of_day <= 1436:
-        start_minute = minute_of_day + 2
-        expected_date = local.date()
-    else:
-        start_minute = 0
-        expected_date = (local + timedelta(days=1)).date()
-    end_minute = start_minute + 1
-    window = (
-        f"{start_minute // 60:02d}:{start_minute % 60:02d}-"
-        f"{end_minute // 60:02d}:{end_minute % 60:02d}"
-    )
-    expected = datetime(
-        expected_date.year,
-        expected_date.month,
-        expected_date.day,
-        start_minute // 60,
-        start_minute % 60,
-        tzinfo=SHANGHAI,
-    )
-    return window, expected
 
 
 def parse_stat_snapshot(raw: str) -> tuple[tuple[str, int, int, int, int, int], ...]:

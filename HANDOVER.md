@@ -10,7 +10,7 @@
 | 开放入口前 | 核对 VPN、外部 TLS、HTTPS 重定向与 HSTS，用浏览器验证安全策略。取得厂商对固定主出口、QPS 和单次号码上限的书面确认，并验证余额查询。按生产清单双人复核 26 件运行 secret 及生产与测试的隔离。[部署手册](deploy/README.md) · [厂商出口](deploy/vendor-egress.md) · [凭据清单](deploy/secrets.md) |
 | 空主机首次引导 | 通过受控入口完成空主机引导后，先生成首份生产加密备份，在一次性空白隔离恢复机验证空库。两名见证人核实离机托管密钥整包的来源、发放及恢复机的置备。验真通过后才能初始化本地管理员、首次改密并创建首批应用 Key。[备份与恢复](deploy/backup-restore.md) · [T0 激活](docs/runbooks/production-phase0-baseline.md#t0-激活) |
 | 首批应用切入 | 首发使用本地认证，仅接入 1–2 个低风险 `notice` 应用。完成适用的真人 UAT 和最小发送，核实报告、回复、回调、查询及审计。确认企业微信和公司邮件的主接收人与替补可接收测试告警。真实 AD 在启用前另行核验 LDAP 地址、CA、绑定凭据、角色映射与故障行为。[UAT 用例](docs/UAT.md) · [AD 启用验收](docs/runbooks/auth-admission-ldap.md#验证与上线) |
-| 观察与扩量 | 每个应用观察至少 3 天。在观察期内用含首批消息的生产快照在新的一次性空白隔离恢复机复验，核实密文抽样通过。扩至更多应用、`verify` 或 `market` 前完成适用的长稳验收并另行审批。[观察期](docs/runbooks/production-phase0-baseline.md#观察期) · [性能验收](docs/PERFORMANCE.md) |
+| 观察与扩量 | 每个应用观察至少 3 天。在观察期内用含首批消息的生产快照在新的一次性空白隔离恢复机复验，核实密文抽样通过。扩至更多应用或 `verify` 前完成适用的长稳验收并另行审批。[观察期](docs/runbooks/production-phase0-baseline.md#观察期) · [性能验收](docs/PERFORMANCE.md) |
 
 业务发送恢复目标为 RTO ≤ 12 小时，平台数据 RPO ≤ 24 小时。签收时核实每日备份、35 天保留、首批应用至少 12 小时的持久积压能力及 24 小时内稳定复用的 `biz_id`。业务恢复时间、数据恢复点与平台恢复耗时分别记录。[首发与切回步骤](docs/runbooks/production-phase0-baseline.md#首发与切回步骤)
 
@@ -45,7 +45,7 @@ sudo /usr/local/sbin/sms-compose logs --since=15m api worker-realtime worker-rep
 
 ## 首月观察项
 
-- 每日将 `stat_daily` 的消息数与计费条数和厂商账单逐应用、类别核对；成功率只按 `delivered/(delivered+failed)`，unknown/other 单列。差异先查分段、退订语、签名和 unmatched。
+- 每日将 `stat_daily` 的消息数与计费条数和厂商账单逐应用、类别核对；成功率只按 `delivered/(delivered+failed)`，unknown/other 单列。差异先查分段、签名和 unmatched，历史营销另核对原退订语。
 - 每周复核 anomaly 的倍数阈值、绝对量下限与此前七个上海自然日计费条的日均值；有历史用量时两项阈值同时生效；无历史用量时核对五倍绝对下限。verify 告警始终为 crit 并带处置建议。
 - T0 起连续观察 unmatched、uncertain、poll lag 与 raw replay；目标是新平台服务商凭据下没有未知 customId。未归零前不得重置或关闭对账证据，也不得归因给使用另一服务商的旧系统。
 - 每日检查 Prometheus 暴露的队列、轮询、用量和执行租约等指标，以及 job_run 心跳、回调 dead、Redis/数据库容量和分区创建；调度间隔修改后必须重启 beat。

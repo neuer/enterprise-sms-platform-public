@@ -141,8 +141,9 @@ class AcceptanceIdempotencyMixin(SendAdmissionMixin):
             "scheduled_at": _canonical_scheduled_at(request.scheduled_at)
             if normalize
             else (request.scheduled_at.isoformat() if request.scheduled_at is not None else None),
-            "consent_confirmed": request.consent_confirmed,
-            "is_test": request.is_test,
+            # 保持普通通知和验证码与旧版指纹一致，禁止复用历史试发或同意记录。
+            "consent_confirmed": False,
+            "is_test": False,
             "mobiles": (
                 sorted(set(request.mobiles or ())) if normalize else list(request.mobiles or ())
             ),

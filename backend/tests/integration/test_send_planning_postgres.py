@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import cast
 from uuid import uuid4
@@ -15,7 +14,6 @@ from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.correlation import correlation_scope
-from app.services import scheduling_repository
 from app.services.outbox import OutboxContractConflict, OutboxEventSpec
 from app.services.outbox_repository import enqueue_outbox
 from app.services.scheduling_repository import SqlSchedulingRepository
@@ -265,16 +263,11 @@ async def test_scheduled_delivery_is_atomic_on_outbox_conflict(
                     "sealed": b"synthetic-ciphertext",
                 }
                 for i, (batch, category) in enumerate(
-                    zip(batches, ["notice", "market", "verify", "notice"], strict=True)
+                    zip(batches, ["notice", "notice", "verify", "notice"], strict=True)
                 )
             ],
         )
 
-        outside = datetime.now(UTC).replace(hour=17, minute=0, second=0, microsecond=0)
-        monkeypatch.setattr(scheduling_repository, "utc_now", lambda: outside)
-        await conn.execute(
-            text("UPDATE sys_config SET value='08:00-21:00' WHERE key='market_send_window'")
-        )
         key = f"scheduled:{batches[2]}:ready"
         conflict = await conn.begin_nested()
         await enqueue_outbox(
@@ -306,10 +299,7 @@ async def test_scheduled_delivery_is_atomic_on_outbox_conflict(
         await conflict.rollback()
         with correlation_scope() as trace:
             claimed = await repository.claim_due()
-        assert [item.batch_no for item in claimed if item.batch_no in batches] == [
-            batches[0],
-            batches[2],
-        ]
+        assert [item.batch_no for item in claimed if item.batch_no in batches] == batches[:3]
         queued = (
             await conn.execute(
                 text("""
@@ -320,19 +310,16 @@ async def test_scheduled_delivery_is_atomic_on_outbox_conflict(
             )
         ).all()
         assert sorted(queued) == sorted(
-            (batch, [batch], "realtime", "pending") for batch in (batches[0], batches[2])
+            (batch, [batch], "realtime", "pending") for batch in batches[:3]
         )
-        deferred = (
+        future = (
             await conn.execute(
-                text("SELECT status,scheduled_at,deferred_reason FROM sms_batch WHERE batch_no=:b"),
-                {"b": batches[1]},
+                text("SELECT status,scheduled_at>now(),deferred_reason FROM sms_batch "
+                     "WHERE batch_no=:b"),
+                {"b": batches[3]},
             )
         ).one()
-        assert tuple(deferred) == (
-            "scheduled",
-            outside + timedelta(hours=7),
-            "market_window",
-        )
+        assert tuple(future) == ("scheduled", True, None)
 
 
 async def test_claim_due_skips_busy_rows_and_picks_them_up_after_unlock(

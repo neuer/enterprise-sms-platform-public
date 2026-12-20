@@ -113,24 +113,23 @@ def percentile95(samples: Sequence[float]) -> float:
 class LoadEvent:
     index: int
     offset_s: float
-    kind: Literal["verify", "notice", "market", "bulk"]
+    kind: Literal["verify", "notice"]
 
 
 def build_acceptance_events(rps: int, seconds: int) -> list[LoadEvent]:
     if rps < 1 or seconds < 1:
         raise ValueError("acceptance rate and duration must be positive")
-    cyc: tuple[Literal["verify", "notice", "market"], ...] = (
-        "verify", "verify", "notice", "notice", "notice",
-        "market", "market", "market", "market", "market",
-    )
-    return [LoadEvent(i, i / rps, cyc[i % 10]) for i in range(rps * seconds)]
+    return [
+        LoadEvent(i, i / rps, "verify" if i % 5 == 0 else "notice")
+        for i in range(rps * seconds)
+    ]
 
 
 def build_mixed_events(seconds: int) -> list[LoadEvent]:
     if seconds < 1:
         raise ValueError("mixed duration must be positive")
     return [
-        LoadEvent(s * 4 + k, s + k * 0.25, "verify" if k == 0 else "bulk")
+        LoadEvent(s * 4 + k, s + k * 0.25, "verify" if k == 0 else "notice")
         for s in range(seconds) for k in range(4)
     ]
 
@@ -212,7 +211,7 @@ class PerformanceResult:
     acceptance_requests: int
     acceptance_p95_s: float
     verify_requests: int
-    bulk_requests: int
+    notice_requests: int
     verify_p95_s: float
     drain_seconds: float
     cancelled_scheduled_batches: int
@@ -284,7 +283,7 @@ class PerformanceSuite:
     ) -> None:
         cfg = config or PerformanceConfig()
         cfg.validate()
-        req = {"app-iam", "app-oa", "app-mkt"}
+        req = {"app-iam", "app-oa"}
         if not req.issubset(keys) or any(not keys[name] for name in req):
             raise ValueError("performance API keys are incomplete")
         self.api, self.mock, self.probe, self.keys = api, mock, probe, dict(keys)
@@ -316,8 +315,8 @@ class PerformanceSuite:
 
     def _phase_one(self) -> tuple[int, float]:
         sched = (datetime.now(UTC) + timedelta(days=2)).isoformat()
-        apps = {"verify": "app-iam", "notice": "app-oa", "market": "app-mkt"}
-        texts = {"verify": "验证码123456", "notice": "性能通知", "market": "性能活动回T退订"}
+        apps = {"verify": "app-iam", "notice": "app-oa"}
+        texts = {"verify": "验证码123456", "notice": "性能通知"}
 
         def accept(ev: LoadEvent) -> float:
             app, phone = apps[ev.kind], self._phone(1, ev.index)
@@ -373,12 +372,12 @@ class PerformanceSuite:
                     raise PerformanceFailure("PERF-02 verify request was not queued")
                 return self._wait_mock_send(bno, t0)
             resp = self.api.request("POST", "/api/v1/web/messages/send", payload={
-                "category": "market", "mobiles": [self._phone(3, ev.index)],
-                "content": "性能验收活动回T退订", "biz_id": f"pfw-{self.run_id}-{ev.index}",
-                "consent_confirmed": True, "is_test": True, "remark": f"perf-{self.run_id}",
+                "category": "notice", "mobiles": [self._phone(3, ev.index)],
+                "content": "性能验收通知", "biz_id": f"pfw-{self.run_id}-{ev.index}",
+                "remark": f"perf-{self.run_id}",
             }, headers={"Authorization": f"Bearer {token}"})
             if resp.status != 200 or _obj(resp.data, "PERF-02").get("status") != "queued":
-                raise PerformanceFailure(f"PERF-02 bulk acceptance returned HTTP {resp.status}")
+                raise PerformanceFailure(f"PERF-02 notice acceptance returned HTTP {resp.status}")
             return None
 
         results = self.scheduler(build_mixed_events(self.config.mixed_seconds), mixed)

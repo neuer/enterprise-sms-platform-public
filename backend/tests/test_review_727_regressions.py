@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import traceback
-from datetime import datetime
 from types import SimpleNamespace
 
 import httpx
@@ -16,7 +15,7 @@ from app.services.send_admission import SendAdmissionLimits
 from app.services.send_admission_repository import SqlSendAdmissionRepository
 from app.services.sign import format_sign_name
 from app.tasks import log_task_failure
-from app.tasks.send import ChunkPayload, SendWorker, SubmitOutcome
+from app.tasks.send import ChunkPayload, SendWorker
 from tests.test_send_worker import FakeBucket, FakeGateway, FakeStore
 
 
@@ -122,21 +121,13 @@ def test_phone_business_identifiers_are_rejected_before_cache(value: str) -> Non
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("is_test", [False, True])
-async def test_market_clock_is_checked_after_authorization_before_http(is_test: bool) -> None:
-    times = iter(
-        [
-            datetime.fromisoformat(value)
-            for value in [
-                "2026-09-12T20:59:59+08:00",
-                "2026-09-12T20:59:59+08:00",
-                "2026-09-12T21:00:00+08:00",
-            ]
-        ]
-    )
+@pytest.mark.parametrize(
+    "category,is_test", [("market", False), ("market", True), ("notice", True)]
+)
+async def test_retired_types_never_reach_vendor(category: str, is_test: bool) -> None:
     gateway = FakeGateway(["accepted"])
     store = FakeStore()
-    worker = SendWorker(gateway, store, FakeBucket(), clock=lambda: next(times))
+    worker = SendWorker(gateway, store, FakeBucket())
     chunk = ChunkPayload(
         7,
         8,
@@ -145,12 +136,12 @@ async def test_market_clock_is_checked_after_authorization_before_http(is_test: 
         "合成通知",
         "",
         "",
-        category="market",
+        category=category,
         is_test=is_test,
     )
-    outcome = await worker.submit(chunk, lane="bulk")
-    assert gateway.calls == (1 if is_test else 0)
-    assert outcome == (SubmitOutcome.SUBMITTED if is_test else SubmitOutcome.PAUSED)
+    with pytest.raises(ValueError, match="已下线"):
+        await worker.submit(chunk, lane="bulk" if category == "market" else "realtime")
+    assert gateway.calls == 0
 
 
 @pytest.mark.asyncio

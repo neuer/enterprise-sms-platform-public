@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.services.dispatch_blacklist import (
     DispatchAction,
+    _release_excluded,
     decide_dispatch,
     lock_blacklist_subjects,
 )
@@ -187,7 +188,7 @@ async def _cleanup(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("match", ["original", "rotated", "canonical_only", "old_alias"])
-async def test_market_recheck_releases_only_the_unsent_number_once(match: str) -> None:
+async def test_notice_recheck_releases_only_the_unsent_number_once(match: str) -> None:
     crypto = (
         make_rotated_crypto(b"k", b"n")
         if match in {"rotated", "canonical_only"}
@@ -201,7 +202,7 @@ async def test_market_recheck_releases_only_the_unsent_number_once(match: str) -
         await _prepare(engine)
         nonce = uuid4().hex
         async with engine.begin() as connection:
-            app_id = await _insert_app(connection, nonce, blacklist_check=False)
+            app_id = await _insert_app(connection, nonce, blacklist_check=True)
             blocked = "13800138001"
             owner = await _blacklist(connection, blocked, rotated=match != "original")
             hmacs.append(owner)
@@ -221,14 +222,14 @@ async def test_market_recheck_releases_only_the_unsent_number_once(match: str) -
             batch_id, chunk_id, batch_no = await _seed(
                 connection,
                 app_id=app_id,
-                category="market",
+                category="notice",
                 status="pending",
                 phones=["13800138000", blocked],
                 reservation=True,
             )
             batch_ids.append(batch_id)
         async with engine.begin() as connection:
-            first = await decide_dispatch(connection, crypto, _chunk(chunk_id, category="market"))
+            first = await decide_dispatch(connection, crypto, _chunk(chunk_id, category="notice"))
         assert first.action is DispatchAction.SEND
         assert first.excluded_count == 1
         assert len(first.eligible_phones) == 1
@@ -283,7 +284,7 @@ async def test_market_recheck_releases_only_the_unsent_number_once(match: str) -
         assert exclusions == 1
         assert audit_count == 1
         async with engine.begin() as connection:
-            second = await decide_dispatch(connection, crypto, _chunk(chunk_id, category="market"))
+            second = await decide_dispatch(connection, crypto, _chunk(chunk_id, category="notice"))
             amount_again = int(
                 (
                     await connection.execute(
@@ -306,15 +307,15 @@ async def test_market_recheck_releases_only_the_unsent_number_once(match: str) -
         await engine.dispose()
 
 
-async def _market_with_usage(
+async def _notice_with_usage(
     connection: Any, phones: list[str], blocked: int
 ) -> tuple[ChunkPayload, UUID, BoundLedger]:
-    """构造同一事务内可回滚的真实配额、频控、分片分摊及轮换后的黑名单。"""
+    """构造同一事务内可回滚的真实通知配额、分片分摊及轮换后的黑名单。"""
     app_id = await _insert_app(connection, uuid4().hex, blacklist_check=True)
     batch, chunk, _ = await _seed(
         connection,
         app_id=app_id,
-        category="market",
+        category="notice",
         status="pending",
         phones=phones,
         reservation=False,
@@ -326,24 +327,24 @@ async def _market_with_usage(
     day, _, expires = shanghai_day(now)
     ledger = transaction_ledger(connection, now)
     reservation = await ledger.start_reservation(
-        request_key=f"acceptance:{uuid4()}", app_id=app_id, dept="平台部", category="market"
+        request_key=f"acceptance:{uuid4()}", app_id=app_id, dept="平台部", category="notice"
     )
     rid = reservation.reservation_id
     accepted = await ledger.allow_frequency_many(
         rid,
-        "market",
+        "notice",
         app_id=app_id,
         items=[
             FrequencyDecisionItem(crypto.phone_hmac(p), crypto.hmac_candidates(p)) for p in phones
         ],
-        limits=FrequencyLimits(1, 10, 1),
+        limits=FrequencyLimits(1, 10),
     )
     assert all(accepted) and len(accepted) == len(phones)
     await ledger.reserve_quota(
         rid,
         app_id=app_id,
         dept="平台部",
-        category="market",
+        category="notice",
         date_key=day,
         cost=2 * len(phones),
         app_limit=0,
@@ -364,7 +365,7 @@ async def _market_with_usage(
         {"chunk": chunk, "batch": batch, "id": rid, "total": len(phones), "cost": 2 * len(phones)},
     )
     payload = replace(
-        _chunk(chunk, category="market"), batch_id=batch, content="活动" * 34, sign_name="【平台】"
+        _chunk(chunk, category="notice"), batch_id=batch, content="通知" * 34, sign_name="【平台】"
     )
     return payload, rid, ledger
 
@@ -376,7 +377,7 @@ async def test_dispatch_releases_bulk_recipients_once_in_bounded_sql(blocked: in
         await _prepare(engine)
         async with engine.connect() as connection:
             phones = [f"16{i:09d}" for i in range(32)]
-            chunk, rid, ledger = await _market_with_usage(connection, phones, blocked)
+            chunk, rid, ledger = await _notice_with_usage(connection, phones, blocked)
             crypto = make_rotated_crypto(b"k", b"n")
             queries: list[str] = []
 
@@ -412,11 +413,7 @@ async def test_dispatch_releases_bulk_recipients_once_in_bounded_sql(blocked: in
                 ),
                 {"id": rid},
             )
-            entries = counts.all()
-            assert len(entries) == len(phones)
-            assert sum(counted for _, counted in entries) == remaining
-            for key, counted in entries:
-                assert int(await ledger.redis.get(key)) == int(counted)
+            assert counts.all() == []  # 通知计配额，不产生号码频控
             allocation = await connection.execute(
                 text(
                     "SELECT recipient_count,segment_count FROM usage_chunk_allocation "
@@ -441,17 +438,17 @@ async def test_dispatch_releases_bulk_recipients_once_in_bounded_sql(blocked: in
 
 
 async def test_missing_projection_rolls_back_entire_dispatch_exclusion() -> None:
-    """频控投影缺失时，整批复核不得留下部分剔除、退款或投递事件。"""
+    """配额投影缺失时，整批复核不得留下部分剔除、退款或投递事件。"""
     engine = create_async_engine(make_url(os.environ["OUTBOX_POSTGRES_DSN"]), hide_parameters=True)
     try:
         await _prepare(engine)
         async with engine.connect() as connection:
             phones = [f"16{i:09d}" for i in range(5)]
-            chunk, rid, _ = await _market_with_usage(connection, phones, len(phones))
+            chunk, rid, _ = await _notice_with_usage(connection, phones, len(phones))
             await connection.execute(
                 text(
                     "DELETE FROM usage_projection WHERE dimension_key=("
-                    "SELECT projection_key FROM usage_frequency_entry "
+                    "SELECT projection_key FROM usage_quota_entry "
                     "WHERE reservation_id=:id LIMIT 1)"
                 ),
                 {"id": rid},
@@ -474,19 +471,33 @@ async def test_missing_projection_rolls_back_entire_dispatch_exclusion() -> None
                 ),
                 {"b": chunk.batch_id, "r": rid, "c": chunk.chunk_id, "key": str(rid)},
             )
-            assert result.one() == (5, 0, 5, 30, 10, 0)
+            assert result.one() == (5, 0, 0, 30, 10, 0)
     finally:
         await engine.dispose()
 
 
 async def test_partial_release_skips_only_missing_expired_frequency() -> None:
-    """跨日定时批次回补与整批释放同口径，不复活已清理的旧频控投影。"""
+    """验证部分回补的两种频控窗口，不复活已清理的旧频控投影。"""
     engine = create_async_engine(make_url(os.environ["OUTBOX_POSTGRES_DSN"]), hide_parameters=True)
     try:
         await _prepare(engine)
         async with engine.connect() as connection:
+            app_id = await _insert_app(connection, uuid4().hex, blacklist_check=True)
+            ledger = transaction_ledger(connection, datetime.now(UTC))
+            reservation = await ledger.start_reservation(
+                request_key=f"acceptance:{uuid4()}", app_id=app_id, dept="平台部", category="verify"
+            )
+            rid = reservation.reservation_id
+            crypto = make_crypto(b"k")
             phones = [f"16{i:09d}" for i in range(3)]
-            chunk, rid, _ = await _market_with_usage(connection, phones, 2)
+            digests = [crypto.phone_hmac(phone) for phone in phones]
+            assert await ledger.allow_frequency_many(
+                rid,
+                "verify",
+                app_id=app_id,
+                items=[FrequencyDecisionItem(d, {1: d}) for d in digests],
+                limits=FrequencyLimits(1, 10),
+            ) == [True, True, True]
             removed_key = await connection.scalar(
                 text(
                     """
@@ -494,19 +505,22 @@ async def test_partial_release_skips_only_missing_expired_frequency() -> None:
                       UPDATE usage_frequency_entry e SET expires_at=now()-interval '1 day'
                       FROM usage_frequency_alias a
                       WHERE e.reservation_id=:r AND e.subject_id=a.subject_id
-                        AND a.phone_hmac=:digest
+                        AND a.phone_hmac=:digest AND e.window_kind='day'
                       RETURNING e.projection_key
                     )
                     DELETE FROM usage_projection USING expired
                     WHERE dimension_key=expired.projection_key RETURNING dimension_key
                     """
                 ),
-                {"r": rid, "digest": make_crypto(b"k").phone_hmac(phones[0])},
+                {"r": rid, "digest": digests[0]},
             )
             assert removed_key
-            decision = await decide_dispatch(connection, make_rotated_crypto(b"k", b"n"), chunk)
-            assert decision.excluded_count == 2
-            assert decision.eligible_phones == (phones[2],)
+            assert await _release_excluded(
+                connection, reservation_id=rid, phone_hmacs=digests[:2], segments=2
+            )
+            assert not await _release_excluded(
+                connection, reservation_id=rid, phone_hmacs=digests[:2], segments=2
+            )
             summary = await connection.execute(
                 text(
                     """
@@ -514,12 +528,12 @@ async def test_partial_release_skips_only_missing_expired_frequency() -> None:
                       (SELECT count(*) FROM usage_projection WHERE dimension_key=:key),
                       (SELECT count(*) FROM usage_frequency_entry
                        WHERE reservation_id=:r AND counted),
-                      (SELECT sum(amount) FROM usage_quota_entry WHERE reservation_id=:r)
+                      (SELECT count(*) FROM usage_quota_entry WHERE reservation_id=:r)
                     """
                 ),
                 {"key": removed_key, "r": rid},
             )
-            assert summary.one() == (0, 1, 6)
+            assert summary.one() == (0, 2, 0)
     finally:
         await engine.dispose()
 
@@ -539,7 +553,7 @@ async def test_two_chunks_excluding_concurrently_settle_the_same_batch() -> None
             batch, first, _ = await _seed(
                 connection,
                 app_id=app_id,
-                category="market",
+                category="notice",
                 status="pending",
                 phones=phones,
                 reservation=False,
@@ -570,10 +584,10 @@ async def test_two_chunks_excluding_concurrently_settle_the_same_batch() -> None
         async with engine.begin() as waiter:
             pid = await waiter.scalar(text("SELECT pg_backend_pid()"))
             async with asyncio.TaskGroup() as group, engine.begin() as holder:
-                one = await decide_dispatch(holder, crypto, _chunk(first, category="market"))
+                one = await decide_dispatch(holder, crypto, _chunk(first, category="notice"))
                 assert one.eligible_phones == (phones[1],)
                 two = group.create_task(
-                    decide_dispatch(waiter, crypto, _chunk(second, category="market"))
+                    decide_dispatch(waiter, crypto, _chunk(second, category="notice"))
                 )
                 async with asyncio.timeout(5):
                     while not await holder.scalar(
@@ -611,7 +625,7 @@ async def test_recheck_matches_the_locked_batch_and_complete_message_key() -> No
             batch_id, chunk_id, _ = await _seed(
                 connection,
                 app_id=app_id,
-                category="market",
+                category="notice",
                 status="pending",
                 phones=[allowed, blocked],
                 reservation=True,
@@ -619,7 +633,7 @@ async def test_recheck_matches_the_locked_batch_and_complete_message_key() -> No
             other_id, _, _ = await _seed(
                 connection,
                 app_id=app_id,
-                category="market",
+                category="notice",
                 status="pending",
                 phones=[unrelated],
                 reservation=False,
@@ -641,7 +655,7 @@ async def test_recheck_matches_the_locked_batch_and_complete_message_key() -> No
                 {"chunk": chunk_id, "other": other_id},
             )
             decision = await decide_dispatch(
-                connection, make_crypto(b"k"), _chunk(chunk_id, category="market")
+                connection, make_crypto(b"k"), _chunk(chunk_id, category="notice")
             )
             assert decision.excluded_count == 1
             assert len(decision.eligible_phones) == 1

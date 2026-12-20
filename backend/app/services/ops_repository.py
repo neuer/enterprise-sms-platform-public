@@ -20,6 +20,7 @@ from app.core.runtime_resources import (
     bind_connection_system_audit,
 )
 from app.core.sql_repository import SqlRepositoryBase
+from app.services.category import is_retired_send
 from app.services.ops import (
     AlertLevel,
     AlertQuery,
@@ -196,7 +197,8 @@ class SqlOpsRepository(SqlRepositoryBase):
                 text(
                     """
                         UPDATE sms_batch SET status='queued',updated_at=now()
-                        WHERE status='balance_blocked'
+                        WHERE status='balance_blocked' AND NOT is_test
+                          AND category IN ('verify','notice')
                         RETURNING trim(batch_no) batch_no,category
                         """
                 )
@@ -955,7 +957,8 @@ class SqlOpsRepository(SqlRepositoryBase):
                           GREATEST(0,EXTRACT(EPOCH FROM (
                             now()-COALESCE(c.uncertain_since,b.created_at)
                           ))::bigint) age_seconds,
-                          c.status,r.id resolution_id,r.action resolution_action,
+                          b.category,b.is_test,c.status,r.id resolution_id,
+                          r.action resolution_action,
                           r.state resolution_state,r.proposer_account_id
                         FROM sms_chunk c JOIN sms_batch b ON b.id=c.batch_id
                         LEFT JOIN sms_uncertain_resolution r ON r.chunk_id=c.id
@@ -986,6 +989,7 @@ class SqlOpsRepository(SqlRepositoryBase):
                     int(row["proposer_account_id"])
                     if row.get("proposer_account_id") is not None
                     else None,
+                    not is_retired_send(str(row["category"]), bool(row["is_test"])),
                 )
                 for row in result.mappings()
             )

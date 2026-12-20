@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 import app.services.pipeline.factory as pipeline_factory
 from app.core.auth.accounts import SecurityPrincipal, UncertainEffectPrincipal
 from app.core.sql_repository import SqlRepositoryBase
+from app.services.category import is_retired_send
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.idempotency import IdempotencyScope, uncertain_resend_biz_id
 from app.services.pipeline import SendRequest
@@ -526,7 +527,7 @@ class UncertainResolutionService(SqlRepositoryBase):
                     text(
                         """
                     SELECT b.id batch_id,trim(b.batch_no) batch_no,b.category,b.channel,b.dept,
-                           b.send_content_enc,b.sign_name,b.consent_confirmed,b.is_test
+                           b.send_content_enc,b.sign_name,b.is_test
                     FROM sms_chunk c
                     JOIN sms_batch b ON b.id=c.batch_id
                     WHERE c.id=:chunk_id AND c.status='unknown_terminal'
@@ -538,6 +539,8 @@ class UncertainResolutionService(SqlRepositoryBase):
             .mappings()
             .one()
         )
+        if is_retired_send(str(batch["category"]), bool(batch["is_test"])):
+            raise UncertainResolutionConflict("历史营销和试发批次不可重发")
         phones = (
             (
                 await connection.execute(
@@ -591,10 +594,8 @@ class UncertainResolutionService(SqlRepositoryBase):
             content=content,
             sign_name=str(batch["sign_name"]) if batch["sign_name"] is not None else None,
             channel=str(batch["channel"]),
-            consent_confirmed=bool(batch["consent_confirmed"]),
             actor=bound,
             biz_id=uncertain_resend_biz_id(resolution_id, generation),
-            is_test=bool(batch["is_test"]),
             resend_dept=str(batch["dept"]),
             usage_subject=usage_subject,
             uncertain_source_proof=prepare_source_proof(

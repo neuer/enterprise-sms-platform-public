@@ -67,7 +67,6 @@ class AppResponse(BaseModel):
     recipient_limit_per_min: int = 10_000
     segment_limit_per_min: int = 10_000
     max_in_flight_chunks: int = 200
-    allow_market_api_bulk: bool = False
     blacklist_check: bool
     freq_override: FrequencyOverride | None = None
     allowed_ips: list[IpCidr] = Field(

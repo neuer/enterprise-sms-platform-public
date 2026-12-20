@@ -136,19 +136,6 @@ class SqlChunkStore(ChunkPayloadMixin, VendorFailoverMixin):
                 },
             )
 
-    async def load_market_window(self) -> str:
-        """外呼前读取权威营销窗口；不可确认时停止发送。"""
-
-        engine = self._engine()
-        async with engine.connect() as connection:
-            result = await connection.execute(
-                text("SELECT value FROM sys_config WHERE key='market_send_window'")
-            )
-            value = result.scalar_one_or_none()
-            if value is None:
-                raise RuntimeError("market send window unavailable")
-            return str(value)
-
     async def load_worker_config(self) -> tuple[int, int, int]:
         engine = self._engine()
         async with engine.connect() as connection:

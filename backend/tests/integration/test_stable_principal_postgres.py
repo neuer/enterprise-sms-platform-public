@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from types import SimpleNamespace
 from typing import Any, cast
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
@@ -19,8 +19,6 @@ from app.services.approval import ApprovalService, SelfApprovalDenied
 from app.services.approval_repository import SqlApprovalRepository
 from app.services.export import ExportFilterSet
 from app.services.export_repository import SqlExportRepository
-from app.services.import_repository import ImportStateConflict, SqlImportRepository
-from app.services.imports import ImportPhone
 
 pytestmark = pytest.mark.skipif(
     "SECURITY_SESSION_POSTGRES_DSN" not in os.environ,
@@ -45,7 +43,6 @@ def _filters() -> ExportFilterSet:
 
 @pytest.mark.asyncio
 async def test_stable_principal_survives_rename_and_blocks_login_reuse(
-    tmp_path: Any,
 ) -> None:
     database_url = make_url(os.environ["SECURITY_SESSION_POSTGRES_DSN"])
     settings = cast(
@@ -53,16 +50,13 @@ async def test_stable_principal_survives_rename_and_blocks_login_reuse(
         SimpleNamespace(
             database_url=database_url,
             database_url_for=lambda _role: database_url,
-            import_storage_dir=tmp_path,
         ),
     )
     engine = create_async_engine(database_url)
     export_repository = SqlExportRepository(settings)
-    import_repository = SqlImportRepository(settings)
     approval_repository = SqlApprovalRepository(settings)
     admin_repository = SqlAdminRepository(settings)
     account_ids: list[int] = []
-    import_id: str | None = None
     export_public_id: str | None = None
 
     async def cleanup() -> None:
@@ -95,22 +89,6 @@ async def test_stable_principal_survives_rename_and_blocks_login_reuse(
             await connection.execute(
                 text("DELETE FROM sms_batch WHERE batch_no=:batch_no"),
                 {"batch_no": BATCH_NO},
-            )
-            await connection.execute(
-                text(
-                    """
-                    DELETE FROM import_phone
-                    WHERE import_task_id IN (
-                      SELECT id FROM import_task
-                      WHERE import_id=CAST(:import_id AS uuid)
-                    )
-                    """
-                ),
-                {"import_id": import_id},
-            )
-            await connection.execute(
-                text("DELETE FROM import_task WHERE import_id=CAST(:import_id AS uuid)"),
-                {"import_id": import_id},
             )
             await connection.execute(
                 text("DELETE FROM export_task WHERE public_id=CAST(:public_id AS uuid)"),
@@ -213,27 +191,6 @@ async def test_stable_principal_survives_rename_and_blocks_login_reuse(
                 decrypted=False,
             )
             export_public_id = str(export_task.public_id)
-            stored_import = await import_repository.register(
-                principal=old_principal,
-                filename="phones.csv",
-                source_size=16,
-                expire_hours=6,
-                ip="127.0.0.1",
-            )
-            assert stored_import.source_file is not None
-            await import_repository.attach_source(
-                UUID(stored_import.import_id), stored_import.source_file
-            )
-            claim = await import_repository.claim_parse(stored_import.import_id)
-            assert claim is not None
-            assert await import_repository.append_parse_batch(
-                claim,
-                (ImportPhone(b"ciphertext-only", "a" * 64, "138****8000", 1, 2),),
-            )
-            assert await import_repository.finish_parse(
-                claim, valid=1, invalid=0, duplicate=0, blacklisted=0, invalid_file=None
-            )
-            import_id = stored_import.import_id
         async with engine.begin() as connection:
             batch_id = int(
                 (
@@ -349,21 +306,6 @@ async def test_stable_principal_survives_rename_and_blocks_login_reuse(
             )
             is None
         )
-        with pytest.raises(ImportStateConflict):
-            await import_repository.reserve(
-                stored_import.import_id,
-                principal=reused_principal,
-            )
-        import_reservation = await import_repository.reserve(
-            stored_import.import_id,
-            principal=ad_principal,
-        )
-        assert import_reservation.phones
-        assert await import_repository.release(
-            import_reservation.reservation_id,
-            principal=renamed_principal,
-        )
-
         with (
             audit_principal_scope(ad_principal),
             correlation_scope(uuid4()),
@@ -411,10 +353,17 @@ async def test_stable_principal_survives_rename_and_blocks_login_reuse(
                 actor_account_id=owner_account_id,
             )
         )
-        # 联调 operation 的两条审计随功能下线移除，余下导入、导出与改名事件仍须串联同一账号。
-        assert total >= 3
-        assert {item.actor for item in audits} >= {OLD_LOGIN, NEW_LOGIN}
-        assert all(item.actor_account_id == owner_account_id for item in audits)
+        # 导入已下线。核对改名前创建和改名后下载的具体动作、身份与导出对象。
+        assert total == len(audits) == 2
+        assert {(item.action, item.actor) for item in audits} == {
+            ("export_create", OLD_LOGIN),
+            ("export_download", NEW_LOGIN),
+        }
+        for item in audits:
+            assert item.actor_subject_kind == "human"
+            assert item.actor_account_id == owner_account_id
+            assert item.actor_identity_id == local_identity_id
+            assert (item.object_type, item.object_id) == ("export_task", export_public_id)
 
         async with engine.connect() as connection:
             row = (

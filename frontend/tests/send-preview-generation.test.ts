@@ -11,14 +11,10 @@ import { useSendPreview, type SendPreviewForm } from "../src/views/send/useSendP
 function harness(content: string) {
   const invalid = ref<string[]>([])
   const count = ref(1)
-  const form = reactive<SendPreviewForm & { scheduledAt: string }>({
-    category: "notice" as const,
-    contentMode: "content" as const,
+  const form = reactive<SendPreviewForm & { content: string; scheduledAt: string }>({
     content,
     signName: "",
-    isTest: false,
     scheduledAt: "",
-    consentConfirmed: false,
   })
   const preview = ref<BillingPreview | null>(null)
   const scope = effectScope()
@@ -30,7 +26,6 @@ function harness(content: string) {
       previewCount: computed(() => count.value),
       recipientsReady: computed(() => count.value > 0 && invalid.value.length === 0),
       contentReady: computed(() => !!form.content),
-      renderedTemplate: computed(() => ""),
       scheduledAtValue: computed(() => form.scheduledAt),
       isDisposed: () => false,
     }),
@@ -46,8 +41,6 @@ const approved = {
   next_segment_at: 69,
   segment_parts: [{ used: 2, capacity: 70, partial: true }],
   approval_required: true,
-  unsubscribe_appended: false,
-  deferred_reason: null,
   quota: null,
 }
 
@@ -128,16 +121,14 @@ describe("预检请求代际", () => {
     scope.stop()
   })
 
-  it("选定明确排期时不把此刻营销窗外解释为该批次会自动改期", async () => {
+  it("仅在选定明确排期后提示定时发送", async () => {
     vi.useFakeTimers()
-    previewBilling.mockResolvedValue({ ...approved, approval_required: false, deferred_reason: "market_window" })
+    previewBilling.mockResolvedValue({ ...approved, approval_required: false })
     const { form, api, scope } = harness("")
-    form.category = "market"
-    form.consentConfirmed = true
     form.content = "活动"
     await nextTick()
     await vi.advanceTimersByTimeAsync(600)
-    expect(api.riskLines.value.map((row) => row.title)).toContain("当前处于营销时间窗外")
+    expect(api.riskLines.value).toEqual([])
     form.scheduledAt = "2099-07-15T10:00:00+08:00"
     expect(api.riskLines.value.map((row) => row.title)).toEqual(["定时发送"])
     scope.stop()
@@ -152,7 +143,6 @@ describe("预检请求代际", () => {
     { quota: { used: -1, limit: 100, remaining: 101 } },
     { quota: { used: 1, limit: 100, remaining: "99" } },
     { final_content: "" },
-    { deferred_reason: true },
   ])("异常预检载荷不得渲染计费或审批信息 %j", async (bad) => {
     vi.useFakeTimers()
     previewBilling.mockResolvedValue({ ...approved, ...bad })
@@ -179,7 +169,6 @@ describe("预检请求代际", () => {
       .mockResolvedValueOnce({
         ...approved,
         final_content: "A2",
-        unsubscribe_appended: false,
         approval_required: false,
         deferred_reason: null,
       })

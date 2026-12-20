@@ -354,29 +354,20 @@ describe("Track 4 回归：登出等待窗口会话中止与代际守卫 (P2-10)
 })
 
 describe("Track 4 回归：草稿清理中止请求与定时器 (P3-2) 及管理页敏感态即时擦除 (P3-3)", () => {
-  it("SendView 会话清理同步中止在途上传、在途预览与预检防抖定时器，且登出中止不写错误", async () => {
+  it("SendView 会话清理同步中止在途预览与预检防抖定时器，且登出中止不写错误", async () => {
     vi.useFakeTimers()
-    let uploadSignal: AbortSignal | undefined
     let previewSignal: AbortSignal | undefined
     let previewCalls = 0
-    const uploadGate = deferred()
     const previewGate = deferred()
 
     vi.stubGlobal(
       "fetch",
       vi.fn((input: string, init?: RequestInit) => {
         const url = String(input)
-        if (url.includes("/messages/import")) {
-          uploadSignal = init?.signal ?? undefined
-          return uploadGate.promise
-        }
         if (url.includes("/billing/preview")) {
           previewCalls += 1
           previewSignal = init?.signal ?? undefined
           return previewGate.promise
-        }
-        if (url.includes("/dashboard")) {
-          return Promise.resolve(jsonResponse({ ui_policy: { test_send_max: 5 } }))
         }
         return Promise.resolve(jsonResponse([]))
       }),
@@ -390,10 +381,7 @@ describe("Track 4 回归：草稿清理中止请求与定时器 (P3-2) 及管理
       form: { mobilesText: string; content: string }
       previewError: string
       previewLoading: boolean
-      importState: string
-      importError: string
       errorMessage: string
-      handleUpload: (options: { file: File; onSuccess: () => void }) => Promise<void>
       clearSessionDraft: () => void
     }
 
@@ -410,30 +398,19 @@ describe("Track 4 回归：草稿清理中止请求与定时器 (P3-2) 及管理
     vm.form.content = "待防抖的新内容"
     await nextTick()
 
-    // 3. 同时发起在途文件上传
-    const uploading = vm.handleUpload({
-      file: new File(["13800138000\n"], "phones.csv", { type: "text/csv" }),
-      onSuccess: () => undefined,
-    })
-    await flushPromises()
-    expect(uploadSignal?.aborted).toBe(false)
-
-    // 4. 触发会话清理
+    // 3. 触发会话清理
     window.dispatchEvent(new Event(SESSION_CLEARING_EVENT))
-    expect(uploadSignal?.aborted).toBe(true)
     expect(previewSignal?.aborted).toBe(true)
 
-    uploadGate.reject(new DOMException("会话已切换", "AbortError"))
     previewGate.reject(new DOMException("会话已切换", "AbortError"))
-    await uploading
     await vi.advanceTimersByTimeAsync(1_000)
     await flushPromises()
 
     expect(previewCalls).toBe(1)
+    expect(vm.form.mobilesText).toBe("")
+    expect(vm.form.content).toBe("")
     expect(vm.previewLoading).toBe(false)
     expect(vm.previewError).toBe("")
-    expect(vm.importState).toBe("idle")
-    expect(vm.importError).toBe("")
     expect(vm.errorMessage).toBe("")
     wrapper.unmount()
   })
@@ -464,7 +441,6 @@ describe("Track 4 回归：草稿清理中止请求与定时器 (P3-2) 及管理
                 recipient_limit_per_min: 1000,
                 segment_limit_per_min: 1000,
                 max_in_flight_chunks: 50,
-                allow_market_api_bulk: false,
                 blacklist_check: true,
                 freq_override: null,
                 allowed_ips: ["10.0.0.0/8"],

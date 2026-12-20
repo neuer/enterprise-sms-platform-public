@@ -104,7 +104,7 @@ def default_vendor_registry() -> tuple[VendorRecord, ...]:
         VendorRecord(
             vendor_id=PRIMARY_VENDOR_ID,
             enabled=True,
-            categories=frozenset({"verify", "notice", "market"}),
+            categories=frozenset({"verify", "notice"}),
             adapter="zhihui",
             token_bucket_key="ratelimit:vendor",
             pause_prefix="queue:paused",

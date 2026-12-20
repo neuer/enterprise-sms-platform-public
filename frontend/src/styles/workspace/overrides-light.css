@@ -39,11 +39,6 @@
     color-mix(in srgb, var(--verdi) 6%, #ffffff)
   );
 }
-/* MARKET 小徽章 10px：亮底上琥珀着色减半，保证文字 AA。 */
-[data-theme="light"] .cat-tag.market {
-  background: color-mix(in srgb, var(--amber) 7%, transparent);
-}
-
 [data-theme="light"] .send-submit.el-button--primary.is-disabled,
 [data-theme="light"] .send-submit.el-button--primary.is-disabled:hover {
   background: var(--el-disabled-bg-color);

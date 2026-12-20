@@ -16,6 +16,8 @@ from weakref import WeakKeyDictionary
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.services.category import queue_for_category
+
 if TYPE_CHECKING:
     from app.settings import Settings
 
@@ -350,7 +352,7 @@ def transition_admission_state(
 
 
 def _lane_for_category(category: str) -> Literal["realtime", "bulk"]:
-    return "bulk" if category == "market" else "realtime"
+    return queue_for_category(category)
 
 
 def _positive_cost(value: int | None) -> int | None:
@@ -388,7 +390,7 @@ def _apply_lane_and_request(
     if lane == "bulk" and facts.bulk_paused:
         return SendAdmissionDecision("closed", "bulk_paused", False, 60)
     if state == "degraded":
-        if category == "market":
+        if lane == "bulk":
             return SendAdmissionDecision(state, "degraded_bulk", False, 30)
         recovering = budget_mode == "recovery"
         recipient_cap = (

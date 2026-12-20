@@ -1,6 +1,8 @@
 # 生产部署索引
 
 > 旧环境升级至 `0002_retire_security_daily` 前，请先[确认主机采集和独立日报邮件投递已停用](../docs/runbooks/security-daily-retirement.md)。
+>
+> 升级至 `0003_retire_import_test_market` 前，按[发送功能下线手册](../docs/runbooks/send-retirement.md)排空旧号码包，处置未结束的营销、试发批次及未决重发，保留普通预约和历史记录。
 
 历史 `0080–0116` 离线迁移例外与 `cold_cutover` 入口已退役。`release status` 读取本机现有版本状态。现役发布范围以 [维护入口](../MAINTENANCE.md#生产发布) 为准。
 
@@ -46,8 +48,8 @@ Celery beat 的 PersistentScheduler 状态只保存可重建的调度元数据�
   将 `${API_PORT:-8000}` 发布到宿主回环；local_test/G2 显式使用此模式。共享 test 与
   production 不加载覆盖文件，不能仅凭 secrets 模式或 dev profile 开放端口。
   dev profile 的 Mock `9028` 仍只绑定宿主回环，不得直接暴露到公网。
-- Nginx API 全局最多 16 个活动请求、单来源最多 8 个，导入另有全局 2 个限制，
-  请求体磁盘最坏预算仍为 38 MiB，小于 64 MiB tmpfs。共享 NAT 用户共用 8 个槽位，
+- Nginx API 全局最多 16 个活动请求、单来源最多 8 个，每个请求体上限 1 MiB，
+  16 个请求的请求体总量最多 16 MiB，小于 64 MiB tmpfs。共享 NAT 用户共用 8 个槽位，
   客户端应限制并发并退避处理 503；多个来源仍可能耗尽全局预算。受信 TLS 代理继续恢复
   真实客户端 IP，客户端自行提交的代理头不能绕过限制。
 - 移除宿主发布端口不等于禁止 Docker 网桥内部访问。Prometheus 继续按既有固定 ingress
@@ -444,13 +446,13 @@ OCI 清单摘要、四个 `image@sha256:RepoDigest`、GitHub Release Gate 两份
    再生成一份生产快照，并在新的一次性空白隔离恢复机复验；报告须有
    `table_counts.sms_message>0`，两份 receipt 按 15 字段精确闭集逐字段逐实际版本抽样认证，
    且 pre/post 与绑定检查均为 `performed`。抽样结果不得外推为所有历史行、alert 历史密文/
-   keypair 或 `audit_log` MAC 已验证；未取得该证据不得扩大到更多应用、verify 或 market。
+   keypair 或 `audit_log` MAC 已验证；未取得该证据不得扩大到更多应用或 verify。
    通过后才使用正式入口初始化本地管理员、完成首次改密，并保持 local Provider 为 Phase 0
    唯一启用认证源。AD 草稿、连接测试、角色映射和启用留待地址、CA、bind secret 与组织映射
    齐备后的独立变更。禁止生产运行 mock seed。
 9. 在生产 VM 宿主安装本机 Prometheus 或等价采集 agent，按 `prometheus.example.yml` 从 Docker ingress 网桥访问 `172.31.250.2:8000/metrics`。采集连接在 API 容器内应读为网桥网关 `172.31.250.1`；真实抓包/日志读回一致后，生产 `METRICS_ALLOWED_CIDRS` 必须收紧为 `172.31.250.1/32`，不得放行整个 `/24`。把独立 token 的受控副本落到 `/etc/prometheus/secrets/metrics_scrape_token`，`root:prometheus 0440`，验证 `up == 1` 并配置 `up == 0` 告警。该端点不经 Nginx 或公网开放。由于采集器与业务同 VM，VM 宕机告警必须另由 VMware/宿主外监控产生；两类告警都由外部日志/告警转发链送达企业微信和公司邮件。开发测试阶段按当前范围不执行生产监控或故障切换验收。
 10. 在隔离验收环境按 `docs/UAT.md` 完成 28 项适用验收；生产首发只对 local Provider、1–2 个低风险 notice 应用及对应安全/运维边界做真人复验，确认企业微信和公司邮件均有真实接收证据且不泄露手机号/密钥。AD 用例延后到 Provider 启用前。
-11. 按 PRD 第 10 章只接入首批 1–2 个 notice 应用，每个连续观察至少 3 天。verify、market 或更多应用另行审批，旧系统继续长期并行。
+11. 按 PRD 第 10 章只接入首批 1–2 个 notice 应用，每个连续观察至少 3 天。verify 或更多应用另行审批，旧系统继续长期并行。
 12. 归档变更记录、厂商回执、备份 SHA-256、权限检查、UAT 报告和监控截图；任一关键检查失败立即停止，不带病切换。
 
 ## 重启、`/run` 丢失与回退演练
@@ -559,4 +561,4 @@ secret 文件，不得输出至终端、日志或工单。按既有 secret 安�
 工单；证书与私钥必须成对配置，任一文件不可读时进程启动失败。未完成该部署变更时保持
 mTLS 配置为空，仅使用系统 CA 验证 HTTPS。
 
-数据库业务入口默认拒绝通用 AAD，常规导出和导入只读取上下文绑定的 SMSX2、SMSI2。保留仍被引用的 key version；旧格式的隔离恢复、重新导出或重新上传及存量转换限制见[上下文绑定密文与历史数据恢复](../docs/context-encryption-migration.md)。
+数据库业务入口默认拒绝通用 AAD，常规导出只读取上下文绑定的 SMSX2。号码文件导入已按 [D131](../docs/runbooks/send-retirement.md) 关闭，旧 SMSI2 文件不得重新挂入运行栈。保留仍被引用的 key version；旧格式的隔离恢复、重新导出及存量转换限制见[上下文绑定密文与历史数据恢复](../docs/context-encryption-migration.md)。

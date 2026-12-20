@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.services.idempotency import IdempotencyClaimRow, IdempotencyConflict
 
-# 审批通过或到点领取时营销窗口可能再次顺延。发送 worker 无权改写原映射，
+# 已预约通知允许改期。发送 worker 无权改写原映射，
 # 读结果、抢占和清理都要在原期限之外核对批次最终排期，不能仅依赖首次受理值。
 SCHEDULED_RESULT_EXPIRY_SQL = "b.scheduled_at + interval '7 days'"
 

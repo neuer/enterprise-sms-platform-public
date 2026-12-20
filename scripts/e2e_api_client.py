@@ -216,8 +216,6 @@ class _UatClientMixin:
         category: str,
         mobiles: Sequence[str],
         content: str,
-        consent_confirmed: bool,
-        is_test: bool,
     ) -> HttpResponse:
         # 合成业务键也受手机号保护约束，逐字映射保留 UUID 随机性并避开数字碰撞。
         nonce = _e2e().uuid4().hex.translate(str.maketrans("0123456789", "ghijklmnop"))
@@ -229,8 +227,6 @@ class _UatClientMixin:
                 "category": category,
                 "mobiles": list(mobiles),
                 "content": content,
-                "consent_confirmed": consent_confirmed,
-                "is_test": is_test,
                 "remark": f"uat-{self.run_id}",
                 "biz_id": f"uweb-{self.run_id}-{nonce}"[:32],
             },
@@ -554,7 +550,7 @@ class _UatClientMixin:
         """大请求必须等到新鲜 OPEN。过期 hold 仍是 recovery_hold，不能当放行。
 
         进程内快照 TTL 为 5s。DB 先写成 OPEN 时缓存仍可能是 degraded，
-        营销会 503 degraded_bulk。必须等 TTL 过期后再 persist 一次。
+        大批通知可能仍受恢复预算限制。必须等 TTL 过期后再 persist 一次。
         """
 
         def open_fresh() -> bool:

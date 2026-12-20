@@ -44,7 +44,6 @@ const dashboardSnapshot = {
     },
     balance_alert_threshold: 10000,
   },
-  ui_policy: { test_send_max: 5 },
 } satisfies DashboardSnapshot
 
 describe("应用骨架", () => {

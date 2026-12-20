@@ -25,10 +25,6 @@ from app.services.usage_ledger.common import FrequencyDecisionItem, UsageReserva
 from app.services.usage_subject import UsageSubject
 
 
-class ConsentRequired(ValueError):
-    """Web 营销未确认用户同意，对应 CONSENT_REQUIRED/422。"""
-
-
 class InvalidContent(ValueError):
     """最终下发内容不满足长度约束。"""
 
@@ -43,10 +39,6 @@ class SensitiveWord(ValueError):
 
 class IdempotencyClaimLost(RuntimeError):
     """幂等临时租约丢失；当前请求必须在进入后续副作用前终止。"""
-
-
-class MarketApiBulkForbidden(PermissionError):
-    """API 营销大批量未预授权，对应 FORBIDDEN/403。"""
 
 
 class InFlightLimitExceeded(RuntimeError):
@@ -105,34 +97,25 @@ class SendRequest:
     scheduled_at: datetime | None = None
     biz_id: str | None = None
     channel: str = "api"
-    consent_confirmed: bool = False
     actor: ActorPrincipal | None = None
-    is_test: bool = False
     remark: str | None = None
     resend_of: str | None = None
     resend_dept: str | None = None
     failed_sources: tuple[FailedSourceReference, ...] = ()
     resend_supplement_id: UUID | None = None
-    import_reservation_id: UUID | None = None
     usage_subject: UsageSubject | None = None
     uncertain_source_proof: UncertainSourceProof | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
 class PipelineConfig:
-    unsubscribe_suffix: str = "回T退订"
-    unsubscribe_auto_append: bool = True
     verify_otp_mask: bool = True
     verify_per_minute: int = 1
     verify_per_day: int = 10
-    market_per_day: int = 1
     dept_daily_quota: int = 0
-    market_window: str = "08:00-21:00"
     sensitive_hit_action: str = "block"
     approval_threshold: int = 100
-    market_approval_threshold: int = 50
     approval_expire_hours: int = 24
-    test_send_max: int = 5
     max_schedule_ahead_days: int = 90
     vendor_batch_size: int = 500
 
@@ -141,19 +124,13 @@ class PipelineConfig:
         """从 sys_config 键值映射构建流水线配置。"""
         policy = RuntimePolicy.from_mapping(values)
         return cls(
-            unsubscribe_suffix=policy.unsubscribe_suffix,
-            unsubscribe_auto_append=policy.unsubscribe_auto_append,
             verify_otp_mask=policy.verify_otp_mask,
             verify_per_minute=policy.verify_freq_per_minute,
             verify_per_day=policy.verify_freq_per_day,
-            market_per_day=policy.market_freq_per_day,
             dept_daily_quota=int(values.get("dept_daily_quota", "0")),
-            market_window=policy.market_send_window,
             sensitive_hit_action=policy.sensitive_hit_action,
             approval_threshold=policy.approval_threshold,
-            market_approval_threshold=policy.market_approval_threshold,
             approval_expire_hours=policy.approval_expire_hours,
-            test_send_max=policy.test_send_max,
             vendor_batch_size=max(1, int(values.get("vendor_batch_size", "500"))),
         )
 
@@ -181,12 +158,9 @@ class BatchCommand:
     principal: ActorPrincipal
     approval_expire_hours: int
     approval_threshold: int | None
-    is_test: bool
-    consent_confirmed: bool
     remark: str | None
     resend_of: str | None
     usage_reservation_id: UUID | None
-    import_reservation_id: UUID | None
     messages: tuple[ProtectedPhone, ...]
     scope_kind: str
     scope_id: str

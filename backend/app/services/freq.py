@@ -10,7 +10,6 @@ from dataclasses import dataclass
 class FrequencyLimits:
     verify_per_minute: int = 1
     verify_per_day: int = 10
-    market_per_day: int = 1
 
     @classmethod
     def from_config(
@@ -18,13 +17,11 @@ class FrequencyLimits:
         *,
         verify_per_minute: int,
         verify_per_day: int,
-        market_per_day: int,
         override: Mapping[str, int] | None,
     ) -> FrequencyLimits:
         values = {
             "verify_per_minute": verify_per_minute,
             "verify_per_day": verify_per_day,
-            "market_per_day": market_per_day,
         }
         if override:
             values.update({key: value for key, value in override.items() if key in values})

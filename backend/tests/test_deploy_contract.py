@@ -419,8 +419,8 @@ def test_nginx_serves_spa_and_proxies_api() -> None:
     assert "proxy_send_timeout 3s;" in health_block
     assert "proxy_read_timeout 3s;" in health_block
     assert "location /api/" in config
-    assert "location = /api/v1/web/messages/import" in config
-    assert config.count("proxy_pass http://api:8000;") == 3
+    assert "/api/v1/web/messages/import" not in config
+    assert config.count("proxy_pass http://api:8000;") == 2
     assert "proxy_pass http://api:8000/;" not in config
 
 
@@ -431,31 +431,26 @@ def test_nginx_bounds_pre_authentication_body_storage() -> None:
     assert "client_max_body_size 1m;" in config
     assert "location ~ ^/(?:livez|readyz|healthz)$" in config
     assert "client_max_body_size 1k;" in config
-    assert "location = /api/v1/web/messages/import" in config
-    assert "client_max_body_size 12m;" in config
+    assert "/api/v1/web/messages/import" not in config
+    assert "client_max_body_size 12m;" not in config
     from app.core.request_limits import (
         API_JSON_BODY_LIMIT,
         HEALTH_BODY_LIMIT,
-        IMPORT_BODY_LIMIT,
-        IMPORT_PATH,
     )
 
     assert API_JSON_BODY_LIMIT == 1 * 1024 * 1024
-    assert IMPORT_BODY_LIMIT == 12 * 1024 * 1024
     assert HEALTH_BODY_LIMIT == 1024
-    assert IMPORT_PATH == "/api/v1/web/messages/import"
     assert "limit_conn_zone $server_addr zone=sms_api_concurrency:1m;" in config
-    assert "limit_conn_zone $server_addr zone=sms_import_concurrency:1m;" in config
     assert "limit_conn_zone $binary_remote_addr zone=sms_client_concurrency:10m;" in config
-    assert config.count("limit_conn sms_api_concurrency 16;") == 2
-    assert config.count("limit_conn sms_client_concurrency 8;") == 2
-    assert "limit_conn sms_import_concurrency 2;" in config
+    assert config.count("limit_conn sms_api_concurrency 16;") == 1
+    assert config.count("limit_conn sms_client_concurrency 8;") == 1
+    assert "sms_import_concurrency" not in config
     assert (
         "/tmp/client_temp:rw,noexec,nosuid,nodev,size=64m,uid=101,gid=101,mode=0700"
     ) in web_tmpfs
 
-    worst_case_mib = 2 * 12 + (16 - 2) * 1
-    assert worst_case_mib == 38 < 64
+    worst_case_mib = 16 * 1
+    assert worst_case_mib == 16 < 64
 
 
 def test_nginx_enforces_browser_policies_without_internal_hsts() -> None:
@@ -598,7 +593,6 @@ def test_production_storage_overlay_binds_business_data_volumes_to_fixed_paths()
         "redisdata": "/var/lib/sms-platform/redis/broker",
         "redisauthdata": "/var/lib/sms-platform/redis/auth",
         "rediscontroldata": "/var/lib/sms-platform/redis/control",
-        "importdata": "/var/lib/sms-platform/runtime/imports",
         "exportdata": "/var/lib/sms-platform/runtime/exports",
         "rawspill": "/var/lib/sms-platform/runtime/raw-spill",
     }
@@ -762,7 +756,8 @@ def test_lifecycle_partition_maintenance_stays_in_owner_migrate_boundary() -> No
         "python -m scripts_support.maintain_partitions",
     ]
     assert migrate["environment"]["DB_OWNER_PASSWORD_FILE"] == "/run/secrets/db_owner_password"
-    assert "importdata:/var/lib/sms/imports" in services["worker-bulk"]["volumes"]
+    assert "importdata" not in load_compose()["volumes"]
+    assert "/var/lib/sms/imports" not in str(services)
     assert "COPY backend/scripts_support ./scripts_support" in read_repo_text("backend/Dockerfile")
 
 

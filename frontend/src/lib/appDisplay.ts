@@ -20,7 +20,7 @@ export function callbackDisplay(url: string): string {
 }
 
 export function categoriesText(app: ManagedApp): string {
-  return app.allowed_categories.map((category) => CATEGORY_LABELS[category]).join(" · ")
+  return app.allowed_categories.map((category) => CATEGORY_LABELS[category]).join(" · ") || "无发送权限"
 }
 
 export function freqOverrideText(app: ManagedApp): string {
@@ -29,7 +29,6 @@ export function freqOverrideText(app: ManagedApp): string {
   const parts: string[] = []
   if (override.verify_per_minute) parts.push(`验证码 ${override.verify_per_minute}/分`)
   if (override.verify_per_day) parts.push(`验证码 ${override.verify_per_day}/日`)
-  if (override.market_per_day) parts.push(`营销 ${override.market_per_day}/日`)
   return parts.join(" · ") || "未覆盖"
 }
 

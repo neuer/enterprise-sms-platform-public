@@ -248,7 +248,7 @@ async function remove(item: SensitiveWordItem): Promise<void> {
     if (
       !(await confirmAuditedAction({
         title: "确认删除敏感词",
-        body: `删除“${item.word}”？删除后该词不再参与命中判定（当前策略为${policy.value === "block" ? "命中阻断" : "仅审计"}，验证码 / 通知 / 营销全类别一致生效）。`,
+        body: `删除“${item.word}”？删除后该词不再参与命中判定（当前策略为${policy.value === "block" ? "命中阻断" : "仅审计"}，验证码和通知均生效）。`,
         auditNote: "删除行为与操作人将写入审计日志；审计只记数量，不记词面。",
         confirmText: "确认删除",
       }))
@@ -280,8 +280,8 @@ onMounted(() => {
       <p class="eyebrow">CONTENT POLICY / 内容策略</p>
       <h1>敏感词</h1>
       <p
-        >命中按当前策略阻断（422 SENSITIVE_WORD）或仅审计，验证码 / 通知 / 营销全类别一致执行；变更写库即重建
-        Aho-Corasick 快照，其余进程按修订号自动加载。</p
+        >命中按当前策略阻断（422 SENSITIVE_WORD）或仅审计，验证码和通知均执行此策略；变更写库即重建 Aho-Corasick
+        快照，其余进程按修订号自动加载。</p
       >
     </div>
     <div class="sensitive-head-ops">

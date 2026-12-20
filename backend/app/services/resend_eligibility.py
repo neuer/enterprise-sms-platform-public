@@ -7,11 +7,13 @@ from dataclasses import dataclass
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.services.category import is_retired_send
 from app.services.pipeline.contracts import AcceptCommitConflict, FailedSourceReference
 
 TERMINAL_RESEND_STATUSES = frozenset({"completed", "completed_unknown"})
 
 _REASON_TEXT = {
+    "send_type_retired": "历史营销和试发批次不可重发或补发",
     "source_terminated": "批次已取消、驳回或过期，未下发号码不能重发",
     "receipts_pending": "仍有回执未到齐，不能重发失败号码",
     "not_terminal": "批次尚未完成，不能重发失败号码",
@@ -67,11 +69,14 @@ def decide_resend(
     covered: int,
     child_batch_no: str | None,
     needs_review: bool,
+    retired: bool = False,
 ) -> ResendCoverage:
     """根据锁定后的计数决定普通重发是否可以开始。"""
 
     uncovered = max(failed - covered, 0)
-    if status in {"cancelled", "rejected", "expired"}:
+    if retired:
+        reason = "send_type_retired"
+    elif status in {"cancelled", "rejected", "expired"}:
         reason = "source_terminated"
     elif active > 0:
         reason = "receipts_pending"
@@ -95,7 +100,7 @@ def decide_resend(
 
 
 COVERAGE_SQL = """
-SELECT b.status,
+SELECT b.status, b.category, b.is_test,
   trim(child.batch_no) AS child_batch_no,
   COALESCE(action.coverage_needs_review, false) AS needs_review,
   count(*) FILTER (WHERE m.status IN ('pending','sent')) AS active_count,
@@ -141,6 +146,7 @@ async def read_coverage(
         covered=int(row["covered_failed"]),
         child_batch_no=None if child is None else str(child),
         needs_review=bool(row["needs_review"]),
+        retired=is_retired_send(str(row["category"]), bool(row["is_test"])),
     )
 
 

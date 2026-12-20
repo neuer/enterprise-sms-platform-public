@@ -25,12 +25,12 @@ def intent(items):
 def test_order_whitespace_and_timezone_normalize_to_same_write():
     updates = (
         ConfigUpdate("vendor_qps", " 5 ", REVISION),
-        ConfigUpdate("unsubscribe_auto_append", " TRUE ", REVISION),
+        ConfigUpdate("anomaly_enabled", " TRUE ", REVISION),
     )
     actual = config_write_parameters(updates)
     supplied = [
         {
-            "key": "unsubscribe_auto_append",
+            "key": "anomaly_enabled",
             "value": "true",
             "expected_updated_at": "2026-01-02T08:00:00+08:00",
         },

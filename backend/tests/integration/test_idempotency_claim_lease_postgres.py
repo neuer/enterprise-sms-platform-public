@@ -156,12 +156,9 @@ def _command(
         principal=ApplicationPrincipal(app_id, "claim-app", "平台部"),
         approval_expire_hours=24,
         approval_threshold=None,
-        is_test=False,
-        consent_confirmed=False,
         remark=None,
         resend_of=None,
         usage_reservation_id=None,
-        import_reservation_id=None,
         messages=(protected,),
         scope_kind="app",
         scope_id=str(app_id),
@@ -1016,7 +1013,7 @@ async def test_r8_actual_cleanup_matches_all_lifecycle_readers(
 async def test_postponement_preserves_seven_day_result_across_all_readers(
     claim_env: ClaimEnv, path: str,
 ) -> None:
-    """营销顺延后，原映射先到期也不得让已完成批次提前复用业务号。"""
+    """通知改期后，原映射先到期也不得让已完成批次提前复用业务号。"""
     from datetime import timedelta
 
     engine, store, _, _ = claim_env
@@ -1025,7 +1022,7 @@ async def test_postponement_preserves_seven_day_result_across_all_readers(
         scheduled_at = await connection.scalar(
             text("""
                 UPDATE sms_batch SET scheduled_at=now()-interval '1 day',
-                  deferred_reason='market_window',category='market'
+                  category='notice'
                 WHERE id=:id RETURNING scheduled_at
             """),
             {"id": batch_id},

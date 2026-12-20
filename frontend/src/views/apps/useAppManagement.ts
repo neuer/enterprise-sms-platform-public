@@ -360,7 +360,6 @@ export function useAppManagement(options: AppManagementOptions) {
         recipient_limit_per_min: current.recipient_limit_per_min,
         segment_limit_per_min: current.segment_limit_per_min,
         max_in_flight_chunks: current.max_in_flight_chunks,
-        allow_market_api_bulk: current.allow_market_api_bulk,
         blacklist_check: current.blacklist_check,
         freq_override: current.freq_override,
         allowed_ips: current.allowed_ips,

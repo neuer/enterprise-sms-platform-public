@@ -5,6 +5,7 @@ import inspect
 import pytest
 
 import app.services.pipeline_repository as pipeline_repository_module
+from app.core.auth.accounts import SecurityPrincipal
 from app.services.batch_query import BatchAccessScope
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.resend import (
@@ -13,6 +14,7 @@ from app.services.resend import (
     ResendService,
     ResendSource,
 )
+from app.services.resend_eligibility import ResendBlocked
 from tests.support.crypto_fixtures import make_crypto
 
 
@@ -37,6 +39,11 @@ class FakeRepository:
         self.calls.append((batch_no, scope))
         return self.source
 
+    async def existing_result(
+        self, batch_no: str, scope: BatchAccessScope, channel: str
+    ) -> None:
+        return None
+
 
 @pytest.mark.asyncio
 async def test_resend_decrypts_failed_phones_in_memory_and_preserves_controls() -> None:
@@ -46,11 +53,10 @@ async def test_resend_decrypts_failed_phones_in_memory_and_preserves_controls() 
         ResendSource(
             batch_no="original-1",
             dept="市场部",
-            category="market",
+            category="notice",
             channel="web",
-            send_content_enc=bound_content(service, "original-1", "活动回T退订"),
+            send_content_enc=bound_content(service, "original-1", "维护通知"),
             sign_name="【青鸾】",
-            consent_confirmed=True,
             is_test=False,
             failed_phones=(
                 EncryptedFailedPhone(
@@ -62,21 +68,36 @@ async def test_resend_decrypts_failed_phones_in_memory_and_preserves_controls() 
         )
     )
 
+    actor = SecurityPrincipal(2, 20, "operator01", "市场部", "operator")
     request = await ResendService(repository, service).build_request(
         "original-1",
         BatchAccessScope(dept="市场部"),
-        actor="operator01",
+        actor=actor,
     )
 
     assert request.mobiles == ("13800138000",)
-    assert request.content == "活动回T退订"
-    assert request.category == "market" and request.channel == "web"
+    assert request.content == "维护通知"
+    assert request.category == "notice" and request.channel == "web"
     assert request.sign_name == "【青鸾】"
-    assert request.consent_confirmed is True
-    assert request.actor == "operator01"
+    assert request.actor == actor
     assert request.resend_of == "original-1"
     assert request.resend_dept == "市场部"
     assert request.biz_id == "failed-recipients-v1" and request.scheduled_at is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("category", "is_test"), [("notice", True), ("market", False)])
+async def test_retired_send_is_blocked_before_decryption(category: str, is_test: bool) -> None:
+    source = ResendSource(
+        batch_no="legacy", dept="平台部", category=category, channel="web",
+        send_content_enc=b"unreadable", sign_name=None, is_test=is_test,
+        failed_phones=(EncryptedFailedPhone(b"unreadable", "a" * 64, 1),),
+    )
+    with pytest.raises(ResendBlocked) as blocked:
+        await ResendService(FakeRepository(source), make_crypto(b"r")).build_request(
+            "legacy", BatchAccessScope(dept="平台部")
+        )
+    assert blocked.value.reason == "send_type_retired"
 
 
 @pytest.mark.asyncio
@@ -90,7 +111,6 @@ async def test_resend_rejects_source_without_failed_recipient() -> None:
             channel="api",
             send_content_enc=bound_content(service, "original-1", "通知"),
             sign_name=None,
-            consent_confirmed=False,
             is_test=False,
             failed_phones=(),
         )

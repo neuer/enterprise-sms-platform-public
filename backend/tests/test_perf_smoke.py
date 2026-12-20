@@ -106,11 +106,11 @@ def test_percentiles_events_and_open_loop_bounds() -> None:
 
     acc_events = build_acceptance_events(30, 60)
     assert len(acc_events) == 1800
-    assert Counter(e.kind for e in acc_events) == {"verify": 360, "notice": 540, "market": 900}
+    assert Counter(e.kind for e in acc_events) == {"verify": 360, "notice": 1440}
 
     mix_events = build_mixed_events(60)
     assert len(mix_events) == 240
-    assert Counter(e.kind for e in mix_events) == {"verify": 60, "bulk": 180}
+    assert Counter(e.kind for e in mix_events) == {"verify": 60, "notice": 180}
 
     assert run_open_loop([LoadEvent(0, 0.0, "notice")], lambda e: e.index) == [0]
     now = [0.0]
@@ -248,7 +248,7 @@ def test_performance_suite_phases_cleanup_and_fail_closed(tmp_path: Path) -> Non
 
     api = FakeApi()
     probe = FakeProbe(busy_once=True)
-    keys = {"app-iam": "iam-key", "app-oa": "oa-key", "app-mkt": "mkt-key"}
+    keys = {"app-iam": "iam-key", "app-oa": "oa-key"}
     res = PerformanceSuite(
         api,
         FakeMock(api),
@@ -262,7 +262,7 @@ def test_performance_suite_phases_cleanup_and_fail_closed(tmp_path: Path) -> Non
     ).run()
 
     assert res.acceptance_requests == 10
-    assert res.verify_requests == 1 and res.bulk_requests == 3
+    assert res.verify_requests == 1 and res.notice_requests == 3
     assert res.cancelled_scheduled_batches == 10
     assert res.acceptance_p95_s < ACCEPTANCE_P95_LIMIT_SECONDS
     assert probe.calls >= 3
@@ -343,7 +343,7 @@ def test_open_loop_and_suite_guard_branches(
         api,
         mock,
         probe,
-        {"app-iam": "k1", "app-oa": "k2", "app-mkt": "k3"},
+        {"app-iam": "k1", "app-oa": "k2"},
         config=PerformanceConfig(1, 1, 1, 1),
         scheduler=immediate_scheduler,
         sleeper=lambda _: None,
@@ -373,7 +373,7 @@ def test_open_loop_and_suite_guard_branches(
     # main() success path via monkeypatched clients/probe.
     keys_file = tmp_path / "keys.json"
     keys_file.write_text(
-        json.dumps({"app-iam": "k1", "app-oa": "k2", "app-mkt": "k3"}),
+        json.dumps({"app-iam": "k1", "app-oa": "k2"}),
         encoding="utf-8",
     )
     pw_file = tmp_path / "pw2"

@@ -1,6 +1,6 @@
 -- ============================================================
 -- 企业短信管理平台 schema.sql  (PostgreSQL 16)
--- 现行结构对应 0002_retire_security_daily。0001_schema_v16.sql 是冻结的升级起点。
+-- 现行结构对应 0003_retire_import_test_market。0001_schema_v16.sql 是冻结的升级起点。
 -- 0002：归档安全日报与投递配置，撤销运行权限，保留历史审计。以下 v1.x 为历史记录。
 -- v1.6.116  2026-11-14
 -- v1.6.116：0139 删除已下线真实联调的五张专用表及其专属授权、序列。
@@ -551,9 +551,9 @@ CREATE TABLE app (
     recipient_limit_per_min INTEGER NOT NULL DEFAULT 10000,
     segment_limit_per_min INTEGER NOT NULL DEFAULT 10000,
     max_in_flight_chunks INTEGER NOT NULL DEFAULT 200,
-    allow_market_api_bulk BOOLEAN NOT NULL DEFAULT false,
+    allow_market_api_bulk BOOLEAN NOT NULL DEFAULT false, -- 仅保留历史值，现役策略不读取
     blacklist_check      BOOLEAN      NOT NULL DEFAULT TRUE, -- notice 类是否查黑名单
-    freq_override        JSONB,                           -- 号码级频控应用覆盖,如 {"verify_per_minute":2,"verify_per_day":20,"market_per_day":2}
+    freq_override        JSONB,                           -- 只接受 verify_per_minute / verify_per_day
     allowed_ips          TEXT[]       NOT NULL DEFAULT '{}', -- 入站来源CIDR白名单;空仅开发或豁免
     ip_allowlist_exempt_until TIMESTAMPTZ,
     unlimited_quota_exempt_until TIMESTAMPTZ,
@@ -624,7 +624,7 @@ INSERT INTO app (
     'system',
     '0000000000000000000000000000000000000000000000000000000000000000',
     'sysresnd',
-    'verify,notice,market',
+    'verify,notice',
     10000,
     60,
     200,
@@ -658,15 +658,15 @@ CREATE TABLE sms_batch (
     template_id       BIGINT,
     biz_id            VARCHAR(32),
     resend_of         BIGINT,                             -- 失败重发溯源批次id
-    is_test           BOOLEAN      NOT NULL DEFAULT FALSE, -- 测试发送(≤5号码,豁免营销时间窗)
-    consent_confirmed BOOLEAN      NOT NULL DEFAULT FALSE, -- market Web渠道"已获用户同意"勾选留痕
+    is_test           BOOLEAN      NOT NULL DEFAULT FALSE, -- 历史试发标识，禁止再下发
+    consent_confirmed BOOLEAN      NOT NULL DEFAULT FALSE, -- 历史营销同意留痕
     segments          SMALLINT     NOT NULL DEFAULT 1,     -- 单条消息计费条数(含签名与退订语)
     quota_cost        INTEGER      NOT NULL DEFAULT 0,     -- 本批次配额消耗 = accepted × segments
     status            VARCHAR(20)  NOT NULL DEFAULT 'queued'
         CHECK (status IN ('pending_approval','rejected','scheduled','queued',
                           'sending','completed','completed_unknown','cancelled',
                           'balance_blocked','expired')),
-    deferred_reason   VARCHAR(64),                        -- 如 market_window
+    deferred_reason   VARCHAR(64),                        -- 历史排期原因
     total             INTEGER      NOT NULL DEFAULT 0,
     removed_duplicate INTEGER      NOT NULL DEFAULT 0,
     removed_blacklist INTEGER      NOT NULL DEFAULT 0,
@@ -695,6 +695,10 @@ CREATE TABLE sms_batch (
     CONSTRAINT ck_sms_batch_creator_principal_pair CHECK (
       (creator_account_id IS NULL AND creator_identity_id IS NULL)
       OR (creator_account_id IS NOT NULL AND creator_identity_id IS NOT NULL)
+    ),
+    CONSTRAINT ck_batch_retired_send_terminal CHECK (
+      (category<>'market' AND NOT is_test)
+      OR status IN ('rejected','expired','cancelled','completed','completed_unknown')
     ),
     CONSTRAINT ck_sms_batch_content_marker CHECK (content='[encrypted]'),
     CONSTRAINT ck_sms_batch_remark_no_phone CHECK (
@@ -1687,7 +1691,7 @@ CREATE TABLE job_run (
 CREATE INDEX idx_job_name_time ON job_run(job_name, started_at DESC);
 CREATE INDEX idx_job_failed ON job_run(status, started_at) WHERE status = 'failed';
 
--- ─────────────── Web 导入任务 ───────────────
+-- ─────────────── 已退役的导入记录，仅保留历史消费绑定 ───────────────
 CREATE TABLE import_task (
     id           BIGSERIAL PRIMARY KEY,
     import_id    UUID        NOT NULL UNIQUE DEFAULT gen_random_uuid(),
@@ -2615,6 +2619,13 @@ CREATE TABLE outbox_event (
     last_error     VARCHAR(64),
     created_at     TIMESTAMPTZ  NOT NULL DEFAULT now(),
     updated_at     TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    CONSTRAINT ck_outbox_retired_import_closed CHECK (
+      state='completed' OR (
+        task_name<>'app.tasks.process_import'
+        AND NOT (task_name='app.tasks.outbox.trigger_job'
+                 AND args->>0='app.tasks.dispatch_imports')
+      )
+    ),
     CONSTRAINT ck_outbox_lease_pair CHECK (
       (lease_id IS NULL AND lease_expires_at IS NULL)
       OR (lease_id IS NOT NULL AND lease_expires_at IS NOT NULL)
@@ -3141,12 +3152,26 @@ CREATE TABLE security_daily_config_archive (
     CHECK (starts_with(key, 'security_daily_'))
 );
 
+-- 仅数据库所有者保管下线时的配置快照，禁止经运行配置恢复。
+CREATE TABLE retired_send_config_archive (
+    LIKE sys_config INCLUDING INDEXES,
+    CHECK (key IN (
+        'market_approval_threshold', 'market_send_window', 'import_expire_hours',
+        'unsubscribe_suffix', 'unsubscribe_auto_append', 'market_freq_per_day',
+        'import_max_mb', 'import_max_rows', 'test_send_max'
+    ))
+);
+ALTER TABLE sys_config ADD CONSTRAINT ck_sys_config_retired_send
+    CHECK (key NOT IN (
+        'market_approval_threshold', 'market_send_window', 'import_expire_hours',
+        'unsubscribe_suffix', 'unsubscribe_auto_append', 'market_freq_per_day',
+        'import_max_mb', 'import_max_rows', 'test_send_max'
+    ));
+
 INSERT INTO sys_config (key, value, value_type, description) VALUES
 ('local_temporary_password_ttl_hours', '24', 'int', '临时密码有效期(小时)，1–168；仅影响新建和重置'),
 ('approval_threshold',        '100',   'int',  'Web通知类触发审批的号码数阈值'),
-('market_approval_threshold', '50',    'int',  'Web营销类触发审批的号码数阈值(独立)'),
 ('approval_expire_hours',     '24',    'int',  '审批单过期时长(小时)'),
-('market_send_window',        '08:00-21:00', 'str', '营销类发送时间窗,窗外自动转次日窗口起点定时'),
 ('vendor_batch_size',         '500',   'int',  '单次厂商Send的号码分片大小'),
 ('vendor_qps',                '5',     'int',  '对厂商的全局调用QPS上限'),
 ('reserved_realtime_qps',     '2',     'int',  '为realtime队列(验证码/通知)预留的QPS'),
@@ -3170,7 +3195,6 @@ INSERT INTO sys_config (key, value, value_type, description) VALUES
 ('msg_retention_months',      '12',    'int',  '消息/回复保留月数'),
 ('audit_retention_months',    '36',    'int',  '审计日志保留月数'),
 ('raw_log_retention_days',    '90',    'int',  '厂商原始报文保留天数'),
-('import_expire_hours',       '24',    'int',  '导入任务与号码包有效期(小时)'),
 ('export_retention_days',     '7',     'int',  '导出文件保留天数'),
 ('sensitive_hit_action',      'block', 'str',  '敏感词命中策略: block/audit'),
 ('key_grace_hours',           '72',    'int',  'APIKey轮换旧Key宽限期(小时)'),
@@ -3189,14 +3213,8 @@ INSERT INTO sys_config (key, value, value_type, description) VALUES
 ('alert_smtp_port',           '25',    'int',  '告警邮件内网relay端口'),
 ('alert_mail_from',           'sms-platform@localhost', 'str', '告警邮件发件人'),
 -- v1.2 新增
-('unsubscribe_suffix',        '回T退订', 'str', '营销退订语'),
-('unsubscribe_auto_append',   'true',  'bool', '营销内容缺退订语时自动追加'),
 ('verify_freq_per_minute',    '1',     'int',  '验证码同号码每分钟条数上限(全局跨应用)'),
 ('verify_freq_per_day',       '10',    'int',  '验证码同号码每日条数上限(全局跨应用)'),
-('market_freq_per_day',       '1',     'int',  '营销同号码同应用每日条数上限'),
-('import_max_mb',             '10',    'int',  'Web导入单文件大小上限(MB)'),
-('import_max_rows',           '50000', 'int',  'Web导入号码数上限'),
-('test_send_max',             '5',     'int',  '测试发送号码数上限'),
 -- v1.4 新增
 ('verify_otp_mask',           'true',  'bool', 'verify类内容入库前对4-8位连续数字等长打码'),
 ('unmatched_retention_days',  '90',    'int',  '无主报告保留天数(并行迁移期对账)'),
@@ -3720,7 +3738,7 @@ GRANT SELECT ON
     app, dept_quota, sms_batch, sms_resend_action, idempotency_record, idempotency_claim,
     sms_chunk, sms_message,
     sms_reply, raw_vendor_log, report_event, report_event_projection, reply_event,
-    unmatched_report, job_run, import_task, import_phone, approval, sms_template,
+    unmatched_report, job_run, approval, sms_template,
     sms_sign, blacklist, blacklist_hmac_alias, sensitive_word, callback_report_event, callback_task,
     callback_batch_event, callback_authority_lease,
     worker_lease_event, balance_snapshot, alert_log, outbox_event,
@@ -3737,7 +3755,7 @@ GRANT SELECT ON
 TO sms_accept;
 GRANT INSERT, UPDATE, DELETE ON
     app, dept_quota, sms_batch, idempotency_record, idempotency_claim, sms_message,
-    import_task, import_phone, approval, sms_template, sms_sign, blacklist,
+    approval, sms_template, sms_sign, blacklist,
     blacklist_hmac_alias,
     sensitive_word, usage_reservation, usage_frequency_subject,
     usage_frequency_alias, usage_quota_entry, usage_frequency_entry,
@@ -3814,8 +3832,8 @@ GRANT USAGE, SELECT ON SEQUENCE worker_lease_event_id_seq TO sms_accept;
 GRANT USAGE, SELECT ON SEQUENCE
     app_id_seq, sms_batch_id_seq, idempotency_record_id_seq,
     idempotency_claim_id_seq,
-    sms_message_id_seq, import_task_id_seq,
-    import_phone_id_seq, approval_id_seq, sms_template_id_seq, sms_sign_id_seq,
+    sms_message_id_seq,
+    approval_id_seq, sms_template_id_seq, sms_sign_id_seq,
     sensitive_word_id_seq, audit_log_id_seq,
     callback_task_id_seq, callback_batch_event_id_seq, alert_log_id_seq,
     usage_projection_version_seq,
@@ -3841,7 +3859,7 @@ GRANT SELECT ON uncertain_resend_approval_applicant TO sms_send;
 GRANT SELECT ON
     user_account, dept_quota, sms_batch, idempotency_record, sms_chunk, sms_message,
     sms_reply, raw_vendor_log, report_event, report_event_projection, reply_event,
-    unmatched_report, job_run, import_task, import_phone, approval, sms_template, sms_sign, blacklist,
+    unmatched_report, job_run, approval, sms_template, sms_sign, blacklist,
     blacklist_hmac_alias,
     sensitive_word, callback_report_event, callback_task, callback_batch_event,
     worker_lease_event,
@@ -3855,7 +3873,7 @@ GRANT SELECT ON
     send_inflight_reconcile_fact,
     send_admission_state, send_runtime_heartbeat
 TO sms_send;
-GRANT SELECT (id,name,dept,allowed_categories,default_sign,daily_quota,rate_limit_per_min,recipient_limit_per_min,segment_limit_per_min,max_in_flight_chunks,allow_market_api_bulk,blacklist_check,freq_override,allowed_ips,ip_allowlist_exempt_until,unlimited_quota_exempt_until,admission_exempt_note,usage_subject_kind,callback_url,callback_secret_enc,callback_report_enabled,status,created_by,created_at,updated_at) ON app TO sms_send;
+GRANT SELECT (id,name,dept,allowed_categories,default_sign,daily_quota,rate_limit_per_min,recipient_limit_per_min,segment_limit_per_min,max_in_flight_chunks,blacklist_check,freq_override,allowed_ips,ip_allowlist_exempt_until,unlimited_quota_exempt_until,admission_exempt_note,usage_subject_kind,callback_url,callback_secret_enc,callback_report_enabled,status,created_by,created_at,updated_at) ON app TO sms_send;
 GRANT UPDATE (vendor_template_id,vendor_state,vendor_reject_reason,updated_at)
 ON sms_template TO sms_send;
 GRANT UPDATE (vendor_sign_id,vendor_state,vendor_reject_reason)
@@ -3872,8 +3890,6 @@ GRANT INSERT, UPDATE, DELETE ON
     send_inflight_reconcile_fact,
     send_admission_state, send_runtime_heartbeat
 TO sms_send;
-GRANT UPDATE, DELETE ON import_task TO sms_send;
-GRANT INSERT, DELETE ON import_phone TO sms_send;
 GRANT DELETE ON idempotency_record TO sms_send;
 -- 内部 uncertain effect 的受理、续租与完成 CAS；不授予 Claim 删除权限。
 GRANT SELECT, INSERT, UPDATE ON idempotency_claim TO sms_send;
@@ -3898,7 +3914,6 @@ GRANT USAGE, SELECT ON SEQUENCE
     raw_vendor_log_id_seq, unmatched_report_id_seq, job_run_id_seq,
     approval_id_seq, balance_snapshot_id_seq, alert_log_id_seq,
     worker_lease_event_id_seq, audit_log_id_seq, callback_task_id_seq, callback_batch_event_id_seq,
-    import_phone_id_seq,
     usage_projection_version_seq,
     sms_uncertain_resolution_id_seq, sms_vendor_attempt_id_seq,
     send_inflight_reservation_id_seq, send_inflight_reconcile_fact_id_seq

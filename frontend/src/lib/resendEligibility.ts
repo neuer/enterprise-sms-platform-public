@@ -1,6 +1,7 @@
 /** 与后端重发资格同一套原因。只展示枚举，不拼接号码。 */
 
 const RESEND_BLOCK_TEXT: Record<string, string> = {
+  send_type_retired: "历史营销和试发批次不可重发或补发",
   receipts_pending: "仍有回执未到齐，暂不能重发",
   source_terminated: "批次已终止，未下发号码不能重发",
   not_terminal: "批次尚未完成，暂不能重发",

@@ -12,7 +12,6 @@ from app.services.housekeeping import (
     CleanupCounts,
     CleanupCursor,
     CleanupPage,
-    ExpiredImport,
     LifecyclePolicy,
 )
 from app.services.idempotency_lifecycle import IDEMPOTENCY_LIVE_SQL
@@ -25,14 +24,6 @@ LIFECYCLE_LEDGER_STREAMS = {
     "idempotency_claims": "idempotency_claim",
 }
 
-# 固定 cutoff 同时约束对象到期、消费/解析租约，运行期间新到期对象留给下轮。
-IMPORT_ELIGIBLE = """
-    t.expires_at<=CAST(:cutoff AS timestamptz)
-    AND (t.parse_status<>'processing' OR t.parse_lease_expires_at<=CAST(:cutoff AS timestamptz))
-    AND (t.state='ready'
-      OR (t.state='reserved' AND t.reservation_expires_at<=CAST(:cutoff AS timestamptz))
-      OR (t.state='consumed' AND t.payload_purged_at IS NULL))
-"""
 USAGE_ELIGIBLE = """
     r.usage_date < ((CAST(:cutoff AS timestamptz) AT TIME ZONE 'Asia/Shanghai')::date
                    - CAST(:usage_days AS integer))
@@ -80,13 +71,6 @@ PLANS = {
         (("id", "bigint"),),
         "p.created_at < CAST(:cutoff AS timestamptz)-make_interval(days=>:unmatched_days)",
         "unmatched",
-    ),
-    "import_phones": _DeletePlan(
-        "import_phone",
-        (("id", "bigint"),),
-        IMPORT_ELIGIBLE,
-        source="JOIN import_task t ON t.id=p.import_task_id",
-        locks="t",
     ),
     "idempotency": _DeletePlan(
         "idempotency_record", (("id", "bigint"),),
@@ -202,56 +186,6 @@ class SqlHousekeepingRepository(SqlRepositoryBase):
                 raise ValueError("invalid runtime event retention policy")
             return policy
 
-    async def expired_imports(
-        self,
-        *,
-        cutoff: datetime,
-        after_id: int,
-        limit: int,
-    ) -> tuple[ExpiredImport, ...]:
-        if not 1 <= limit <= 1000:
-            raise ValueError("invalid housekeeping page size")
-        engine = self._engine()
-        async with engine.connect() as connection:
-            result = await connection.execute(
-                text(f"""
-                    SELECT t.id,t.invalid_file,t.source_file FROM import_task t
-                    WHERE t.id>:after_id AND {IMPORT_ELIGIBLE}
-                      AND NOT EXISTS (SELECT 1 FROM import_phone p WHERE p.import_task_id=t.id)
-                    ORDER BY t.id LIMIT :limit
-                """),
-                {"cutoff": cutoff, "after_id": after_id, "limit": limit},
-            )
-            return tuple(
-                ExpiredImport(int(row["id"]), row["invalid_file"], row["source_file"])
-                for row in result.mappings()
-            )
-
-    async def finish_import(self, import_id: int, *, cutoff: datetime) -> int:
-        """仅在子号码全部排空后固化文件清理，不让父 DELETE 触发无界级联。"""
-
-        engine = self._engine()
-        async with engine.begin() as connection:
-            result = await connection.execute(
-                text(f"""
-                    WITH eligible AS MATERIALIZED (
-                      SELECT t.id,t.state FROM import_task t
-                      WHERE t.id=:import_id AND {IMPORT_ELIGIBLE}
-                        AND NOT EXISTS (SELECT 1 FROM import_phone p WHERE p.import_task_id=t.id)
-                      FOR UPDATE OF t SKIP LOCKED
-                    ), sanitized AS (
-                      UPDATE import_task t SET invalid_file=NULL,
-                        payload_purged_at=CAST(:cutoff AS timestamptz)
-                      FROM eligible e WHERE t.id=e.id AND e.state='consumed' RETURNING t.id
-                    ), removed AS (
-                      DELETE FROM import_task t USING eligible e
-                      WHERE t.id=e.id AND e.state<>'consumed' RETURNING t.id
-                    ) SELECT (SELECT count(*) FROM sanitized)+(SELECT count(*) FROM removed)
-                """),
-                {"import_id": import_id, "cutoff": cutoff},
-            )
-            return int(result.scalar_one())
-
     async def cleanup_page(
         self,
         table: str,
@@ -316,7 +250,6 @@ class SqlHousekeepingRepository(SqlRepositoryBase):
                 CleanupCounts(
                     raw=count if plan.count_field == "raw" else 0,
                     unmatched=count if plan.count_field == "unmatched" else 0,
-                    imports=count if plan.count_field == "imports" else 0,
                     idempotency=count if plan.count_field == "idempotency" else 0,
                     jobs=count if plan.count_field == "jobs" else 0,
                     usage=count if plan.count_field == "usage" else 0,

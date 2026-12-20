@@ -312,7 +312,7 @@ RF-22 不能只写“12 vCPU/48 GiB/1050 GiB”。必须按首批应用真实峰
 - 三 Redis：分别冻结 `maxmemory`、连接上限、AOF 当前/重写峰值和 `noeviction`，不得把 100 GiB
   VMDK 总量当成三个实例都可使用的独立容量；
 - Docker：四个当前 digest、至少一个前向回退候选、容器可写层和 `20m × 5` 日志轮转的预算；
-- Runtime：imports 24h、exports 7 天、raw-spill 上限、release
+- Runtime：imports 仅为历史目录，保留权限检查且不挂载到新版容器。exports 7 天、raw-spill 上限、release
   状态和约 70 个加密备份；
 - 宿主：OS/journal/auth、CPU、内存、网络、数据库连接池和每个 worker RSS；fail2ban 指标仅在
   后续独立安装并启用后纳入。
@@ -606,7 +606,7 @@ runtime 失败时停止 Docker 并调查存储/daemon 配置；不得继续推�
 3. 成功后启用平台、分区、备份和 lifecycle-status timer；生产不启用 restore-drill timer。
 4. 立即生成首份生产加密备份，在一次性空白隔离恢复机 full restore；恢复证据通过后才
    `init-admin`、首次改密和创建生产 API Key。
-5. 只接入 1–2 个低风险 notice 应用，至少观察 3 天。AD、verify、market、更多应用另行变更。
+5. 只接入 1–2 个低风险 notice 应用，至少观察 3 天。AD、verify、更多应用另行变更。
 
 完整 release 命令与唯一边界以 [部署手册](../../deploy/README.md) 为准；本文不授权 raw Git、
 raw Compose、通用 `exec`、手工 SQL 恢复、管理员初始化或真实发送。

@@ -1,32 +1,21 @@
-import type { UploadRequestOptions } from "element-plus"
 import { ElMessage } from "element-plus"
 import { computed, reactive, ref, shallowRef, toRef, watch } from "vue"
 
 import { ApiRequestError } from "../../api/client"
 import { listSigns } from "../../api/signs"
 import { listTemplates } from "../../api/templates"
-import {
-  downloadImportInvalidFile,
-  sendWebMessage,
-  uploadPhones,
-  type BillingPreview,
-  type Category,
-  type ImportResult,
-  type SendResult,
-  type WebMessagePayload,
-} from "../../api/webMessages"
+import { sendWebMessage, type BillingPreview, type SendResult, type WebMessagePayload } from "../../api/webMessages"
 import { useApprovedResources } from "../../composables/useApprovedResources"
 import { useDebouncedEntries } from "../../composables/useDebouncedEntries"
 import { usePolling } from "../../composables/usePolling"
 import { isSessionAbortError, useSessionOriginGuard } from "../../composables/useSessionGenerationGuard"
 import { useSendPreview } from "./useSendPreview"
 import { admissionReasonOf, admissionReasonText } from "../../lib/admissionReason"
-import { saveBlob } from "../../lib/download"
 import { CONTENT_CODE_POINT_MAX, exceedsCodePoints } from "../../lib/codePoints"
 import { errorText } from "../../lib/error"
 import { newIdempotencyKey } from "../../lib/idempotency"
 import { PHONE_RE } from "../../lib/phone"
-import { renderPreview, splitPreviewParts } from "../../lib/templatePreview"
+import { splitPreviewParts } from "../../lib/templatePreview"
 import { formatDateTime, shanghaiCivilToApi } from "../../lib/time"
 
 // 与服务端 web_messages.py 的 50_000 上限同口径；客户端只提前提示，服务端仍为权威裁决（规则 40 上界）。
@@ -42,14 +31,12 @@ function parseMobiles(text: string): string[] {
 }
 
 /**
- * 人工发送草稿：表单、号码解析与导入、校验、幂等键轮换、提交与会话清空。
+ * 人工发送草稿：表单、粘贴号码解析、校验、幂等键轮换、提交与会话清空。
  * 工厂函数每次调用新建状态；号码明文只存在于本次调用返回的组件级 ref 中，不进入任何持久层。
  */
 export function useSendDraft() {
   const captureOrigin = useSessionOriginGuard()
   const form = reactive({
-    category: "notice" as Category,
-    source: "paste" as "paste" | "import",
     contentMode: "content" as "content" | "template",
     mobilesText: "",
     content: "",
@@ -58,26 +45,15 @@ export function useSendDraft() {
     signName: "",
     scheduleEnabled: false,
     scheduledAt: "",
-    isTest: false,
-    consentConfirmed: false,
     remark: "",
   })
 
-  const imported = ref<ImportResult | null>(null)
-  const consumedImportId = ref<string | null>(null)
-  const consumedImportNotice = ref("")
-  let invalidDownloadGeneration = 0
-  let invalidDownloadAbort: AbortController | null = null
   const nowMs = ref(Date.now())
-  const importState = ref<"idle" | "parsing" | "ready" | "failed">("idle")
-  const importFilename = ref("")
-  const importError = ref("")
   const preview = ref<BillingPreview | null>(null)
   const busy = ref(false)
   let requestGeneration = 0
   let draftRevision = 0
   let disposed = false
-  let uploadAbort: AbortController | null = null
   const submittedSummary = ref("")
   const errorMessage = ref("")
   // 准入 503（DEPENDENCY_UNAVAILABLE）时展示通往运维中心队列页签的出口。
@@ -101,11 +77,9 @@ export function useSendDraft() {
   const templateParams = ref<string[]>([])
   // 签名是辅助加载：失败不阻断发送，但必须可见，否则用户只看到空下拉而不知原因。
   const { approved: approvedSigns, load: loadSigns } = useApprovedResources(listSigns, () => {
-    ElMessage.warning("签名列表加载失败，可刷新页面重试；不指定签名时使用应用默认签名")
+    ElMessage.warning("签名列表加载失败，可刷新页面重试。留空不会添加签名。")
   })
-  const testSendMax = ref<number | null>(null)
   const selectedTemplate = computed(() => templates.value.find((item) => item.id === Number(form.templateId)) || null)
-  const renderedTemplate = computed(() => renderPreview(selectedTemplate.value?.content ?? "", templateParams.value))
   const renderedTemplateParts = computed(() =>
     splitPreviewParts(selectedTemplate.value?.content ?? "", templateParams.value),
   )
@@ -123,13 +97,9 @@ export function useSendDraft() {
   const dedupedCount = computed(() => new Set(pastedMobiles.value).size)
   const duplicateCount = computed(() => pastedMobiles.value.length - dedupedCount.value)
 
-  const recipientCount = computed(() =>
-    form.source === "import" ? (imported.value?.valid ?? 0) : pastedMobiles.value.length,
-  )
-
-  // 预检受众口径：导入取预检后有效数，粘贴取客户端去重后数量，与服务端批内去重对齐；
-  // 黑名单与频控剔除只有服务端受理时可判定，预检不做虚假精确。
-  const previewCount = computed(() => (form.source === "import" ? recipientCount.value : dedupedCount.value))
+  const recipientCount = computed(() => pastedMobiles.value.length)
+  // 预检按去重号码数估算，黑名单剔除以受理时的结果为准。
+  const previewCount = dedupedCount
 
   const contentTooLong = computed(
     () => form.contentMode === "content" && exceedsCodePoints(form.content, CONTENT_CODE_POINT_MAX),
@@ -147,26 +117,10 @@ export function useSendDraft() {
       : Number(form.templateId) > 0 && !templateParamsTooLong.value,
   )
 
-  const testLimitExceeded = computed(
-    () => form.isTest && testSendMax.value !== null && recipientCount.value > testSendMax.value,
-  )
-
   const recipientLimitExceeded = computed(() => recipientCount.value > MAX_RECIPIENTS_PER_BATCH)
 
-  const importExpiry = computed(() =>
-    form.source === "import" && importState.value === "ready" && imported.value
-      ? Date.parse(imported.value.expires_at)
-      : null,
-  )
-  const importExpired = computed(() => importExpiry.value !== null && importExpiry.value <= nowMs.value)
   const recipientsReady = computed(
-    () =>
-      recipientCount.value > 0 &&
-      !recipientLimitExceeded.value &&
-      !testLimitExceeded.value &&
-      (form.source === "paste"
-        ? invalidMobiles.value.length === 0
-        : importState.value === "ready" && !importExpired.value),
+    () => recipientCount.value > 0 && !recipientLimitExceeded.value && invalidMobiles.value.length === 0,
   )
 
   // 严格解析选择器的上海钟面值，禁止浏览器把无效日期滚动到下个月或按本地时区解释。
@@ -183,20 +137,11 @@ export function useSendDraft() {
         (!recipientsReady.value ||
           !contentReady.value ||
           previewRejected.value ||
-          (form.category === "market" && !form.consentConfirmed) ||
           scheduleInPast.value ||
           contentTooLong.value ||
           templateParamsTooLong.value ||
-          (form.source === "import" &&
-            consumedImportId.value !== null &&
-            imported.value?.import_id === consumedImportId.value) ||
           scheduleInvalid.value)),
   )
-
-  const removedDuplicate = computed(() =>
-    form.source === "import" ? (imported.value?.duplicate ?? 0) : duplicateCount.value,
-  )
-  const removedBlacklist = computed(() => (form.source === "import" ? (imported.value?.blacklisted ?? 0) : null))
 
   function contentPayload() {
     if (form.contentMode === "content") return { content: form.content }
@@ -221,20 +166,16 @@ export function useSendDraft() {
     preview,
     contentPayload,
     previewCount,
-    recipientsReady: computed(() => recipientsReady.value && (form.source !== "paste" || !parsingMobiles.value)),
+    recipientsReady: computed(() => recipientsReady.value && !parsingMobiles.value),
     contentReady,
-    renderedTemplate,
     scheduledAtValue,
     isDisposed: () => disposed,
   })
 
-  // 表单任何实质变更（含号码文本、模板参数按下标原地编辑、导入包切换）都作废上一受理结果并轮换幂等键；
+  // 表单任何实质变更（含号码文本、模板参数按下标原地编辑）都作废上一受理结果并轮换幂等键；
   // 多源逐项浅比较，不再对 mobilesText 等大字段做全量 JSON 序列化。
-  let applyingConsumedReset = false
   watch(
     [
-      () => form.category,
-      () => form.source,
       () => form.contentMode,
       () => form.mobilesText,
       () => form.content,
@@ -242,47 +183,21 @@ export function useSendDraft() {
       () => form.signName,
       () => form.scheduleEnabled,
       () => form.scheduledAt,
-      () => form.isTest,
-      () => form.consentConfirmed,
       () => form.remark,
-      () => imported.value?.import_id ?? null,
       // 模板参数经 v-model 按下标原地修改，需按值比较；数组极小（占位符个数），序列化开销可忽略。
       () => JSON.stringify(templateParams.value),
     ],
     () => {
-      if (applyingConsumedReset) return
       if (submissionPhase.value === "response-unknown") {
         errorMessage.value = "草稿已修改，将作为新请求提交；原请求的受理结果仍未确认，修改不会撤销它。"
       }
       submissionAttempt.value = null
-      const currentImportId = imported.value?.import_id ?? null
-      if (consumedImportId.value && currentImportId === consumedImportId.value) {
-        applyingConsumedReset = true
-        imported.value = null
-        importState.value = "idle"
-        importFilename.value = ""
-        importError.value = ""
-        consumedImportNotice.value = "此导入包已用于已有批次，请重新上传后发送新批次"
-        consumedImportId.value = null
-        applyingConsumedReset = false
-      }
       draftRevision += 1
       idempotencyKey.value = newIdempotencyKey()
       sendResult.value = null
       submittedSummary.value = ""
     },
     { flush: "sync" },
-  )
-
-  watch(
-    () => form.isTest,
-    (enabled) => {
-      // 测试发送与定时互斥（服务端同样拒绝组合），勾选时清除已选时间。
-      if (enabled) {
-        form.scheduleEnabled = false
-        form.scheduledAt = ""
-      }
-    },
   )
 
   watch(
@@ -300,51 +215,9 @@ export function useSendDraft() {
     templateParams.value = template?.var_specs.map(() => "") || []
   }
 
-  function cancelInvalidDownload(): void {
-    invalidDownloadGeneration += 1
-    invalidDownloadAbort?.abort()
-    invalidDownloadAbort = null
-  }
-
-  /** 下载导入剔除清单（只含掩码与原因）；迟到响应必须仍属于快照中的导入包。 */
-  async function downloadInvalidFile(): Promise<void> {
-    const current = imported.value
-    nowMs.value = Date.now()
-    if (!current?.invalid_download_url || !current.import_id || importExpired.value) return
-    const isCurrent = captureOrigin()
-    const snapshotId = current.import_id
-    const snapshotUrl = current.invalid_download_url
-    const generation = ++invalidDownloadGeneration
-    invalidDownloadAbort?.abort()
-    const controller = new AbortController()
-    invalidDownloadAbort = controller
-    const stillCurrent = () =>
-      !disposed &&
-      isCurrent() &&
-      generation === invalidDownloadGeneration &&
-      !controller.signal.aborted &&
-      imported.value?.import_id === snapshotId
-    try {
-      const blob = await downloadImportInvalidFile(snapshotUrl, controller.signal)
-      if (!stillCurrent()) return
-      saveBlob(blob, `sms-import-${snapshotId}-invalid.csv`)
-    } catch (error) {
-      if (!stillCurrent() || isSessionAbortError(error)) return
-      errorMessage.value = errorText(error, "剔除清单下载失败")
-    }
-  }
-
   function resetFeedback(): void {
     errorMessage.value = ""
     errorAdmission.value = false
-  }
-
-  /** 切换消息类别；切回通知时撤销营销同意勾选。 */
-  function chooseCategory(category: Category): void {
-    if (busy.value || disposed) return
-    form.category = category
-    if (category === "notice") form.consentConfirmed = false
-    resetFeedback()
   }
 
   /** 粘贴号码去重并回写文本。 */
@@ -357,68 +230,11 @@ export function useSendDraft() {
     pastedMobiles.value = deduped
   }
 
-  /** 丢弃导入结果，回到待上传状态。 */
-  function resetImport(): void {
-    if (busy.value || disposed) return
-    cancelInvalidDownload()
-    imported.value = null
-    importState.value = "idle"
-    importFilename.value = ""
-    importError.value = ""
-    consumedImportId.value = null
-    consumedImportNotice.value = ""
-  }
-
-  /** 上传号码文件并由服务端解析；代际守卫丢弃被取代的迟到结果。 */
-  async function handleUpload(options: UploadRequestOptions): Promise<void> {
-    if (busy.value || disposed) return
-    const isCurrent = captureOrigin()
-    const generation = ++requestGeneration
-    cancelInvalidDownload()
-    consumedImportId.value = null
-    consumedImportNotice.value = ""
-    uploadAbort?.abort()
-    const controller = new AbortController()
-    uploadAbort = controller
-    resetFeedback()
-    importState.value = "parsing"
-    importFilename.value = options.file.name
-    importError.value = ""
-    busy.value = true
-    try {
-      const result = await uploadPhones(options.file, controller.signal)
-      if (disposed || generation !== requestGeneration || controller.signal.aborted || !isCurrent()) return
-      imported.value = result
-      importState.value = "ready"
-      form.source = "import"
-      options.onSuccess(imported.value)
-    } catch (error) {
-      if (
-        disposed ||
-        generation !== requestGeneration ||
-        controller.signal.aborted ||
-        !isCurrent() ||
-        isSessionAbortError(error)
-      ) {
-        if (!disposed && generation === requestGeneration) {
-          importState.value = "idle"
-          importFilename.value = ""
-        }
-        return
-      }
-      imported.value = null
-      importState.value = "failed"
-      importError.value = errorText(error, "号码文件解析失败")
-    } finally {
-      if (!disposed && generation === requestGeneration) busy.value = false
-    }
-  }
-
   /** 提交发送：组包携带当前幂等键，代际与草稿修订号守卫丢弃过期响应。 */
   async function submit(): Promise<void> {
     if (busy.value || disposed) return
     const retry = submissionAttempt.value
-    // 大文本粘贴后 300ms 防抖窗口内也可能点击提交：先落盘最新解析，再做禁用校验与组包。
+    // 大文本粘贴后 300ms 防抖窗口内也可能点击提交：先完成最新解析，再做禁用校验与组包。
     flushMobilesParse()
     // 即使定时器在后台被暂停，首次提交也须按当前时间检查。原请求确认沿用冻结快照。
     nowMs.value = Date.now()
@@ -434,10 +250,6 @@ export function useSendDraft() {
       errorMessage.value = "内容超过字符上限，未发送"
       return
     }
-    if (form.source === "import" && consumedImportId.value && imported.value?.import_id === consumedImportId.value) {
-      consumedImportNotice.value = "此导入包已用于已有批次，请重新上传后发送新批次"
-      return
-    }
     if (sendDisabled.value || disposed) return
     const isCurrent = captureOrigin()
     const generation = ++requestGeneration
@@ -445,18 +257,13 @@ export function useSendDraft() {
     resetFeedback()
     busy.value = true
     const payload: WebMessagePayload = retry?.payload ?? {
-      category: form.category,
+      category: "notice",
+      mobiles: [...pastedMobiles.value],
       biz_id: idempotencyKey.value,
       ...contentPayload(),
       sign_name: form.signName || undefined,
       scheduled_at: scheduledAtValue.value || undefined,
-      is_test: form.isTest,
-      consent_confirmed: form.consentConfirmed,
       remark: form.remark || undefined,
-    }
-    if (!retry) {
-      if (form.source === "import" && imported.value) payload.import_id = imported.value.import_id
-      else payload.mobiles = [...pastedMobiles.value]
     }
     submissionAttempt.value = { payload, generation }
     try {
@@ -464,13 +271,8 @@ export function useSendDraft() {
       if (disposed || generation !== requestGeneration || revision !== draftRevision || !isCurrent()) return
       sendResult.value = result
       submissionAttempt.value = null
-      if (payload.import_id && imported.value?.import_id === payload.import_id) {
-        consumedImportId.value = payload.import_id
-      }
       const scheduleText = result.scheduled_at ? formatDateTime(result.scheduled_at) : "立即受理"
-      submittedSummary.value = result.idempotent
-        ? `历史批次 · ${scheduleText}`
-        : `${payload.category === "market" ? "营销短信" : "通知短信"} · ${payload.import_id ? "文件导入" : "手工粘贴"} · ${scheduleText}`
+      submittedSummary.value = result.idempotent ? `历史批次 · ${scheduleText}` : `通知短信 · ${scheduleText}`
     } catch (error) {
       if (
         disposed ||
@@ -513,12 +315,8 @@ export function useSendDraft() {
     form.signName = ""
     form.scheduleEnabled = false
     form.scheduledAt = ""
-    form.isTest = false
-    form.consentConfirmed = false
     form.remark = ""
-    consumedImportId.value = null
-    consumedImportNotice.value = ""
-    resetImport()
+    resetFeedback()
     sendResult.value = null
     preview.value = null
     idempotencyKey.value = newIdempotencyKey()
@@ -528,11 +326,7 @@ export function useSendDraft() {
   function clearSessionDraft(): void {
     requestGeneration += 1
     clearPreviewTimer()
-    abortUpload()
     abortPreview()
-    cancelInvalidDownload()
-    consumedImportId.value = null
-    consumedImportNotice.value = ""
     busy.value = false
     resetForAnother()
     errorMessage.value = ""
@@ -546,8 +340,6 @@ export function useSendDraft() {
   function markDisposed(): void {
     disposed = true
     submissionAttempt.value = null
-    cancelInvalidDownload()
-    consumedImportId.value = null
   }
 
   const draftClock = usePolling(
@@ -558,26 +350,15 @@ export function useSendDraft() {
     {
       intervalMs: 1000,
       immediate: true,
-      enabled: () => !!scheduledAtValue.value || (importExpiry.value !== null && importExpiry.value > nowMs.value),
+      enabled: () => !!scheduledAtValue.value,
     },
   )
   draftClock.start()
 
-  function abortUpload(): void {
-    uploadAbort?.abort()
-    uploadAbort = null
-  }
-
   return {
     form,
-    imported,
-    consumedImportNotice,
     contentTooLong,
     templateParamsTooLong,
-    importState,
-    importExpired,
-    importFilename,
-    importError,
     preview,
     previewLoading,
     previewError,
@@ -596,7 +377,6 @@ export function useSendDraft() {
     templateParams,
     approvedSigns,
     loadSigns,
-    testSendMax,
     selectedTemplate,
     renderedTemplateParts,
     pastedMobiles,
@@ -605,27 +385,19 @@ export function useSendDraft() {
     duplicateCount,
     recipientCount,
     previewCount,
-    testLimitExceeded,
     recipientLimitExceeded,
     scheduleInvalid,
     scheduleInPast,
     sendDisabled,
-    removedDuplicate,
-    removedBlacklist,
     finalParts,
     riskLines,
     selectTemplate,
-    downloadInvalidFile,
-    chooseCategory,
     removeDuplicates,
-    resetImport,
-    handleUpload,
     submit,
     resetForAnother,
     clearSessionDraft,
     isDisposed,
     markDisposed,
-    abortUpload,
     abortPreview,
     clearPreviewTimer,
   }
