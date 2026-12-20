@@ -69,6 +69,7 @@ it.each(
     ),
   ),
 )("批次 $action 写响应在 $change 后隔离，失败=$failure", async ({ action, change, failure }) => {
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-30T09:00:00+08:00"))
   const pending = deferred()
   const posts: string[] = []
   let reads = 0
@@ -107,7 +108,7 @@ it.each(
   const vm = wrapper.vm as unknown as {
     selected: typeof original
     drawer: boolean
-    scheduledAt: string
+    openReschedule: () => void
     cancelSelected: () => Promise<void>
     saveReschedule: () => Promise<void>
     resendFailed: () => Promise<void>
@@ -115,7 +116,7 @@ it.each(
   }
   vm.selected = original
   vm.drawer = true
-  vm.scheduledAt = batch.scheduled_at
+  if (action === "saveReschedule") vm.openReschedule()
   const writing = isSupplement
     ? vm.supplementUncovered()
     : vm[action as "cancelSelected" | "saveReschedule" | "resendFailed"]()

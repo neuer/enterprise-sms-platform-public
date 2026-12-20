@@ -69,7 +69,7 @@ class SchedulingService:
     async def cancel(self, batch_no: str, scope: BatchAccessScope) -> None:
         batch = await self.repository.cancel(batch_no, scope)
         if batch is None:
-            raise StateConflict("仅 scheduled 批次可取消")
+            raise StateConflict("仅 scheduled 且尚未到点的批次可取消")
 
     async def reschedule(
         self,
@@ -92,4 +92,4 @@ class SchedulingService:
             approval_expire_hours=self.approval_expire_hours,
             max_schedule_ahead_days=self.max_schedule_ahead_days,
         ):
-            raise StateConflict("仅 scheduled 批次可改期")
+            raise StateConflict("仅 scheduled 且尚未到点的批次可改期，请确认新时间仍在未来")

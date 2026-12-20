@@ -98,7 +98,7 @@ describe("提交快照与草稿生命周期", () => {
     const { wrapper, vm } = await setup()
     try {
       vm.form.scheduleEnabled = true
-      vm.form.scheduledAt = "2099-01-01T12:01:00+08:00"
+      vm.form.scheduledAt = "2099-01-01 12:01:00"
       await vm.submit()
       clock.mockReturnValue(Date.parse("2099-01-01T12:02:00+08:00"))
       await vm.submit()

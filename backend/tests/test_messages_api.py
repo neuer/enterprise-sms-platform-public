@@ -86,14 +86,14 @@ async def test_scheduling_dependencies_need_no_redis_and_cancel_skips_policy(
     )
 
     cancel_service = await messages_module.get_scheduling_cancel_service(
-        messages_module.BatchAccessScope(app_id=1)
+        BatchAccessScope(app_id=1)
     )
 
     assert policy_loads == 0
     assert cancel_service.repository is repositories[0]
 
     reschedule_service = await messages_module.get_scheduling_service(
-        messages_module.BatchAccessScope(app_id=1)
+        BatchAccessScope(app_id=1)
     )
 
     assert policy_loads == 1

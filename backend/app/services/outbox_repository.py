@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from datetime import datetime
+from itertools import batched
 from typing import Literal
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
+from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.audit import AUDIT_BATCH_NO, validate_audit_payload
@@ -123,6 +126,11 @@ async def enqueue_outbox(
         },
     )
     row = result.mappings().one()
+    _check_contract(row, spec)
+    return UUID(str(row["id"]))
+
+
+def _check_contract(row: RowMapping, spec: OutboxEventSpec) -> None:
     persisted = (
         str(row["event_type"]),
         str(row["aggregate_type"]),
@@ -143,7 +151,77 @@ async def enqueue_outbox(
     )
     if persisted != expected:
         raise OutboxContractConflict("outbox dedup key contract changed")
-    return UUID(str(row["id"]))
+
+
+async def enqueue_send_ready(
+    connection: AsyncConnection,
+    specs: Iterable[OutboxEventSpec],
+    *,
+    rearm: bool,
+) -> None:
+    """在业务事务内分组登记即时发送事件，复核去重合同后才允许恢复已结束的投递。"""
+
+    for group in batched(specs, 500):
+        by_key = {spec.dedup_key: spec for spec in group}
+        if len(by_key) != len(group):
+            raise OutboxContractConflict("duplicate send outbox key")
+        for spec in group:
+            if spec.event_type not in {"batch.ready", "chunk.ready"}:
+                raise ValueError("expected immediate send event")
+        if len(group) == 1:
+            await enqueue_outbox(connection, group[0])
+        else:
+            records = []
+            for spec in group:
+                validate_spec(spec)
+                records.append({
+                    "id": str(uuid4()),
+                    "correlation_id": str(spec.correlation_id or current_correlation_id()),
+                    "dedup_key": spec.dedup_key,
+                    "event_type": spec.event_type,
+                    "aggregate_type": spec.aggregate_type,
+                    "aggregate_id": spec.aggregate_id,
+                    "task_name": spec.task_name,
+                    "queue": spec.queue,
+                    "args": spec.args,
+                    "max_attempts": spec.max_attempts,
+                })
+            result = await connection.execute(
+                text("""
+                    INSERT INTO outbox_event (
+                      id,correlation_id,dedup_key,event_type,aggregate_type,aggregate_id,
+                      task_name,queue,args,max_attempts
+                    )
+                    SELECT id,correlation_id,dedup_key,event_type,aggregate_type,aggregate_id,
+                           task_name,queue,args,max_attempts
+                    FROM jsonb_to_recordset(CAST(:records AS jsonb)) AS incoming(
+                      id uuid,correlation_id uuid,dedup_key text,event_type text,
+                      aggregate_type text,aggregate_id text,task_name text,
+                      queue text,args jsonb,max_attempts smallint
+                    )
+                    ORDER BY dedup_key
+                    ON CONFLICT(dedup_key) DO UPDATE SET dedup_key=outbox_event.dedup_key
+                    RETURNING dedup_key,event_type,aggregate_type,aggregate_id,
+                              task_name,queue,args,max_attempts
+                """),
+                {"records": json.dumps(records, separators=(",", ":"))},
+            )
+            for row in result.mappings():
+                _check_contract(row, by_key.pop(str(row["dedup_key"])))
+            if by_key:
+                raise OutboxContractConflict("incomplete send outbox write")
+        if rearm:
+            await connection.execute(
+                text("""
+                    UPDATE outbox_event SET state='pending',next_attempt_at=now(),
+                      attempts=0,failure_count=0,lease_id=NULL,lease_expires_at=NULL,
+                      last_error=NULL,completed_at=NULL,updated_at=now()
+                    WHERE dedup_key=ANY(CAST(:keys AS text[]))
+                      AND event_type IN ('batch.ready','chunk.ready')
+                      AND state IN ('completed','dead')
+                """),
+                {"keys": [spec.dedup_key for spec in group]},
+            )
 
 
 class SqlOutboxRepository(SqlRepositoryBase):

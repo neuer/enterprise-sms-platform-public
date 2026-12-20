@@ -865,7 +865,7 @@ describe("人工发送工作台", () => {
     }
     vm.form.mobilesText = "13800138000\n13800138001"
     vm.form.content = "维护通知"
-    vm.form.scheduledAt = "2026-08-20T09:00:00+08:00"
+    vm.form.scheduledAt = "2026-08-20 09:00:00"
     vm.form.isTest = true
     await wrapper.vm.$nextTick()
 

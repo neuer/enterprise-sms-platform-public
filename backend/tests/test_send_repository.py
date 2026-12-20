@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import inspect
+import json
 import re
-from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from celery.exceptions import CeleryError
+from kombu.exceptions import KombuError  # type: ignore[import-untyped]
+from redis.exceptions import RedisError
 
 import app.tasks.send_repository as send_repository_module
+from app.services import outbox_repository
 from app.services.pipeline import InFlightLimitExceeded
 from app.services.send_inflight import InFlightInvariantViolation
 from app.tasks import celery_app
@@ -62,7 +66,7 @@ def chunk_store() -> SqlChunkStore:
                 redis_control_url="redis://unused",
             ),
         ),
-        redis=object(),
+        redis=FakeRedis(),
     )
 
 
@@ -101,7 +105,7 @@ async def test_payload_carries_persisted_retry_count(parent_chunk_id: int | None
                 redis_control_url="redis://unused",
             ),
         ),
-        redis=object(),
+        redis=FakeRedis(),
     )
     connection = _sequence_connection(
         [
@@ -162,7 +166,7 @@ async def test_payload_decrypts_pending_phones_without_recipient_filter() -> Non
                 redis_control_url="redis://unused",
             ),
         ),
-        redis=object(),
+        redis=FakeRedis(),
     )
     connection = _sequence_connection(
         [
@@ -239,7 +243,7 @@ async def test_prepare_existing_chunks_atomically_moves_queued_batch_to_sending(
         return None
 
     monkeypatch.setattr(store, "_payload", unexpected_payload)
-    monkeypatch.setattr(send_repository_module, "enqueue_outbox", capture)
+    monkeypatch.setattr(outbox_repository, "enqueue_outbox", capture)
 
     assert await store.prepare_chunks("batch-1", 500) == ([8], "bulk")
     assert "retry_not_before<=now()" in connection.calls[1][0]
@@ -255,15 +259,27 @@ async def test_prepare_existing_chunks_atomically_moves_queued_batch_to_sending(
     rearm_sql, rearm_params = connection.calls[3]
     assert "state='pending'" in rearm_sql
     assert "state IN ('completed','dead')" in rearm_sql
-    assert rearm_params == {"dedup_key": "chunk.ready:8"}
+    assert rearm_params == {"keys": ["chunk.ready:8"]}
 
 
 @pytest.mark.asyncio
 async def test_prepare_chunks_plans_ten_thousand_numbers_without_decrypt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    created_at = datetime(2026, 9, 3, 12, 0, tzinfo=UTC)
-    messages = [{"id": index, "created_at": created_at} for index in range(1, 10001)]
+    ids = list(range(101, 121))
+    events = [
+        {
+            "dedup_key": f"chunk.ready:{chunk_id}",
+            "event_type": "chunk.ready",
+            "aggregate_type": "sms_chunk",
+            "aggregate_id": str(chunk_id),
+            "task_name": "app.tasks.send.process_chunk",
+            "queue": "realtime",
+            "args": [chunk_id],
+            "max_attempts": 12,
+        }
+        for chunk_id in ids
+    ]
     results: list[FakeResult] = [
         FakeResult(
             {
@@ -273,43 +289,37 @@ async def test_prepare_chunks_plans_ten_thousand_numbers_without_decrypt(
                 "app_id": 7,
                 "usage_reservation_id": None,
                 "segments": 1,
+                "total": 10000,
             }
         ),
         FakeResult(scalars=[]),
         FakeResult(scalar=0),
-        FakeResult(rows=messages),
+        FakeResult({"chunk_ids": ids, "recipients": 10000, "assigned": 10000}),
+        FakeResult(),
+        FakeResult(scalar=200),
+        FakeResult(),
+        FakeResult(rows=list(reversed(events))),
+        FakeResult(),
     ]
-    for chunk_id in range(101, 121):
-        results.append(FakeResult(scalar=chunk_id))
-        results.append(FakeResult())
-        results.append(FakeResult())
-    results.append(FakeResult())
-    results.append(FakeResult(scalar=20))
-    results.append(FakeResult(scalar=200))
-    results.append(FakeResult())
-    results.extend(FakeResult() for _ in range(20))
     connection = _sequence_connection(results)
     store = chunk_store()
     monkeypatch.setattr(store, "_engine", lambda: FakeEngine(connection))
-    enqueued: list[Any] = []
 
     async def unexpected_payload(*_args: object) -> object:
         raise AssertionError("prepare_chunks 不得解密万级号码")
 
-    async def capture(_connection: object, spec: object, **_kwargs: object) -> object:
-        enqueued.append(spec)
-        return None
-
     monkeypatch.setattr(store, "_payload", unexpected_payload)
-    monkeypatch.setattr(send_repository_module, "enqueue_outbox", capture)
 
     chunk_ids, lane = await store.prepare_chunks("a" * 32, 500)
 
     assert lane == "realtime"
-    assert chunk_ids == list(range(101, 121))
-    assert [spec.aggregate_id for spec in enqueued] == [
-        str(chunk_id) for chunk_id in chunk_ids
-    ]
+    assert chunk_ids == ids
+    assert len(connection.calls) == 9
+    assert "ORDER BY id,created_at" in connection.calls[3][0]
+    assert "m.created_at=n.created_at" in connection.calls[3][0]
+    records = json.loads(cast(dict[str, str], connection.calls[-2][1])["records"])
+    assert [{key: item[key] for key in events[0]} for item in records] == events
+    assert connection.calls[-1][1] == {"keys": [item["dedup_key"] for item in events]}
     assert all("phone_enc" not in sql for sql, _params in connection.calls)
     assert all("send_content_enc" not in sql for sql, _params in connection.calls)
     assert all("phone_hmac" not in sql for sql, _params in connection.calls)
@@ -567,7 +577,9 @@ async def test_submitted_and_uncertain_transitions_clear_submitting_timestamp(
     assert "submitting_since=NULL" in connection.calls[0][0]
     assert "RETURNING batch_id" in connection.calls[0][0]
     assert connection.calls[1][1] == {"id": 7, "batch_id": 11}
-    task_pseudonym = str(connection.calls[0][1]["task_id"])
+    task_params = connection.calls[0][1]
+    assert isinstance(task_params, dict)
+    task_pseudonym = str(task_params["task_id"])
     assert len(task_pseudonym) == 64
     assert "task-1" not in task_pseudonym
 
@@ -1011,9 +1023,9 @@ async def test_delay_exhaustion_fails_submitting_chunk(
     "broker_error",
     [
         OSError("broker socket closed"),
-        send_repository_module.CeleryError("celery publish failed"),
-        send_repository_module.KombuError("kombu transport failed"),
-        send_repository_module.RedisError("redis broker unavailable"),
+        CeleryError("celery publish failed"),
+        KombuError("kombu transport failed"),
+        RedisError("redis broker unavailable"),
     ],
 )
 async def test_enqueue_retry_swallows_broker_errors_after_retrying_commit(

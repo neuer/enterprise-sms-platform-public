@@ -27,6 +27,7 @@ import {
 } from "../lib/batchDisplay"
 import { useConfirmActions } from "../lib/confirm"
 import { formatNumber } from "../lib/format"
+import ScheduleDateTimePicker from "../components/ScheduleDateTimePicker.vue"
 import { formatDateTime, formatDateTimeMinute, SHANGHAI_CIVIL_VALUE_FORMAT } from "../lib/time"
 import { useBatchResendOps } from "./batch/useBatchResendOps"
 import { useBatchScheduleOps } from "./batch/useBatchScheduleOps"
@@ -130,6 +131,8 @@ const {
 const {
   detailUnconfirmed,
   canScheduleOps,
+  detailRefreshPending,
+  scheduleError,
   cancelling,
   rescheduling,
   rescheduleOpen,
@@ -159,6 +162,7 @@ async function openBatch(item: BatchItem): Promise<void> {
   const isCurrent = captureCurrent()
   drawer.value = true
   resetDetailFlags()
+  detailRefreshPending.value = true
   selected.value = item
   details.value = []
   detailTotal.value = 0
@@ -170,7 +174,10 @@ async function openBatch(item: BatchItem): Promise<void> {
     selected.value = batch
   } catch (error) {
     if (signal.aborted || token !== openToken || !isCurrent() || isSessionAbortError(error)) return
+    detailUnconfirmed.value = true
     ElMessage.error(errorText(error, "批次详情加载失败"))
+  } finally {
+    if (token === openToken) detailRefreshPending.value = false
   }
 }
 
@@ -179,9 +186,17 @@ function filterDetails(): void {
   void loadDetails()
 }
 
+const canWriteWebBatch = computed(
+  () =>
+    drawer.value &&
+    canWrite.value &&
+    !detailUnconfirmed.value &&
+    !detailRefreshPending.value &&
+    selected.value?.channel === "web",
+)
 const canResendFailed = computed(() => {
   const batch = selected.value
-  if (!canWrite.value || detailUnconfirmed.value || batch?.channel !== "web") return false
+  if (!canWriteWebBatch.value || !batch) return false
   if (batch.can_resend_failed === false) return false
   if (batch.can_resend_failed === true) return true
   return (batch.failed ?? 0) > 0
@@ -191,7 +206,7 @@ const { resending, resendChild, resendFailed, supplementUncovered } = useBatchRe
   selected,
   drawer,
   canResendFailed,
-  detailUnconfirmed,
+  canWriteWebBatch,
   openToken: () => openToken,
   refreshSelected: retrySelectedRead,
 })
@@ -241,12 +256,18 @@ onSessionClearing(
   { runOnDispose: true },
 )
 
-watch(drawer, (open) => {
-  if (!open) {
-    cancelDetails()
-    batchRead.cancel()
-  }
-})
+watch(
+  drawer,
+  (open) => {
+    if (!open) {
+      ++openToken
+      rescheduleOpen.value = false
+      cancelDetails()
+      batchRead.cancel()
+    }
+  },
+  { flush: "sync" },
+)
 </script>
 
 <template>
@@ -513,7 +534,7 @@ watch(drawer, (open) => {
     :details="details"
     :detail-total="detailTotal"
     :details-loading="detailsLoading"
-    :can-write="canWrite"
+    :can-write="canWrite && !detailRefreshPending"
     :can-decrypt="canDecrypt"
     :can-schedule-ops="canScheduleOps"
     :can-resend-failed="canResendFailed"
@@ -530,22 +551,23 @@ watch(drawer, (open) => {
     @filter-details="filterDetails"
     @detail-page-change="loadDetails"
   />
-  <el-dialog v-model="rescheduleOpen" title="批次改期" width="min(480px, 92vw)"
-    ><el-date-picker
+  <el-dialog v-model="rescheduleOpen" title="批次改期" width="min(480px, 92vw)">
+    <ScheduleDateTimePicker
       v-model="scheduledAt"
-      type="datetime"
-      popper-class="qingluan-date-popper"
-      value-format="YYYY-MM-DDTHH:mm:ss+08:00"
-      placeholder="选择新的发送时间"
-    /><template #footer
-      ><el-button @click="rescheduleOpen = false">取消</el-button
-      ><el-button
+      :disabled="rescheduling || !canScheduleOps"
+      placeholder="新的发送时间（上海时间）"
+      label="新的发送时间（上海时间）"
+    />
+    <el-alert v-if="scheduleError" :title="scheduleError" type="warning" :closable="false" />
+    <template #footer>
+      <el-button @click="rescheduleOpen = false">取消</el-button>
+      <el-button
         type="primary"
         :loading="rescheduling"
-        :disabled="!scheduledAt || rescheduling"
+        :disabled="!!scheduleError || !canScheduleOps || rescheduling"
         @click="saveReschedule"
         >确认改期</el-button
-      ></template
-    ></el-dialog
-  >
+      >
+    </template>
+  </el-dialog>
 </template>

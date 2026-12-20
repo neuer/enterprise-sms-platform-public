@@ -197,7 +197,8 @@
   background: var(--surface-soft);
 }
 
-.qingluan-date-popper .el-date-table td.today .el-date-table-cell__text {
+.qingluan-date-popper:where(:not(.schedule-popper)) .el-date-table td.today .el-date-table-cell__text,
+.schedule-popper .el-date-table td.shanghai-today .el-date-table-cell__text {
   color: var(--verdi-text);
   font-weight: 650;
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--verdi) 58%, transparent) inset;

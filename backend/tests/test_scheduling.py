@@ -156,13 +156,18 @@ class _Engine:
 
 
 @pytest.mark.asyncio
-async def test_reschedule_audit_uses_shanghai_text_and_keeps_aware_column() -> None:
+async def test_reschedule_audit_uses_shanghai_text_and_keeps_aware_column(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     scheduled_at = datetime(2026, 7, 12, 0, 30, tzinfo=UTC)
     connection = _Connection(
-        {"id": 9, "channel": "web", "category": "notice", "had_approval": True},
+        {
+            "id": 9, "channel": "web", "category": "notice", "had_approval": True,
+            "dept": "业务部", "total": 15,
+        },
     )
     repository = SqlSchedulingRepository()
-    repository._engine = lambda: _Engine(connection)  # type: ignore[method-assign]
+    monkeypatch.setattr(repository, "_engine", lambda: _Engine(connection))
 
     with pytest.raises(RuntimeError, match="synthetic audit failure"):
         await repository.reschedule(
@@ -197,13 +202,15 @@ async def test_reschedule_audit_uses_shanghai_text_and_keeps_aware_column() -> N
 
 
 @pytest.mark.asyncio
-async def test_reschedule_without_reapproval_still_types_the_audit_clock() -> None:
+async def test_reschedule_without_reapproval_still_types_the_audit_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     scheduled_at = datetime(2026, 10, 23, 16, 0, tzinfo=UTC) + timedelta(0)
     connection = _Connection(
         {"id": 3, "channel": "api", "category": "notice", "had_approval": False}
     )
     repository = SqlSchedulingRepository()
-    repository._engine = lambda: _Engine(connection)  # type: ignore[method-assign]
+    monkeypatch.setattr(repository, "_engine", lambda: _Engine(connection))
     raised = False
     try:
         await repository.reschedule(
@@ -220,13 +227,15 @@ async def test_reschedule_without_reapproval_still_types_the_audit_clock() -> No
 
 
 @pytest.mark.asyncio
-async def test_market_reschedule_uses_the_next_window_immediately() -> None:
+async def test_market_reschedule_uses_the_next_window_immediately(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     requested = datetime(2026, 10, 26, 21, 24, 37, tzinfo=ZoneInfo("Asia/Shanghai"))
     connection = _Connection(
         {"id": 11, "channel": "web", "category": "market", "had_approval": False}
     )
     repository = SqlSchedulingRepository()
-    repository._engine = lambda: _Engine(connection)  # type: ignore[method-assign]
+    monkeypatch.setattr(repository, "_engine", lambda: _Engine(connection))
     with pytest.raises(RuntimeError, match="synthetic audit failure"):
         await repository.reschedule(
             "c" * 32,

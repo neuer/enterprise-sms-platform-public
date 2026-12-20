@@ -7,10 +7,15 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.services.idempotency import IdempotencyClaimRow, IdempotencyConflict
 
+# 审批通过或到点领取时营销窗口可能再次顺延。发送 worker 无权改写原映射，
+# 读结果、抢占和清理都要在原期限之外核对批次最终排期，不能仅依赖首次受理值。
+SCHEDULED_RESULT_EXPIRY_SQL = "b.scheduled_at + interval '7 days'"
+
 # 仅可解释的已完成事实允许退役；未知状态及缺失关联事实保守保留。
-RESULT_WORK_PROTECTED_SQL = """
+RESULT_WORK_PROTECTED_SQL = f"""
 (
   b.id IS NULL
+  OR (b.scheduled_at IS NOT NULL AND {SCHEDULED_RESULT_EXPIRY_SQL} > now())
   OR b.status NOT IN ('completed','rejected','expired','cancelled')
   OR EXISTS (
     SELECT 1 FROM sms_chunk c WHERE c.batch_id=b.id

@@ -35,6 +35,7 @@ from app.services.idempotency_claim_sql import (
 from app.services.idempotency_lifecycle import (
     CLAIM_RESULT_SQL,
     IDEMPOTENCY_LIVE_SQL,
+    SCHEDULED_RESULT_EXPIRY_SQL,
     claim_row_from_mapping,
     reclaim_completed_result,
     require_completed_result,
@@ -664,11 +665,14 @@ class SqlPipelineStore(SqlRepositoryBase):
         async with self._engine().connect() as connection:
             result = await connection.execute(
                 text(
-                    """
+                    f"""
                         SELECT b.batch_no, b.total, b.removed_duplicate,
                                b.removed_blacklist, b.removed_freq, b.segments,
                                b.quota_cost, b.status, b.deferred_reason,
-                               b.scheduled_at, i.expires_at
+                               b.scheduled_at,
+                               CASE WHEN i.expires_at IS NOT NULL
+                                 THEN GREATEST(i.expires_at, {SCHEDULED_RESULT_EXPIRY_SQL})
+                               END AS expires_at
                         FROM sms_batch b
                         LEFT JOIN idempotency_record i ON i.batch_id=b.id
                         WHERE b.batch_no=:batch_no

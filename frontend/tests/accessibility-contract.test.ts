@@ -151,17 +151,17 @@ describe("无障碍样式契约", () => {
   })
 
   it("所有日期选择器都挂载统一弹层主题", () => {
-    const pickerCount = datePickerViews.reduce(
-      (total, source) => total + (source.match(/<el-date-picker\b/g)?.length ?? 0),
-      0,
-    )
-    const themedPickerCount = datePickerViews.reduce(
-      (total, source) => total + (source.match(/popper-class="qingluan-date-popper"/g)?.length ?? 0),
-      0,
-    )
-
-    expect(pickerCount).toBe(7)
-    expect(themedPickerCount).toBe(pickerCount)
+    const shared = readFileSync(resolve(process.cwd(), "src/components/ScheduleDateTimePicker.vue"), "utf8")
+    expect(shared).toContain("<ElDatePickerPanel")
+    expect(shared).toMatch(/<el-popover\b[^>]*popper-class="[^"]*\bqingluan-date-popper\b[^"]*"/)
+    expect(shared).toContain(':aria-label="label"')
+    const views = datePickerViews.join("\n")
+    const regular = views.match(/<el-date-picker\b[\s\S]*?\/>/g) ?? []
+    const scheduling = views.match(/<ScheduleDateTimePicker\b[\s\S]*?\/>/g) ?? []
+    expect(regular.length + scheduling.length).toBe(7)
+    expect(scheduling).toHaveLength(2)
+    for (const picker of regular) expect(picker).toContain('popper-class="qingluan-date-popper"')
+    for (const picker of scheduling) expect(picker).toMatch(/\blabel="[^"]+上海时间[^"]*"/)
   })
 
   it("日期选择器使用统一的输入、范围和选中态", () => {

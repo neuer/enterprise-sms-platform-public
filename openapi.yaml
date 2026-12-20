@@ -284,7 +284,7 @@ paths:
   /api/v1/messages/batches/{batch_no}/cancel:
     post:
       tags: [messages]
-      summary: 取消定时批次（仅 scheduled 状态）
+      summary: 取消尚未到点的定时批次（仅 scheduled 状态）
       security: [{ ApiKeyAuth: [] }, { BearerAuth: [] }]
       parameters:
         - { name: batch_no, in: path, required: true, schema: { type: string } }
@@ -297,7 +297,7 @@ paths:
   /api/v1/messages/batches/{batch_no}/reschedule:
     post:
       tags: [messages]
-      summary: 修改定时批次发送时间（仅 scheduled；已有审批记录的 Web 批次改期后重新审批）
+      summary: 修改尚未到点的定时批次发送时间（仅 scheduled；已有审批记录的 Web 批次改期后重新审批）
       security: [{ ApiKeyAuth: [] }, { BearerAuth: [] }]
       parameters:
         - { name: batch_no, in: path, required: true, schema: { type: string } }

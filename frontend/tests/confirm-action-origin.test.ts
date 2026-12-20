@@ -8,6 +8,12 @@ import type { BatchItem } from "../src/api/queries"
 const api = vi.hoisted(() => ({
   cancelBatch: vi.fn(),
   getBatch: vi.fn(),
+  previewResendSupplement: vi.fn().mockResolvedValue({
+    intent_id: "preview-1",
+    covered_failed: 2,
+    uncovered_failed: 1,
+  }),
+  confirmResendSupplement: vi.fn().mockResolvedValue({ batch_no: "child", status: "queued" }),
   resendFailedBatch: vi.fn().mockResolvedValue({
     batch_no: "new",
     resend_of: "original",
@@ -49,13 +55,28 @@ import type { ManagedUser } from "../src/api/users"
 import type { ManagedApp } from "../src/api/apps"
 import BatchView from "../src/views/BatchView.vue"
 
+function scheduledTarget(batch_no: string): BatchItem {
+  return {
+    batch_no,
+    status: "scheduled",
+    scheduled_at: new Date(Date.now() + 3600000).toISOString(),
+    channel: "web",
+    category: "notice",
+    content: "定时批次回归通知",
+    failed: 1,
+  } as BatchItem
+}
+
 afterEach(() => {
   vi.restoreAllMocks()
   vi.clearAllMocks()
 })
 it.each(
-  (["cancelSelected", "resendFailed"] as const).flatMap((action) =>
-    ["target", "session", "dispose", "unchanged"].map((change) => ({ action, change })),
+  (["cancelSelected", "resendFailed", "supplementUncovered"] as const).flatMap((action) =>
+    ["target", "session", "dispose", "drawer", "permission", "refresh", "unchanged"].map((change) => ({
+      action,
+      change,
+    })),
   ),
 )("批次操作 $action 在 $change 后保持目标", async ({ action, change }) => {
   const pinia = createPinia()
@@ -65,10 +86,17 @@ it.each(
   await flushPromises()
   const vm = wrapper.vm as unknown as {
     selected: BatchItem
+    drawer: boolean
+    detailRefreshPending: boolean
     cancelSelected: () => Promise<void>
     resendFailed: () => Promise<void>
+    supplementUncovered: () => Promise<void>
   }
-  vm.selected = { batch_no: "original", status: "scheduled", channel: "web", failed: 1 } as BatchItem
+  vm.drawer = true
+  vm.selected = scheduledTarget("original")
+  if (action !== "cancelSelected") vm.selected.status = "completed"
+  if (action === "supplementUncovered") vm.selected.resend_block_reason = "supplement_required"
+  api.getBatch.mockResolvedValue(vm.selected)
   let resolve!: (value: never) => void
   vi.spyOn(ElMessageBox, "confirm").mockImplementation(
     () =>
@@ -77,8 +105,12 @@ it.each(
       }) as never,
   )
   const pending = vm[action]()
-  if (change === "target")
-    vm.selected = { batch_no: "replacement", status: "scheduled", channel: "web", failed: 1 } as BatchItem
+  await flushPromises()
+  expect(ElMessageBox.confirm).toHaveBeenCalledTimes(1)
+  if (change === "drawer") vm.drawer = false
+  if (change === "permission") useSessionStore().role = "approver"
+  if (change === "refresh") vm.detailRefreshPending = true
+  if (change === "target") vm.selected = scheduledTarget("replacement")
   if (change === "session") {
     useSessionStore().clear()
     useSessionStore().role = "admin"
@@ -86,11 +118,14 @@ it.each(
   if (change === "dispose") wrapper.unmount()
   resolve("confirm" as never)
   await pending
-  if (change === "unchanged")
-    expect(action === "cancelSelected" ? api.cancelBatch : api.resendFailedBatch).toHaveBeenCalledWith("original")
-  else {
+  if (change === "unchanged") {
+    if (action === "supplementUncovered")
+      expect(api.confirmResendSupplement).toHaveBeenCalledWith("original", "preview-1")
+    else expect(action === "cancelSelected" ? api.cancelBatch : api.resendFailedBatch).toHaveBeenCalledWith("original")
+  } else {
     expect(api.cancelBatch).not.toHaveBeenCalled()
     expect(api.resendFailedBatch).not.toHaveBeenCalled()
+    expect(api.confirmResendSupplement).not.toHaveBeenCalled()
   }
   if (change !== "dispose") wrapper.unmount()
 })
@@ -226,9 +261,11 @@ it("真实批次确认在强制下线后立即消失，后续新确认不被全�
   await flushPromises()
   const vm = wrapper.vm as unknown as {
     selected: BatchItem
+    drawer: boolean
     cancelSelected: () => Promise<void>
   }
-  vm.selected = { batch_no: "original", status: "scheduled", channel: "web", failed: 1 } as BatchItem
+  vm.drawer = true
+  vm.selected = scheduledTarget("original")
   const pending = vm.cancelSelected()
   await nextTick()
   expect(document.body.textContent).toContain("取消批次 original")
@@ -239,7 +276,8 @@ it("真实批次确认在强制下线后立即消失，后续新确认不被全�
   expect(closeAll).not.toHaveBeenCalled()
 
   useSessionStore().role = "admin"
-  vm.selected = { batch_no: "fresh", status: "scheduled", channel: "web", failed: 1 } as BatchItem
+  vm.drawer = true
+  vm.selected = scheduledTarget("fresh")
   const next = vm.cancelSelected()
   await nextTick()
   expect(document.body.textContent).toContain("fresh")

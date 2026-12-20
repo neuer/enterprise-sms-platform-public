@@ -398,6 +398,7 @@ describe("批次与号码查询", () => {
   })
 
   it("定时批次详情提供取消和改期并调用现有后端端点", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-07-12T09:00:00+08:00"))
     const batch = {
       batch_no: "BATCH-SCHEDULED",
       category: "market",
@@ -454,6 +455,7 @@ describe("批次与号码查询", () => {
   })
 
   it("批次改期需两段式确认，成功提示带审计后缀", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-07-12T09:00:00+08:00"))
     const batch = {
       batch_no: "BATCH-SCHEDULED",
       category: "market",
@@ -501,10 +503,8 @@ describe("批次与号码查询", () => {
 
     await wrapper.get("[data-testid='reschedule-batch']").trigger("click")
     await flushPromises()
-    const picker = wrapper
-      .findAllComponents({ name: "ElDatePicker" })
-      .find((item) => item.props("type") === "datetime")!
-    picker.vm.$emit("update:modelValue", "2026-07-15T08:00:00+08:00")
+    const picker = wrapper.get<HTMLInputElement>('input[aria-label="新的发送时间（上海时间）"]')
+    await picker.setValue("2026-07-15 08:00:00")
     await flushPromises()
     const confirmButton = wrapper.findAll("button").find((item) => item.text() === "确认改期")!
     await confirmButton.trigger("click")
