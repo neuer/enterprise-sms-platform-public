@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from app.core.auth.accounts import SecurityPrincipal
-from app.core.sensitive_text import reject_phone_in_text
+from app.core.sensitive_text import mask_phone_in_text, reject_phone_in_text
 from app.services.alert import alert_reference
 
 
@@ -51,8 +51,6 @@ class ApprovalRepository(Protocol):
         expected_generation: int,
     ) -> ApprovalCase | None: ...
 
-    async def expire_due(self) -> list[ApprovalCase]: ...
-
 
 class ApprovalAlertPort(Protocol):
     async def emit(
@@ -85,13 +83,8 @@ def requires_approval(
 
 
 class ApprovalService:
-    def __init__(
-        self,
-        repository: ApprovalRepository,
-        alerts: ApprovalAlertPort,
-    ) -> None:
+    def __init__(self, repository: ApprovalRepository) -> None:
         self.repository = repository
-        self.alerts = alerts
 
     async def decide(
         self,
@@ -130,16 +123,16 @@ class ApprovalService:
             raise StateConflict("审批单状态冲突")
         return decided
 
-    async def expire_due(self) -> int:
-        expired = await self.repository.expire_due()
-        for case in expired:
-            reference, reference_detail = alert_reference("batch_no", case.batch_no)
-            await self.alerts.emit(
-                alert_type="approval_expired",
-                level="info",
-                title="短信审批已过期关闭",
-                detail={**reference_detail, "dept": case.dept},
-                dedup_key=f"approval_expired:{reference}",
-                dedup_hours=48,
-            )
-        return len(expired)
+
+async def notify_approval_expired(case: ApprovalCase, alerts: ApprovalAlertPort) -> None:
+    """在过期事务内登记通知，历史部门快照中的号码不进入告警。"""
+
+    reference, reference_detail = alert_reference("batch_no", case.batch_no)
+    await alerts.emit(
+        alert_type="approval_expired",
+        level="info",
+        title="短信审批已过期关闭",
+        detail={**reference_detail, "dept": mask_phone_in_text(case.dept)},
+        dedup_key=f"approval_expired:{reference}",
+        dedup_hours=48,
+    )

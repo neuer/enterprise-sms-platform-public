@@ -15,7 +15,6 @@ from app.core.audit import audited
 from app.core.client_ip import trusted_client_ip
 from app.core.errors import ApiError
 from app.core.query_bounds import PAGE_MAX
-from app.services.alert_repository import SqlAlertService
 from app.services.approval import ApprovalService, SelfApprovalDenied, StateConflict
 from app.services.approval_repository import SqlApprovalRepository
 from app.services.crypto import CryptoService
@@ -88,7 +87,6 @@ async def get_approval_service(_actor: ApproverActor) -> ApprovalService:
     settings = get_settings()
     return ApprovalService(
         SqlApprovalRepository(settings, CryptoService.from_settings(settings)),
-        SqlAlertService(settings),
     )
 
 

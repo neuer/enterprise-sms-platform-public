@@ -34,11 +34,6 @@ REUSER_LOGIN = OLD_LOGIN
 BATCH_NO = "c" * 32
 
 
-class _UnusedPort:
-    async def __getattr__(self, _name: str) -> None:
-        raise AssertionError("本人审批必须在产生副作用前被拒绝")
-
-
 def _filters() -> ExportFilterSet:
     return ExportFilterSet(None, None, None, None, None, None, (), "平台部")
 
@@ -369,7 +364,7 @@ async def test_stable_principal_survives_rename_and_blocks_login_reuse(
             correlation_scope(uuid4()),
             pytest.raises(SelfApprovalDenied),
         ):
-            await ApprovalService(approval_repository, cast(Any, _UnusedPort())).decide(
+            await ApprovalService(approval_repository).decide(
                 approval_id,
                 action="approve",
                 principal=ad_principal,

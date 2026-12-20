@@ -111,13 +111,9 @@ async def test_blacklist_and_approval_reject_phone_embedded_in_metadata() -> Non
             self.transitioned = True
             return await self.get(3)
 
-    class Noop:
-        async def emit(self, **_: object) -> None:
-            return None
-
     approval_repository = ApprovalRepository()
     with pytest.raises(ValueError, match="不得包含手机号"):
-        await ApprovalService(approval_repository, Noop()).decide(
+        await ApprovalService(approval_repository).decide(
             3,
             action="reject",
             principal=approver,

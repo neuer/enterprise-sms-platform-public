@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { formatNumber } from "../lib/format"
 import { triggerRule, formatSegments } from "../lib/approvalText"
-import { APPROVAL_REASON_MAX } from "../lib/approvalReview"
+import { APPROVAL_REASON_MAX, approvalWindow, captureReview, reviewDrifted } from "../lib/approvalReview"
 import { codePointLength, exceedsCodePoints } from "../lib/codePoints"
 
-import { computed, ref } from "vue"
+import { computed, ref, watchEffect } from "vue"
 
 import { ClickOutside as vClickOutside } from "element-plus"
 import { vRowActivate } from "../lib/directives"
@@ -29,6 +29,7 @@ const props = defineProps<{
   loading: boolean
   decidingId: number | null
   currentAccountId: number
+  canApprove: boolean
 }>()
 
 const emit = defineEmits<{
@@ -48,6 +49,7 @@ function scheduleChip(item: ApprovalListItem): string {
 }
 
 interface Countdown {
+  open: boolean
   text: string
   caption: string
   level: "normal" | "soon" | "urgent" | "expired" | "unknown"
@@ -55,20 +57,19 @@ interface Countdown {
 
 /** 由 expires_at 与父级 1s tick 计算剩余有效期；服务端到期会关闭单据，过期态仅作防御展示。 */
 function countdownOf(item: ApprovalListItem): Countdown {
-  if (!item.expires_at) return { text: "—", caption: "有效期暂不可用", level: "unknown" }
-  const remaining = new Date(item.expires_at).getTime() - props.now
-  if (Number.isNaN(remaining)) return { text: "—", caption: "有效期暂不可用", level: "unknown" }
-  if (remaining <= 0) return { text: "已临期截止", caption: "等待服务端过期关闭", level: "expired" }
+  const { remaining, open } = approvalWindow(item, props.now)
+  if (Number.isNaN(remaining)) return { open, text: "—", caption: "有效期暂不可用", level: "unknown" }
+  if (remaining <= 0) return { open, text: "已截止", caption: "等待系统关闭", level: "expired" }
   const text = formatDurationHms(remaining)
   const level = remaining < URGENT_THRESHOLD_MS ? "urgent" : remaining < SOON_THRESHOLD_MS ? "soon" : "normal"
-  return { text, caption: "后过期", level }
+  return { open, text, caption: "后过期", level }
 }
 
 /** 倒计时随父级 now 变化一次算全表；行模板只查表，不再每行重复解析 Date。 */
 const countdownMap = computed(() => new Map(props.items.map((item) => [item.id, countdownOf(item)])))
 
 function rowCountdown(item: ApprovalListItem): Countdown {
-  return countdownMap.value.get(item.id) ?? { text: "—", caption: "有效期暂不可用", level: "unknown" }
+  return countdownMap.value.get(item.id) ?? { open: false, text: "—", caption: "有效期暂不可用", level: "unknown" }
 }
 
 function rowClass(item: ApprovalListItem): Record<string, boolean> {
@@ -126,7 +127,8 @@ function toggleQuick(item: ApprovalListItem, action: ApprovalAction): void {
     closeQuick()
     return
   }
-  quickTarget.value = { id: item.id, action, item }
+  if (!props.canApprove || !approvalWindow(item, Date.now()).open) return
+  quickTarget.value = { id: item.id, action, item: { ...item } }
   quickReason.value = ""
 }
 
@@ -134,6 +136,20 @@ function closeQuick(): void {
   quickTarget.value = null
   quickReason.value = ""
 }
+
+// 轮询移除或替换申请后立即丢弃旧意见，原行再次出现也不能恢复旧确认。
+watchEffect(() => {
+  const item = quickTarget.value?.item
+  if (!item) return
+  if (
+    props.status !== "pending" ||
+    !props.canApprove ||
+    isMine(item) ||
+    !rowCountdown(item).open ||
+    reviewDrifted(captureReview(item), props.items)
+  )
+    closeQuick()
+})
 
 /** 受控 Popover 的兜底关闭：点击行操作区以外（含其它行、页面空白）收起；
    操作区内部点击仍走引用按钮的 toggle 语义，避免 mousedown 先行关闭又被 click 重开。 */
@@ -144,6 +160,7 @@ function onQuickClickOutside(event: MouseEvent): void {
 
 const quickConfirmDisabled = computed(() => {
   if (props.decidingId !== null || quickTarget.value === null) return true
+  if (!props.canApprove || !rowCountdown(quickTarget.value.item).open) return true
   const reason = quickReason.value.trim()
   if (quickTarget.value.action === "reject" && !reason) return true
   return exceedsCodePoints(reason, APPROVAL_REASON_MAX)
@@ -156,7 +173,7 @@ function confirmQuick(item: ApprovalListItem): void {
   const action = target.action
   const reason = quickReason.value.trim() || undefined
   closeQuick()
-  if (item.generation !== frozen.generation) {
+  if (reviewDrifted(captureReview(frozen), [item]) || !approvalWindow(item, Date.now()).open) {
     emit("stale", frozen)
     return
   }
@@ -222,7 +239,7 @@ function confirmQuick(item: ApprovalListItem): void {
                 <el-button
                   type="primary"
                   size="small"
-                  :disabled="decidingId !== null"
+                  :disabled="decidingId !== null || !canApprove || !rowCountdown(item).open"
                   :aria-expanded="quickVisible(item, 'approve')"
                   :data-testid="`approval-quick-approve-${item.id}`"
                   @click="toggleQuick(item, 'approve')"
@@ -270,7 +287,7 @@ function confirmQuick(item: ApprovalListItem): void {
                 <el-button
                   type="danger"
                   size="small"
-                  :disabled="decidingId !== null"
+                  :disabled="decidingId !== null || !canApprove || !rowCountdown(item).open"
                   :aria-expanded="quickVisible(item, 'reject')"
                   :data-testid="`approval-quick-reject-${item.id}`"
                   @click="toggleQuick(item, 'reject')"

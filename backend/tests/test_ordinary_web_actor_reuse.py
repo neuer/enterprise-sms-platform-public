@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.core.auth.jwt import JwtClaims
+from app.core.auth.roles import Role
 from app.core.auth.runtime import get_auth_facade
 from app.core.errors import ApiError, api_error_handler
 
@@ -51,7 +52,7 @@ def test_ordinary_route_verifies_once_before_business_construction(
     constructions: list[str] = []
     auditor_constructions: list[str] = []
     calls: list[tuple[str, dict[str, Any]]] = []
-    role = "approver" if module_name == "approvals" and token != "valid_admin" else "admin"
+    role: Role = "approver" if module_name == "approvals" and token != "valid_admin" else "admin"
     claims = JwtClaims(8, 18, "local", "synthetic", "synthetic", "synthetic", role)
 
     class Facade:
@@ -139,8 +140,7 @@ def test_ordinary_route_verifies_once_before_business_construction(
         from app.services import sensitive_read_audit
 
         monkeypatch.setattr(module, "SqlApprovalRepository", repository)
-        monkeypatch.setattr(module, "ApprovalService", lambda repo, *_: repo)
-        monkeypatch.setattr(module, "SqlAlertService", lambda *_: object())
+        monkeypatch.setattr(module, "ApprovalService", lambda repo: repo)
         monkeypatch.setattr(sensitive_read_audit, "get_settings", lambda: settings)
         monkeypatch.setattr(sensitive_read_audit, "SensitiveReadAuditor", auditor)
     if hasattr(module, "get_settings"):

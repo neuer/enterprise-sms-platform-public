@@ -4,10 +4,10 @@ import asyncio
 from collections.abc import Awaitable, Callable
 
 import pytest
-from redis.exceptions import LockError
 
 import app.services.blacklist as blacklist_module
 from app.core.auth.accounts import SecurityPrincipal
+from app.core.redis_eval import RedisArg
 from app.services.blacklist import (
     BLACKLIST_KEY,
     BLACKLIST_LOADED_KEY,
@@ -100,7 +100,7 @@ class FakeCache:
             self.loaded = True
         return candidates & self.members
 
-    async def mutate(self, callback: Callable[[], Awaitable[object]]) -> object:
+    async def mutate[T](self, callback: Callable[[], Awaitable[T]]) -> T:
         await self.invalidate()
         try:
             return await callback()
@@ -235,61 +235,69 @@ async def test_blacklist_cache_filters_hmac_and_delete_invalidates_once() -> Non
     assert await service.matches({phone_hmac}) == set()
 
 
+class _SnapshotRedis:
+    """只模拟黑名单用到的锁和两个脚本，真实 Lua 另由 Redis 7 集成测试覆盖。"""
+
+    def __init__(self, *, loaded: bool = False, busy: bool = False) -> None:
+        self.loaded = loaded
+        self.busy = busy
+        self.mutex = asyncio.Lock()
+        self.members: set[str] = set()
+        self.token: str | None = None
+        self.calls: list[str] = []
+
+    def lock(self, name: str, **_: object) -> _SnapshotRedis:
+        assert name == blacklist_module.BLACKLIST_LOCK_KEY
+        self.calls.append("lock")
+        return self
+
+    async def acquire(self, *, token: str) -> bool:
+        if self.busy:
+            return False
+        await self.mutex.acquire()
+        self.token = token
+        return True
+
+    async def release(self) -> None:
+        self.token = None
+        self.mutex.release()
+
+    async def extend(self, additional_time: float, *, replace_ttl: bool = False) -> bool:
+        return True
+
+    async def get(self, name: str) -> str | None:
+        self.calls.append("get")
+        assert name == BLACKLIST_LOADED_KEY
+        return "1" if self.loaded else None
+
+    async def delete(self, *names: str) -> None:
+        assert names == (BLACKLIST_LOADED_KEY,)
+        self.loaded = False
+
+    async def eval(
+        self, script: str, numkeys: int, *keys_and_args: RedisArg,
+    ) -> object:
+        if script == blacklist_module.BLACKLIST_MATCH_LUA:
+            self.calls.append("match")
+            assert numkeys == 2 and keys_and_args[:2] == (BLACKLIST_LOADED_KEY, BLACKLIST_KEY)
+            if not self.loaded:
+                return None
+            return [int(candidate in self.members) for candidate in keys_and_args[2:]]
+        self.calls.append("publish")
+        assert script == blacklist_module.BLACKLIST_PUBLISH_LUA and numkeys == 3
+        token, first, last, *members = keys_and_args[3:]
+        if token != self.token or self.loaded:
+            return 0
+        if first:
+            self.members.clear()
+        self.members.update(str(value) for value in members)
+        self.loaded = bool(last)
+        return 1
+
+
 @pytest.mark.asyncio
 async def test_cache_rebuild_cannot_publish_stale_snapshot_after_mutation() -> None:
-    class Pipeline:
-        def __init__(self, redis: FakeRedis) -> None:
-            self.redis = redis
-            self.operations: list[tuple[str, object]] = []
-
-        def delete(self, key: str) -> None:
-            self.operations.append(("delete", key))
-
-        def sadd(self, key: str, *members: str) -> None:
-            self.operations.append(("sadd", (key, members)))
-
-        def set(self, key: str, value: str) -> None:
-            self.operations.append(("set", (key, value)))
-
-        async def execute(self) -> None:
-            for action, value in self.operations:
-                if action == "delete":
-                    await self.redis.delete(str(value))
-                elif action == "sadd":
-                    key, members = value  # type: ignore[misc]
-                    self.redis.members.setdefault(key, set()).update(members)
-                else:
-                    key, stored = value  # type: ignore[misc]
-                    self.redis.values[key] = stored
-
-    class FakeRedis:
-        def __init__(self) -> None:
-            self.values: dict[str, str] = {}
-            self.members: dict[str, set[str]] = {}
-            self.mutex = asyncio.Lock()
-
-        def lock(self, *_: object, **__: object) -> asyncio.Lock:
-            return self.mutex
-
-        async def get(self, key: str) -> str | None:
-            return self.values.get(key)
-
-        async def delete(self, key: str) -> None:
-            self.values.pop(key, None)
-            self.members.pop(key, None)
-
-        def pipeline(self, *, transaction: bool) -> Pipeline:
-            assert transaction
-            return Pipeline(self)
-
-        async def eval(
-            self, script: str, count: int, loaded: str, key: str, *candidates: str
-        ) -> list[bool] | None:
-            if not self.values.get(loaded):
-                return None
-            return [candidate in self.members.get(key, set()) for candidate in candidates]
-
-    redis = FakeRedis()
+    redis = _SnapshotRedis()
     cache = RedisBlacklistCache(redis)
     source = {"old"}
     loader_started = asyncio.Event()
@@ -324,71 +332,23 @@ async def _immediate(values: set[str]) -> set[str]:
     return set(values)
 
 
-class _BusyLock:
-    async def __aenter__(self) -> _BusyLock:
-        raise LockError("busy")
-
-    async def __aexit__(self, *args: object) -> None:
-        return None
-
-
-class _FastPathRedis:
-    """已装载状态下读路径不得触碰分布式锁。"""
-
-    def __init__(self) -> None:
-        self.values = {BLACKLIST_LOADED_KEY: "1"}
-        self.members = {BLACKLIST_KEY: {"a" * 64}}
-
-    def lock(self, *args: object, **kwargs: object) -> object:
-        raise AssertionError("loaded fast path must not acquire the lock")
-
-    async def get(self, key: str) -> str | None:
-        return self.values.get(key)
-
-    async def eval(
-        self, script: str, count: int, loaded: str, key: str, *candidates: str
-    ) -> list[bool] | None:
-        if not self.values.get(loaded):
-            return None
-        return [candidate in self.members.get(key, set()) for candidate in candidates]
-
-
-class _BusyLockRedis:
-    def __init__(self, *, set_exists: bool) -> None:
-        self.values: dict[str, str] = {}
-        self.members: dict[str, set[str]] = (
-            {BLACKLIST_KEY: {"a" * 64}} if set_exists else {}
-        )
-
-    def lock(self, *args: object, **kwargs: object) -> _BusyLock:
-        return _BusyLock()
-
-    async def get(self, key: str) -> str | None:
-        return self.values.get(key)
-
-    async def exists(self, key: str) -> int:
-        return 1 if key in self.members else 0
-
-    async def eval(
-        self, script: str, count: int, loaded: str, key: str, *candidates: str
-    ) -> list[bool] | None:
-        if not self.values.get(loaded):
-            return None
-        return [candidate in self.members.get(key, set()) for candidate in candidates]
-
-
 @pytest.mark.asyncio
 async def test_loaded_cache_read_takes_no_lock() -> None:
-    cache = RedisBlacklistCache(_FastPathRedis())
+    redis = _SnapshotRedis(loaded=True)
+    cache = RedisBlacklistCache(redis)
     hit = "a" * 64
+    redis.members.add(hit)
 
     assert await cache.matches({hit, "b" * 64}, lambda: _immediate(set())) == {hit}
+    assert redis.calls == ["match"]
 
 
 @pytest.mark.asyncio
 async def test_busy_rebuild_lock_with_stale_snapshot_fails_closed() -> None:
-    cache = RedisBlacklistCache(_BusyLockRedis(set_exists=True))
+    redis = _SnapshotRedis(busy=True)
+    cache = RedisBlacklistCache(redis)
     hit = "a" * 64
+    redis.members.add(hit)
 
     with pytest.raises(BlacklistCacheUnavailable):
         await cache.matches({hit}, lambda: _immediate(set()))
@@ -396,7 +356,7 @@ async def test_busy_rebuild_lock_with_stale_snapshot_fails_closed() -> None:
 
 @pytest.mark.asyncio
 async def test_busy_lock_with_missing_set_fails_closed() -> None:
-    cache = RedisBlacklistCache(_BusyLockRedis(set_exists=False))
+    cache = RedisBlacklistCache(_SnapshotRedis(busy=True))
 
     with pytest.raises(BlacklistCacheUnavailable):
         await cache.matches({"a" * 64}, lambda: _immediate(set()))
@@ -404,7 +364,7 @@ async def test_busy_lock_with_missing_set_fails_closed() -> None:
 
 @pytest.mark.asyncio
 async def test_busy_mutate_lock_maps_to_unavailable() -> None:
-    cache = RedisBlacklistCache(_BusyLockRedis(set_exists=True))
+    cache = RedisBlacklistCache(_SnapshotRedis(busy=True))
 
     with pytest.raises(BlacklistCacheUnavailable):
         await cache.mutate(lambda: _immediate(set()))
@@ -417,10 +377,10 @@ async def test_heartbeat_lock_extends_with_absolute_ttl(
     calls: list[tuple[object, object]] = []
 
     class FakeLock:
-        async def __aenter__(self) -> FakeLock:
-            return self
+        async def acquire(self, *, token: str) -> bool:
+            return bool(token)
 
-        async def __aexit__(self, *args: object) -> None:
+        async def release(self) -> None:
             return None
 
         async def extend(
@@ -435,7 +395,7 @@ async def test_heartbeat_lock_extends_with_absolute_ttl(
     async def fast_sleep(_delay: float) -> None:
         await real_sleep(0)
 
-    monkeypatch.setattr(blacklist_module.asyncio, "sleep", fast_sleep)
+    monkeypatch.setattr(asyncio, "sleep", fast_sleep)
     async with blacklist_module._HeartbeatLock(FakeLock()):
         for _ in range(50):
             if calls:
@@ -447,17 +407,37 @@ async def test_heartbeat_lock_extends_with_absolute_ttl(
 
 @pytest.mark.asyncio
 async def test_invalidation_during_blacklist_lookup_fails_closed() -> None:
-    class InvalidatingRedis(_FastPathRedis):
-        loaded = True
-
-        async def get(self, _key: str) -> str | None:
-            return "1" if self.loaded else None
-
-        async def eval(self, script: str, count: int, loaded: str, key: str, *members: str) -> None:
-            self.loaded = False
+    class InvalidatingRedis(_SnapshotRedis):
+        async def eval(self, script: str, numkeys: int, *keys_and_args: RedisArg) -> None:
+            assert script == blacklist_module.BLACKLIST_MATCH_LUA
             return None
 
     with pytest.raises(BlacklistCacheUnavailable):
-        await RedisBlacklistCache(InvalidatingRedis()).matches(
+        await RedisBlacklistCache(InvalidatingRedis(loaded=True)).matches(
             {"a" * 64}, lambda: _immediate(set())
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flags", [[], [0, 1], [2], ["0"]])
+async def test_malformed_membership_flags_fail_closed(flags: list[object]) -> None:
+    class BrokenRedis(_SnapshotRedis):
+        async def eval(self, script: str, numkeys: int, *keys_and_args: RedisArg) -> object:
+            return flags
+
+    with pytest.raises(BlacklistCacheUnavailable):
+        await RedisBlacklistCache(BrokenRedis()).matches({"a"}, lambda: _immediate(set()))
+
+
+@pytest.mark.asyncio
+async def test_changed_marker_refuses_publication_and_keeps_snapshot() -> None:
+    redis = _SnapshotRedis()
+
+    async def stale_loader() -> set[str]:
+        redis.members = {"new"}
+        redis.loaded = True
+        return {"old"}
+
+    with pytest.raises(BlacklistCacheUnavailable):
+        await RedisBlacklistCache(redis).matches({"old", "new"}, stale_loader)
+    assert redis.members == {"new"}

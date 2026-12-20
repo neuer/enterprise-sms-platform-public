@@ -7,6 +7,8 @@ from dataclasses import dataclass
 
 from app.core.sensitive_text import mask_phone_in_text
 
+VendorStateUpdate = tuple[int, str, int, str, str | None]
+
 MAX_VENDOR_ID = 2_147_483_647
 VENDOR_REVIEW_STATES = frozenset({"pending", "approved", "rejected"})
 

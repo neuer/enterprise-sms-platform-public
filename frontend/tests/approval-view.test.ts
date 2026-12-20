@@ -123,6 +123,7 @@ afterEach(() => {
     }
   }
   vi.useRealTimers()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   document.body.innerHTML = ""
 })
@@ -413,6 +414,156 @@ describe("审批中心", () => {
     expect(drawer.props("modelValue")).toBe(false)
   })
 
+  it.each(["改期", "已处理", "关联批次变化"] as const)("详情加载时发生%s，不允许用旧计划批准新结果", async (change) => {
+    const item = makeItem()
+    const detail = {
+      ...item,
+      content: "待审样例",
+      ...(change === "改期"
+        ? { generation: 2, scheduled_at: "2028-01-02T08:00:00+08:00" }
+        : change === "已处理"
+          ? { status: "approved", batch_status: "queued" }
+          : { batch_no: "WB-CHANGED" }),
+    }
+    const mock = stubApprovalsFetch({ list: listBody([item]), detail })
+    const wrapper = mountApproverView()
+    await flushPromises()
+    const confirm = vi.spyOn(ElMessageBox, "confirm").mockResolvedValue("confirm" as never)
+    await wrapper.get(`[data-testid='approval-detail-${item.id}']`).trigger("click")
+    await flushPromises()
+    const approve = wrapper.find("[data-testid='drawer-approve']")
+    if (approve.exists()) await approve.trigger("click")
+    await flushPromises()
+    expect(mock.mock.calls.filter(([url]) => routeOf(url) === "decision")).toHaveLength(0)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(wrapper.getComponent({ name: "ElDrawer" }).props("modelValue")).toBe(false)
+    expect(listCalls(mock)).toHaveLength(2)
+  })
+
+  it.each([
+    { batch_status: "queued" },
+    { generation: 0 },
+    { expires_at: "invalid" },
+    { expires_at: "2020-01-01T00:00:00+08:00" },
+  ])("异常或过期的申请保留详情且阻止决策 %j", async (fields) => {
+    const item = makeItem(fields)
+    stubApprovalsFetch({ list: listBody([item]), detail: { ...item, content: "历史样例" } })
+    const wrapper = mountApproverView()
+    await flushPromises()
+    expect(wrapper.get(`[data-testid='approval-quick-approve-${item.id}']`).attributes("disabled")).toBeDefined()
+    expect(wrapper.get(`[data-testid='approval-quick-reject-${item.id}']`).attributes("disabled")).toBeDefined()
+    await wrapper.get(`[data-testid='approval-detail-${item.id}']`).trigger("click")
+    await flushPromises()
+    expect(wrapper.get("[data-testid='approval-detail-content']").text()).toBe("历史样例")
+    expect(wrapper.find("[data-testid='drawer-approve']").exists()).toBe(false)
+  })
+
+  it.each(["drawer", "quick"] as const)("确认跨过截止时刻，即使秒级计时尚未刷新也不提交（%s）", async (entry) => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    const expires = Date.now() + 10_000
+    const item = makeItem({ expires_at: new Date(expires).toISOString() })
+    const mock = stubApprovalsFetch({ list: listBody([item]), detail: { ...item, content: "待审样例" } })
+    const wrapper = mountApproverView()
+    await flushPromises()
+    if (entry === "drawer") {
+      await wrapper.get(`[data-testid='approval-detail-${item.id}']`).trigger("click")
+      await flushPromises()
+      vi.spyOn(ElMessageBox, "confirm").mockImplementation(async () => {
+        vi.setSystemTime(expires)
+        return "confirm" as never
+      })
+      await wrapper.get("[data-testid='drawer-approve']").trigger("click")
+    } else {
+      await wrapper.get(`[data-testid='approval-quick-approve-${item.id}']`).trigger("click")
+      await flushPromises()
+      vi.setSystemTime(expires)
+      await wrapper.get("[data-testid='approval-quick-confirm-approve']").trigger("click")
+    }
+    await flushPromises()
+    expect(mock.mock.calls.filter(([url]) => routeOf(url) === "decision")).toHaveLength(0)
+  })
+
+  it.each(["换版", "移出当前列表", "失去权限"] as const)("确认未结束时%s，旧确认不再提交", async (change) => {
+    const item = makeItem()
+    const responses = { list: listBody([item]), detail: { ...item, content: "待审样例" } }
+    const mock = stubApprovalsFetch(responses)
+    const wrapper = mountApproverView()
+    await flushPromises()
+    await wrapper.get(`[data-testid='approval-detail-${item.id}']`).trigger("click")
+    await flushPromises()
+    let finish!: () => void
+    const confirm = vi
+      .spyOn(ElMessageBox, "confirm")
+      .mockImplementation(() => new Promise((resolve) => (finish = () => resolve("confirm" as never))))
+    await wrapper.get("[data-testid='drawer-approve']").trigger("click")
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledOnce()
+    if (change === "失去权限") {
+      useSessionStore().role = "viewer"
+    } else {
+      responses.list = listBody(change === "换版" ? [{ ...item, generation: 2 }] : [])
+      await wrapper.get("[data-testid='approval-refresh']").trigger("click")
+      await flushPromises()
+      expect(wrapper.get("[data-testid='approval-review-stale']").text()).toContain("已变化")
+      expect(wrapper.get("[data-testid='drawer-approve']").attributes("disabled")).toBeDefined()
+    }
+    finish()
+    await flushPromises()
+    expect(mock.mock.calls.filter(([url]) => routeOf(url) === "decision")).toHaveLength(0)
+  })
+
+  it("列表重新出现同一申请时不恢复之前的快捷意见", async () => {
+    const item = makeItem()
+    const responses = { list: listBody([item]) }
+    stubApprovalsFetch(responses)
+    const wrapper = mountApproverView()
+    await flushPromises()
+    const trigger = `[data-testid='approval-quick-reject-${item.id}']`
+    await wrapper.get(trigger).trigger("click")
+    await flushPromises()
+    await wrapper.get("[data-testid='approval-quick-reason-reject']").setValue("旧意见")
+    for (const next of [[], [item]]) {
+      responses.list = listBody(next)
+      await wrapper.get("[data-testid='approval-refresh']").trigger("click")
+      await flushPromises()
+    }
+    const popovers = wrapper.findAllComponents({ name: "ElPopover" })
+    expect(popovers.map((popover) => popover.props("visible"))).toEqual([false, false])
+    await wrapper.get(trigger).trigger("click")
+    await flushPromises()
+    expect(wrapper.get<HTMLTextAreaElement>("[data-testid='approval-quick-reason-reject']").element.value).toBe("")
+  })
+
+  it.each([200, 409])("先前决策迟到的 %i 响应不关闭另一张申请的抽屉", async (status) => {
+    const first = makeItem()
+    const second = makeItem()
+    const mock = stubApprovalsFetch({
+      list: listBody([first, second]),
+      detail: { ...second, content: "第二份样例" },
+    })
+    const wrapper = mountApproverView()
+    await flushPromises()
+    let resolve!: (response: Response) => void
+    const deferred = new Promise<Response>((done) => (resolve = done))
+    mock.mockImplementationOnce(() => deferred)
+    await wrapper.get(`[data-testid='approval-quick-approve-${first.id}']`).trigger("click")
+    await flushPromises()
+    await wrapper.get("[data-testid='approval-quick-confirm-approve']").trigger("click")
+    await flushPromises()
+    expect(mock.mock.calls.filter(([url]) => routeOf(url) === "decision")).toHaveLength(1)
+    await wrapper.get(`[data-testid='approval-detail-${second.id}']`).trigger("click")
+    await flushPromises()
+    await wrapper.get("[data-testid='drawer-decision-reason']").setValue("第二份审阅意见")
+    const outcome = status === 200 ? { status: "approved", batch_status: "queued" } : { code: "STATE_CONFLICT" }
+    resolve(new Response(JSON.stringify(outcome), { status, headers: { "Content-Type": "application/json" } }))
+    await flushPromises()
+    expect(wrapper.getComponent({ name: "ElDrawer" }).props("modelValue")).toBe(true)
+    expect(wrapper.get("[data-testid='approval-detail-content']").text()).toBe("第二份样例")
+    expect(wrapper.get<HTMLTextAreaElement>("[data-testid='drawer-decision-reason']").element.value).toBe(
+      "第二份审阅意见",
+    )
+  })
+
   it("决策返回 409 时提示已被处理、关闭抽屉并刷新列表", async () => {
     const item = makeItem()
     const fetchMock = stubApprovalsFetch({
@@ -487,6 +638,7 @@ describe("审批中心", () => {
       batch_status: "expired",
     })
     stubApprovalsFetch({
+      detail: { ...queued, content: "历史审批样例" },
       list: listBody([queued, deferred, rejected, expired], {
         pending: 0,
         approved: 2,
@@ -512,6 +664,8 @@ describe("审批中心", () => {
     await wrapper.get(`[data-testid='approval-detail-${queued.id}']`).trigger("click")
     await flushPromises()
     expect(wrapper.getComponent({ name: "ElDrawer" }).props("modelValue")).toBe(true)
+    expect(wrapper.get("[data-testid='approval-detail-content']").text()).toBe("历史审批样例")
+    expect(wrapper.find("[data-testid='drawer-approve']").exists()).toBe(false)
   })
 
   it("每 30 秒静默轮询当前视图且不打断倒计时", async () => {

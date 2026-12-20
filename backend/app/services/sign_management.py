@@ -8,6 +8,7 @@ from typing import Protocol
 
 from app.services.sign import format_sign_name
 from app.services.vendor_review import (
+    VendorStateUpdate,
     map_vendor_review_state,
     persisted_vendor_id,
     returned_vendor_id,
@@ -33,7 +34,7 @@ class SignRecord:
     row_version: int = 0
 
 
-SignStateUpdate = tuple[int, str, int, str, str | None]
+SignStateUpdate = VendorStateUpdate
 
 
 class SignRepository(Protocol):

@@ -7,8 +7,10 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import batched
 from types import TracebackType
 from typing import Protocol, TypeVar
+from uuid import uuid4
 
 from redis.exceptions import LockError, RedisError
 
@@ -55,6 +57,16 @@ BLACKLIST_HITS_SQL = f"""
 BLACKLIST_KEY = "blacklist:phone_hmacs"
 BLACKLIST_LOADED_KEY = "blacklist:phone_hmacs:loaded"
 BLACKLIST_LOCK_KEY = "blacklist:phone_hmacs:lock"
+# 先验租约再写入。每批都检查同一个持有者，避免旧加载者在续期失败后覆盖新快照。
+# 批次之间保持 loaded 缺失；任何中断都只能留下不可读的部分集合。
+BLACKLIST_PUBLISH_LUA = """
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+if redis.call('GET', KEYS[2]) then return 0 end
+if ARGV[2] == '1' then redis.call('DEL', KEYS[3]) end
+if #ARGV > 3 then redis.call('SADD', KEYS[3], unpack(ARGV, 4)) end
+if ARGV[3] == '1' then redis.call('SET', KEYS[2], '1') end
+return 1
+"""
 BLACKLIST_MATCH_LUA = """
 if not redis.call('GET', KEYS[1]) then return false end
 local result = {}
@@ -150,35 +162,17 @@ class BlacklistCache(Protocol):
 
 
 class _AsyncRedisLock(Protocol):
-    async def __aenter__(self) -> object: ...
+    async def acquire(self, *, token: str) -> bool: ...
 
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: TracebackType | None,
-        /,
-    ) -> object: ...
+    def release(self) -> Awaitable[object]: ...
 
     def extend(self, additional_time: float, *, replace_ttl: bool = False) -> Awaitable[object]: ...
-
-
-class _BlacklistPipeline(Protocol):
-    def delete(self, *names: str) -> object: ...
-
-    def sadd(self, name: str, *values: str) -> object: ...
-
-    def set(self, name: str, value: str) -> object: ...
-
-    async def execute(self) -> object: ...
 
 
 class BlacklistRedis(RedisEval, Protocol):
     async def delete(self, *names: str) -> object: ...
 
     async def get(self, name: str) -> object: ...
-
-    def pipeline(self, transaction: bool = True) -> _BlacklistPipeline: ...
 
     def lock(
         self,
@@ -205,31 +199,39 @@ class RedisBlacklistCache:
     ) -> set[str]:
         if not candidates:
             return set()
-        # 标记校验与集合查询必须原子执行，避免失效/重建期间读到旧 SET。
+        # 标记校验与匹配在同一脚本内完成。固定输入顺序，命中时只需一次往返。
+        ordered = tuple(candidates)
+        args = (BLACKLIST_LOADED_KEY, BLACKLIST_KEY, *ordered)
         try:
-            if not await self.redis.get(BLACKLIST_LOADED_KEY):
+            flags = await self.redis.eval(BLACKLIST_MATCH_LUA, 2, *args)
+            if flags is None:
                 await self._rebuild(loader)
-            flags = await self.redis.eval(
-                BLACKLIST_MATCH_LUA, 2, BLACKLIST_LOADED_KEY, BLACKLIST_KEY, *candidates
-            )
+                flags = await self.redis.eval(BLACKLIST_MATCH_LUA, 2, *args)
         except RedisError:
             raise BlacklistCacheUnavailable("blacklist authority unavailable") from None
-        if flags is None:
+        if not isinstance(flags, list) or len(flags) != len(ordered):
             raise BlacklistCacheUnavailable("blacklist changed during lookup")
-        return {value for value, present in zip(candidates, flags, strict=True) if present}
+        if any(flag not in (0, 1) for flag in flags):
+            raise BlacklistCacheUnavailable("invalid blacklist lookup result")
+        return {value for value, present in zip(ordered, flags, strict=True) if present}
 
     async def _rebuild(self, loader: Callable[[], Awaitable[set[str]]]) -> None:
         try:
-            async with self._lock() as _lock:
+            async with self._lock() as token:
                 if await self.redis.get(BLACKLIST_LOADED_KEY):
                     return
                 members = await loader()
-                pipe = self.redis.pipeline(transaction=True)
-                pipe.delete(BLACKLIST_KEY)
-                if members:
-                    pipe.sadd(BLACKLIST_KEY, *members)
-                pipe.set(BLACKLIST_LOADED_KEY, "1")
-                await pipe.execute()
+                remaining = len(members)
+                # 空集合也要删除旧 SET、写入完成标记。分批限制一次 Lua 解包的参数量。
+                for index, chunk in enumerate(batched(members, 1024) if members else ((),)):
+                    remaining -= len(chunk)
+                    published = await self.redis.eval(
+                        BLACKLIST_PUBLISH_LUA, 3,
+                        BLACKLIST_LOCK_KEY, BLACKLIST_LOADED_KEY, BLACKLIST_KEY,
+                        token, int(index == 0), int(remaining == 0), *chunk,
+                    )
+                    if published != 1:
+                        raise BlacklistCacheUnavailable("黑名单快照发布条件已变化")
         except LockError as error:
             raise BlacklistCacheUnavailable("黑名单缓存重建锁不可用") from error
 
@@ -237,7 +239,7 @@ class RedisBlacklistCache:
         """以同一分布式锁串行化事实变更，并失效缓存待下次读重建。"""
 
         try:
-            async with self._lock() as _lock:
+            async with self._lock():
                 await self.redis.delete(BLACKLIST_LOADED_KEY)
                 try:
                     return await callback()
@@ -258,8 +260,10 @@ class _HeartbeatLock:
         self._stop = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
 
-    async def __aenter__(self) -> _AsyncRedisLock:
-        await self._lock.__aenter__()
+    async def __aenter__(self) -> str:
+        token = uuid4().hex
+        if not await self._lock.acquire(token=token):
+            raise BlacklistCacheUnavailable("黑名单缓存锁不可用")
         self._stop.clear()
 
         async def _heartbeat() -> None:
@@ -273,7 +277,7 @@ class _HeartbeatLock:
                     return
 
         self._task = asyncio.create_task(_heartbeat())
-        return self._lock
+        return token
 
     async def __aexit__(
         self,
@@ -286,7 +290,7 @@ class _HeartbeatLock:
             self._task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._task
-        await self._lock.__aexit__(exc_type, exc_val, exc_tb)
+        await self._lock.release()
 
 
 class BlacklistService:
