@@ -155,25 +155,32 @@ class RawSpillStream:
             return False
         if not chunk:
             return True
+        # 常见短分片直接并入当前帧。跨帧或超过捕获上限时才需要切片。
+        size = len(chunk)
+        buffered = len(self._buffer) + size
+        if buffered <= INTERNAL_FRAME_SIZE and self._plaintext_bytes + size <= self._capture_bytes:
+            self._buffer.extend(chunk)
+            self._plaintext_bytes += size
+            return buffered < INTERNAL_FRAME_SIZE or self.flush()
         view = memoryview(chunk)
         offset = 0
-        while offset < len(chunk):
+        while offset < size:
             remaining_plain = self._capture_bytes - self._plaintext_bytes
             if remaining_plain <= 0:
                 return False
             remaining_frame = INTERNAL_FRAME_SIZE - len(self._buffer)
-            take = min(len(chunk) - offset, remaining_plain, remaining_frame)
+            take = min(size - offset, remaining_plain, remaining_frame)
             if take <= 0:
                 return False
             self._buffer.extend(view[offset : offset + take])
             self._plaintext_bytes += take
             offset += take
-            if len(self._buffer) >= INTERNAL_FRAME_SIZE and not self._emit_full_frames():
+            if len(self._buffer) == INTERNAL_FRAME_SIZE and not self.flush():
                 return False
         return True
 
     def flush(self) -> bool:
-        """把不足一帧的尾部加密落盘。finish 与异常边界必须调用。"""
+        """满帧、结束和异常边界统一落盘，确认未写时保留缓冲供退出清理。"""
 
         if self._finished:
             return False
@@ -222,6 +229,9 @@ class RawSpillStream:
         if self._finished:
             return
         durable = self.flush()
+        # 尾帧部分写入时，flush 已停止本次捕获。
+        if self._finished:
+            return
         if http_status is not None:
             self._http_status = _normalize_http_status(http_status)
         if content_encoding is not None:
@@ -263,18 +273,7 @@ class RawSpillStream:
         self._buffer.clear()
         self._finished = True
 
-    def _emit_full_frames(self) -> bool:
-        """只写出已满的内部帧；尾部短帧留给 flush。"""
-
-        while len(self._buffer) >= INTERNAL_FRAME_SIZE:
-            payload = bytes(self._buffer[:INTERNAL_FRAME_SIZE])
-            del self._buffer[:INTERNAL_FRAME_SIZE]
-            if not self._emit_frame(payload, clear_buffer=False):
-                self._buffer = bytearray(payload) + self._buffer
-                return False
-        return True
-
-    def _emit_frame(self, payload: bytes, *, clear_buffer: bool = True) -> bool:
+    def _emit_frame(self, payload: bytes) -> bool:
         """把一个内部帧加密落盘。明文已在 feed 计入，这里只检查帧数与落盘上限。"""
 
         if not payload:
@@ -304,20 +303,29 @@ class RawSpillStream:
                     os.fsync(handle.fileno())
                     self._unsynced = 0
         except OSError as exc:
+            # 只有确认未追加任何字节，退出清理才可再次写这帧。部分写入或无法确认时
+            # 保留未封口的密文供隔离恢复，禁止重复追加或补完整页脚。
+            previous_size = self._ondisk_bytes
+            if not self._refresh_ondisk_bytes() or self._ondisk_bytes != previous_size:
+                self._finished = True
+                self._capture_state = (
+                    CAPTURE_PROTOCOL_INVALID if self._protocol_invalid else CAPTURE_TRUNCATED
+                )
+                self._buffer.clear()
             if exc.errno == errno.ENOSPC:
                 return False
             raise
         self._seq += 1
-        if clear_buffer:
-            self._buffer.clear()
+        self._buffer.clear()
         self._refresh_ondisk_bytes()
         return True
 
-    def _refresh_ondisk_bytes(self) -> None:
+    def _refresh_ondisk_bytes(self) -> bool:
         try:
             self._ondisk_bytes = self.path.stat().st_size
         except OSError:
-            return
+            return False
+        return True
 
     def _bind_key_version(self, key_version: int) -> None:
         if self._key_version is None:
