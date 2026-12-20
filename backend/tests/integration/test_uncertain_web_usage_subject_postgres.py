@@ -52,7 +52,7 @@ class DenyAdmission:
 
 class DenyFreqLedger(EngineBoundLedger):
     async def allow_frequency_many(self, *_args: object, **_kwargs: object) -> list[bool]:
-        assert _args[1] in {"verify", "market"}
+        assert _args[1] == "verify"
         items = _kwargs.get("items") or ()
         return [False] * len(tuple(items))
 
@@ -409,14 +409,15 @@ async def test_blacklist_sensitive_admission_inflight_reject(
         await _apply(env, second, _pipeline(env.store, env.ledger, env.redis), monkeypatch)
 
     env.store.sensitive = False
+    verify_app_id = await _insert_api_app(env.engine, env.nonce, categories="verify")
     _batch_freq, chunk_freq = await _insert_unknown(
         env.engine,
         make_crypto(b"v"),
-        channel="web",
-        dept="运营一部",
-        app_id=None,
+        channel="api",
+        dept="研发部",
+        app_id=verify_app_id,
         phone=_phone(env.nonce, 31),
-        category="verify",  # notice 不适用号码频控；用真实受控类别验证频控阻断。
+        category="verify",
     )
     freq_id = await _approve(env.service, chunk_freq, env.proposer, env.confirmer)
     with pytest.raises(AllFiltered):
@@ -1221,10 +1222,12 @@ async def test_r8_source_policy_matches_auth_and_worker_cannot_read_credentials(
             UPDATE app SET recipient_limit_per_min=2,segment_limit_per_min=3,
               freq_override=CAST(:override AS jsonb),allow_market_api_bulk=true
             WHERE id=:id
-        """), {"id": app_id, "override": json.dumps({"verify_per_minute": 2})})
+        """), {"id": app_id, "override": json.dumps({"verify_per_minute": 2, "market_per_day": 8})})
         await connection.execute(text("SET LOCAL ROLE sms_send"))
         context = await _load_source_api_app(connection, app_id, "verify")
-        for column in ("api_key_hash", "api_key_prev_hash", "api_key_hash_version"):
+        for column in (
+            "api_key_hash", "api_key_prev_hash", "api_key_hash_version", "allow_market_api_bulk",
+        ):
             assert not await connection.scalar(text(
                 "SELECT has_column_privilege(current_user,'app',:column,'SELECT')"
             ), {"column": column})
@@ -1235,7 +1238,8 @@ async def test_r8_source_policy_matches_auth_and_worker_cannot_read_credentials(
     assert context.recipient_limit_per_min == candidate.recipient_limit_per_min == 2
     assert context.segment_limit_per_min == candidate.segment_limit_per_min == 3
     assert context.freq_override == candidate.freq_override == {"verify_per_minute": 2}
-    assert context.allow_market_api_bulk is candidate.allow_market_api_bulk is True
+    assert context.allowed_categories == frozenset({"verify"})
+    assert candidate.allowed_categories == "verify,market"
 
 
 @pytest.mark.asyncio

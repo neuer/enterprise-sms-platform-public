@@ -113,7 +113,7 @@
   border-radius: 3px;
 }
 
-/* 抽屉骨架（头部 / 事实格 / 表单 / 编辑器底栏）与导入预检 chips：各页并入同一组，按页复制即缺陷。 */
+/* 抽屉骨架（头部 / 事实格 / 表单 / 编辑器底栏），各页复用同一组样式。 */
 .sign-drawer-head,
 .blacklist-drawer-head,
 .sensitive-drawer-head,

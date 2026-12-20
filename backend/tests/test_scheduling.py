@@ -28,9 +28,9 @@ def test_scheduling_repository_always_uses_process_shared_pool(
 
 class FakeRepository:
     def __init__(self) -> None:
-        self.due = [ScheduledBatch("market-1", "market")]
+        self.due = [ScheduledBatch("notice-1", "notice")]
         self.cancelled: ScheduledBatch | None = ScheduledBatch(
-            "market-1", "market", app_id=7, dept="平台部", quota_date="20260711", quota_cost=9
+            "notice-1", "notice", app_id=7, dept="平台部", quota_date="20260711", quota_cost=9
         )
         self.rescheduled: tuple[str, datetime] | None = None
         self.approval_expire_hours = 0
@@ -69,12 +69,12 @@ async def test_cancel_uses_repository_and_reschedule_requires_future_time() -> N
         approval_expire_hours=7,
     )
     scope = BatchAccessScope(app_id=7)
-    await service.cancel("market-1", scope)
+    await service.cancel("notice-1", scope)
     with pytest.raises(ValueError):
-        await service.reschedule("market-1", scope, datetime(2026, 7, 11, 7, 0, tzinfo=UTC))
+        await service.reschedule("notice-1", scope, datetime(2026, 7, 11, 7, 0, tzinfo=UTC))
     target = datetime(2026, 7, 12, 8, 0, tzinfo=UTC)
-    await service.reschedule("market-1", scope, target)
-    assert repository.rescheduled == ("market-1", target)
+    await service.reschedule("notice-1", scope, target)
+    assert repository.rescheduled == ("notice-1", target)
     assert repository.approval_expire_hours == 7
 
 
@@ -89,7 +89,7 @@ async def test_reschedule_rejects_beyond_max_schedule_window() -> None:
 
     with pytest.raises(ValueError, match="不能超过"):
         await service.reschedule(
-            "market-1",
+            "notice-1",
             BatchAccessScope(app_id=7),
             datetime(2026, 10, 20, 8, 0, tzinfo=UTC),
         )
@@ -227,12 +227,12 @@ async def test_reschedule_without_reapproval_still_types_the_audit_clock(
 
 
 @pytest.mark.asyncio
-async def test_market_reschedule_uses_the_next_window_immediately(
+async def test_notice_reschedule_preserves_requested_evening(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     requested = datetime(2026, 10, 26, 21, 24, 37, tzinfo=ZoneInfo("Asia/Shanghai"))
     connection = _Connection(
-        {"id": 11, "channel": "web", "category": "market", "had_approval": False}
+        {"id": 11, "channel": "web", "category": "notice", "had_approval": False}
     )
     repository = SqlSchedulingRepository()
     monkeypatch.setattr(repository, "_engine", lambda: _Engine(connection))
@@ -244,10 +244,10 @@ async def test_market_reschedule_uses_the_next_window_immediately(
             approval_expire_hours=24,
         )
     update = next(params for sql, params in connection.calls if "UPDATE sms_batch" in sql)
-    expected = datetime(2026, 10, 27, 8, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+    expected = requested
     assert update["scheduled_at"] == expected
-    assert update["deferred_reason"] == "market_window"
-    assert connection.calls[-1][1]["scheduled_at"] == "2026-10-27T08:00:00+08:00"
+    assert update["deferred_reason"] is None
+    assert connection.calls[-1][1]["scheduled_at"] == "2026-10-26T21:24:37+08:00"
 
 
 @pytest.mark.asyncio
@@ -255,4 +255,4 @@ async def test_cancel_conflicts_when_repository_did_not_transition_batch() -> No
     repository = FakeRepository()
     repository.cancelled = None
     with pytest.raises(StateConflict, match="scheduled"):
-        await SchedulingService(repository).cancel("market-1", BatchAccessScope(app_id=7))
+        await SchedulingService(repository).cancel("notice-1", BatchAccessScope(app_id=7))

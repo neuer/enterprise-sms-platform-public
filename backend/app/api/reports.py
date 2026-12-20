@@ -207,10 +207,6 @@ class DashboardChannelMonitorModel(BaseModel):
     degraded_reason: Literal["redis_unavailable", "snapshot_incomplete"] | None = None
 
 
-class DashboardUiPolicyModel(BaseModel):
-    test_send_max: int = Field(ge=1)
-
-
 class DashboardOperationsModel(BaseModel):
     current_balance: int | None
     balances: list[DashboardBalancePointModel]
@@ -227,7 +223,6 @@ class DashboardModel(BaseModel):
     overall_success_rate: float
     pending_approvals: int
     trend: list[DashboardTrendPointModel]
-    ui_policy: DashboardUiPolicyModel
     operations: DashboardOperationsModel | None = None
 
 
@@ -389,10 +384,6 @@ def _dashboard_response(snapshot: DashboardSnapshot) -> DashboardModel:
             DashboardTrendPointModel.model_validate(item, from_attributes=True)
             for item in snapshot.trend
         ],
-        ui_policy=DashboardUiPolicyModel.model_validate(
-            snapshot.ui_policy,
-            from_attributes=True,
-        ),
         operations=(
             DashboardOperationsModel(
                 current_balance=operations.current_balance,

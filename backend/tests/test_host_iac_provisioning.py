@@ -230,7 +230,8 @@ def test_host_baseline_example_manifest_and_rendered_templates_contract() -> Non
     assert "access_log /var/log/nginx/access.log sms_host_pii_safe;" in nginx_text
     assert "ssl_ciphers ECDHE-" in nginx_text
     assert "client_max_body_size 1m;" in nginx_text
-    assert "location = /api/v1/web/messages/import" in nginx_text
+    assert "/api/v1/web/messages/import" not in nginx_text
+    assert "client_max_body_size 1m;" in nginx_text
     assert "return 308 https://sms.example.internal:18443$request_uri;" in nginx_text
     assert "ssl_protocols TLSv1.2 TLSv1.3;" in nginx_text
     assert 'Strict-Transport-Security "max-age=31536000; includeSubDomains" always;' in nginx_text

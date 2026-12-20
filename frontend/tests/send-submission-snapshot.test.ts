@@ -10,22 +10,16 @@ import { ApiRequestError } from "../src/api/client"
 const api = vi.hoisted(() => ({
   sendWebMessage: vi.fn(),
   previewBilling: vi.fn().mockResolvedValue(null),
-  uploadPhones: vi.fn(),
-  downloadImportInvalidFile: vi.fn(),
 }))
 vi.mock("../src/api/webMessages", () => api)
 vi.mock("../src/api/templates", () => ({ listTemplates: vi.fn().mockResolvedValue([]) }))
 vi.mock("../src/api/signs", () => ({ listSigns: vi.fn().mockResolvedValue([]) }))
-vi.mock("../src/api/dashboard", () => ({
-  getDashboard: vi.fn().mockResolvedValue({ ui_policy: { test_send_max: 5 } }),
-}))
 import SendView from "../src/views/SendView.vue"
 
 type Editor = {
   form: {
     content: string
     mobilesText: string
-    category: string
     remark: string
     scheduleEnabled: boolean
     scheduledAt: string
@@ -34,7 +28,6 @@ type Editor = {
   busy: boolean
   sendResult: SendResult | null
   submit: () => Promise<void>
-  chooseCategory: (value: string) => void
   resetForAnother: () => void
 }
 function result(batch = "synthetic-batch"): SendResult {
@@ -117,63 +110,14 @@ describe("提交快照与草稿生命周期", () => {
   })
 
   it("明确的业务拒绝仍展示原错误并允许修改重试", async () => {
-    api.sendWebMessage.mockRejectedValue(new ApiRequestError(422, "CONSENT_REQUIRED", "需要营销同意"))
+    api.sendWebMessage.mockRejectedValue(new ApiRequestError(422, "TEMPLATE_PARAM_MISMATCH", "模板参数不符"))
     const { wrapper, vm } = await setup()
     try {
       await vm.submit()
       await flushPromises()
-      expect(wrapper.text()).toContain("需要营销同意")
+      expect(wrapper.text()).toContain("模板参数不符")
       expect(wrapper.text()).not.toContain("受理结果尚未确认")
       expect(wrapper.get('[data-testid="send-button"]').text()).not.toContain("重试确认")
-    } finally {
-      wrapper.unmount()
-    }
-  })
-
-  it("消费后编辑在真实发送页显示重新上传说明，新导入清除说明", async () => {
-    const { wrapper, vm } = await setup()
-    const draft = wrapper.vm as unknown as {
-      form: { source: string; content: string }
-      imported: {
-        import_id: string
-        valid: number
-        invalid: number
-        duplicate: number
-        blacklisted: number
-        expires_at: string
-      } | null
-      importState: string
-      handleUpload: (options: { file: File; onSuccess: () => void }) => Promise<void>
-    }
-    const imported = {
-      import_id: "synthetic-import-a",
-      valid: 1,
-      invalid: 0,
-      duplicate: 0,
-      blacklisted: 0,
-      expires_at: "2099-01-01T00:00:00+08:00",
-    }
-    try {
-      draft.form.source = "import"
-      draft.imported = imported
-      draft.importState = "ready"
-      await flushPromises()
-      api.sendWebMessage.mockResolvedValue(result())
-      await vm.submit()
-      draft.form.content = "编辑后的通知"
-      await flushPromises()
-      expect(draft.imported).toBeNull()
-      expect(draft.importState).toBe("idle")
-      expect(wrapper.get('[data-testid="consumed-import-notice"]').isVisible()).toBe(true)
-      expect(wrapper.get('[data-testid="consumed-import-notice"]').text()).toContain("请重新上传")
-      expect(wrapper.get('[data-testid="send-button"]').attributes("disabled")).toBeDefined()
-      await vm.submit()
-      expect(api.sendWebMessage).toHaveBeenCalledTimes(1)
-      api.uploadPhones.mockResolvedValue({ ...imported, import_id: "synthetic-import-b" })
-      await draft.handleUpload({ file: new File(["phone\nalpha"], "synthetic.csv"), onSuccess: () => undefined })
-      await flushPromises()
-      expect(wrapper.find('[data-testid="consumed-import-notice"]').exists()).toBe(false)
-      expect(wrapper.find('[data-testid="import-ready"]').exists()).toBe(true)
     } finally {
       wrapper.unmount()
     }
@@ -194,22 +138,24 @@ describe("提交快照与草稿生命周期", () => {
       for (const control of wrapper.findAll<HTMLInputElement>("input, textarea, select")) {
         expect(control.element.disabled).toBe(true)
       }
-      for (const button of wrapper.findAll<HTMLButtonElement>(".category-switch button, .filter-seg button")) {
+      for (const button of wrapper.findAll<HTMLButtonElement>(".filter-seg button")) {
         expect(button.element.disabled).toBe(true)
       }
-      vm.chooseCategory("market")
       vm.resetForAnother()
       await vm.submit()
-      expect(vm.form.category).toBe("notice")
       expect(vm.form.content).toBe("合成通知")
       expect(api.sendWebMessage).toHaveBeenCalledTimes(1)
       const payload = api.sendWebMessage.mock.calls[0][0] as WebMessagePayload
       vm.pastedMobiles.push("199" + "0".repeat(7) + "2")
       expect(payload.mobiles).toHaveLength(1)
+      expect(payload.category).toBe("notice")
+      expect(payload).not.toHaveProperty("is_test")
+      expect(payload).not.toHaveProperty("consent_confirmed")
+      expect(payload).not.toHaveProperty("import_id")
       resolve(result())
       await sending
       await wrapper.vm.$nextTick()
-      expect(wrapper.get('[data-testid="submitted-summary"]').text()).toContain("通知短信 · 手工粘贴")
+      expect(wrapper.get('[data-testid="submitted-summary"]').text()).toContain("通知短信 · 立即受理")
     } finally {
       wrapper.unmount()
     }

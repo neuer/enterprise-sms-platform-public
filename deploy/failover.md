@@ -244,7 +244,7 @@ receipt 还必须各自满足 `counts.encrypted_columns=15`、`counts.encrypted_
 15 项 `coverage.rows=0` 和 `status=not_applicable_empty`；绑定 pre 的汇总检查也必须为
 `not_applicable_empty`，仅作初始化前门禁。首批最小 notice 后、3 天观察期内必须以
 新生产快照在新的一次性恢复机复验；报告必须为 `table_counts.sms_message>0`，两份
-receipt 与绑定检查均为 `performed`，否则不得扩大到更多应用、verify 或 market。
+receipt 与绑定检查均为 `performed`，否则不得扩大到更多应用或 verify。
 报告的数据库恢复工程耗时不是从 `outage_start` 计算的 business-RTO。
 
 ## Phase 0 事故处置与旧系统受控切回

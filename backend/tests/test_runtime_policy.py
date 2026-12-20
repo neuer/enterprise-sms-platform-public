@@ -25,6 +25,12 @@ def test_runtime_policy_inventory_covers_every_schema_config_key() -> None:
     block = schema.split("INSERT INTO sys_config", 1)[1].split(";", 1)[0]
     schema_keys = set(re.findall(r"\('([^']+)'\s*,", block))
 
+    retired = {
+        "market_approval_threshold", "market_send_window", "import_expire_hours",
+        "unsubscribe_suffix", "unsubscribe_auto_append", "market_freq_per_day",
+        "import_max_mb", "import_max_rows", "test_send_max",
+    }
+    assert retired.isdisjoint(schema_keys)
     assert set(DEFAULTS) == schema_keys
     assert not (INT_CONFIG_KEYS & BOOL_CONFIG_KEYS)
     assert schema_keys >= INT_CONFIG_KEYS | BOOL_CONFIG_KEYS
@@ -64,16 +70,12 @@ def test_runtime_policy_returns_typed_snapshot() -> None:
     policy = RuntimePolicy.from_mapping(
         {
             "callback_timeout_seconds": "9",
-            "test_send_max": "3",
             "balance_alert_threshold": "8800",
-            "unsubscribe_auto_append": "false",
         }
     )
 
     assert policy.callback_timeout_seconds == 9
-    assert policy.test_send_max == 3
     assert policy.balance_alert_threshold == 8800
-    assert policy.unsubscribe_auto_append is False
 
 
 @pytest.mark.parametrize(
@@ -81,14 +83,11 @@ def test_runtime_policy_returns_typed_snapshot() -> None:
     (
         ("vendor_qps", "201", "vendor_qps"),
         ("vendor_batch_size", "1001", "vendor_batch_size"),
-        ("import_max_mb", "11", "import_max_mb"),
-        ("import_max_rows", "50001", "import_max_rows"),
         ("callback_timeout_seconds", "11", "callback_timeout_seconds"),
         ("login_lock_minutes", "1441", "login_lock_minutes"),
         ("login_ip_ban_minutes", "1441", "login_ip_ban_minutes"),
         ("ad_session_max_age_minutes", "14", "ad_session_max_age_minutes"),
         ("ad_session_max_age_minutes", "10081", "ad_session_max_age_minutes"),
-        ("test_send_max", "6", "test_send_max"),
         ("report_poll_seconds", "9", "report_poll_seconds"),
         ("report_poll_seconds", "3601", "report_poll_seconds"),
         ("report_timeout_scan_seconds", "9", "report_timeout_scan_seconds"),

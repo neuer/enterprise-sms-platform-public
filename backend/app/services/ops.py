@@ -65,6 +65,7 @@ class UncertainRecord:
     resolution_action: str | None = None
     resolution_state: str | None = None
     proposer_account_id: int | None = None
+    resend_supported: bool = False
 
 
 @dataclass(frozen=True, slots=True)

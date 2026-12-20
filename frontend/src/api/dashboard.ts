@@ -13,8 +13,6 @@ export type DashboardJob = components["schemas"]["DashboardJobModel"]
 
 export type DashboardChannelMonitor = components["schemas"]["DashboardChannelMonitorModel"]
 
-export type DashboardUiPolicy = components["schemas"]["DashboardUiPolicyModel"]
-
 export type DashboardOperations = components["schemas"]["DashboardOperationsModel"]
 
 export type DashboardSnapshot = components["schemas"]["DashboardModel"]

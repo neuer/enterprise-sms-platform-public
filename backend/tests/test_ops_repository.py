@@ -477,7 +477,13 @@ async def test_raw_list_never_selects_ciphertext_or_payload_hash() -> None:
 
 
 @pytest.mark.asyncio
-async def test_uncertain_list_uses_exact_timestamp_without_state_mutation() -> None:
+@pytest.mark.parametrize(
+    "category,is_test,supported", [("notice", False, True), ("notice", True, False),
+                                  ("market", False, False)],
+)
+async def test_uncertain_list_uses_exact_timestamp_without_state_mutation(
+    category: str, is_test: bool, supported: bool,
+) -> None:
     repo, connection = repository(
         [
             FakeResult(scalar=1),
@@ -491,6 +497,8 @@ async def test_uncertain_list_uses_exact_timestamp_without_state_mutation() -> N
                         "vendor_code": None,
                         "uncertain_since": NOW,
                         "age_seconds": 3600,
+                        "category": category,
+                        "is_test": is_test,
                         "status": "uncertain",
                     }
                 ]
@@ -499,6 +507,7 @@ async def test_uncertain_list_uses_exact_timestamp_without_state_mutation() -> N
     )
     page = await repo.list_uncertain(1, 20)
 
+    assert page.items[0].resend_supported is supported
     assert page.items[0].age_seconds == 3600
     sql = connection.calls[1][0]
     assert "COALESCE(c.uncertain_since,b.created_at)" in sql

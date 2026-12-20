@@ -6,15 +6,10 @@ import { describe, expect, it, vi } from "vitest"
 const api = vi.hoisted(() => ({
   sendWebMessage: vi.fn().mockRejectedValue(new Error("synthetic request stopped")),
   previewBilling: vi.fn().mockResolvedValue(null),
-  uploadPhones: vi.fn(),
-  downloadImportInvalidFile: vi.fn(),
 }))
 vi.mock("../src/api/webMessages", () => api)
 vi.mock("../src/api/templates", () => ({ listTemplates: vi.fn().mockResolvedValue([]) }))
 vi.mock("../src/api/signs", () => ({ listSigns: vi.fn().mockResolvedValue([]) }))
-vi.mock("../src/api/dashboard", () => ({
-  getDashboard: vi.fn().mockResolvedValue({ ui_policy: { test_send_max: 5 } }),
-}))
 import SendView from "../src/views/SendView.vue"
 
 describe("review: 定时发送安全边界", () => {

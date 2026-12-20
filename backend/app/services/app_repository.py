@@ -29,11 +29,12 @@ from app.services.app_management import (
 )
 from app.services.callback_authority import ensure_callback_authority_idle
 from app.services.catalog_source import SOURCE_ACCESS_SQL, revoke_catalog_source
+from app.services.category import SEND_CATEGORIES
 
 APP_COLUMNS = f"""
 id, name, dept, allowed_categories, default_sign, daily_quota,
 rate_limit_per_min, recipient_limit_per_min, segment_limit_per_min,
-max_in_flight_chunks, allow_market_api_bulk, blacklist_check, freq_override,
+max_in_flight_chunks, blacklist_check, freq_override,
 callback_url, allowed_ips, ip_allowlist_exempt_until,
 unlimited_quota_exempt_until, admission_exempt_note,
 callback_report_enabled, status, created_at, updated_at,
@@ -77,7 +78,14 @@ def _safe_row(row: RowMapping) -> AppRow:
     result: AppRow = dict(row)
     categories = result.get("allowed_categories")
     if isinstance(categories, str):
-        result["allowed_categories"] = categories.split(",")
+        result["allowed_categories"] = [
+            item.strip() for item in categories.split(",") if item.strip() in SEND_CATEGORIES
+        ]
+    overrides = result.get("freq_override")
+    if isinstance(overrides, dict):
+        result["freq_override"] = {
+            k: v for k, v in overrides.items() if k != "market_per_day"
+        } or None
     return result
 
 
@@ -237,7 +245,7 @@ class SqlAppRepository(SqlRepositoryBase):
                           allowed_categories, default_sign, daily_quota,
                           rate_limit_per_min, recipient_limit_per_min,
                           segment_limit_per_min, max_in_flight_chunks,
-                          allow_market_api_bulk, blacklist_check, freq_override,
+                          blacklist_check, freq_override,
                           allowed_ips, ip_allowlist_exempt_until,
                           unlimited_quota_exempt_until, admission_exempt_note,
                           callback_url, callback_secret_enc,
@@ -248,7 +256,7 @@ class SqlAppRepository(SqlRepositoryBase):
                           :allowed_categories, :default_sign, :daily_quota,
                           :rate_limit_per_min, :recipient_limit_per_min,
                           :segment_limit_per_min, :max_in_flight_chunks,
-                          :allow_market_api_bulk, :blacklist_check,
+                          :blacklist_check,
                           CAST(:freq_override AS jsonb), :allowed_ips,
                           :ip_allowlist_exempt_until,
                           :unlimited_quota_exempt_until, :admission_exempt_note,
@@ -292,7 +300,6 @@ class SqlAppRepository(SqlRepositoryBase):
                     "allowed_categories": values["allowed_categories"],
                     "daily_quota": values["daily_quota"],
                     "allowed_ips": list(values["allowed_ips"]),
-                    "allow_market_api_bulk": values["allow_market_api_bulk"],
                     "has_ip_exemption": values["ip_allowlist_exempt_until"] is not None,
                     "has_quota_exemption": values["unlimited_quota_exempt_until"] is not None,
                     **({"key_source": "existing"} if values.get("import_first_key") else {}),
@@ -328,7 +335,6 @@ class SqlAppRepository(SqlRepositoryBase):
                           recipient_limit_per_min=:recipient_limit_per_min,
                           segment_limit_per_min=:segment_limit_per_min,
                           max_in_flight_chunks=:max_in_flight_chunks,
-                          allow_market_api_bulk=:allow_market_api_bulk,
                           blacklist_check=:blacklist_check,
                           freq_override=CAST(:freq_override AS jsonb),
                           allowed_ips=:allowed_ips,
@@ -372,7 +378,6 @@ class SqlAppRepository(SqlRepositoryBase):
                     "allowed_categories": values["allowed_categories"],
                     "daily_quota": values["daily_quota"],
                     "allowed_ips": list(values["allowed_ips"]),
-                    "allow_market_api_bulk": values["allow_market_api_bulk"],
                     "has_ip_exemption": values["ip_allowlist_exempt_until"] is not None,
                     "has_quota_exemption": values["unlimited_quota_exempt_until"] is not None,
                 },

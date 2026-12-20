@@ -4,7 +4,6 @@ import base64
 import inspect
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 from uuid import UUID
@@ -24,12 +23,6 @@ from app.services.blacklist import BlacklistEntry, BlacklistUpsertResult
 from app.services.blacklist_repository import SqlBlacklistRepository
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.idempotency import IdempotencyScope
-from app.services.import_repository import (
-    ImportStateConflict,
-    SqlImportRepository,
-    consume_import_reservation,
-)
-from app.services.imports import ImportPhone, ImportResult, RemovedPhone
 from app.services.outbox import OutboxContractConflict, OutboxEventSpec
 from app.services.outbox_repository import enqueue_send_ready
 from app.services.pipeline.factory import build_send_pipeline
@@ -548,162 +541,6 @@ async def test_approval_list_returns_historical_billing_schedule_and_threshold(
     assert "p.generation" in select_sql
     assert "p.expires_at" in select_sql
     assert "p.decided_at" in select_sql
-
-
-@pytest.mark.asyncio
-async def test_import_repository_persists_reserves_and_scopes_removed_file(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    from uuid import UUID
-
-    import app.services.import_repository as import_repo_mod
-
-    repository = SqlImportRepository()
-    repository.settings.import_storage_dir = tmp_path
-    expires_at = datetime(2026, 7, 12, 8, 0, tzinfo=UTC)
-    result = ImportResult(
-        [ImportPhone(b"cipher", "a" * 64, "138****8000", 1, 2)],
-        [RemovedPhone("139****9000", 3, "blacklist")],
-    )
-    import_uuid = UUID("11111111-1111-1111-1111-111111111111")
-    outbox_specs: list[object] = []
-
-    async def fake_bind_subject(*_a: object, **_k: object) -> None:
-        return None
-
-    async def fake_insert_audit(*_a: object, **_k: object) -> None:
-        return None
-
-    async def fake_enqueue_outbox(_conn: object, spec: object) -> UUID:
-        outbox_specs.append(spec)
-        return UUID("22222222-2222-4222-8222-222222222222")
-
-    monkeypatch.setattr(import_repo_mod, "bind_connection_audit_subject", fake_bind_subject)
-    monkeypatch.setattr(import_repo_mod, "insert_audit", fake_insert_audit)
-    monkeypatch.setattr(import_repo_mod, "enqueue_outbox", fake_enqueue_outbox)
-
-    connection = FakeConnection(
-        [
-            FakeResult(
-                rows=[
-                    {
-                        "import_id": import_uuid,
-                        "expires_at": expires_at,
-                    }
-                ]
-            ),
-            FakeResult(scalar=9),
-        ]
-    )
-    engine = bind_engine(monkeypatch, repository, connection)
-    stored = await repository.register(
-        principal=OPERATOR,
-        filename="../phones.csv",
-        source_size=32,
-        expire_hours=6,
-        ip="127.0.0.1",
-    )
-    assert stored.source_file is not None
-    await repository.attach_source(UUID(stored.import_id), stored.source_file)
-    assert len(outbox_specs) == 1
-    assert outbox_specs[0].task_name == "app.tasks.process_import"  # type: ignore[attr-defined]
-    assert outbox_specs[0].dedup_key == f"import.parse:{stored.import_id}"  # type: ignore[attr-defined]
-    assert connection.calls[0][1]["filename"] == "upload.csv"  # type: ignore[index]
-    assert connection.calls[0][1]["expire_hours"] == 6  # type: ignore[index]
-    assert "make_interval" in connection.calls[0][0]
-    assert "13800138000" not in str(connection.calls)
-    assert not engine.disposed
-    removed_file = f"{stored.import_id}.csv"
-    (tmp_path / removed_file).write_text(result.removed_csv, encoding="utf-8")
-    stored = type(stored)(
-        stored.import_id, 1, 0, 0, 1, removed_file, expires_at,
-    )
-
-    phone_row = {
-        "phone_enc": b"cipher",
-        "phone_hmac": "a" * 64,
-        "phone_mask": "138****8000",
-        "key_version": 1,
-        "source_row": 2,
-    }
-    reservation_expires_at = datetime(2026, 7, 12, 8, 5, tzinfo=UTC)
-    connection = FakeConnection(
-        [
-            FakeResult(
-                rows=[
-                    {
-                        "id": 9,
-                        "state": "ready",
-                        "reservation_id": None,
-                        "reservation_expires_at": None,
-                        "consumed_batch_no": None,
-                    }
-                ]
-            ),
-            FakeResult(
-                rows=[
-                    {
-                        "id": 9,
-                        "reservation_expires_at": reservation_expires_at,
-                    }
-                ]
-            ),
-            FakeResult(rows=[phone_row]),
-        ]
-    )
-    bind_engine(monkeypatch, repository, connection)
-    reservation = await repository.reserve(stored.import_id, principal=OPERATOR)
-    assert reservation.phones == tuple(result.valid)
-    assert reservation.expires_at == reservation_expires_at
-    assert "FOR UPDATE OF t" in connection.calls[0][0]
-    assert "state='reserved'" in connection.calls[1][0]
-
-    assert stored.invalid_file is not None
-    connection = FakeConnection([FakeResult(scalar=stored.invalid_file)])
-    bind_engine(monkeypatch, repository, connection)
-    assert await repository.invalid_file(stored.import_id, principal=OPERATOR) == (
-        tmp_path / stored.invalid_file
-    )
-
-    connection = FakeConnection([FakeResult(scalar="../outside.csv")])
-    bind_engine(monkeypatch, repository, connection)
-    assert await repository.invalid_file(stored.import_id, principal=OPERATOR) is None
-
-    connection = FakeConnection([FakeResult(rows=[])])
-    bind_engine(monkeypatch, repository, connection)
-    with pytest.raises(ImportStateConflict):
-        await repository.reserve(stored.import_id, principal=OPERATOR)
-
-
-@pytest.mark.asyncio
-async def test_import_reservation_is_consumed_inside_batch_transaction() -> None:
-    reservation_id = UUID("22222222-2222-4222-8222-222222222222")
-    connection = FakeConnection([FakeResult(scalar=9)])
-
-    await consume_import_reservation(
-        cast(Any, connection),
-        reservation_id=reservation_id,
-        batch_id=77,
-        principal=OPERATOR,
-    )
-
-    sql, params = connection.calls[0]
-    assert "state='consumed'" in sql
-    assert "reservation_expires_at>now()" in sql
-    assert params == {
-        "reservation_id": str(reservation_id),
-        "batch_id": 77,
-        "actor_account_id": OPERATOR.account_id,
-    }
-
-    with pytest.raises(ImportStateConflict):
-        await consume_import_reservation(
-            cast(Any, FakeConnection([FakeResult(scalar=None)])),
-            reservation_id=reservation_id,
-            batch_id=77,
-            principal=OPERATOR,
-        )
 
 
 @pytest.mark.asyncio
@@ -1496,6 +1333,8 @@ async def test_batch_query_scopes_sql_and_never_selects_phone_secrets(
                 rows=[
                     {
                         "status": "completed",
+                        "category": "notice",
+                        "is_test": False,
                         "child_batch_no": None,
                         "needs_review": False,
                         "active_count": 0,
@@ -1821,6 +1660,8 @@ async def test_resend_repository_scopes_batch_and_reads_only_failed_ciphertext(
                 rows=[
                     {
                         "status": "completed",
+                        "category": "notice",
+                        "is_test": False,
                         "child_batch_no": None,
                         "needs_review": False,
                         "active_count": 0,

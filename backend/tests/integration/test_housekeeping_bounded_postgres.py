@@ -9,12 +9,12 @@ from typing import Any, cast
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event, text
+from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.bulk_admission import SqlBulkTaskLease
-from app.services.housekeeping import HousekeepingService, ImportFileStore, LifecyclePolicy
+from app.services.housekeeping import LifecyclePolicy
 from app.services.housekeeping_repository import SqlHousekeepingRepository
 from app.services.outbox import OutboxEventSpec, OutboxLeaseLost
 from app.services.outbox_repository import SqlOutboxRepository, enqueue_outbox
@@ -23,143 +23,6 @@ pytestmark = pytest.mark.skipif(
     "OUTBOX_POSTGRES_DSN" not in os.environ,
     reason="requires isolated migrated PostgreSQL",
 )
-
-
-@pytest.mark.asyncio
-async def test_import_cleanup_bounds_children_preserves_active_parse_and_resumes(
-    tmp_path: Any,
-) -> None:
-    url = make_url(os.environ["OUTBOX_POSTGRES_DSN"])
-    owner = create_async_engine(url)
-    runtime = create_async_engine(url)
-
-    @event.listens_for(runtime.sync_engine, "connect")
-    def runtime_role(connection: Any, _record: Any) -> None:
-        cursor = connection.cursor()
-        cursor.execute("SET ROLE sms_send")
-        cursor.close()
-
-    repo = SqlHousekeepingRepository(cast(Any, SimpleNamespace(database_url=url)))
-    repo._engine = lambda: runtime  # type: ignore[method-assign]
-    cutoff = datetime.now(UTC)
-    nonce = uuid4().hex
-    ids: list[int] = []
-    expired_file = tmp_path / f"{nonce}.csv"
-    expired_file.write_text("phone_mask,reason\n", encoding="utf-8")
-    try:
-        async with owner.begin() as connection:
-            for state in ("expired", "active", "fresh"):
-                result = await connection.execute(
-                    text("""
-                    INSERT INTO import_task(creator,filename,expires_at,invalid_file,
-                      parse_status,parse_lease_id,parse_lease_expires_at,source_file,source_size)
-                    VALUES(:creator,'upload.csv',:expiry,:invalid_file,:parse_status,
-                      :lease_id,:lease_expiry,:source_file,:source_size) RETURNING id
-                """),
-                    {
-                        "creator": f"cleanup-{nonce}",
-                        "expiry": cutoff + timedelta(days=1 if state == "fresh" else -1),
-                        "invalid_file": expired_file.name if state == "expired" else None,
-                        "parse_status": "processing" if state == "active" else "ready",
-                        "lease_id": uuid4() if state == "active" else None,
-                        "lease_expiry": cutoff + timedelta(minutes=5)
-                        if state == "active"
-                        else None,
-                        "source_file": "active.smsx" if state == "active" else None,
-                        "source_size": 0 if state == "active" else None,
-                    },
-                )
-                ids.append(int(result.scalar_one()))
-            for index, import_id in enumerate(ids):
-                await connection.execute(
-                    text("""
-                    INSERT INTO import_phone(
-                      import_task_id,phone_enc,phone_hmac,phone_mask,source_row)
-                    SELECT :import_id,decode(repeat('ab',32),'hex'),lpad(n::text,64,'0'),
-                      '138****0000',n FROM generate_series(1,:rows) n
-                """),
-                    {"import_id": import_id, "rows": 1203 if index == 0 else 3},
-                )
-
-        assert await repo.finish_import(ids[0], cutoff=cutoff) == 0
-        page = await repo.cleanup_page(
-            "import_phones", LifecyclePolicy(90, 90, 30), cutoff=cutoff, cursor=None, limit=127
-        )
-        assert page.affected == 127
-        assert expired_file.exists()
-
-        real_cleanup = repo.cleanup_page
-        attempts = 0
-
-        async def fail_second_page(table: str, policy: LifecyclePolicy, **kwargs: Any) -> Any:
-            nonlocal attempts
-            if table == "import_phones":
-                attempts += 1
-                if attempts == 2:
-                    raise RuntimeError("synthetic interruption after committed page")
-            return await real_cleanup(table, policy, **kwargs)
-
-        repo.cleanup_page = fail_second_page  # type: ignore[method-assign]
-        with pytest.raises(RuntimeError, match="synthetic interruption"):
-            await HousekeepingService(repo, ImportFileStore(tmp_path), batch_size=127).run(
-                cutoff=cutoff
-            )
-        async with owner.connect() as connection:
-            remaining = int(
-                (
-                    await connection.execute(
-                        text("SELECT count(*) FROM import_phone WHERE import_task_id=:id"),
-                        {"id": ids[0]},
-                    )
-                ).scalar_one()
-            )
-        assert remaining == 1203 - 2 * 127
-        assert expired_file.exists()
-        repo.cleanup_page = real_cleanup  # type: ignore[method-assign]
-        result = await HousekeepingService(repo, ImportFileStore(tmp_path), batch_size=127).run(
-            cutoff=cutoff
-        )
-        assert result.imports == 1
-        assert not expired_file.exists()
-        async with owner.connect() as connection:
-            retained = (
-                (
-                    await connection.execute(
-                        text("SELECT id FROM import_task WHERE id=ANY(:ids) ORDER BY id"),
-                        {"ids": ids},
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            assert retained == ids[1:]
-            assert (
-                int(
-                    (
-                        await connection.execute(
-                            text(
-                                "SELECT count(*) FROM import_phone WHERE import_task_id=ANY(:ids)"
-                            ),
-                            {"ids": ids},
-                        )
-                    ).scalar_one()
-                )
-                == 6
-            )
-            assert not bool(
-                (
-                    await connection.execute(
-                        text("SELECT has_table_privilege('sms_send','audit_log','DELETE')")
-                    )
-                ).scalar_one()
-            )
-    finally:
-        await runtime.dispose()
-        async with owner.begin() as connection:
-            await connection.execute(
-                text("DELETE FROM import_task WHERE id=ANY(:ids)"), {"ids": ids}
-            )
-        await owner.dispose()
 
 
 @pytest.mark.asyncio

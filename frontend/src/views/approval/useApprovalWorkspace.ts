@@ -13,7 +13,7 @@ import {
   type ApprovalStatus,
 } from "../../api/approvals"
 import { ApiRequestError } from "../../api/client"
-import type { Category } from "../../api/webMessages"
+import type { ApprovalCategory as Category } from "../../api/approvals"
 import { useLatestRead } from "../../composables/useLatestRead"
 import { usePagedList } from "../../composables/usePagedList"
 import { usePolling } from "../../composables/usePolling"

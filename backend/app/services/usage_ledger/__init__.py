@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.services.category import SEND_CATEGORIES
 from app.services.quota import QuotaExceeded
 from app.services.usage_ledger.common import (
     DATE_KEY_PATTERN,
@@ -115,7 +116,7 @@ class UsageLedgerService(UsageFrequencyMixin, UsageReleaseMixin):
         if (
             app_id < 0
             or not dept
-            or category not in {"verify", "notice", "market"}
+            or category not in SEND_CATEGORIES
             or subject_kind not in {"api_app", "system_effect"}
             or (subject_kind == "system_effect" and app_id < 1)
         ):
@@ -199,7 +200,7 @@ class UsageLedgerService(UsageFrequencyMixin, UsageReleaseMixin):
             or cost < 0
             or app_limit < 0
             or dept_limit < 0
-            or category not in {"verify", "notice", "market"}
+            or category not in SEND_CATEGORIES
         ):
             raise ValueError("invalid quota reservation")
         usage_date = datetime.strptime(date_key, "%Y%m%d").date()

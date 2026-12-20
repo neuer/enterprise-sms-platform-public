@@ -189,6 +189,7 @@ def test_frequency_override_rejects_unknown_or_non_positive_values() -> None:
     headers = {"Authorization": "Bearer admin.jwt"}
 
     invalid_overrides = [
+        {"market_per_day": 1},
         {"verify_minute": 2},
         {"verify_per_minute": True},
         {"verify_per_minute": 0},
@@ -214,7 +215,6 @@ def test_frequency_override_accepts_only_documented_positive_integer_keys() -> N
             "freq_override": {
                 "verify_per_minute": 2,
                 "verify_per_day": 20,
-                "market_per_day": 1,
             },
         },
     )
@@ -231,6 +231,9 @@ def test_app_responses_echo_allowlist_and_create_rejects_invalid_entries() -> No
     assert detail.json()["allowed_ips"] == []
 
     invalid_payloads = [
+        {"allowed_categories": ["market"]},
+        {"allowed_categories": ["notice", "market"]},
+        {"allow_market_api_bulk": True},
         {"allowed_ips": ["x" * 65]},
         {"allowed_ips": [123]},
         {"allowed_ips": ["10.0.0.1"] * 51},

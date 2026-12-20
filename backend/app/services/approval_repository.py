@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import RowMapping, text
@@ -21,8 +20,6 @@ from app.services.alert_repository import TransactionalAlertRepository, alert_tr
 from app.services.approval import ApprovalCase, notify_approval_expired
 from app.services.callback_repository import enqueue_batch_finished
 from app.services.category import (
-    DEFAULT_MARKET_WINDOW,
-    coerce_market_dispatch,
     queue_for_category,
 )
 from app.services.content_protection import decrypt_batch_display_content
@@ -280,10 +277,11 @@ class SqlApprovalRepository(SqlRepositoryBase):
                         FROM approval p
                         JOIN sms_batch b ON b.id=p.batch_id
                         WHERE p.id=:id
+                          AND (:action <> 'approve' OR (b.category='notice' AND NOT b.is_test))
                         FOR UPDATE OF b
                         """
                 ),
-                {"id": approval_id},
+                {"id": approval_id, "action": action},
             )
             locked_row = locked.mappings().one_or_none()
             if locked_row is None:
@@ -373,54 +371,18 @@ class SqlApprovalRepository(SqlRepositoryBase):
             row = current.mappings().one()
             case = _case(row)
             if action == "approve" and case.batch_status == "queued":
-                enqueue_ready = True
-                if case.category == "market":
-                    window_result = await connection.execute(
-                        text("SELECT value FROM sys_config WHERE key='market_send_window'")
-                    )
-                    window = str(window_result.scalar() or DEFAULT_MARKET_WINDOW).strip()
-                    status, deferred, scheduled_at = coerce_market_dispatch(
-                        datetime.now(UTC),
-                        window,
-                        None,
-                    )
-                    if status == "scheduled":
-                        await connection.execute(
-                            text(
-                                """
-                                    UPDATE sms_batch
-                                    SET status='scheduled',
-                                        scheduled_at=:scheduled_at,
-                                        deferred_reason=:deferred_reason,
-                                        updated_at=now()
-                                    WHERE id=:batch_id AND status='queued'
-                                    """
-                            ),
-                            {
-                                "batch_id": batch_id,
-                                "scheduled_at": scheduled_at,
-                                "deferred_reason": deferred,
-                            },
-                        )
-                        enqueue_ready = False
-                        case = replace(
-                            case,
-                            batch_status="scheduled",
-                            deferred_reason=deferred,
-                        )
-                if enqueue_ready:
-                    await enqueue_outbox(
-                        connection,
-                        OutboxEventSpec(
-                            event_type="batch.ready",
-                            aggregate_type="sms_batch",
-                            aggregate_id=case.batch_no,
-                            task_name="app.tasks.send.process_batch",
-                            queue=queue_for_category(case.category),
-                            args=(case.batch_no,),
-                            dedup_key=f"approval:{approval_id}:approved",
-                        ),
-                    )
+                await enqueue_outbox(
+                    connection,
+                    OutboxEventSpec(
+                        event_type="batch.ready",
+                        aggregate_type="sms_batch",
+                        aggregate_id=case.batch_no,
+                        task_name="app.tasks.send.process_batch",
+                        queue=queue_for_category(case.category),
+                        args=(case.batch_no,),
+                        dedup_key=f"approval:{approval_id}:approved",
+                    ),
+                )
             if action == "reject":
                 from app.services.send_inflight import request_inflight_release_for_batch
 

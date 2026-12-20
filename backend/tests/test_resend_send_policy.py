@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from app.core.apikey import load_app_send_policy
-from app.services.pipeline import MarketApiBulkForbidden, PipelineConfig, SendPipeline, SendRequest
+from app.services.pipeline import PipelineConfig, SendPipeline, SendRequest
 from app.services.uncertain_resolution import (
     UncertainResolutionConflict,
     _load_resend_context,
@@ -81,24 +81,15 @@ async def test_resend_policy_reaches_actual_pipeline_cost_and_frequency() -> Non
     limits = ledger.frequency[0]["limits"]
     assert limits.verify_per_minute == 2
     assert limits.verify_per_day == 3
-    assert limits.market_per_day == 4
+    assert app.freq_override == {"verify_per_minute": 2, "verify_per_day": 3}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("allowed", [True, False])
-async def test_loaded_market_authorization_changes_real_gate(allowed: bool) -> None:
+async def test_legacy_market_authorization_never_expands_send_context(allowed: bool) -> None:
     app = await source_context(allow_market_api_bulk=allowed)
-    pipeline = SendPipeline(usage_ledger=FakeUsageLedger(),
-        store=FakeStore(), idempotency=FakeIdempotency(), crypto=crypto(),
-          publisher=FakePublisher(),
-        config=PipelineConfig(market_approval_threshold=2),
-    )
-    request = SendRequest("market", ["13800138000"], content="活动通知")
-    if allowed:
-        pipeline._enforce_market_api_bulk(app, request, 2)
-    else:
-        with pytest.raises(MarketApiBulkForbidden):
-            pipeline._enforce_market_api_bulk(app, request, 2)
+    assert app.allowed_categories == {"verify", "notice"}
+    assert not hasattr(app, "allow_market_api_bulk")
 
 
 @pytest.mark.asyncio
@@ -114,7 +105,7 @@ async def test_missing_policy_field_fails_closed(key: str) -> None:
 @pytest.mark.parametrize("changes", [
     {"recipient_limit_per_min": 0}, {"segment_limit_per_min": True},
     {"freq_override": {"verify_per_minute": 0}},
-    {"freq_override": {"unknown": 1}}, {"allow_market_api_bulk": "false"},
+    {"freq_override": {"unknown": 1}}, {"blacklist_check": "false"},
 ])
 async def test_invalid_policy_does_not_widen_limits(changes: dict[str, Any]) -> None:
     with pytest.raises(UncertainResolutionConflict, match="发送策略不可用"):
@@ -125,7 +116,7 @@ async def test_invalid_policy_does_not_widen_limits(changes: dict[str, Any]) -> 
 async def test_valid_empty_policy_values_preserved_and_reload_observes_tightening() -> None:
     first = await source_context(freq_override=None, allow_market_api_bulk=False, daily_quota=0)
     second = await source_context(recipient_limit_per_min=1)
-    assert first.freq_override is None and first.allow_market_api_bulk is False
+    assert first.freq_override is None
     assert first.daily_quota == 0
     assert first.recipient_limit_per_min == 2 and second.recipient_limit_per_min == 1
 

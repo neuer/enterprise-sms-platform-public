@@ -18,7 +18,8 @@ from app.tasks.send import ChunkPayload
 
 def test_category_policy_controls_dispatch_blacklist() -> None:
     assert blacklist_required("verify", 7, False) is False
-    assert blacklist_required("market", 7, False) is True
+    with pytest.raises(ValueError, match="仅支持"):
+        blacklist_required("market", 7, False)
     assert blacklist_required("notice", 7, False) is False
     assert blacklist_required("notice", 7, True) is True
     assert blacklist_required("notice", None, None) is True

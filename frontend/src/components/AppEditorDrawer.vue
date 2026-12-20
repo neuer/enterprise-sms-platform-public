@@ -8,7 +8,6 @@ import { useApprovedResources } from "../composables/useApprovedResources"
 import { onSessionClearing } from "../composables/useSessionGenerationGuard"
 import { errorText } from "../lib/error"
 import { formatNumber } from "../lib/format"
-import type { MessageCategory } from "../lib/labels"
 
 /**
  * 应用新建/编辑抽屉：持有表单状态、签名下拉与本地校验，校验通过后以 save 事件交出载荷；
@@ -27,14 +26,13 @@ const creating = computed(() => targetId.value === null)
 const form = reactive({
   name: "",
   dept: "",
-  allowed_categories: ["notice"] as MessageCategory[],
+  allowed_categories: ["notice"] as AppPayload["allowed_categories"],
   default_sign: "",
   daily_quota: 0,
   rate_limit_per_min: 60,
   recipient_limit_per_min: 10000,
   segment_limit_per_min: 10000,
   max_in_flight_chunks: 200,
-  allow_market_api_bulk: false,
   blacklist_check: true,
   freq_override: "",
   allowed_ips: "",
@@ -68,7 +66,6 @@ function resetForm(): void {
     recipient_limit_per_min: 10000,
     segment_limit_per_min: 10000,
     max_in_flight_chunks: 200,
-    allow_market_api_bulk: false,
     blacklist_check: true,
     freq_override: "",
     allowed_ips: "",
@@ -137,7 +134,6 @@ function payload(): AppPayload {
     recipient_limit_per_min: form.recipient_limit_per_min,
     segment_limit_per_min: form.segment_limit_per_min,
     max_in_flight_chunks: form.max_in_flight_chunks,
-    allow_market_api_bulk: form.allow_market_api_bulk,
     blacklist_check: form.blacklist_check,
     freq_override: override,
     callback_url: form.callback_url.trim() || null,
@@ -225,11 +221,8 @@ onMounted(() => {
           <el-checkbox-group v-model="form.allowed_categories">
             <el-checkbox value="verify">验证码</el-checkbox>
             <el-checkbox value="notice">通知</el-checkbox>
-            <el-checkbox value="market">营销</el-checkbox>
           </el-checkbox-group>
-          <small class="field-rule"
-            >默认仅通知。验证码/营销须显式勾选；未授权类别的发送请求返回 403 CATEGORY_NOT_ALLOWED。</small
-          >
+          <small class="field-rule">新建应用默认仅通知。发送验证码需单独勾选。</small>
         </el-form-item>
         <el-form-item label="默认签名">
           <el-select
@@ -279,10 +272,6 @@ onMounted(() => {
           <el-form-item label="在途分片上限">
             <el-input-number v-model="form.max_in_flight_chunks" :min="1" :max="100000" />
           </el-form-item>
-          <el-form-item label="营销 API 大批量预授权">
-            <el-switch v-model="form.allow_market_api_bulk" />
-            <small class="field-rule">关闭时，API 营销达到审批阈值将被 403 拒绝，不会转入人工审批。</small>
-          </el-form-item>
         </div>
         <div class="apps-form-alert" data-testid="worst-case-capacity">
           最坏能力：每分钟最多 {{ formatNumber(worstCase.recipientsPerMin) }} 个号码、
@@ -305,11 +294,10 @@ onMounted(() => {
             v-model="form.freq_override"
             data-testid="freq-override"
             type="textarea"
-            placeholder='例如 {"verify_per_minute":2,"verify_per_day":20,"market_per_day":1}'
+            placeholder='例如 {"verify_per_minute":2,"verify_per_day":20}'
           />
           <small class="field-rule"
-            >留空用系统默认；仅 verify_per_minute（1–100）/ verify_per_day（1–10,000）/
-            market_per_day（1–1,000），值为正整数。</small
+            >留空用系统默认；仅 verify_per_minute（1–100）/ verify_per_day（1–10,000），值为正整数。</small
           >
         </el-form-item>
       </section>

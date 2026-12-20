@@ -61,7 +61,6 @@ const snapshot = {
     { stat_date: "2026-07-11", verify: 3, notice: 9, market: 2 },
     { stat_date: "2026-07-12", verify: 3, notice: 10, market: 2 },
   ],
-  ui_policy: { test_send_max: 7 },
   operations: {
     current_balance: 9000,
     channel_monitor: {

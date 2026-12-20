@@ -15,6 +15,7 @@ from app.core.apikey import (
     load_app_send_policy,
 )
 from app.core.auth.accounts import UncertainEffectPrincipal
+from app.services.category import SEND_CATEGORIES, is_retired_send
 from app.services.usage_subject import (
     UncertainResendContext,
     UsageSubject,
@@ -74,7 +75,7 @@ async def _load_resend_context(
     source_channel = str(current.source_channel or "")
     source_category = str(current.source_category or "")
     source_app_id: int | None
-    if source_category not in {"verify", "notice", "market"}:
+    if source_category not in SEND_CATEGORIES:
         raise _conflict("源类别无法恢复")
     if source_channel == "api":
         loaded = await _load_source_api_app(
@@ -97,7 +98,6 @@ async def _load_resend_context(
             loaded.recipient_limit_per_min,
             loaded.segment_limit_per_min,
             loaded.max_in_flight_chunks,
-            loaded.allow_market_api_bulk,
             loaded.ip_allowlist_exempt_until,
             loaded.unlimited_quota_exempt_until,
         )
@@ -276,7 +276,7 @@ async def lock_uncertain_resend(
                 text("""
         SELECT r.*, c.status AS chunk_status, c.batch_id AS chunk_batch_id,
           b.app_id AS actual_app_id, b.dept AS actual_dept,
-          b.channel AS actual_channel, b.category AS actual_category
+          b.channel AS actual_channel, b.category AS actual_category, b.is_test
         FROM sms_uncertain_resolution r
         JOIN sms_chunk c ON c.id=r.chunk_id
         JOIN sms_batch b ON b.id=r.batch_id
@@ -306,6 +306,7 @@ async def lock_uncertain_resend(
         or row["actual_dept"] != current.source_dept
         or row["actual_channel"] != current.source_channel
         or row["actual_category"] != current.source_category
+        or is_retired_send(str(row["actual_category"]), bool(row["is_test"]))
     ):
         raise _conflict("重发源上下文或批准事实已变化")
     context, app_ctx = await _load_resend_context(connection, current)
@@ -461,7 +462,7 @@ def _is_retryable_effect_error(
         conflict_cls = conflict_type
     if isinstance(exc, conflict_cls):
         return False
-    from app.services.pipeline import AllFiltered, ConsentRequired, SensitiveWord
+    from app.services.pipeline import AllFiltered, SensitiveWord
     from app.services.usage_ledger import UsageReservationConflict
 
     return not isinstance(
@@ -469,7 +470,6 @@ def _is_retryable_effect_error(
         (
             AllFiltered,
             SensitiveWord,
-            ConsentRequired,
             UsageReservationConflict,
             ValueError,
             LookupError,

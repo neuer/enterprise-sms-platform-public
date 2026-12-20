@@ -322,12 +322,8 @@ def check_vendor_event_invariants() -> None:
     _domains.check_vendor_event_invariants(_CTX)
 
 
-def check_import_reservation_invariants() -> None:
-    _domains.check_import_reservation_invariants(_CTX)
-
-
-def check_async_import_invariants() -> None:
-    _domains.check_async_import_invariants(_CTX)
+def check_retired_send_invariants() -> None:
+    _domains.check_retired_send_invariants(_CTX)
 
 
 def check_size_budget() -> None:
@@ -515,8 +511,7 @@ check_size_budget()
 check_any_budget()
 check_outbox_invariants()
 check_usage_ledger_invariants()
-check_import_reservation_invariants()
-check_async_import_invariants()
+check_retired_send_invariants()
 check_worker_fencing_invariants()
 check_vendor_event_invariants()
 

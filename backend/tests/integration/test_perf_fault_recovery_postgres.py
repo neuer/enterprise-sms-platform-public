@@ -201,10 +201,10 @@ async def test_same_outbox_event_recovers_after_broker_failure_and_executes_once
 
 @pytest.mark.asyncio
 @pytest.mark.authorization
-async def test_cross_lane_recovery_is_persisted_without_worker_broker_publication(
+async def test_notification_recovery_is_persisted_without_worker_broker_publication(
     split_env: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """批量恢复经实际 Outbox 入库；重复巡检不触及跨职责 broker。"""
+    """通知恢复经实际 Outbox 入库；重复巡检不触及跨职责 broker。"""
     from app.services.reconcile import RecoveryReconciler
 
     engine = split_env
@@ -212,7 +212,7 @@ async def test_cross_lane_recovery_is_persisted_without_worker_broker_publicatio
     _, chunk_id, _ = await _seed_parent(engine, app_id=app_id, limit=8, status="pending")
     async with engine.begin() as connection:
         await connection.execute(
-            text("UPDATE sms_batch SET category='market',updated_at=now()-interval '10 minutes' "
+            text("UPDATE sms_batch SET category='notice',updated_at=now()-interval '10 minutes' "
                  "WHERE id=(SELECT batch_id FROM sms_chunk WHERE id=:id)"),
             {"id": chunk_id},
         )
@@ -242,7 +242,7 @@ async def test_cross_lane_recovery_is_persisted_without_worker_broker_publicatio
             {"key": f"chunk.ready:{chunk_id}"},
         )).mappings().all()
     assert len(rows) == 1
-    assert rows[0]["queue"] == "bulk" and rows[0]["args"] == [chunk_id]
+    assert rows[0]["queue"] == "realtime" and rows[0]["args"] == [chunk_id]
     assert rows[0]["task_name"] == "app.tasks.send.process_chunk"
     assert rows[0]["state"] == "pending"
     assert await _chunk_status(engine, chunk_id) == "pending"

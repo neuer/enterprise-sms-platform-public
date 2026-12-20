@@ -20,7 +20,7 @@ def test_openapi_exposes_qingluan_runtime_and_approval_facts() -> None:
     schemas = document["components"]["schemas"]
 
     dashboard = schemas["DashboardModel"]
-    assert "ui_policy" in set(dashboard["required"])
+    assert "ui_policy" not in dashboard["properties"]
     assert dashboard["properties"]["operations"]["anyOf"][0]["$ref"].endswith(
         "/DashboardOperationsModel"
     )

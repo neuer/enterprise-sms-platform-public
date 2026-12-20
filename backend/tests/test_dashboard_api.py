@@ -64,7 +64,6 @@ class FakeDashboardService:
             snapshot.overall_success_rate,
             snapshot.pending_approvals,
             snapshot.trend,
-            snapshot.ui_policy,
             DashboardOperations(
                 current_balance=9000,
                 balances=(BalancePoint(date(2026, 7, 12), 9000),),
@@ -104,7 +103,7 @@ def test_viewer_dashboard_omits_global_operational_snapshot() -> None:
         {"stat_date": "2026-07-11", "verify": 3, "notice": 8, "market": 1},
         {"stat_date": "2026-07-12", "verify": 0, "notice": 10, "market": 0},
     ]
-    assert body["ui_policy"] == {"test_send_max": 5}
+    assert "ui_policy" not in body
     assert "operations" not in body
     for forbidden in (
         "current_balance",

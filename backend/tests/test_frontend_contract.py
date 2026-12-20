@@ -253,9 +253,11 @@ def test_single_spa_consumes_required_runtime_and_approval_facts() -> None:
 
     assert "channel_monitor" in dashboard
     assert "operations" in dashboard
-    assert "ui_policy" in send
+    assert "ui_policy" not in send
+    assert "approval_required" in send
     assert "ChannelMonitor" in dashboard
-    assert "test_send_max" in send
+    for retired in ("test_send_max", "consent_confirmed", "import_id", "dispatch_imports"):
+        assert retired not in send and retired not in generated
     assert "key_grace_hours" in apps
 
 

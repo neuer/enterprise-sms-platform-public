@@ -77,7 +77,6 @@ async def _insert_app(
         recipient_limit_per_min=6000,
         segment_limit_per_min=6000,
         max_in_flight_chunks=100,
-        allow_market_api_bulk=False,
         ip_allowlist_exempt_until=None,
         unlimited_quota_exempt_until=None,
         admission_exempt_note=None,

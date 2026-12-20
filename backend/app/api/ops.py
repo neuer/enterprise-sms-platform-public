@@ -175,6 +175,7 @@ class UncertainModel(BaseModel):
     resolution_action: str | None
     resolution_state: ResolutionState | None
     proposer_account_id: int | None
+    resend_supported: bool
 
 
 class UncertainResolutionRequestModel(BaseModel):

@@ -268,7 +268,18 @@ def test_send_maps_idempotency_conflict_to_409(
     assert response.json()["code"] == "IDEMPOTENCY_CONFLICT"
 
 
-def test_send_api_rejects_unknown_fields_with_422() -> None:
+@pytest.mark.parametrize("extra", [
+    {"category": "market"}, {"is_test": True}, {"is_test": False},
+    {"consent_confirmed": True}, {"import_id": "11111111-1111-4111-8111-111111111111"},
+    {"scheduled_at_typo": "2026-08-08T00:00:00+08:00"},
+])
+def test_send_api_rejects_retired_and_unknown_fields_before_acceptance(
+    extra: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unexpected_factory(_app: ApiAppContext) -> FakePipeline:
+        pytest.fail("旧字段必须在进入流水线前拒绝")
+
+    monkeypatch.setattr(messages_module, "_pipeline", unexpected_factory)
     response = TestClient(make_app()).post(
         "/api/v1/messages/send",
         headers={"X-Api-Key": "valid"},
@@ -276,7 +287,8 @@ def test_send_api_rejects_unknown_fields_with_422() -> None:
             "category": "verify",
             "mobiles": ["13800138000"],
             "content": "验证码123456",
-            "scheduled_at_typo": "2026-08-08T00:00:00+08:00",
+            "biz_id": "retired-fields",
+            **extra,
         },
     )
     assert response.status_code == 400

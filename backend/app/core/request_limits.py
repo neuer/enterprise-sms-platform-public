@@ -8,22 +8,18 @@ from typing import Literal
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 API_JSON_BODY_LIMIT = 1 * 1024 * 1024
-IMPORT_BODY_LIMIT = 12 * 1024 * 1024
 HEALTH_BODY_LIMIT = 1024
-IMPORT_PATH = "/api/v1/web/messages/import"
 HEALTH_PATHS = frozenset({"/livez", "/readyz", "/healthz"})
 NO_BODY_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
-BodyPolicy = Literal["no_body", "json_1mib", "import_12mib"]
+BodyPolicy = Literal["no_body", "json_1mib"]
 
 def body_policy_for(path: str, method: str) -> BodyPolicy:
-    """未声明的读路由默认禁止 body；导入放宽不得被其他路由继承。"""
+    """未声明的读路由默认禁止 body，其余写入共用 1 MiB 上限。"""
 
     selected = method.upper()
     if path in HEALTH_PATHS or selected in NO_BODY_METHODS or selected == "DELETE":
         return "no_body"
-    if path == IMPORT_PATH and selected == "POST":
-        return "import_12mib"
     return "json_1mib"
 
 
@@ -33,8 +29,6 @@ def body_limit_for(path: str, method: str) -> int:
     policy = body_policy_for(path, method)
     if policy == "no_body":
         return 0
-    if policy == "import_12mib":
-        return IMPORT_BODY_LIMIT
     return API_JSON_BODY_LIMIT
 
 

@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def client(mode: str) -> None:
-    """慢请求体占槽后检查另一来源、共享 NAT、全局和导入预算。"""
+    """慢请求体占槽后检查另一来源、共享 NAT、全局和请求体预算。"""
     held: list[socket.socket] = []
 
     def connect(ip: str) -> socket.socket:
@@ -28,13 +28,14 @@ def client(mode: str) -> None:
         connection.connect(("127.0.0.1", 8080))
         return connection
 
-    def hold(ip: str, forwarded: str = "", path: str = "/api/probe") -> int:
+    def hold(ip: str, forwarded: str = "", path: str = "/api/probe", length: int = 10_000) -> int:
         connection = connect(ip)
         connection.sendall((
-            f"POST {path} HTTP/1.1\r\nHost: test\r\nContent-Length: 10000\r\n"
+            f"POST {path} HTTP/1.1\r\nHost: test\r\nContent-Length: {length}\r\n"
             f"X-Forwarded-For: {forwarded}\r\n\r\nx"
         ).encode())
-        connection.settimeout(0.05)
+        # 兼容跨架构容器调度延迟，16 个慢请求的总探测时间仍低于 15s 读超时。
+        connection.settimeout(0.25)
         try:
             data = connection.recv(100)
             connection.close()
@@ -84,12 +85,10 @@ def client(mode: str) -> None:
             assert get("127.0.0.4")[0] == 503
             results["global"] = "16 held, third source 503"
             clear()
-            path = "/api/v1/web/messages/import"
-            assert hold("127.0.0.2", path=path) == 0
-            assert hold("127.0.0.3", path=path) == 0
-            assert hold("127.0.0.4", path=path) == 503
-            assert get("127.0.0.4")[0] == 200
-            results["import"] = "2 held, third import 503, ordinary request 200"
+            for path in ("/api/v1/web/messages/import", "/api/v1/web/messages/send"):
+                assert hold("127.0.0.2", path=path, length=1024 * 1024 + 1) == 413
+                assert hold("127.0.0.2", path=path, length=1024 * 1024) == 0
+            results["body_limit"] = "1 MiB holds, larger bodies rejected on both paths"
             clear()
             status, body = get("127.0.0.2", "192.0.2.100")
             assert status == 200 and "127.0.0.2|http" in body, body

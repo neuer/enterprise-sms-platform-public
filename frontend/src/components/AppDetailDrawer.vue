@@ -166,9 +166,6 @@ const rateText = computed(() =>
           <div
             ><dt>黑名单检查</dt><dd>{{ detail.blacklist_check ? "开启" : "关闭" }}</dd></div
           >
-          <div
-            ><dt>营销 API 大批量</dt><dd>{{ detail.allow_market_api_bulk ? "已预授权" : "未预授权" }}</dd></div
-          >
           <div>
             <dt>来源 IP 白名单</dt>
             <dd class="apps-mono">{{
@@ -181,7 +178,13 @@ const rateText = computed(() =>
     <template #footer>
       <div v-if="detail" class="apps-drawer-foot">
         <el-button :data-testid="`edit-app-${detail.id}`" @click="emit('edit')">编辑配置</el-button>
-        <el-button :data-testid="`demo-script-${detail.id}`" @click="emit('demo', detail)">接入示例</el-button>
+        <el-button
+          v-if="detail.allowed_categories.length"
+          :data-testid="`demo-script-${detail.id}`"
+          @click="emit('demo', detail)"
+          >接入示例</el-button
+        >
+        <span v-else class="muted">请先在编辑配置中选择发送类别。</span>
         <span class="apps-foot-sp"></span>
         <el-button
           v-if="detail.status"
@@ -193,7 +196,7 @@ const rateText = computed(() =>
           >停用应用</el-button
         >
         <el-button
-          v-else
+          v-else-if="detail.allowed_categories.length"
           :data-testid="`enable-app-${detail.id}`"
           type="success"
           :loading="statusBusyId === detail.id"

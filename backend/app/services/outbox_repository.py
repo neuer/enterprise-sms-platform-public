@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable
-from datetime import datetime
 from itertools import batched
 from typing import Literal
 from uuid import UUID, uuid4
@@ -463,37 +462,6 @@ class SqlOutboxRepository(SqlRepositoryBase):
             ).scalar_one_or_none()
             if state != "completed":
                 raise OutboxLeaseLost("outbox fencing token lost")
-
-    async def defer_execution(
-        self,
-        event_id: UUID,
-        lease_id: UUID,
-        next_attempt_at: datetime,
-        *,
-        reason: str = "MarketWindowDeferred",
-    ) -> None:
-        """推迟尚未生效的 chunk/import 事件，使用执行租约 CAS，等待不计失败。"""
-
-        safe_reason = _safe_error(reason)
-        await self._lease_update(
-            """
-            UPDATE outbox_event SET state='pending',
-              attempts=GREATEST(0,attempts-1),next_attempt_at=:next_attempt_at,
-              capacity_eligible_at=CASE
-                WHEN event_type='chunk.ready' AND :reason='MarketWindowDeferred'
-                THEN :next_attempt_at
-                ELSE capacity_eligible_at
-              END,
-              last_error=:reason,
-              lease_id=NULL,lease_expires_at=NULL,updated_at=now()
-            WHERE id=:event_id AND state='processing' AND lease_id=:lease_id
-              AND lease_expires_at>now()
-              AND event_type IN ('chunk.ready','import.ready')
-            """,
-            event_id=event_id,
-            lease_id=lease_id,
-            params={"next_attempt_at": next_attempt_at, "reason": safe_reason},
-        )
 
     async def fail_execution(
         self,

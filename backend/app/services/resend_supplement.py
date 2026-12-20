@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.core.auth.accounts import ActorPrincipal
 from app.core.sql_repository import SqlRepositoryBase
 from app.services.batch_query import BatchAccessScope, BatchNotFound
+from app.services.category import is_retired_send
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.idempotency import resend_supplement_biz_id
 from app.services.pipeline.contracts import BatchResponse, FailedSourceReference, SendRequest
@@ -221,7 +222,7 @@ class ResendSupplementService(SqlRepositoryBase):
             text(
                 f"""
                 SELECT b.id, b.batch_no, b.category, b.channel, b.dept,
-                  b.send_content_enc, b.sign_name, b.consent_confirmed, b.is_test
+                  b.send_content_enc, b.sign_name, b.is_test
                 FROM sms_batch b
                 WHERE b.batch_no=CAST(:batch_no AS char(32)) AND {predicate}
                 FOR UPDATE OF b
@@ -232,6 +233,8 @@ class ResendSupplementService(SqlRepositoryBase):
         source = locked_batch.mappings().one_or_none()
         if source is None:
             raise BatchNotFound
+        if is_retired_send(str(source["category"]), bool(source["is_test"])):
+            raise ResendBlocked("send_type_retired")
         intent = await connection.execute(
             text(
                 """
@@ -310,9 +313,7 @@ class ResendSupplementService(SqlRepositoryBase):
             content=content,
             sign_name=None if sign_name is None else str(sign_name),
             channel=str(source["channel"]),
-            consent_confirmed=bool(source["consent_confirmed"]),
             biz_id=resend_supplement_biz_id(intent_id),
-            is_test=bool(source["is_test"]),
             resend_of=str(source["batch_no"]).strip(),
             resend_supplement_id=intent_id,
             resend_dept=str(source["dept"]),

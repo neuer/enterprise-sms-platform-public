@@ -49,9 +49,11 @@ uv run --project backend python scripts/perf_capacity.py \
 ## 专项三阶段压测
 
 `scripts/perf_smoke.py` 是测试环境的单文件有界三阶段压测：
-- **阶段 1**：以 30 RPS 持续 60 秒（verify:notice:market=2:3:5），API 受理要求 `P95<2000ms`。
-- **阶段 2**：同时施加 verify 1 RPS 和 bulk 3 RPS 持续 60 秒，verify 从实际请求开始（含 API 受理）到观察到 mock Send 要求 `P95<2s`。
+- **阶段 1**：以 30 RPS 持续 60 秒（verify:notice=2:8），API 受理要求 `P95<2000ms`。
+- **阶段 2**：同时施加 verify 1 RPS 和 Web notice 3 RPS 持续 60 秒，verify 从实际请求开始（含 API 受理）到观察到 mock Send 要求 `P95<2s`。
 - **阶段 3**：停止施压后要求 PostgreSQL queued/sending 批次与 realtime、realtime-report、bulk、callback 四个队列在 `480s` 内清零。
+
+D131 后两个类别都进入 realtime。阶段 2 的普通通知计数为 `notice_requests`，不再测量旧营销业务对 bulk 的压力。历史混合负载数据不能直接充当新版专项验收结果。
 
 发生器按默认 30 RPS / 60 秒提交计划，最多 64 个在途请求；在途已满或实际开始迟到超过 0.25 秒时停止增加负载，收尾已提交请求并判定本轮无效。成功 JSON 输出各阶段请求数、受理与 verify 的 P95（秒）、排空与清理耗时，以及阶段 1 定时批次的正式取消计数 `cancelled_scheduled_batches`。任何取消失败均以 `PERF-04` 结束本轮；进程内存等资源指标由隔离环境另行采样。
 
@@ -66,7 +68,7 @@ uv run --project backend python scripts/perf_smoke.py \
 
 ## `[HANDOVER]` 全日 Locust 10 万条
 
-全日运行同样不进入日常 CI/G2。由性能负责人在隔离的非生产环境执行 `scripts/locustfile.py`；该脚本固定 100000 个单号码请求、24 小时目标速率、2:3:5 类别权重，并在达到总量后停止。必须使用单用户 `-u 1`，增加用户数会按用户倍增吞吐。
+全日运行同样不进入日常 CI/G2。由性能负责人在隔离的非生产环境执行 `scripts/locustfile.py`；该脚本固定 100000 个单号码请求、24 小时目标速率、verify:notice=2:8 类别权重，并在达到总量后停止。必须使用单用户 `-u 1`，增加用户数会按用户倍增吞吐。
 
 API Key 文件从 `seed-dev` 或受控测试密钥系统生成，只传路径 `PERF_KEYS_FILE`，权限 0600：
 

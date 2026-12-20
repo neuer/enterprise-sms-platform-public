@@ -15,7 +15,7 @@ def test_route_and_sql_normalization_share_the_same_intent():
     config = AppCreateRequest(
         name="synthetic",
         dept="synthetic",
-        allowed_categories=["notice", "market", "notice"],
+        allowed_categories=["notice", "verify", "notice"],
         allowed_ips=["192.0.2.23/24", "192.0.2.0/24"],
         freq_override={},
         admission_exempt_note=" test ",
@@ -24,7 +24,7 @@ def test_route_and_sql_normalization_share_the_same_intent():
     ).model_dump()
     sql = dict(
         config,
-        allowed_categories="market,notice",
+        allowed_categories="notice,verify",
         allowed_ips=("192.0.2.0/24",),
         freq_override=None,
         admission_exempt_note="test",

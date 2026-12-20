@@ -34,7 +34,7 @@ def test_catalog_query_covers_required_structure_sets() -> None:
     ):
         assert token in query
     assert "alembic_version" in query
-    assert module.expected_head_revision() == "0002_retire_security_daily"
+    assert module.expected_head_revision() == "0003_retire_import_test_market"
 
 
 def test_compare_catalogs_reports_directional_difference() -> None:
@@ -197,7 +197,8 @@ def test_run_check_compares_schema_and_alembic_and_rejects_baseline_downgrade(
         module,
         "docker_psql",
         lambda _container, _database, sql, **_kwargs: (
-            "0002_retire_security_daily\n" if "alembic_version" in sql and "SELECT" in sql else ""
+            "0003_retire_import_test_market\n"
+            if "alembic_version" in sql and "SELECT" in sql else ""
         ),
     )
     monkeypatch.setattr(module, "catalog", lambda _container, _database: ("T|app", "C|app|id"))

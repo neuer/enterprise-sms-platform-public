@@ -32,14 +32,12 @@ from app.services.pipeline.contracts import (
     AllFiltered,
     BatchCommand,
     BatchResponse,
-    ConsentRequired,
     FailedSourceReference,
     IdempotencyClaimLost,
     IdempotencyPort,
     InFlightLimitExceeded,
     InFlightQueryUnavailable,
     InvalidContent,
-    MarketApiBulkForbidden,
     PipelineConfig,
     PipelineStore,
     QueuePublisher,
@@ -66,7 +64,6 @@ __all__ = [
     "BatchCommand",
     "BatchResponse",
     "build_send_pipeline",
-    "ConsentRequired",
     "FailedSourceReference",
     "IdempotencyClaimLost",
     "IdempotencyConflict",
@@ -74,7 +71,6 @@ __all__ = [
     "InFlightLimitExceeded",
     "InFlightQueryUnavailable",
     "InvalidContent",
-    "MarketApiBulkForbidden",
     "PipelineConfig",
     "prepare_content",
     "PreparedContent",
@@ -132,13 +128,13 @@ class SendPipeline(AcceptanceCommitMixin):
         app: ApiAppContext,
         request: SendRequest,
     ) -> BatchResponse:
+        policy = self.resolve_policy(app, request)
         self._validate_usage_subject(request)
         biz_id = request.biz_id
         reject_phone_business_id(biz_id, field_name="biz_id")
         if not biz_id:
             return await self._accept_claimed(app, request)
         idem_scope = self._idempotency_scope(request, app)
-        policy = self.resolve_policy(app, request)
         request_hash_key_version = self.crypto.active_version
         request_hash = self._request_hash(
             request,

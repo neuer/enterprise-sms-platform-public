@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 import stat
 from collections.abc import AsyncIterator
-from io import BytesIO
 from pathlib import Path
 from uuid import UUID
 
@@ -11,7 +10,6 @@ import pytest
 
 from app.services.export_file import ExportFileCodec, ExportWriteInterrupted
 from app.services.file_durability import fsync_directory
-from app.services.import_file import ImportFileCodec
 from tests.support.crypto_fixtures import make_crypto
 
 LEASE_ID = UUID("20000000-0000-4000-8000-000000000009")
@@ -30,12 +28,11 @@ def crash_at(stage: str):
 
 
 @pytest.mark.asyncio
-async def test_import_and_export_share_directory_fsync_contract(
+async def test_export_preserves_directory_fsync_contract(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     export_root = tmp_path / "exports"
-    import_root = tmp_path / "imports"
     fsynced: list[Path] = []
     real = fsync_directory
 
@@ -47,19 +44,10 @@ async def test_import_and_export_share_directory_fsync_contract(
         "app.services.export_file.fsync_directory",
         tracking,
     )
-    monkeypatch.setattr(
-        "app.services.import_file.fsync_directory",
-        tracking,
-    )
-
     export_codec = ExportFileCodec(make_crypto(b"e"), export_root)
-    import_codec = ImportFileCodec(make_crypto(), import_root)
     await export_codec.write_csv(9, LEASE_ID, ("phone", "content"), rows())
-    import_id = UUID("11111111-1111-4111-8111-111111111111")
-    import_codec.stage(import_id, BytesIO(b"13800138000\n"), size=12, max_bytes=12)
 
     assert export_root.resolve() in fsynced
-    assert import_root.resolve() in fsynced
 
 
 @pytest.mark.asyncio

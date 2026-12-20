@@ -13,24 +13,21 @@ function mountSend() {
 }
 
 describe("人工发送工作台", () => {
-  it("测试发送显示后端运行策略中的号码上限", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async (url: string) =>
-          new Response(
-            JSON.stringify(String(url).endsWith("/reports/dashboard") ? { ui_policy: { test_send_max: 7 } } : []),
-            { status: 200, headers: { "Content-Type": "application/json" } },
-          ),
-      ),
-    )
+  it("仅人工通知入口可用，不再读取试发策略或上传号码文件", async () => {
+    const request = vi.fn(async (_url: string) => Response.json([]))
+    vi.stubGlobal("fetch", request)
     const wrapper = mountSend()
-    await flushPromises()
-
-    expect(wrapper.text()).toContain("≤7 个号码")
-    expect(wrapper.text()).not.toContain("号码上限以系统参数为准")
-    wrapper.unmount()
-    vi.unstubAllGlobals()
+    try {
+      await flushPromises()
+      expect(wrapper.text()).toContain("通知短信")
+      expect(wrapper.text()).not.toMatch(/营销|测试发送|文件导入|剔除清单|退订语/)
+      expect(wrapper.find('input[type="file"]').exists()).toBe(false)
+      expect(wrapper.findAll(".form-index").map((step) => step.text())).toEqual(["01", "02", "03"])
+      expect(request.mock.calls.some(([url]) => /reports\/dashboard|messages\/import/.test(url))).toBe(false)
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
   })
 
   it("BillingSegments 只按服务端分段数据渲染", () => {
@@ -79,27 +76,6 @@ describe("人工发送工作台", () => {
     await wrapper.vm.$nextTick()
     expect(wrapper.find("[data-testid='invalid-mobiles-hint']").exists()).toBe(false)
     expect(wrapper.get("[data-testid='send-button']").attributes("disabled")).toBeUndefined()
-    wrapper.unmount()
-    vi.unstubAllGlobals()
-  })
-
-  it("营销发送未勾选同意时禁止提交", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi
-        .fn()
-        .mockImplementation(
-          async () =>
-            new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } }),
-        ),
-    )
-    const wrapper = mountSend()
-
-    await wrapper.get("[data-testid='category-market']").trigger("click")
-
-    expect(wrapper.get("[data-testid='market-consent']").text()).toContain("已同意接收营销信息")
-    expect(wrapper.get("[data-testid='send-button']").attributes("disabled")).toBeDefined()
-    expect(wrapper.text()).toContain("勾选行为与操作人将写入审计日志")
     wrapper.unmount()
     vi.unstubAllGlobals()
   })
@@ -256,70 +232,13 @@ describe("人工发送工作台", () => {
     vi.unstubAllGlobals()
   })
 
-  it("剔除清单使用带 Bearer 的按钮下载而不是裸链接", async () => {
-    sessionStorage.setItem("sms_token", "jwt")
-    const importId = "c0a80101-0000-4000-8000-000000000001"
-    const imported = {
-      import_id: importId,
-      valid: 1,
-      invalid: 1,
-      duplicate: 0,
-      blacklisted: 0,
-      invalid_download_url: `/api/v1/web/messages/import/${importId}/invalid-file`,
-      expires_at: new Date(Date.now() + 3600_000).toISOString(),
-      status: "ready" as const,
-      error: null,
-    }
-    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === "/api/v1/web/templates")
-        return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } })
-      if (url === imported.invalid_download_url)
-        return new Response("masked", { status: 200, headers: { "Content-Type": "text/csv" } })
-      expect(init?.method).toBe("POST")
-      return new Response(JSON.stringify(imported), { status: 200, headers: { "Content-Type": "application/json" } })
-    })
-    vi.stubGlobal("fetch", fetch)
-    vi.stubGlobal(
-      "URL",
-      Object.assign(URL, {
-        createObjectURL: vi.fn(() => "blob:masked"),
-        revokeObjectURL: vi.fn(),
-      }),
-    )
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined)
-    const wrapper = mountSend()
-    ;(wrapper.vm as unknown as { form: { source: string } }).form.source = "import"
-    await wrapper.vm.$nextTick()
-    const upload = wrapper.findComponent({ name: "ElUpload" })
-    await (upload.props("httpRequest") as (options: object) => Promise<void>)({
-      file: new File(["phone"], "phones.csv"),
-      onSuccess: vi.fn(),
-    })
-    await flushPromises()
-
-    const download = wrapper.get("[data-testid='download-invalid']")
-    expect(download.element.tagName).toBe("BUTTON")
-    await download.trigger("click")
-    await flushPromises()
-    expect(fetch).toHaveBeenCalledWith(
-      imported.invalid_download_url,
-      expect.objectContaining({ headers: expect.objectContaining({ Authorization: expect.any(String) }) }),
-    )
-    wrapper.unmount()
-    vi.unstubAllGlobals()
-    vi.restoreAllMocks()
-  })
-
   it("网络重试复用同一幂等键，修改内容后轮换新键", async () => {
     sessionStorage.setItem("sms_token", "jwt")
     const sentBodies: Array<{ biz_id: string; remark?: string }> = []
     const fetch = vi.fn(async (url: string, init?: RequestInit) => {
       const target = String(url)
-      if (target.endsWith("/templates") || target.endsWith("/reports/dashboard")) {
-        return new Response(
-          JSON.stringify(target.endsWith("/reports/dashboard") ? { ui_policy: { test_send_max: 5 } } : []),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        )
+      if (target.endsWith("/templates")) {
+        return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } })
       }
       if (target.endsWith("/messages/send")) {
         sentBodies.push(JSON.parse(String(init?.body)) as { biz_id: string })
@@ -353,9 +272,8 @@ describe("人工发送工作台", () => {
     await flushPromises()
 
     const vm = wrapper.vm as unknown as {
-      form: { category: string; mobilesText: string; content: string }
+      form: { mobilesText: string; content: string }
     }
-    vm.form.category = "notice"
     vm.form.mobilesText = "13800138000"
     vm.form.content = "维护通知"
     await wrapper.vm.$nextTick()
@@ -425,7 +343,7 @@ describe("人工发送工作台", () => {
       unexpected: ["queued"],
     },
     {
-      name: "窗外转定时",
+      name: "预约通知",
       result: {
         batch_no: "b-defer",
         status: "scheduled" as const,
@@ -436,10 +354,10 @@ describe("人工发送工作台", () => {
         est_segments: 1,
         quota_cost: 1,
         idempotent: false,
-        deferred_reason: "market_window",
+        deferred_reason: null,
         scheduled_at: "2026-09-06T10:00:00+08:00",
       },
-      expected: "超出营销发送时间窗，已转为定时发送",
+      expected: "批次 b-defer 已受理，状态：",
       unexpected: ["scheduled", "market_window"],
     },
   ])("成功提示：$name 使用中文并区分幂等与转定时", async ({ result, expected, unexpected }) => {
@@ -448,11 +366,8 @@ describe("人工发送工作台", () => {
       "fetch",
       vi.fn(async (url: string) => {
         const target = String(url)
-        if (target.endsWith("/templates") || target.endsWith("/reports/dashboard")) {
-          return new Response(
-            JSON.stringify(target.endsWith("/reports/dashboard") ? { ui_policy: { test_send_max: 5 } } : []),
-            { status: 200, headers: { "Content-Type": "application/json" } },
-          )
+        if (target.endsWith("/templates")) {
+          return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } })
         }
         if (target.endsWith("/messages/send")) {
           return new Response(JSON.stringify(result), { status: 200, headers: { "Content-Type": "application/json" } })
@@ -463,9 +378,8 @@ describe("人工发送工作台", () => {
     const wrapper = mountSend()
     await flushPromises()
     const vm = wrapper.vm as unknown as {
-      form: { category: string; mobilesText: string; content: string }
+      form: { mobilesText: string; content: string }
     }
-    vm.form.category = "notice"
     vm.form.mobilesText = "13800138000"
     vm.form.content = "维护通知"
     await wrapper.vm.$nextTick()
@@ -489,7 +403,6 @@ describe("人工发送工作台", () => {
     segment_parts: [{ used: 12, capacity: 70, partial: true }],
     next_segment_at: 59,
     approval_required: false,
-    unsubscribe_appended: false,
     final_content: "【平台】维护通知",
     deferred_reason: null,
     quota: { used: 3412, limit: 20000, remaining: 16588 } as {
@@ -505,12 +418,6 @@ describe("人工发送工作台", () => {
       if (target.endsWith("/billing/preview")) {
         return new Response(JSON.stringify(previewBody), {
           status: previewStatus,
-          headers: { "Content-Type": "application/json" },
-        })
-      }
-      if (target.endsWith("/reports/dashboard")) {
-        return new Response(JSON.stringify({ ui_policy: { test_send_max: 5 } }), {
-          status: 200,
           headers: { "Content-Type": "application/json" },
         })
       }
@@ -582,33 +489,29 @@ describe("人工发送工作台", () => {
     }
   })
 
-  it("营销预检明确拒绝后，重新预检成功才解除同一草稿的发送禁用", async () => {
+  it("通知预检明确拒绝后，重新预检成功才解除同一草稿的发送禁用", async () => {
     vi.useFakeTimers()
-    const request = stubPreviewFetch({ code: "INVALID_PARAM", message: "请补齐退订语", detail: null }, 400)
+    const request = stubPreviewFetch({ code: "INVALID_PARAM", message: "请检查签名", detail: null }, 400)
     vi.stubGlobal("fetch", request)
     const wrapper = mountSend()
     try {
       await flushPromises()
       const vm = wrapper.vm as unknown as { form: Record<string, unknown> }
       Object.assign(vm.form, {
-        category: "market",
         content: "活动通知",
-        consentConfirmed: true,
         mobilesText: "1" + "3".repeat(10),
       })
       await wrapper.vm.$nextTick()
       await vi.advanceTimersByTimeAsync(650)
       await flushPromises()
       const button = wrapper.get("[data-testid='send-button']")
-      expect(wrapper.get(".preview-error").text()).toContain("请补齐退订语")
+      expect(wrapper.get(".preview-error").text()).toContain("请检查签名")
       expect(button.attributes("disabled")).toBeDefined()
       request.mockImplementation(stubPreviewFetch({ code: "DEPENDENCY_UNAVAILABLE", message: "暂不可用" }, 503))
       await wrapper.get(".preview-error button").trigger("click")
       await flushPromises()
       expect(button.attributes("disabled")).toBeDefined()
-      request.mockImplementation(
-        stubPreviewFetch({ ...basePreview, unsubscribe_appended: true, final_content: "活动通知回T退订" }),
-      )
+      request.mockImplementation(stubPreviewFetch({ ...basePreview, final_content: "活动通知" }))
       await wrapper.get(".preview-error button").trigger("click")
       expect(button.attributes("disabled")).toBeDefined()
       await flushPromises()
@@ -650,48 +553,6 @@ describe("人工发送工作台", () => {
     }
   })
 
-  it("窗外营销测试发送显示立即发送，关闭测试后才显示安排发送", async () => {
-    sessionStorage.setItem("sms_token", "jwt")
-    vi.useFakeTimers()
-    vi.stubGlobal("fetch", stubPreviewFetch({ ...basePreview, deferred_reason: "market_window" }))
-    const wrapper = mountSend()
-    await flushPromises()
-    const vm = wrapper.vm as unknown as {
-      form: {
-        mobilesText: string
-        content: string
-        category: "notice" | "market"
-        consentConfirmed: boolean
-        isTest: boolean
-      }
-    }
-    vm.form.category = "market"
-    vm.form.consentConfirmed = true
-    vm.form.isTest = true
-    vm.form.mobilesText = "13800138000"
-    vm.form.content = "活动通知"
-    await wrapper.vm.$nextTick()
-    await vi.advanceTimersByTimeAsync(650)
-    await flushPromises()
-
-    const button = wrapper.get("[data-testid='send-button']")
-    expect(button.text()).toContain("立即发送")
-    expect(button.text()).not.toContain("安排发送")
-
-    vm.form.isTest = false
-    await wrapper.vm.$nextTick()
-    expect(button.text()).not.toContain("安排发送")
-    await vi.advanceTimersByTimeAsync(650)
-    await flushPromises()
-    expect(button.text()).toContain("安排发送")
-    expect(wrapper.text()).toContain("当前处于营销时间窗外")
-    expect(wrapper.text()).not.toContain("当前处于营销时间窗外（默认 08:00–21:00）")
-    wrapper.unmount()
-    vi.useRealTimers()
-    vi.unstubAllGlobals()
-    sessionStorage.removeItem("sms_token")
-  })
-
   it("配额投影不可用时降级展示而不阻断预检", async () => {
     sessionStorage.setItem("sms_token", "jwt")
     vi.useFakeTimers()
@@ -713,97 +574,22 @@ describe("人工发送工作台", () => {
     sessionStorage.removeItem("sms_token")
   })
 
-  it("文件导入展示解析状态并回填四类计数", async () => {
-    sessionStorage.setItem("sms_token", "jwt")
-    vi.useFakeTimers()
-    vi.setSystemTime(new Date("2026-08-20T09:40:58+08:00"))
-    const importId = "c0a80101-0000-4000-8000-000000000009"
-    const readyBody = {
-      import_id: importId,
-      valid: 3,
-      invalid: 1,
-      duplicate: 1,
-      blacklisted: 0,
-      invalid_download_url: `/api/v1/web/messages/import/${importId}/invalid-file`,
-      expires_at: "2026-08-20T09:41:00+08:00",
-      status: "ready",
-      error: null,
-    }
-    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
-      const target = String(url)
-      if (target.endsWith("/messages/import") && init?.method === "POST") {
-        return new Response(JSON.stringify({ ...readyBody, valid: 0, status: "pending" }), {
-          status: 202,
-          headers: { "Content-Type": "application/json" },
-        })
-      }
-      if (target.endsWith(`/messages/import/${importId}`)) {
-        return new Response(JSON.stringify(readyBody), { status: 200, headers: { "Content-Type": "application/json" } })
-      }
-      if (target.endsWith("/reports/dashboard")) {
-        return new Response(JSON.stringify({ ui_policy: { test_send_max: 5 } }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        })
-      }
-      return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } })
-    })
-    vi.stubGlobal("fetch", fetch)
-    const wrapper = mountSend()
-    await flushPromises()
-    ;(wrapper.vm as unknown as { form: { source: string } }).form.source = "import"
-    await wrapper.vm.$nextTick()
-    const upload = wrapper.findComponent({ name: "ElUpload" })
-    const request = upload.props("httpRequest") as (options: object) => Promise<void>
-    const pending = request({ file: new File(["phone"], "phones.csv"), onSuccess: vi.fn() })
-    await wrapper.vm.$nextTick()
-    expect(wrapper.get("[data-testid='import-parsing']").text()).toContain("phones.csv")
-    await vi.advanceTimersByTimeAsync(300)
-    await pending
-    await flushPromises()
-
-    const ready = wrapper.get("[data-testid='import-ready']")
-    expect(ready.text()).toContain("有效")
-    expect(ready.text()).toContain("3")
-    expect(ready.text()).toContain("格式无效")
-    expect(ready.text()).toContain("2026-08-20 09:41")
-    expect(ready.text()).not.toContain("24 小时")
-    const draft = wrapper.vm as unknown as { form: { content: string }; submit: () => Promise<void> }
-    draft.form.content = "通知"
-    await wrapper.vm.$nextTick()
-    expect(wrapper.get("[data-testid='send-button']").attributes("disabled")).toBeUndefined()
-    await vi.advanceTimersByTimeAsync(2100)
-    expect(ready.text()).toContain("已过期")
-    expect(wrapper.get("[data-testid='download-invalid']").attributes("disabled")).toBeDefined()
-    expect(wrapper.get("[data-testid='send-button']").attributes("disabled")).toBeDefined()
-    await draft.submit()
-    expect(fetch.mock.calls.some(([url]) => String(url).endsWith("/messages/send"))).toBe(false)
-    wrapper.unmount()
-    vi.useRealTimers()
-    vi.unstubAllGlobals()
-    sessionStorage.removeItem("sms_token")
-  })
-
-  it("营销窗内显示提示行且达审批阈值时主按钮呈审批语义", async () => {
+  it("通知达到审批阈值时提示审批并显示提交审批按钮", async () => {
     sessionStorage.setItem("sms_token", "jwt")
     vi.useFakeTimers()
     vi.stubGlobal("fetch", stubPreviewFetch({ ...basePreview, approval_required: true }))
     const wrapper = mountSend()
     await flushPromises()
     const vm = wrapper.vm as unknown as {
-      form: { category: string; mobilesText: string; content: string; consentConfirmed: boolean }
+      form: { mobilesText: string; content: string }
     }
-    vm.form.category = "market"
     vm.form.mobilesText = "13800138000\n13800138001"
     vm.form.content = "维护通知"
-    vm.form.consentConfirmed = true
     await wrapper.vm.$nextTick()
     await vi.advanceTimersByTimeAsync(650)
     await flushPromises()
 
-    expect(wrapper.text()).toContain("当前处于营销时间窗内")
-    expect(wrapper.text()).not.toContain("当前处于营销时间窗内（08:00–21:00）")
-    expect(wrapper.text()).toContain("以服务端配置的时间窗为准")
+    expect(wrapper.text()).toContain("达到通知审批阈值")
     const button = wrapper.get("[data-testid='send-button']")
     expect(button.classes()).toContain("approval")
     expect(button.text()).toContain("提交审批")
@@ -845,41 +631,6 @@ describe("人工发送工作台", () => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
     sessionStorage.removeItem("sms_token")
-  })
-
-  it("测试发送超出号码上限即时提示并禁止提交", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async (url: string) =>
-          new Response(
-            JSON.stringify(String(url).endsWith("/reports/dashboard") ? { ui_policy: { test_send_max: 1 } } : []),
-            { status: 200, headers: { "Content-Type": "application/json" } },
-          ),
-      ),
-    )
-    const wrapper = mountSend()
-    await flushPromises()
-    const vm = wrapper.vm as unknown as {
-      form: { mobilesText: string; content: string; isTest: boolean; scheduledAt: string }
-    }
-    vm.form.mobilesText = "13800138000\n13800138001"
-    vm.form.content = "维护通知"
-    vm.form.scheduledAt = "2026-08-20 09:00:00"
-    vm.form.isTest = true
-    await wrapper.vm.$nextTick()
-
-    expect(wrapper.get("[data-testid='test-limit-hint']").text()).toContain("最多 1 个号码")
-    expect(wrapper.get("[data-testid='send-button']").attributes("disabled")).toBeDefined()
-    // 测试发送与定时互斥：勾选即清除已选时间
-    expect(vm.form.scheduledAt).toBe("")
-
-    vm.form.isTest = false
-    await wrapper.vm.$nextTick()
-    expect(wrapper.find("[data-testid='test-limit-hint']").exists()).toBe(false)
-    expect(wrapper.get("[data-testid='send-button']").attributes("disabled")).toBeUndefined()
-    wrapper.unmount()
-    vi.unstubAllGlobals()
   })
 
   it("大文本粘贴的号码统计在 300ms 防抖后刷新", async () => {

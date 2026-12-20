@@ -48,11 +48,7 @@ CONFIG_SPECS: dict[str, ConfigSpec] = {
         "json", GROUP_SECURITY,
     ),
     "approval_threshold": ConfigSpec("100", "int", GROUP_SENDING, maximum=1_000_000),
-    "market_approval_threshold": ConfigSpec(
-        "50", "int", GROUP_SENDING, maximum=1_000_000
-    ),
     "approval_expire_hours": ConfigSpec("24", "int", GROUP_SENDING, maximum=168),
-    "market_send_window": ConfigSpec("08:00-21:00", "str", GROUP_SENDING),
     "vendor_batch_size": ConfigSpec("500", "int", GROUP_SCHEDULING, maximum=1_000),
     "vendor_qps": ConfigSpec("5", "int", GROUP_SCHEDULING, maximum=200),
     "reserved_realtime_qps": ConfigSpec(
@@ -107,7 +103,6 @@ CONFIG_SPECS: dict[str, ConfigSpec] = {
     "msg_retention_months": ConfigSpec("12", "int", GROUP_LIFECYCLE, maximum=120),
     "audit_retention_months": ConfigSpec("36", "int", GROUP_LIFECYCLE, maximum=120),
     "raw_log_retention_days": ConfigSpec("90", "int", GROUP_LIFECYCLE, maximum=3_650),
-    "import_expire_hours": ConfigSpec("24", "int", GROUP_LIFECYCLE, maximum=168),
     "export_retention_days": ConfigSpec("7", "int", GROUP_LIFECYCLE, maximum=90),
     "sensitive_hit_action": ConfigSpec("block", "str", GROUP_SENDING),
     "key_grace_hours": ConfigSpec("72", "int", GROUP_SECURITY, maximum=720),
@@ -133,14 +128,8 @@ CONFIG_SPECS: dict[str, ConfigSpec] = {
     "alert_smtp_host": ConfigSpec("smtp", "str", GROUP_ALERTING),
     "alert_smtp_port": ConfigSpec("25", "int", GROUP_ALERTING, maximum=65_535),
     "alert_mail_from": ConfigSpec("sms-platform@localhost", "str", GROUP_ALERTING),
-    "unsubscribe_suffix": ConfigSpec("回T退订", "str", GROUP_SENDING),
-    "unsubscribe_auto_append": ConfigSpec("true", "bool", GROUP_SENDING),
     "verify_freq_per_minute": ConfigSpec("1", "int", GROUP_SENDING, maximum=100),
     "verify_freq_per_day": ConfigSpec("10", "int", GROUP_SENDING, maximum=10_000),
-    "market_freq_per_day": ConfigSpec("1", "int", GROUP_SENDING, maximum=1_000),
-    "import_max_mb": ConfigSpec("10", "int", GROUP_SENDING, maximum=10),
-    "import_max_rows": ConfigSpec("50000", "int", GROUP_SENDING, maximum=50_000),
-    "test_send_max": ConfigSpec("5", "int", GROUP_SENDING, maximum=5),
     "verify_otp_mask": ConfigSpec("true", "bool", GROUP_SENDING),
     "unmatched_retention_days": ConfigSpec(
         "90", "int", GROUP_LIFECYCLE, maximum=3_650
@@ -293,25 +282,16 @@ class RuntimePolicy:
     callback_timeout_seconds: int
     callback_retry_schedule: tuple[int, ...]
     callback_allow_cidrs: str
-    import_max_mb: int
-    import_max_rows: int
-    import_expire_hours: int
-    test_send_max: int
     uncertain_alert_hours: int
     uncertain_max_lifetime_hours: int
     vendor_qps: int
     reserved_realtime_qps: int
     balance_alert_threshold: int
-    unsubscribe_suffix: str
-    unsubscribe_auto_append: bool
     verify_otp_mask: bool
     verify_freq_per_minute: int
     verify_freq_per_day: int
-    market_freq_per_day: int
-    market_send_window: str
     sensitive_hit_action: str
     approval_threshold: int
-    market_approval_threshold: int
     approval_expire_hours: int
 
     @classmethod
@@ -334,26 +314,6 @@ class RuntimePolicy:
                 parsed[key] = value
             elif spec.value_type == "bool":
                 _boolean(values, key)
-        window = values["market_send_window"].strip()
-        try:
-            start, finish = window.split("-", 1)
-            start_minutes = int(start[:2]) * 60 + int(start[3:])
-            finish_minutes = int(finish[:2]) * 60 + int(finish[3:])
-            valid_clock = (
-                len(start) == 5
-                and len(finish) == 5
-                and start[2] == finish[2] == ":"
-                and 0 <= int(start[:2]) <= 23
-                and 0 <= int(finish[:2]) <= 23
-                and 0 <= int(start[3:]) <= 59
-                and 0 <= int(finish[3:]) <= 59
-                and start_minutes < finish_minutes
-            )
-        except (ValueError, IndexError):
-            valid_clock = False
-        if not valid_clock:
-            raise InvalidRuntimePolicy("market_send_window 必须为递增的 HH:MM-HH:MM")
-
         parse_private_callback_cidrs(values["callback_allow_cidrs"])
 
         if values["sensitive_hit_action"] not in {"block", "audit"}:
@@ -394,25 +354,16 @@ class RuntimePolicy:
             callback_timeout_seconds=parsed["callback_timeout_seconds"],
             callback_retry_schedule=retries,
             callback_allow_cidrs=values["callback_allow_cidrs"],
-            import_max_mb=parsed["import_max_mb"],
-            import_max_rows=parsed["import_max_rows"],
-            import_expire_hours=parsed["import_expire_hours"],
-            test_send_max=parsed["test_send_max"],
             uncertain_alert_hours=parsed["uncertain_alert_hours"],
             uncertain_max_lifetime_hours=parsed["uncertain_max_lifetime_hours"],
             vendor_qps=vendor_qps,
             reserved_realtime_qps=reserved_qps,
             balance_alert_threshold=parsed["balance_alert_threshold"],
-            unsubscribe_suffix=values["unsubscribe_suffix"],
-            unsubscribe_auto_append=_boolean(values, "unsubscribe_auto_append"),
             verify_otp_mask=_boolean(values, "verify_otp_mask"),
             verify_freq_per_minute=parsed["verify_freq_per_minute"],
             verify_freq_per_day=parsed["verify_freq_per_day"],
-            market_freq_per_day=parsed["market_freq_per_day"],
-            market_send_window=window,
             sensitive_hit_action=values["sensitive_hit_action"],
             approval_threshold=parsed["approval_threshold"],
-            market_approval_threshold=parsed["market_approval_threshold"],
             approval_expire_hours=parsed["approval_expire_hours"],
         )
 

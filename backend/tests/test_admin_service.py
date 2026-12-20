@@ -42,8 +42,7 @@ class FakeRepository:
             ConfigRow("vendor_qps", "5", "int", "厂商 QPS", None, None),
             ConfigRow("reserved_realtime_qps", "2", "int", "实时预留", None, None),
             ConfigRow("report_poll_seconds", "60", "int", "报告轮询", None, None),
-            ConfigRow("unsubscribe_auto_append", "true", "bool", "自动退订语", None, None),
-            ConfigRow("unsubscribe_suffix", "回T退订", "str", "退订语", None, None),
+            ConfigRow("verify_otp_mask", "true", "bool", "验证码打码", None, None),
             ConfigRow(
                 "alert_wecom_webhook",
                 "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=current",
@@ -54,7 +53,7 @@ class FakeRepository:
             ),
             ConfigRow("alert_mail_to", "", "str", "收件人", None, None),
             ConfigRow("alert_smtp_host", "smtp", "str", "SMTP 主机", None, None),
-            ConfigRow("market_send_window", "08:00-21:00", "str", "营销窗口", None, None),
+            ConfigRow("sensitive_hit_action", "block", "str", "敏感词策略", None, None),
             ConfigRow("callback_allow_cidrs", "10.0.0.0/8", "str", "回调网段", None, None),
             ConfigRow("alert_smtp_port", "25", "int", "SMTP 端口", None, None),
             ConfigRow("fail_rate_threshold", "20", "int", "失败率", None, None),
@@ -119,9 +118,9 @@ async def test_config_items_expose_registry_metadata_for_console_controls() -> N
     assert reserved_qps.max_value == 199
     report = next(item for item in items if item.key == "report_poll_seconds")
     assert (report.min_value, report.max_value) == (10, 3_600)
-    window = next(item for item in items if item.key == "market_send_window")
-    assert window.min_value is None and window.max_value is None
-    assert window.group == "发送策略"
+    action = next(item for item in items if item.key == "sensitive_hit_action")
+    assert action.min_value is None and action.max_value is None
+    assert action.group == "发送策略"
     cidrs = next(item for item in items if item.key == "callback_allow_cidrs")
     assert cidrs.group == "安全控制"
     fail_rate = next(item for item in items if item.key == "fail_rate_threshold")
@@ -136,7 +135,7 @@ async def test_config_update_validates_types_duplicates_and_sensitive_keep_seman
     await service.update_configs(
         (
             ConfigUpdate("vendor_qps", "8", REVISION),
-            ConfigUpdate("unsubscribe_auto_append", "false", REVISION),
+            ConfigUpdate("verify_otp_mask", "false", REVISION),
             ConfigUpdate("alert_wecom_webhook", None, REVISION),
         ),
         principal=ADMIN,
@@ -144,7 +143,7 @@ async def test_config_update_validates_types_duplicates_and_sensitive_keep_seman
         authorization=grant(
             (
                 ConfigUpdate("vendor_qps", "8", REVISION),
-                ConfigUpdate("unsubscribe_auto_append", "false", REVISION),
+                ConfigUpdate("verify_otp_mask", "false", REVISION),
                 ConfigUpdate("alert_wecom_webhook", None, REVISION),
             )
         ),
@@ -152,7 +151,7 @@ async def test_config_update_validates_types_duplicates_and_sensitive_keep_seman
 
     assert repository.updates[0][0] == (
         ConfigUpdate("vendor_qps", "8", REVISION),
-        ConfigUpdate("unsubscribe_auto_append", "false", REVISION),
+        ConfigUpdate("verify_otp_mask", "false", REVISION),
         ConfigUpdate("alert_wecom_webhook", None, REVISION),
     )
     with pytest.raises(InvalidAdminQuery, match="重复"):
@@ -176,10 +175,10 @@ async def test_config_update_validates_types_duplicates_and_sensitive_keep_seman
         )
     with pytest.raises(InvalidAdminQuery, match="布尔"):
         await service.update_configs(
-            (ConfigUpdate("unsubscribe_auto_append", "yes", REVISION),),
+            (ConfigUpdate("verify_otp_mask", "yes", REVISION),),
             principal=ADMIN,
             ip="10.0.0.8",
-            authorization=grant((ConfigUpdate("unsubscribe_auto_append", "yes", REVISION),)),
+            authorization=grant((ConfigUpdate("verify_otp_mask", "yes", REVISION),)),
         )
 
 
@@ -242,9 +241,15 @@ async def test_audit_query_exclude_action_length_is_bounded() -> None:
 @pytest.mark.parametrize(
     ("key", "value"),
     (
-        ("market_send_window", "21:00-08:00"),
-        ("unsubscribe_suffix", "   "),
-        pytest.param("unsubscribe_suffix", "字" * 501, id="suffix-over-content-limit"),
+        ("market_send_window", "08:00-21:00"),
+        ("unsubscribe_suffix", "回T退订"),
+        ("unsubscribe_auto_append", "true"),
+        ("market_freq_per_day", "1"),
+        ("market_approval_threshold", "50"),
+        ("import_expire_hours", "24"),
+        ("import_max_mb", "10"),
+        ("import_max_rows", "50000"),
+        ("test_send_max", "5"),
         ("callback_allow_cidrs", "not-a-network"),
         ("callback_allow_cidrs", "0.0.0.0/0"),
         ("callback_allow_cidrs", "100.64.0.0/10"),

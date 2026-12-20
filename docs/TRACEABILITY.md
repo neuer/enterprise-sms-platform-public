@@ -7,10 +7,10 @@
 | 需求 | 主要任务 | 数据/实现唯一点 | API 契约 | 自动/真人验收 |
 |---|---|---|---|---|
 | FR-00 分类策略 | T1.6/T1.7 | services/category.py, core/ratelimit.py | messages/send, web/messages/send | UAT 06/08/11/16 |
-| FR-00a 计费条 | T1.0a/T1.6/T4.3 | services/billing.py | web/billing/preview, send响应 | UAT 09/13 |
-| FR-01 API发送 | T1.3-T1.7 | sms_batch、sms_chunk、sms_message、idempotency_record | messages/send、messages/batches/{batch_no} | UAT 05-09/13/17 |
-| FR-02 Web发送/导入 | T2.8 | import_task/import_phone | web/messages/send、web/messages/import、web/messages/import/{import_id}/invalid-file | UAT 10/13/14 |
-| FR-03 定时 | T2.6 | sms_batch.scheduled_at | messages/batches/{batch_no}/cancel、messages/batches/{batch_no}/reschedule | UAT 08/15 |
+| FR-00a 计费条 | T1.0a/T1.6/T4.3 | services/billing.py | web/billing/preview, send响应 | UAT 10/13 |
+| FR-01 API发送 | T1.3-T1.7 | sms_batch、sms_chunk、sms_message、idempotency_record | messages/send、messages/batches/{batch_no} | UAT 05-08/13/17 |
+| FR-02 Web 通知 | T2.8、D131 | web_messages、pipeline、0003_retire_import_test_market | web/messages/send、web/billing/preview | UAT 09/10/13/14，升级及旧入口拒绝测试 |
+| FR-03 定时 | T2.6 | sms_batch.scheduled_at | messages/batches/{batch_no}/cancel、messages/batches/{batch_no}/reschedule | UAT 15 |
 | FR-04 审批 | T2.5/T2.9 | approval | web/approvals/{id}/decision | UAT 11/12 |
 | FR-05 可靠发送 | T1.7/T1.9/T2.7 | sms_chunk, raw_vendor_log | web/admin/queue/resume、web/admin/chunks/uncertain | UAT 16/17 |
 | FR-05a 失败重发 | T1.7/T4.1 | sms_batch.resend_of | messages/batches/{batch_no}/resend-failed、messages/batches/{batch_no}/resend-supplement | UAT 18、重发补发测试 |

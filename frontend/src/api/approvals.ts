@@ -1,7 +1,7 @@
 import { apiRequest } from "./client"
 import type { Page } from "./pagination"
 import type { components } from "./types.gen"
-import type { Category } from "./webMessages"
+export type ApprovalCategory = "notice" | "market"
 
 export type ApprovalStatus = components["schemas"]["ApprovalListItem"]["status"]
 
@@ -11,15 +11,15 @@ export type ApprovalAction = "approve" | "reject"
 
 export type ApprovalCounts = components["schemas"]["ApprovalCounts"]
 
-// 审批只涉及通知和营销，沿用页面对 category 的窄类型。
-export type ApprovalListItem = components["schemas"]["ApprovalListItem"] & { category: Category }
-export type ApprovalDetail = components["schemas"]["ApprovalDetail"] & { category: Category }
+// 仅历史审批记录可能出现营销类别。
+export type ApprovalListItem = components["schemas"]["ApprovalListItem"] & { category: ApprovalCategory }
+export type ApprovalDetail = components["schemas"]["ApprovalDetail"] & { category: ApprovalCategory }
 
 export interface ApprovalQuery {
   status: ApprovalStatus
   page?: number
   size?: number
-  category?: Category
+  category?: ApprovalCategory
   dept?: string
   q?: string
   sort?: ApprovalSort

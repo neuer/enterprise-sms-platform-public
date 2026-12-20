@@ -11,8 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator, with_config
 from typing_extensions import TypedDict
 
 from app.core.sensitive_text import PHONE_IN_TEXT
+from app.services.category import Category as Category
 
-Category = Literal["verify", "notice", "market"]
 IpCidr = Annotated[str, Field(max_length=64)]
 
 
@@ -22,7 +22,6 @@ class FrequencyOverride(TypedDict, total=False):
 
     verify_per_minute: Annotated[int, Field(strict=True, ge=1, le=100)]
     verify_per_day: Annotated[int, Field(strict=True, ge=1, le=10_000)]
-    market_per_day: Annotated[int, Field(strict=True, ge=1, le=1_000)]
 
 
 def extract_frequency_values(value: FrequencyOverride | None) -> dict[str, int] | None:
@@ -33,8 +32,6 @@ def extract_frequency_values(value: FrequencyOverride | None) -> dict[str, int] 
         result["verify_per_minute"] = value["verify_per_minute"]
     if "verify_per_day" in value:
         result["verify_per_day"] = value["verify_per_day"]
-    if "market_per_day" in value:
-        result["market_per_day"] = value["market_per_day"]
     return result or None
 
 
@@ -52,7 +49,6 @@ class AppCreateRequest(BaseModel):
     recipient_limit_per_min: int = Field(default=10_000, ge=1, le=100_000_000)
     segment_limit_per_min: int = Field(default=10_000, ge=1, le=100_000_000)
     max_in_flight_chunks: int = Field(default=200, ge=1, le=100_000)
-    allow_market_api_bulk: bool = False
     blacklist_check: bool = True
     freq_override: FrequencyOverride | None = None
     allowed_ips: list[IpCidr] = Field(
@@ -85,7 +81,6 @@ class AppUpdateRequest(BaseModel):
     recipient_limit_per_min: int = Field(default=10_000, ge=1, le=100_000_000)
     segment_limit_per_min: int = Field(default=10_000, ge=1, le=100_000_000)
     max_in_flight_chunks: int = Field(default=200, ge=1, le=100_000)
-    allow_market_api_bulk: bool = False
     blacklist_check: bool
     freq_override: FrequencyOverride | None = None
     allowed_ips: list[IpCidr] = Field(

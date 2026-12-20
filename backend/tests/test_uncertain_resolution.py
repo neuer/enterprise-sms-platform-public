@@ -77,12 +77,38 @@ def _resolution(
         "app_id": 7,
         "channel": "api",
         "category": "notice",
+        "is_test": False,
         "source_app_id": 7,
         "source_channel": "api",
         "source_category": "notice",
         "source_dept": "平台部",
         "dept": "平台部",
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("category", "is_test"), [("notice", True), ("market", False)])
+async def test_legacy_resolution_allows_classification_but_blocks_new_batch(
+    monkeypatch: pytest.MonkeyPatch, category: str, is_test: bool,
+) -> None:
+    chunk = {"id": 9, "batch_id": 3, "category": category, "is_test": is_test}
+    resolution = {
+        **_resolution(action="resend_new_batch"), "category": category, "is_test": is_test,
+    }
+    proposal = _connection([FakeResult(chunk)])
+    with pytest.raises(UncertainResolutionConflict, match="不可重发"):
+        await service(monkeypatch, proposal).propose(
+            9, "resend_new_batch", PROPOSER, ip="192.0.2.10"
+        )
+    confirmation = _connection([FakeResult(resolution)])
+    with pytest.raises(UncertainResolutionConflict, match="不可重发"):
+        await service(monkeypatch, confirmation).confirm(4, CONFIRMER, ip="192.0.2.11")
+    for connection in (proposal, confirmation):
+        assert not any("INSERT INTO outbox_event" in sql for sql, _ in connection.calls)
+    for action in ("confirm_accepted", "confirm_not_accepted", "keep_unknown"):
+        connection = _connection([FakeResult(chunk), FakeResult({**resolution, "action": action})])
+        row = await service(monkeypatch, connection).propose(9, action, PROPOSER, ip="192.0.2.10")
+        assert row.action == action
 
 
 @pytest.mark.asyncio
@@ -159,7 +185,7 @@ async def test_propose_requires_unknown_terminal_chunk(
 ) -> None:
     connection = _connection(
         [
-            FakeResult({"id": 9, "batch_id": 3}),
+            FakeResult({"id": 9, "batch_id": 3, "category": "notice", "is_test": False}),
             FakeResult(_resolution(action="confirm_accepted")),
         ]
     )
@@ -187,7 +213,7 @@ async def test_second_propose_on_same_chunk_conflicts(
 ) -> None:
     connection = _connection(
         [
-            FakeResult({"id": 9, "batch_id": 3}),
+            FakeResult({"id": 9, "batch_id": 3, "category": "notice", "is_test": False}),
             FakeResult(),
         ]
     )
@@ -498,7 +524,7 @@ async def test_three_resolution_actions_record_proposer_audit(
     for action in ("confirm_accepted", "confirm_not_accepted", "resend_new_batch"):
         connection = _connection(
             [
-                FakeResult({"id": 9, "batch_id": 3}),
+                FakeResult({"id": 9, "batch_id": 3, "category": "notice", "is_test": False}),
                 FakeResult(_resolution(action=action)),
             ]
         )
@@ -544,7 +570,7 @@ async def test_audit_failure_propagates_for_the_same_transaction(
     monkeypatch.setattr(decision, "insert_audit", fail_audit)
     connection = _connection(
         [
-            FakeResult({"id": 9, "batch_id": 3}),
+            FakeResult({"id": 9, "batch_id": 3, "category": "notice", "is_test": False}),
             FakeResult(_resolution(action="keep_unknown")),
         ]
     )

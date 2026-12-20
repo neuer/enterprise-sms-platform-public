@@ -12,7 +12,6 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from math import ceil
-from typing import Literal
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
@@ -21,14 +20,13 @@ from app.core.auth.accounts import ApplicationPrincipal
 from app.core.bounded_executor import run_bounded
 from app.core.sensitive_text import reject_phone_in_text
 from app.services.billing import calculate_segments
-from app.services.category import CategoryPolicy, coerce_market_dispatch
+from app.services.category import CategoryPolicy, require_send_category
 from app.services.crypto import PHONE_PATTERN, ProtectedPhone
 from app.services.freq import FrequencyLimits
 from app.services.idempotency import IdempotencyScope, usage_request_key
 from app.services.masking import mask_phone_text, mask_verify_otp
 from app.services.pipeline.contracts import (
     AllFiltered,
-    ConsentRequired,
     InvalidContent,
     QueuePublisher,
     SendRequest,
@@ -58,28 +56,13 @@ def prepare_content(
     channel: str,
     rendered_content: str,
     sign_name: str | None,
-    unsubscribe_suffix: str,
-    unsubscribe_auto_append: bool,
-    consent_confirmed: bool,
     verify_otp_mask: bool,
 ) -> PreparedContent:
-    """按营销合规→签名→计费→OTP持久化打码的固定顺序准备内容。"""
+    """只允许现役类别，用原文计费，展示和持久化前再打码。"""
 
-    if category == "market" and channel == "web" and not consent_confirmed:
-        raise ConsentRequired("Web 营销发送必须确认已获用户同意")
-    content = rendered_content
-    if category == "market":
-        # 旧配置可能是空串，不能让 endswith("") 把所有正文判作已有退订语。
-        if not unsubscribe_suffix.strip():
-            raise InvalidContent("营销退订语配置为空，请联系管理员")
-        if not content.strip():
-            raise InvalidContent("营销短信正文不能为空")
-        if not content.endswith(unsubscribe_suffix):
-            if not unsubscribe_auto_append:
-                raise InvalidContent("营销短信正文末尾须包含平台配置的退订语")
-            content += unsubscribe_suffix
-    send_content = content
-    billing_content = f"{sign_name or ''}{content}"
+    require_send_category(category, channel=channel)
+    send_content = rendered_content
+    billing_content = f"{sign_name or ''}{send_content}"
     if not send_content or len(send_content) > 500 or len(billing_content) > 500:
         raise InvalidContent("最终短信内容长度必须在 1 到 500 之间")
     segments = calculate_segments(billing_content)
@@ -170,29 +153,7 @@ class AcceptanceStagesMixin(AcceptanceIdempotencyMixin):
             dept,
         )
 
-    def _schedule(
-        self,
-        request: SendRequest,
-    ) -> tuple[Literal["queued", "scheduled"], str | None, datetime | None]:
-        if request.is_test:
-            if request.scheduled_at is not None:
-                raise ValueError("测试发送不支持定时投递")
-            return "queued", None, None
-        if request.category != "market":
-            if request.scheduled_at is not None:
-                if request.scheduled_at.tzinfo is None or request.scheduled_at.utcoffset() is None:
-                    raise ValueError("scheduled_at must include timezone")
-                return "scheduled", None, request.scheduled_at
-            return "queued", None, None
-        return coerce_market_dispatch(
-            self.clock(),
-            self.config.market_window,
-            request.scheduled_at,
-        )
-
     def _validate_schedule(self, request: SendRequest) -> None:
-        if request.is_test and request.scheduled_at is not None:
-            raise ValueError("测试发送不支持定时投递")
         if request.scheduled_at is None:
             return
         if request.scheduled_at.tzinfo is None or request.scheduled_at.utcoffset() is None:
@@ -201,12 +162,8 @@ class AcceptanceStagesMixin(AcceptanceIdempotencyMixin):
         if request.scheduled_at <= now:
             raise ValueError("scheduled_at must be in the future")
         horizon = now + timedelta(days=self.config.max_schedule_ahead_days)
-        # 先限制原始日期，避免极端输入在顺延时溢出。和改期一样校验最终投递时间。
-        if request.scheduled_at <= horizon:
-            _, _, effective = self._schedule(request)
-            if effective is not None and effective <= horizon:
-                return
-        raise ValueError(f"scheduled_at 不能超过 {self.config.max_schedule_ahead_days} 天")
+        if request.scheduled_at > horizon:
+            raise ValueError(f"scheduled_at 不能超过 {self.config.max_schedule_ahead_days} 天")
 
     async def _validate_acceptance(self, acceptance: _Acceptance) -> None:
         """入参、幂等指纹、号码来源与数量、白名单和请求级限流；不产生预留。"""
@@ -240,9 +197,6 @@ class AcceptanceStagesMixin(AcceptanceIdempotencyMixin):
             raise ValueError("手机号格式无效")
         if not request.biz_id:
             await self._authorize_new_send(request, app=app)
-        if request.is_test and recipient_count > self.config.test_send_max:
-            raise ValueError(f"测试发送最多{self.config.test_send_max}个号码")
-        self._enforce_market_api_bulk(app, request, recipient_count)
         if (
             (request.channel != "web" or self._is_system_resend(request))
             and self.acceptance_limiter is not None
@@ -272,9 +226,6 @@ class AcceptanceStagesMixin(AcceptanceIdempotencyMixin):
             channel=request.channel,
             rendered_content=rendered,
             sign_name=sign_name,
-            unsubscribe_suffix=self.config.unsubscribe_suffix,
-            unsubscribe_auto_append=self.config.unsubscribe_auto_append,
-            consent_confirmed=request.consent_confirmed,
             verify_otp_mask=self.config.verify_otp_mask,
         )
         batch_size = max(1, int(getattr(self.config, "vendor_batch_size", 500) or 500))
@@ -402,7 +353,6 @@ class AcceptanceStagesMixin(AcceptanceIdempotencyMixin):
         limits = FrequencyLimits.from_config(
             verify_per_minute=self.config.verify_per_minute,
             verify_per_day=self.config.verify_per_day,
-            market_per_day=self.config.market_per_day,
             override=app.freq_override,
         )
         now = self.clock()

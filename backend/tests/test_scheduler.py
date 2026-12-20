@@ -78,11 +78,7 @@ def test_beat_schedule_reads_report_interval_once_at_startup() -> None:
         "schedule": 30,
         "options": {"queue": "callback"},
     }
-    assert build_beat_schedule({})["dispatch-imports"] == {
-        "task": "app.tasks.dispatch_imports",
-        "schedule": 30,
-        "options": {"queue": "bulk"},
-    }
+    assert "dispatch-imports" not in build_beat_schedule({})
     assert build_beat_schedule(
         {"usage_projection_reconcile_seconds": "47"}
     )["usage-projection-reconcile"] == {

@@ -33,9 +33,9 @@
 
 | PRD 能力 | 事实源/唯一实现 | 自动证据 |
 |---|---|---|
-| 黑名单、敏感词、营销退订语/同意 | blacklist/sensitive/pipeline | blacklist/sensitive/pipeline_rules、Web API 测试 |
+| 黑名单、敏感词、营销发送拒绝 | blacklist/sensitive/pipeline | blacklist/sensitive/pipeline_rules、Web API 测试 |
 | 审批回避、过期回补、时间窗、取消/改期 | approval/scheduling | approval/scheduling/scheduler 测试 |
-| Web 发送、导入逐号码四列（enc/hmac/mask/key_version）、剔除清单无明文 | imports/import_repository | imports/web_messages/export_file 测试 |
+| Web 通知、旧上传和试发入口关闭、历史数据保护 | web_messages、D131 迁移 | web_messages_api、runtime_event_retention_postgres、UAT 09/10 |
 | PostgreSQL 事实源与 Redis 对账恢复 | reconcile/queue recovery | recovery_reconcile/queue_recovery 测试 |
 
 ## 运营闭环

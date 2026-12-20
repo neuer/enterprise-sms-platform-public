@@ -79,7 +79,6 @@ def test_actual_dependency_graph_authorizes_before_business_io(
 @pytest.mark.parametrize(
     "module_name,path,role",
     [
-        ("web_messages", "/api/v1/web/messages/import", "operator"),
         ("web_messages", "/api/v1/web/billing/preview", "operator"),
         ("signs", "/api/v1/web/signs", "admin"),
         ("templates", "/api/v1/web/templates", "operator"),

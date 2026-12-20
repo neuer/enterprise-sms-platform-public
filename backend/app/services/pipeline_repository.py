@@ -18,7 +18,7 @@ from app.core.sql_repository import SqlRepositoryBase
 from app.services.approval_repository import record_pending_approval_alert
 from app.services.blacklist import RedisBlacklistCache
 from app.services.blacklist_repository import SqlBlacklistRepository
-from app.services.category import queue_for_category
+from app.services.category import queue_for_category, require_send_category
 from app.services.content_protection import decrypt_template_content
 from app.services.crypto import CryptoService
 from app.services.idempotency import (
@@ -40,7 +40,6 @@ from app.services.idempotency_lifecycle import (
     reclaim_completed_result,
     require_completed_result,
 )
-from app.services.import_repository import consume_import_reservation
 from app.services.outbox import OutboxEventSpec
 from app.services.outbox_repository import enqueue_outbox
 from app.services.pipeline import (
@@ -105,7 +104,7 @@ async def _verify_failed_resend_source(
         or source["channel"] != command.channel
         or source["dept"] != command.dept
         or source["category"] != command.category
-        or source["is_test"] != command.is_test
+        or source["is_test"]
         or (command.channel == "api" and source["app_id"] != command.app_id)
     ):
         raise AcceptCommitConflict("原批次重发来源资格已变化")
@@ -247,7 +246,7 @@ async def _insert_batch_and_bind_reservations(
               creator_account_id,creator_identity_id,dept, content,
               display_content_enc,send_content_enc, sign_name, template_id, biz_id,
               resend_of,
-              consent_confirmed,is_test,segments, quota_cost, status,remark,
+              segments, quota_cost, status,remark,
               deferred_reason, total, removed_duplicate,
               removed_blacklist, removed_freq, scheduled_at,
               usage_reservation_id
@@ -257,7 +256,7 @@ async def _insert_batch_and_bind_reservations(
               :display_content_enc,:send_content_enc, :sign_name, :template_id, :biz_id,
               (SELECT id FROM sms_batch
                 WHERE batch_no=CAST(:resend_of AS char(32))),
-              :consent_confirmed,:is_test,:segments,:quota_cost,:status,
+              :segments,:quota_cost,:status,
               :remark,:deferred_reason,
               :total, :removed_duplicate, :removed_blacklist,
               :removed_freq, :scheduled_at, :usage_reservation_id
@@ -288,8 +287,6 @@ async def _insert_batch_and_bind_reservations(
             "biz_id": command.biz_id,
             "resend_of": command.resend_of,
             "segments": command.segments,
-            "is_test": command.is_test,
-            "consent_confirmed": command.consent_confirmed,
             "remark": command.remark,
             "quota_cost": command.quota_cost,
             "status": command.status,
@@ -545,7 +542,6 @@ async def _record_send_audit_and_consume_import(
     after_val: dict[str, object] = {
         "batch_no": batch_no,
         "phone_count": len(command.messages),
-        "consent_confirmed": command.consent_confirmed,
     }
     if isinstance(command.principal, UncertainEffectPrincipal):
         after_val["uncertain_resend"] = True
@@ -580,15 +576,6 @@ async def _record_send_audit_and_consume_import(
             "after": json.dumps(after_val),
         },
     )
-    if command.import_reservation_id is not None:
-        if not isinstance(command.principal, SecurityPrincipal):
-            raise ValueError("导入包预留缺少稳定操作主体")
-        await consume_import_reservation(
-            connection,
-            reservation_id=command.import_reservation_id,
-            batch_id=batch_id,
-            principal=command.principal,
-        )
 
 
 async def insert_pipeline_batch(
@@ -599,6 +586,7 @@ async def insert_pipeline_batch(
 ) -> int | StoredBatch:
     """在同一事务内编排重发溯源、幂等锁清理、批次明细入库、Outbox 投递与无 PII 审计。"""
 
+    require_send_category(command.category, channel=command.channel)
     uncertain: UncertainResolution | None = None
     if command.resend_of and not isinstance(command.principal, UncertainEffectPrincipal):
         existing_supplement = await _verify_failed_resend_source(connection, command)

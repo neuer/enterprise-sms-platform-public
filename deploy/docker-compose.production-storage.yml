@@ -26,12 +26,6 @@ volumes:
       type: none
       o: bind
       device: /var/lib/sms-platform/redis/control
-  importdata:
-    driver: local
-    driver_opts:
-      type: none
-      o: bind
-      device: /var/lib/sms-platform/runtime/imports
   exportdata:
     driver: local
     driver_opts:

@@ -1,4 +1,4 @@
-/* 人工发送：类别卡 / 号码与导入 / 模板 / 预检栏 / 配额与风险 / 提交结果。 */
+/* 人工发送：粘贴号码 / 模板 / 预检栏 / 配额与风险 / 提交结果。 */
 .send-heading {
   margin-bottom: 14px;
 }
@@ -82,151 +82,9 @@
   font-size: var(--fs-base);
 }
 
-.category-switch {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.category-switch button {
-  position: relative;
-  padding: 12px 14px 11px 17px;
-  text-align: left;
-  background: var(--panel-2);
-  border: 1px solid var(--hair);
-  border-radius: 10px;
-  cursor: pointer;
-  transition: border-color 0.12s;
-}
-
-.category-switch button::before {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 3px;
-  content: "";
-  border-radius: 10px 0 0 10px;
-}
-
-.category-switch button.notice::before {
-  background: var(--slate);
-}
-
-.category-switch button.market::before {
-  background: var(--amber);
-}
-
-.category-switch button:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--tx-hi) 18%, transparent);
-}
-
-/* 类别卡选中渐变：rgba(69,116,163)/rgba(216,163,92) 即深色 --slate/--amber，就地令牌化等价。 */
-.category-switch button.notice.on {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--slate) 9%, transparent), transparent 60%);
-  border-color: var(--slate);
-}
-
-.category-switch button.market.on {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--amber) 7%, transparent), transparent 60%);
-  border-color: var(--amber);
-}
-
-.category-switch b {
-  display: block;
-  color: var(--tx-hi);
-  font-size: var(--fs-base);
-  font-weight: 600;
-}
-
-.cat-tag {
-  margin-left: 8px;
-  padding: 0 7px;
-  font: var(--fs-2xs)/1.9 var(--mono);
-  vertical-align: 1px;
-  border-radius: 4px;
-}
-
-/* 类别小徽章：底色按深色 --slate/--amber 同值就地令牌化；notice 文字走 --slate-text，随主题取值。 */
-.cat-tag.notice {
-  color: var(--slate-text);
-  background: color-mix(in srgb, var(--slate) 20%, transparent);
-}
-
-.cat-tag.market {
-  color: var(--amber);
-  background: color-mix(in srgb, var(--amber) 14%, transparent);
-}
-
-.category-switch small {
-  display: block;
-  margin-top: 2px;
-  color: var(--tx-3);
-  font-size: var(--fs-xs);
-  line-height: 1.5;
-}
-
-/* 营销同意面板：琥珀底/边即深色 --amber 同值，就地令牌化。 */
-.consent-panel {
-  display: flex;
-  gap: 9px;
-  align-items: flex-start;
-  padding: 11px 14px;
-  background: color-mix(in srgb, var(--amber) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--amber) 50%, transparent);
-  border-radius: 10px;
-}
-
-.consent-panel input {
-  margin-top: 3px;
-  accent-color: var(--amber);
-}
-
-.consent-panel b {
-  color: var(--tx-hi);
-  font-size: var(--fs-md);
-  font-weight: 600;
-}
-
-.consent-panel p {
-  margin: 2px 0 0;
-  color: var(--tx-2);
-  font-size: var(--fs-xs);
-}
-
-.upload-zone,
 .template-fields {
   display: grid;
   gap: 10px;
-}
-
-.upload-zone .el-upload,
-.upload-zone .el-upload-dragger {
-  width: 100%;
-}
-
-/* el-upload 根节点是 div[role=button][tabindex]，theme/reset.css 的 a/button 焦点环覆盖不到，
-   键盘聚焦时须给出可见焦点。 */
-.upload-zone .el-upload:focus-visible {
-  outline: 2px solid var(--verdi);
-  outline-offset: 2px;
-}
-
-.upload-zone .el-upload-dragger {
-  display: grid;
-  gap: 3px;
-  padding: 28px 20px;
-  background: var(--sink);
-  border-color: var(--hair);
-}
-
-.upload-zone .el-upload:focus .el-upload-dragger {
-  border-color: var(--el-color-primary);
-}
-
-.upload-zone .el-upload-dragger span {
-  color: var(--tx-2);
-  font-size: var(--fs-sm);
 }
 
 .phone-stats {
@@ -253,15 +111,13 @@
   color: var(--verm);
 }
 
-.phone-stats .act,
-.import-ready .act {
+.phone-stats .act {
   display: flex;
   gap: 12px;
   margin-left: auto;
 }
 
 .phone-stats .act button,
-.import-ready .act button,
 .text-action {
   padding: 0;
   color: var(--verdi-l);
@@ -269,88 +125,6 @@
   background: none;
   border: 0;
   cursor: pointer;
-}
-
-.import-box {
-  margin-top: 0;
-  padding: 14px;
-  border: 1px dashed var(--hair);
-  border-radius: 10px;
-}
-
-.import-box.failed {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  color: var(--tx);
-  /* rgba(228,106,79) 即深色 --verm：就地令牌化等价。 */
-  border-color: color-mix(in srgb, var(--verm) 45%, transparent);
-}
-
-.import-box.failed p {
-  margin: 0;
-}
-
-.import-ready {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  align-items: center;
-}
-
-.import-ready .cell span {
-  display: block;
-  color: var(--tx-3);
-  font-size: var(--fs-2xs);
-}
-
-.import-ready .cell b {
-  color: var(--tx-hi);
-  font: var(--fs-xl) var(--mono);
-  font-variant-numeric: tabular-nums;
-}
-
-.import-ready .cell.bad b {
-  color: var(--verm);
-}
-
-.import-meta {
-  margin: 10px 0 0;
-  color: var(--tx-3);
-  font-size: var(--fs-xs);
-}
-
-.import-processing {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-}
-
-.import-processing p {
-  margin: 0;
-  color: var(--tx-2);
-  font-size: var(--fs-md);
-}
-
-.import-processing small {
-  color: var(--tx-3);
-  font-size: var(--fs-xs);
-}
-
-.import-spinner {
-  width: 14px;
-  height: 14px;
-  flex: none;
-  border: 2px solid var(--hair);
-  border-top-color: var(--verdi-l);
-  border-radius: 50%;
-  animation: send-spin 0.9s linear infinite;
-}
-
-@keyframes send-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .mobiles-invalid-hint {
@@ -403,7 +177,7 @@
   max-width: 230px;
 }
 
-.test-limit-hint {
+.schedule-hint {
   margin: 8px 0 0;
   color: var(--amber);
   font-size: var(--fs-md);
@@ -475,15 +249,10 @@
   border-radius: 8px;
 }
 
-/* 签名/退订语虚线标记：按深色 --verdi-l/--amber 同值就地令牌化。 */
+/* 签名虚线标记。 */
 .final-content .fx-sign {
   color: var(--verdi-l);
   border-bottom: 1px dashed color-mix(in srgb, var(--verdi-l) 50%, transparent);
-}
-
-.final-content .fx-suffix {
-  color: var(--amber);
-  border-bottom: 1px dashed color-mix(in srgb, var(--amber) 55%, transparent);
 }
 
 .final-meta {
@@ -511,10 +280,6 @@
 
 .final-meta .legend .g {
   background: var(--verdi-l);
-}
-
-.final-meta .legend .a {
-  background: var(--amber);
 }
 
 .final-meta .mono {
@@ -866,12 +631,6 @@
     position: static;
     max-height: none;
     overflow-y: visible;
-  }
-}
-
-@media (max-width: 760px) {
-  .category-switch {
-    grid-template-columns: 1fr;
   }
 }
 

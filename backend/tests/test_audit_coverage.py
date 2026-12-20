@@ -104,7 +104,6 @@ def test_required_writes_declare_stable_audit_actions() -> None:
             "auth_provider_role_mappings_replace",
         ),
         (messages.send_message, "message_send"),
-        (web_messages.import_messages, "message_import"),
         (web_messages.send_web_message, "message_send"),
         (approvals.decide_approval, "approval_decision"),
         (apps.create_app, "app_create"),

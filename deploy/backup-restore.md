@@ -158,7 +158,7 @@ SHA-256。`counts.encrypted_rows` 是这 15 个字段的总行数，`coverage` �
 且 pre/post 与绑定 pre 的汇总状态均为 `not_applicable_empty`；这表示全部 15 个密文字段
 为空，只能作为初始化前门禁。首批最小 notice 后、3 天观察期内必须对新生产快照使用
 新的一次性恢复机复验；报告必须为 `table_counts.sms_message>0`，两份 receipt 的
-`status=performed` 且绑定检查均为 `performed`，否则不得扩大到更多应用、verify 或 market。
+`status=performed` 且绑定检查均为 `performed`，否则不得扩大到更多应用或 verify。
 
 ## 生产恢复
 

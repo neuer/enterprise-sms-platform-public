@@ -240,7 +240,6 @@ services:
       default: {}
       ingress: { ipv4_address: "${SMS_API_INGRESS_IPV4:-172.31.250.2}" }
     volumes:
-      - importdata:/var/lib/sms/imports
       - exportdata:/var/lib/sms/exports
       # 非凭据的目录/来源批准文件；API 无写权限。
       - ${SMS_AUTH_POLICY_DIR:-./auth-policy}:/run/auth-policy:ro
@@ -337,7 +336,6 @@ services:
     command: celery -A app.tasks worker -Q bulk -c 2 -l info --without-gossip --without-mingle --without-heartbeat
     volumes:
       - exportdata:/var/lib/sms/exports
-      - importdata:/var/lib/sms/imports
 
   worker-callback:
     <<: *backend
@@ -447,7 +445,7 @@ services:
     cpus: 1
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=32m,uid=101,gid=101,mode=0700
-      # 与 Nginx API/import 并发预算对齐：2*12MiB + 14*1MiB < 64MiB。
+      # 与 Nginx API 并发预算对齐：16*1MiB < 64MiB。
       - /tmp/client_temp:rw,noexec,nosuid,nodev,size=64m,uid=101,gid=101,mode=0700
     volumes:
       # 受信 TLS 终结器部署合同由 sms-compose 在 up 前渲染；禁止运行时再人工覆盖。
@@ -471,7 +469,6 @@ volumes:
   redisdata:
   redisauthdata:
   rediscontroldata:
-  importdata:
   exportdata:
   rawspill:
   beatdata:

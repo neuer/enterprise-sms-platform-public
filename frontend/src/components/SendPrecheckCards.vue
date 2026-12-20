@@ -14,18 +14,15 @@ export interface RiskLine {
 export interface FinalContentParts {
   sign: string
   body: string
-  suffix: string
 }
 
 /** 人工发送右栏预检卡组：只展示服务端预检结果（计费/配额口径来自服务端），不参与表单状态。 */
 const props = defineProps<{
   preview: BillingPreview | null
   finalParts: FinalContentParts | null
-  /** 预检计费人数。最终黑名单和频控结果以受理响应为准。 */
+  /** 预检计费人数。最终黑名单结果以受理响应为准。 */
   audienceCount: number
   removedDuplicate: number
-  /** 粘贴号码在受理时才判定黑名单，此时为 null。 */
-  removedBlacklist: number | null
   riskLines: RiskLine[]
 }>()
 
@@ -59,12 +56,11 @@ const quotaAfterPct = computed(() => {
     <header>最终内容预览 <small>以受理时的内容为准</small></header>
     <p class="final-content" data-testid="final-content"
       ><span v-if="finalParts.sign" class="fx-sign">{{ finalParts.sign }}</span
-      >{{ finalParts.body }}<span v-if="finalParts.suffix" class="fx-suffix">{{ finalParts.suffix }}</span></p
+      >{{ finalParts.body }}</p
     >
     <footer class="final-meta">
       <div class="legend">
         <span><i class="g"></i>签名</span>
-        <span v-if="finalParts.suffix"><i class="a"></i>退订语 · 服务端自动追加</span>
       </div>
       <span class="mono">{{ preview?.final_length }} 字 · {{ preview?.est_segments }} 计费条</span>
     </footer>
@@ -80,11 +76,7 @@ const quotaAfterPct = computed(() => {
       <span
         >重复 <b>{{ formatNumber(removedDuplicate) }}</b></span
       >
-      <span v-if="removedBlacklist !== null"
-        >黑名单 <b>{{ formatNumber(removedBlacklist) }}</b></span
-      >
-      <span v-else>黑名单 <small>受理时判定</small></span>
-      <span>频控 <small>受理时判定</small></span>
+      <span>黑名单 <small>受理时判定</small></span>
     </div>
   </section>
 

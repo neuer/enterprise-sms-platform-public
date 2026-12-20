@@ -294,7 +294,7 @@ async def test_callback_secret_rotation_only_persists_packed_ciphertext() -> Non
 def test_app_create_defaults_to_notice_only() -> None:
     created = AppCreate(name="app-default", dept="研发部")
     assert created.allowed_categories == frozenset({"notice"})
-    assert created.allow_market_api_bulk is False
+    assert not hasattr(created, "allow_market_api_bulk")
     assert created.recipient_limit_per_min == 10_000
 
 
@@ -364,7 +364,7 @@ async def test_production_rejects_unlimited_quota_and_empty_allowlist(
     assert result["id"] == 17
     stored = repo.calls[0][1]
     assert stored["admission_exempt_note"] == "联调窗口"
-    assert stored["allow_market_api_bulk"] is False
+    assert "allow_market_api_bulk" not in stored
 
 
 @pytest.mark.asyncio

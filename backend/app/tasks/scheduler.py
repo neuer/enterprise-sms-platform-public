@@ -135,11 +135,6 @@ def build_beat_schedule(config: dict[str, str]) -> BeatSchedule:
             "schedule": 60,
             "options": {"queue": "bulk"},
         },
-        "dispatch-imports": {
-            "task": "app.tasks.dispatch_imports",
-            "schedule": 30,
-            "options": {"queue": "bulk"},
-        },
         "cleanup-exports": {
             "task": "app.tasks.cleanup_exports",
             "schedule": 3600,

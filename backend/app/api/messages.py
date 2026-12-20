@@ -36,14 +36,12 @@ from app.services.pipeline import (
     AcceptCommitUnknown,
     AllFiltered,
     BatchResponse,
-    ConsentRequired,
     IdempotencyClaimLost,
     IdempotencyConflict,
     InFlightInvariantViolation,
     InFlightLimitExceeded,
     InFlightQueryUnavailable,
     InvalidContent,
-    MarketApiBulkForbidden,
     QuotaExemptionExpired,
     SendPipeline,
     SendRequest,
@@ -104,7 +102,7 @@ class SendRequestModel(BaseModel):
         },
     )
 
-    category: Category
+    category: Literal["verify", "notice"]
     mobiles: list[Phone] = Field(
         min_length=1,
         max_length=10000,
@@ -151,7 +149,7 @@ class SendResponseModel(BaseModel):
     est_segments: int
     quota_cost: int
     status: BatchAcceptanceStatus
-    deferred_reason: Literal["market_window"] | None
+    deferred_reason: None
     scheduled_at: datetime | None
     idempotency_expires_at: datetime | None = None
 
@@ -198,6 +196,7 @@ class BatchModel(BaseModel):
     can_resend_failed: bool = False
     resend_block_reason: (
         Literal[
+            "send_type_retired",
             "receipts_pending",
             "source_terminated",
             "not_terminal",
@@ -390,12 +389,8 @@ def _error(error: Exception) -> ApiError:
         return ApiError(503, "DEPENDENCY_UNAVAILABLE", str(error), None)
     if isinstance(error, CategoryNotAllowed):
         return ApiError(403, "CATEGORY_NOT_ALLOWED", str(error), None)
-    if isinstance(error, MarketApiBulkForbidden):
-        return ApiError(403, "FORBIDDEN", str(error), None)
     if isinstance(error, QuotaExemptionExpired):
         return ApiError(403, "FORBIDDEN", str(error), None)
-    if isinstance(error, ConsentRequired):
-        return ApiError(422, "CONSENT_REQUIRED", str(error), None)
     if isinstance(error, TemplateParamMismatch):
         return ApiError(422, error.code, str(error), error.detail)
     if isinstance(error, SensitiveWord):
@@ -497,7 +492,6 @@ async def send_message(
         AllFiltered,
         BlacklistCacheUnavailable,
         CategoryNotAllowed,
-        ConsentRequired,
         IdempotencyConflict,
         InvalidContent,
         ApplicationRateLimitExceeded,
@@ -505,7 +499,6 @@ async def send_message(
         InFlightInvariantViolation,
         InFlightLimitExceeded,
         InFlightQueryUnavailable,
-        MarketApiBulkForbidden,
         QuotaExceeded,
         QuotaExemptionExpired,
         SensitiveWord,
@@ -653,7 +646,7 @@ async def resend_failed_batch(
             0,
             "web",
             claims.dept,
-            frozenset({"notice", "market"}),
+            frozenset({"notice"}),
             daily_quota=0,
         )
     try:
@@ -665,7 +658,7 @@ async def resend_failed_batch(
                 0,
                 "web",
                 resend_request.resend_dept or pipeline_app.dept,
-                frozenset({"notice", "market"}),
+                frozenset({"notice"}),
                 daily_quota=0,
             )
         pipeline = await _pipeline(pipeline_app)

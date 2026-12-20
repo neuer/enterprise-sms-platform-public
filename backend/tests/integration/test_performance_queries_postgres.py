@@ -97,7 +97,10 @@ async def facts() -> AsyncIterator[
                         "category": ("notice", "verify", "market")[batch_id % 3],
                         "segments": batch_id % 3 + 1,
                         "channel": "api" if batch_id % 2 else "web",
-                        "status": ("sending", "completed", "queued")[batch_id % 3],
+                        "status": (
+                            "completed" if batch_id % 3 == 2 or batch_id % 2 == 0
+                            else ("sending", "queued")[batch_id % 3]
+                        ),
                         "created_at": START + timedelta(minutes=batch_id),
                         "is_test": batch_id % 2 == 0,
                         "content": crypto.encrypt_bound_packed_text(
@@ -646,7 +649,7 @@ async def test_batch_actual_service_reuses_facets_for_scope_status_and_paginatio
         size=2,
     )
     assert result["total"] == 1
-    assert result["status_counts"] == {"sending": 1}
+    assert result["status_counts"] == {"completed": 1}
     assert result["items"][0]["batch_no"] == "performance-6"
 
 

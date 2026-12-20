@@ -191,7 +191,7 @@ async function remove(item: BlacklistItem): Promise<void> {
     if (
       !(await confirmAuditedAction({
         title: "确认移出黑名单",
-        body: `将 ${item.phone_mask} 移出黑名单？移出后通知与营销发送不再拦截该号码（验证码本就不拦截）。`,
+        body: `将 ${item.phone_mask} 移出黑名单？移出后通知发送不再拦截该号码（验证码本就不拦截）。`,
         auditNote: "移除行为与操作人将写入审计日志；审计只记数量，不记号码。",
         confirmText: "移出黑名单",
       }))
@@ -218,7 +218,7 @@ onMounted(() => void load())
     <div>
       <p class="eyebrow">RECIPIENT GOVERNANCE / 接收治理</p>
       <h1>黑名单</h1>
-      <p>营销强制拦截、通知默认拦截（应用可关）、验证码不拦截；号码仅持久化密文、HMAC 索引与掩码，本页无解密入口。</p>
+      <p>通知默认拦截（应用可关）、验证码不拦截；号码仅持久化密文、HMAC 索引与掩码，本页无解密入口。</p>
     </div>
     <el-button data-testid="blacklist-add-open" type="primary" @click="openDrawer">添加号码</el-button>
   </section>

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.core.audit import AuditEvent, insert_audit
 from app.core.auth.accounts import SecurityPrincipal
 from app.core.runtime_resources import ManagedAsyncEngine, bind_connection_audit_subject
+from app.services.category import is_retired_send
 from app.services.outbox import OutboxEventSpec
 from app.services.outbox_repository import enqueue_outbox
 from app.services.uncertain_resolution import (
@@ -95,10 +96,10 @@ async def propose_resolution(
             await connection.execute(
                 text(
                     """
-                        SELECT c.id,c.batch_id
-                        FROM sms_chunk c
+                        SELECT c.id,c.batch_id,b.category,b.is_test
+                        FROM sms_chunk c JOIN sms_batch b ON b.id=c.batch_id
                         WHERE c.id=:chunk_id AND c.status='unknown_terminal'
-                        FOR UPDATE
+                        FOR UPDATE OF c
                         """
                 ),
                 {"chunk_id": chunk_id},
@@ -106,6 +107,10 @@ async def propose_resolution(
         ).mappings().one_or_none()
         if chunk is None:
             raise UncertainResolutionNotFound
+        if action == "resend_new_batch" and is_retired_send(
+            str(chunk["category"]), bool(chunk["is_test"])
+        ):
+            raise UncertainResolutionConflict("历史营销和试发批次不可重发")
         inserted = (
             await connection.execute(
                 text(
@@ -185,7 +190,7 @@ async def confirm_resolution(
                         SELECT r.id,r.chunk_id,r.batch_id,r.action,r.state,
                           r.proposer_account_id,r.confirmer_account_id,
                           r.child_batch_id,r.effect_generation,r.effect_error,
-                          b.app_id,b.channel,b.category,b.dept
+                          b.app_id,b.channel,b.category,b.dept,b.is_test
                         FROM sms_uncertain_resolution r
                         JOIN sms_batch b ON b.id=r.batch_id
                         WHERE r.id=:id
@@ -196,6 +201,10 @@ async def confirm_resolution(
         ).mappings().one_or_none()
         if current is None:
             raise UncertainResolutionNotFound
+        if current["action"] == "resend_new_batch" and is_retired_send(
+            str(current["category"]), bool(current["is_test"])
+        ):
+            raise UncertainResolutionConflict("历史营销和试发批次不可重发")
         if str(current["state"]) != "proposed":
             raise UncertainResolutionConflict("处置单已确认")
         if int(current["proposer_account_id"]) == principal.account_id:

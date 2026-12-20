@@ -4,12 +4,14 @@
 
 ## 故障域
 
-| 缺失/过期组件 | verify / notice | market |
-|---|---|---|
-| `send-realtime` | 拒绝 `realtime_heartbeat_stale` | 按全局容量决定 |
-| `send-bulk` | 按全局容量决定 | 拒绝 `bulk_heartbeat_stale` |
-| `outbox-dispatcher` | 全部拒绝 `dispatcher_heartbeat_stale` | 全部拒绝 |
-| 两条发送 lane 均过期 | 全部拒绝 `send_lanes_heartbeat_stale` | 全部拒绝 |
+现役验证码和通知均使用 realtime。bulk 的心跳、ACL 与导出等职责保留，营销发送已停止。
+
+| 缺失/过期组件 | verify / notice |
+|---|---|
+| `send-realtime` | 拒绝 `realtime_heartbeat_stale` |
+| `send-bulk` | 按全局容量决定 |
+| `outbox-dispatcher` | 全部拒绝 `dispatcher_heartbeat_stale` |
+| 两条发送 lane 均过期 | 全部拒绝 `send_lanes_heartbeat_stale` |
 
 queue pause 使用同一映射：`realtime_paused` 只关 realtime，`bulk_paused` 只关 bulk。
 全局硬容量 / 到期处理年龄 / dispatcher 仍是共同依赖，写在快照的 `state/reason` 上；
@@ -29,8 +31,8 @@ queue pause 使用同一映射：`realtime_paused` 只关 realtime，`bulk_pause
 ## Outbox 业务等待与处理积压
 
 `outbox_event.capacity_eligible_at` 是业务可执行时刻，和 dispatcher 的
-`next_attempt_at` 基础设施重试时钟独立。回调合同内重试在同事务写入该锚点；
-营销窗口延期沿原执行租约 CAS 更新。领取、发布失败、执行失败、租约恢复不能
+`next_attempt_at` 基础设施重试时钟独立。回调合同内重试在同事务写入该锚点。
+领取、发布失败、执行失败、租约恢复不能
 向后移动锚点。未到期回调仍计入完整总量硬保护和所属应用保护，但不贡献全局软降级数量、
 不提前累计逾期处理年龄；到期后
 从该锚点持续计龄。authority busy 和任意故障退避不享受业务等待豁免。
@@ -57,7 +59,7 @@ Outbox 数量重算成 OPEN 而忽略保持期。指标不负责刷新或放行�
 数据库 CHECK 会拒绝。已有 hold 或容量滞回不因 15s `valid_until` 过期
 重开 hold；每次仍加载新 facts，hold 到期且 facts 低于退出阈值后进入 OPEN。
 读取到旧的 `degraded/recovery_hold + NULL` 时按滞回处理，并在下次保存时规范化为 `capacity_hysteresis`。数据库 CHECK 要求新写入的 `recovery_hold` 带有截止时间。
-hold 到期前营销仍拒绝。verify/notice 使用
+hold 到期前，verify/notice 使用
 `recovery_max_recipients`（默认 20，不得高于普通 degraded 上限），
 以及预计计费条/分片上限。超出返回稳定 reason：
 

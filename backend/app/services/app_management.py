@@ -19,6 +19,7 @@ from app.core.apikey import MIN_KEY_LENGTH, issue_api_key_record
 from app.core.auth.admin_authorization import AdminAuthorization
 from app.core.bounded_executor import ExecutorBackpressure, run_bounded
 from app.services.catalog_source import SOURCE_NOTE
+from app.services.category import SEND_CATEGORIES
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.runtime_policy import (
     InvalidRuntimePolicy,
@@ -26,9 +27,8 @@ from app.services.runtime_policy import (
     parse_private_callback_cidrs,
 )
 
-VALID_CATEGORIES = frozenset({"verify", "notice", "market"})
 DEFAULT_CATEGORIES = frozenset({"notice"})
-FREQ_OVERRIDE_KEYS = frozenset({"verify_per_minute", "verify_per_day", "market_per_day"})
+FREQ_OVERRIDE_KEYS = frozenset({"verify_per_minute", "verify_per_day"})
 MAX_ALLOWED_IPS = 50
 MAX_EXEMPTION_DAYS = 90
 LOGGER = logging.getLogger(__name__)
@@ -61,7 +61,6 @@ class AppCreate:
     recipient_limit_per_min: int = 10_000
     segment_limit_per_min: int = 10_000
     max_in_flight_chunks: int = 200
-    allow_market_api_bulk: bool = False
     blacklist_check: bool = True
     freq_override: Mapping[str, int] | None = None
     allowed_ips: tuple[str, ...] = ()
@@ -82,7 +81,6 @@ class AppUpdate:
     recipient_limit_per_min: int = 10_000
     segment_limit_per_min: int = 10_000
     max_in_flight_chunks: int = 200
-    allow_market_api_bulk: bool = False
     blacklist_check: bool = True
     freq_override: Mapping[str, int] | None = None
     allowed_ips: tuple[str, ...] = ()
@@ -109,7 +107,6 @@ class AppConfigValues(TypedDict):
     recipient_limit_per_min: int
     segment_limit_per_min: int
     max_in_flight_chunks: int
-    allow_market_api_bulk: bool
     blacklist_check: bool
     ip_allowlist_exempt_until: datetime | None
     unlimited_quota_exempt_until: datetime | None
@@ -367,7 +364,7 @@ class AppManagementService:
         if not config.dept or len(config.dept) > 128:
             raise InvalidAppConfig("部门长度无效")
         if not config.allowed_categories or not config.allowed_categories.issubset(
-            VALID_CATEGORIES
+            SEND_CATEGORIES
         ):
             raise InvalidAppConfig("allowed_categories 无效")
         if (
@@ -389,7 +386,6 @@ class AppManagementService:
             )
             or config.freq_override.get("verify_per_minute", 1) > 100
             or config.freq_override.get("verify_per_day", 1) > 10_000
-            or config.freq_override.get("market_per_day", 1) > 1_000
         ):
             raise InvalidAppConfig("freq_override 无效")
         if config.callback_report_enabled and not config.callback_url:
@@ -488,7 +484,6 @@ class AppManagementService:
             "recipient_limit_per_min": config.recipient_limit_per_min,
             "segment_limit_per_min": config.segment_limit_per_min,
             "max_in_flight_chunks": config.max_in_flight_chunks,
-            "allow_market_api_bulk": config.allow_market_api_bulk,
             "blacklist_check": config.blacklist_check,
             "ip_allowlist_exempt_until": config.ip_allowlist_exempt_until,
             "unlimited_quota_exempt_until": config.unlimited_quota_exempt_until,

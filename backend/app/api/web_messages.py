@@ -1,17 +1,14 @@
-"""Web 人工发送、服务端计费预览、批次/明细检索与安全号码导入。"""
+"""Web 人工发送、服务端计费预览与批次/明细检索。"""
 
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import asynccontextmanager, suppress
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from datetime import datetime
-from pathlib import Path
 from typing import Annotated, Literal, cast
-from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
 from redis.exceptions import RedisError
@@ -24,25 +21,13 @@ from app.api.parameters import BigintId, JsonBigintId, Phone
 from app.core.apikey import ApiAppContext
 from app.core.audit import audited
 from app.core.auth.jwt import JwtClaims
-from app.core.bounded_executor import ExecutorBackpressure, run_bounded
 from app.core.client_ip import trusted_client_ip
 from app.core.errors import ApiError
 from app.core.query_bounds import PAGE_MAX
-from app.core.runtime_resources import AsyncRedisClient, redis_client
 from app.core.sensitive_text import reject_phone_business_id
 from app.services.batch_query import BatchAccessScope, BatchQueryService
 from app.services.billing_preview import BillingPreview, QuotaSummary, build_billing_preview
-from app.services.blacklist import RedisBlacklistCache
-from app.services.blacklist_repository import SqlBlacklistRepository
 from app.services.crypto import CryptoService
-from app.services.import_file import ImportFileCodec
-from app.services.import_repository import (
-    ImportReservation,
-    ImportStateConflict,
-    SqlImportRepository,
-    StoredImport,
-)
-from app.services.imports import ImportFormatError, ImportLimits, ImportParser, ImportTooLarge
 from app.services.operations_query import (
     SHANGHAI,
     OperationsQueryService,
@@ -52,13 +37,12 @@ from app.services.operations_query import (
 )
 from app.services.pipeline import (
     BatchResponse,
-    ConsentRequired,
     SendPipeline,
     SendRequest,
     build_send_pipeline,
 )
 from app.services.pipeline_repository import SqlPipelineStore, SqlTemplateRenderer
-from app.services.runtime_policy import RuntimePolicy, SqlRuntimePolicyLoader
+from app.services.runtime_policy import RuntimePolicy
 from app.services.sensitive_read_audit import SensitiveReadAuditor, get_sensitive_read_auditor
 from app.services.sign import SignResolver
 from app.services.sign_repository import SqlSignRepository
@@ -69,7 +53,7 @@ LOGGER = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/web", tags=["messages"])
 
 
-Category = Literal["notice", "market"]
+Category = Literal["notice"]
 
 DisplayStatus = Literal[
     "pending",
@@ -107,8 +91,6 @@ class WebContentModel(BaseModel):
         max_length=MAX_TEMPLATE_PARAMS,
     )
     sign_name: str | None = Field(default=None, max_length=32)
-    consent_confirmed: bool = Field(default=False, strict=True)
-    is_test: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def content_or_template(self) -> WebContentModel:
@@ -143,30 +125,15 @@ class BillingPreviewRequest(WebContentModel):
 
 
 class WebSendRequest(WebContentModel):
-    mobiles: list[Phone] | None = Field(default=None, min_length=1, max_length=50_000)
-    import_id: UUID | None = None
+    mobiles: list[Phone] = Field(min_length=1, max_length=50_000)
     biz_id: str = Field(min_length=1, max_length=32)
     scheduled_at: datetime | None = None
     remark: str | None = Field(default=None, max_length=200)
 
     @model_validator(mode="after")
-    def recipient_source(self) -> WebSendRequest:
+    def valid_business_id(self) -> WebSendRequest:
         reject_phone_business_id(self.biz_id, field_name="biz_id")
-        if (self.mobiles is None) == (self.import_id is None):
-            raise ValueError("mobiles 与 import_id 必须且只能提供一个")
         return self
-
-
-class ImportResponse(BaseModel):
-    import_id: UUID
-    valid: int
-    invalid: int
-    duplicate: int
-    blacklisted: int
-    invalid_download_url: str | None
-    expires_at: datetime
-    status: Literal["pending", "processing", "ready", "failed"]
-    error: str | None
 
 
 class WebSendResponse(BaseModel):
@@ -190,7 +157,7 @@ class WebSendResponse(BaseModel):
         "balance_blocked",
         "expired",
     ]
-    deferred_reason: str | None
+    deferred_reason: None
     scheduled_at: datetime | None
 
 
@@ -478,19 +445,6 @@ async def decrypt_message_phone(
     return DecryptedPhoneModel(phone=phone)
 
 
-class _ImportBlacklist:
-    def __init__(self, redis: AsyncRedisClient) -> None:
-        self.cache = RedisBlacklistCache(redis)
-        self.repository = SqlBlacklistRepository()
-
-    async def matches(self, candidates: set[str]) -> set[str]:
-        return await self.cache.matches(candidates, self.repository.all_hmacs)
-
-
-def get_import_repository(_actor: WriterActor) -> SqlImportRepository:
-    return SqlImportRepository()
-
-
 def get_pipeline_store(_actor: WriterActor) -> SqlPipelineStore:
     return SqlPipelineStore()
 
@@ -499,22 +453,8 @@ def get_template_renderer(_actor: WriterActor) -> SqlTemplateRenderer:
     return SqlTemplateRenderer()
 
 
-def get_crypto_service(_actor: WriterActor) -> CryptoService:
-    return CryptoService.from_settings(get_settings())
-
-
 def get_sign_resolver(_actor: WriterActor) -> SignResolver:
     return SignResolver(SqlSignRepository())
-
-
-async def get_import_parser(_actor: WriterActor) -> AsyncIterator[ImportParser]:
-    settings = get_settings()
-    policy = await SqlRuntimePolicyLoader(settings).load()
-    yield ImportParser(
-        CryptoService.from_settings(settings),
-        _ImportBlacklist(redis_client(settings.redis_control_url)),
-        limits=ImportLimits.from_policy(policy),
-    )
 
 
 @asynccontextmanager
@@ -573,219 +513,6 @@ async def _dept_quota_summary(
     return QuotaSummary(used=used, limit=limit, remaining=remaining)
 
 
-def _import_response(stored: StoredImport) -> ImportResponse:
-    return ImportResponse(
-        import_id=UUID(stored.import_id),
-        valid=stored.valid,
-        invalid=stored.invalid,
-        duplicate=stored.duplicate,
-        blacklisted=stored.blacklisted,
-        invalid_download_url=(
-            f"/api/v1/web/messages/import/{stored.import_id}/invalid-file"
-            if stored.invalid_file is not None
-            else None
-        ),
-        expires_at=stored.expires_at,
-        status=cast(
-            Literal["pending", "processing", "ready", "failed"],
-            stored.status,
-        ),
-        error=stored.error,
-    )
-
-
-def _upload_size(file: UploadFile) -> int:
-    file.file.seek(0, 2)
-    size = file.file.tell()
-    file.file.seek(0)
-    return size
-
-
-def _decrypt_import_phones(
-    crypto: CryptoService,
-    phones: Sequence[object],
-) -> list[str]:
-    from app.services.imports import ImportPhone
-
-    return [
-        crypto.decrypt_phone(
-            item.phone_enc,
-            item.key_version,
-            item.phone_hmac,
-            table="import_phone",
-        )
-        for item in phones
-        if isinstance(item, ImportPhone)
-    ]
-
-
-@router.post(
-    "/messages/import",
-    response_model=ImportResponse,
-    status_code=202,
-    responses={
-        400: ERROR_RESPONSE,
-        401: ERROR_RESPONSE,
-        403: ERROR_RESPONSE,
-        429: ERROR_RESPONSE,
-        503: ERROR_RESPONSE,
-    },
-)
-@audited("message_import")
-async def import_messages(
-    file: Annotated[UploadFile, File()],
-    request: Request,
-    parser: Annotated[ImportParser, Depends(get_import_parser)],
-    repository: Annotated[SqlImportRepository, Depends(get_import_repository)],
-    claims: WriterActor,
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
-) -> ImportResponse:
-    filename = Path(file.filename or "").name
-    stored: StoredImport | None = None
-    staged_file: str | None = None
-    cleanup_staged = False
-    try:
-        size = file.size
-        if size is None:
-            size = await run_bounded(_upload_size, file, timeout_s=2)
-        await run_bounded(
-            parser.preflight,
-            filename,
-            file.file,
-            size=size,
-            timeout_s=3,
-            pool="archive",
-        )
-        stored = await repository.register(
-            principal=claims.principal,
-            filename=filename,
-            source_size=size,
-            expire_hours=parser.limits.expire_hours,
-            ip=trusted_client_ip(request),
-        )
-        settings = get_settings()
-        codec = ImportFileCodec(
-            CryptoService.from_settings(settings),
-            settings.import_storage_dir,
-        )
-        staged_file = await run_bounded(
-            codec.stage,
-            UUID(stored.import_id),
-            file.file,
-            size=size,
-            max_bytes=parser.limits.max_bytes,
-            timeout_s=15,
-        )
-        if staged_file != stored.source_file:
-            raise RuntimeError("导入密文文件名与登记事实不一致")
-        await repository.attach_source(UUID(stored.import_id), staged_file)
-        return _import_response(
-            StoredImport(
-                stored.import_id,
-                stored.valid,
-                stored.invalid,
-                stored.duplicate,
-                stored.blacklisted,
-                stored.invalid_file,
-                stored.expires_at,
-                status="pending",
-            )
-        )
-    except ExecutorBackpressure as error:
-        if stored is not None:
-            cleanup_staged = True
-            await repository.fail_registration(
-                UUID(stored.import_id),
-                "IMPORT_STAGE_FAILED",
-            )
-        raise ApiError(429, "RATE_LIMITED", str(error), None) from None
-    except TimeoutError:
-        if stored is not None:
-            cleanup_staged = True
-            await repository.fail_registration(
-                UUID(stored.import_id),
-                "IMPORT_STAGE_FAILED",
-            )
-        raise ApiError(503, "IMPORT_UNAVAILABLE", "导入登记超时，请重试", None) from None
-    except (ImportFormatError, ImportTooLarge, ValueError) as error:
-        if stored is not None:
-            cleanup_staged = True
-            await repository.fail_registration(
-                UUID(stored.import_id),
-                "IMPORT_STAGE_FAILED",
-            )
-        raise ApiError(400, "INVALID_PARAM", str(error), None) from None
-    except Exception:
-        if stored is not None:
-            cleanup_staged = True
-            await repository.fail_registration(
-                UUID(stored.import_id),
-                "IMPORT_STAGE_FAILED",
-            )
-        raise
-    finally:
-        if cleanup_staged and staged_file is not None:
-            settings = get_settings()
-            codec = ImportFileCodec(
-                CryptoService.from_settings(settings),
-                settings.import_storage_dir,
-            )
-            with suppress(Exception):
-                await run_bounded(codec.remove, staged_file, timeout_s=3)
-        await file.close()
-
-
-@router.get(
-    "/messages/import/{import_id}",
-    response_model=ImportResponse,
-    responses={401: ERROR_RESPONSE, 403: ERROR_RESPONSE, 404: ERROR_RESPONSE},
-)
-async def import_status(
-    import_id: UUID,
-    repository: Annotated[SqlImportRepository, Depends(get_import_repository)],
-    claims: WriterActor,
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
-) -> ImportResponse:
-    stored = await repository.get_status(
-        str(import_id),
-        principal=claims.principal,
-    )
-    if stored is None:
-        raise ApiError(404, "NOT_FOUND", "导入任务不存在或已过期", None)
-    return _import_response(stored)
-
-
-@router.get(
-    "/messages/import/{import_id}/invalid-file",
-    response_class=FileResponse,
-    responses={401: ERROR_RESPONSE, 403: ERROR_RESPONSE, 404: ERROR_RESPONSE},
-)
-async def download_invalid_file(
-    import_id: UUID,
-    repository: Annotated[SqlImportRepository, Depends(get_import_repository)],
-    claims: WriterActor,
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
-) -> FileResponse:
-    path = await repository.invalid_file(
-        str(import_id),
-        principal=claims.principal,
-    )
-    if path is None:
-        raise ApiError(
-            404,
-            "NOT_FOUND",
-            "剔除清单不存在或已过期",
-            None,
-            headers={"Cache-Control": "no-store"},
-        )
-    return FileResponse(
-        path,
-        media_type="text/csv",
-        filename="removed-phones.csv",
-        headers={"Cache-Control": "no-store"},
-    )
-
-
 @router.post(
     "/billing/preview",
     response_model=BillingPreview,
@@ -815,17 +542,11 @@ async def billing_preview(
             content=content,
             sign_name=sign_name,
             accepted_count=payload.accepted_count,
-            consent_confirmed=payload.consent_confirmed,
-            unsubscribe_suffix=policy.unsubscribe_suffix,
-            unsubscribe_auto_append=policy.unsubscribe_auto_append,
             verify_otp_mask=policy.verify_otp_mask,
             notice_threshold=policy.approval_threshold,
-            market_threshold=policy.market_approval_threshold,
-            market_window=policy.market_send_window,
             quota=quota,
-            is_test=payload.is_test,
         )
-    except (ConsentRequired, TemplateParamMismatch, ValueError) as error:
+    except (TemplateParamMismatch, ValueError) as error:
         raise _error(error) from None
 
 
@@ -845,43 +566,23 @@ async def billing_preview(
 @audited("message_send")
 async def send_web_message(
     payload: WebSendRequest,
-    repository: Annotated[SqlImportRepository, Depends(get_import_repository)],
-    crypto: Annotated[CryptoService, Depends(get_crypto_service)],
     claims: WriterActor,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
 ) -> BatchResponse:
-    reservation: ImportReservation | None = None
-    release_reservation = True
     try:
         app = ApiAppContext(
             0,
             "web",
             claims.dept,
-            frozenset({"notice", "market"}),
+            frozenset({"notice"}),
             daily_quota=0,
         )
         async with _pipeline_for(claims) as pipeline:
-            mobiles: Sequence[str]
-            if payload.import_id is not None:
-                reservation = await repository.reserve(
-                    str(payload.import_id),
-                    principal=claims.principal,
-                )
-                if reservation.consumed_batch_no is not None:
-                    return await pipeline.response_for(reservation.consumed_batch_no)
-                mobiles = await run_bounded(
-                    _decrypt_import_phones,
-                    crypto,
-                    reservation.phones,
-                    timeout_s=15,
-                )
-            else:
-                mobiles = payload.mobiles or ()
-            response = await pipeline.accept(
+            return await pipeline.accept(
                 app,
                 SendRequest(
                     category=payload.category,
-                    mobiles=mobiles,
+                    mobiles=payload.mobiles,
                     content=payload.content,
                     template_id=payload.template_id,
                     template_params=payload.template_params,
@@ -889,40 +590,12 @@ async def send_web_message(
                     scheduled_at=payload.scheduled_at,
                     biz_id=payload.biz_id,
                     channel="web",
-                    consent_confirmed=payload.consent_confirmed,
                     actor=claims.principal,
-                    is_test=payload.is_test,
                     remark=payload.remark,
-                    import_reservation_id=(
-                        reservation.reservation_id if reservation is not None else None
-                    ),
                 ),
             )
-            release_reservation = False
-            return response
-    except ImportStateConflict as error:
-        raise ApiError(409, "STATE_CONFLICT", str(error), None) from None
     except Exception as error:
         mapped = _error(error)
         if mapped.status_code == 500:
             raise
         raise mapped from None
-    finally:
-        if (
-            release_reservation
-            and reservation is not None
-            and reservation.consumed_batch_no is None
-        ):
-            try:
-                await repository.release(
-                    reservation.reservation_id,
-                    principal=claims.principal,
-                )
-            except (SQLAlchemyError, OSError, TimeoutError, RuntimeError, ValueError) as error:
-                LOGGER.error(
-                    "import reservation release unavailable",
-                    extra={
-                        "account_id": claims.account_id,
-                        "error_type": type(error).__name__,
-                    },
-                )

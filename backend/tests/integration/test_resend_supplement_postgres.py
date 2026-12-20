@@ -135,7 +135,7 @@ async def test_cancel_reopen_concurrent_confirm_creates_one_distinct_child(resen
     async with env.engine.connect() as c:
         coverage = await read_coverage(c, batch, *scope.sql())
         assert coverage is not None and coverage.uncovered_failed == 1
-    app = ApiAppContext(0, "web", "平台部", frozenset({"notice", "market"}), daily_quota=0)
+    app = ApiAppContext(0, "web", "平台部", frozenset({"notice"}), daily_quota=0)
 
     async def confirm(principal: Any) -> Any:
         async def accept(request: SendRequest) -> Any:

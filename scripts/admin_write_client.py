@@ -34,7 +34,7 @@ APP_DEFAULTS: dict[str, Any] = {
     "allowed_categories": ["notice"], "default_sign": None, "daily_quota": 0,
     "rate_limit_per_min": 60, "recipient_limit_per_min": 10_000,
     "segment_limit_per_min": 10_000, "max_in_flight_chunks": 200,
-    "allow_market_api_bulk": False, "blacklist_check": True, "freq_override": None,
+    "blacklist_check": True, "freq_override": None,
     "allowed_ips": [], "ip_allowlist_exempt_until": None,
     "unlimited_quota_exempt_until": None, "admission_exempt_note": None,
     "callback_url": None, "callback_report_enabled": False,

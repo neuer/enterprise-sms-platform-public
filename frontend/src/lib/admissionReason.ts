@@ -18,7 +18,7 @@ export const ADMISSION_REASON_TEXT: Readonly<Record<string, string>> = {
   send_lanes_heartbeat_stale: "发送通道心跳过期",
   realtime_heartbeat_stale: "实时发送通道心跳过期",
   bulk_heartbeat_stale: "批量发送通道心跳过期",
-  degraded_bulk: "平台降级保护中，营销批量发送暂不放行",
+  degraded_bulk: "平台降级保护中，批量通道暂不放行",
   degraded_volume: "平台降级保护中，仅放行小批量发送，请减少号码量后重试",
   recovery_volume: "平台恢复保护中，仅放行小批量发送，请减少号码量或稍后重试",
   recovery_segment_cost: "平台恢复保护中，仅放行小内容量发送，请稍后重试",

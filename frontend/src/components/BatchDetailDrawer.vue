@@ -222,9 +222,7 @@ async function revealPhone(messageId: number): Promise<string> {
           formatNumber(composeOf(selected).sent)
         }}），批次保持发送中，直至提交完成、结果核对、回执到达或报告超时。构成非成功率。</p
       >
-      <p v-if="selected.deferred_reason === 'market_window'" class="batch-note is-warn"
-        >营销时间窗外，已转为定时发送；到达营销窗口后自动进入队列。</p
-      >
+      <p v-if="selected.deferred_reason === 'market_window'" class="batch-note is-warn">此批次按原营销时间窗顺延。</p>
 
       <section class="batch-content-card">
         <CategoryTag :category="selected.category" />

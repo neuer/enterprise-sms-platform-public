@@ -92,11 +92,6 @@ class ChannelMonitor:
 
 
 @dataclass(frozen=True, slots=True)
-class DashboardUiPolicy:
-    test_send_max: int
-
-
-@dataclass(frozen=True, slots=True)
 class DashboardOperationsFacts:
     current_balance: int | None
     balances: tuple[BalancePoint, ...]
@@ -138,7 +133,6 @@ class DashboardOperations:
 class DashboardFacts:
     categories: tuple[CategoryTotals, ...]
     pending_approvals: int
-    test_send_max: int = 5
     operations: DashboardOperationsFacts | None = None
     trend: tuple[TrendDayTotals, ...] = ()
 
@@ -150,7 +144,6 @@ class DashboardSnapshot:
     overall_success_rate: float
     pending_approvals: int
     trend: tuple[TrendDay, ...] = ()
-    ui_policy: DashboardUiPolicy = DashboardUiPolicy(5)
     operations: DashboardOperations | None = None
 
 
@@ -294,6 +287,5 @@ class DashboardService:
             ),
             facts.pending_approvals,
             trend,
-            DashboardUiPolicy(facts.test_send_max),
             operations,
         )

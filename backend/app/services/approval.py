@@ -71,14 +71,11 @@ def requires_approval(
     total: int,
     *,
     notice_threshold: int,
-    market_threshold: int,
 ) -> bool:
     if channel != "web":
         return False
     if category == "notice":
         return total >= notice_threshold
-    if category == "market":
-        return total >= market_threshold
     return False
 
 

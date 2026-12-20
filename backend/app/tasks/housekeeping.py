@@ -6,7 +6,7 @@ from app.core.bounded_executor import run_bounded
 from app.core.bulk_admission import bulk_task_admission
 from app.core.jobtrack import tracked_job
 from app.core.worker_runtime import run_worker_async
-from app.services.housekeeping import HousekeepingService, ImportFileStore
+from app.services.housekeeping import HousekeepingService
 from app.services.housekeeping_repository import SqlHousekeepingRepository
 from app.settings import get_settings
 from app.tasks import background_task_options, celery_app
@@ -16,7 +16,6 @@ async def _run() -> int:
     settings = get_settings()
     result = await HousekeepingService(
         SqlHousekeepingRepository(settings),
-        ImportFileStore(settings.import_storage_dir),
     ).run()
     if result.has_more:
         # 本轮提交后释放 bulk 槽；下一轮重新读取剩余事实，重复投递亦幂等。

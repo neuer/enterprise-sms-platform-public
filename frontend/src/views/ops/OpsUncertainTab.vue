@@ -44,6 +44,19 @@ const UNCERTAIN_EMPTY = {
     "uncertain 禁止自动重发；仅 reconcile 可按厂商报文修复，到期进入保守终态后须双人确认处置。Web 重发使用源批次部门与受控 system 计费主体，不会使用 app_id=-1。",
 }
 
+function availableActions(item: UncertainItem) {
+  return item.resend_supported
+    ? RESOLUTION_ACTIONS
+    : RESOLUTION_ACTIONS.filter(({ action }) => action !== "resend_new_batch")
+}
+
+function canConfirm(item: UncertainItem): boolean {
+  return (
+    session.accountId !== item.proposer_account_id &&
+    (item.resolution_action !== "resend_new_batch" || item.resend_supported)
+  )
+}
+
 function resolutionLabel(action: string | null | undefined): string {
   return RESOLUTION_ACTIONS.find((item) => item.action === action)?.label ?? action ?? "—"
 }
@@ -81,7 +94,7 @@ const resolutionBusy = ref(false)
 
 async function proposeResolution(item: UncertainItem, action: UncertainResolutionAction): Promise<void> {
   item = { ...item }
-  if (resolutionBusy.value) return
+  if (resolutionBusy.value || !availableActions(item).some((option) => option.action === action)) return
   const isCurrent = captureOrigin()
   // 进函数即置 busy（confirm 之前），确认框期间拦截重复点击；取消、关闭和异常都在 finally 放开。
   resolutionBusy.value = true
@@ -108,7 +121,7 @@ async function proposeResolution(item: UncertainItem, action: UncertainResolutio
 
 async function confirmResolution(item: UncertainItem): Promise<void> {
   item = { ...item }
-  if (item.resolution_id == null || resolutionBusy.value) return
+  if (item.resolution_id == null || resolutionBusy.value || !canConfirm(item)) return
   const isCurrent = captureOrigin()
   resolutionBusy.value = true
   try {
@@ -179,7 +192,7 @@ watch(
             ><template #default="{ row }"
               ><template v-if="row.status === 'unknown_terminal' && !row.resolution_id"
                 ><el-button
-                  v-for="option in RESOLUTION_ACTIONS"
+                  v-for="option in availableActions(row)"
                   :key="option.action"
                   link
                   type="primary"
@@ -190,7 +203,7 @@ watch(
               ><template v-else-if="row.resolution_state === 'proposed'"
                 ><span>待确认 · {{ resolutionLabel(row.resolution_action) }}</span
                 ><el-button
-                  v-if="session.accountId !== row.proposer_account_id"
+                  v-if="canConfirm(row)"
                   link
                   type="danger"
                   data-testid="uncertain-confirm"
@@ -213,7 +226,7 @@ watch(
             ><p>{{ item.phone_count }} 个号码 · {{ formatDuration(item.age_seconds) }}</p
             ><template v-if="item.status === 'unknown_terminal' && !item.resolution_id"
               ><el-button
-                v-for="option in RESOLUTION_ACTIONS"
+                v-for="option in availableActions(item)"
                 :key="option.action"
                 link
                 type="primary"
@@ -221,7 +234,7 @@ watch(
                 >{{ option.label }}</el-button
               ></template
             ><el-button
-              v-else-if="item.resolution_state === 'proposed' && session.accountId !== item.proposer_account_id"
+              v-else-if="item.resolution_state === 'proposed' && canConfirm(item)"
               link
               type="danger"
               @click="confirmResolution(item)"

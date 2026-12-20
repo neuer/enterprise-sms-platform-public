@@ -67,7 +67,6 @@ async def test_repository_loads_scoped_business_and_global_operational_facts() -
                 {"key": "vendor_qps", "value": "8"},
                 {"key": "reserved_realtime_qps", "value": "3"},
                 {"key": "balance_alert_threshold", "value": "8800"},
-                {"key": "test_send_max", "value": "5"},
             ]),
         ]
     )
@@ -99,7 +98,6 @@ async def test_repository_loads_scoped_business_and_global_operational_facts() -
     assert facts.operations.reserved_realtime_qps == 3
     assert facts.operations.channel_stale is False
     assert facts.operations.balance_alert_threshold == 8800
-    assert facts.test_send_max == 5
     stats_sql, stats_params = connection.calls[0]
     assert "dim_type=:dim_type" in stats_sql
     assert "test_scope='all'" in stats_sql
