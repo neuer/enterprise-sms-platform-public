@@ -522,9 +522,11 @@ jobs:
           g2_args=(--mode integration --e2e-shard "${{ matrix.part }}")
           expected_stages="5,6,7"
           echo "expected_stages=$expected_stages" >> "$GITHUB_OUTPUT"
+          # 先由 runner 复用 setup-uv 缓存。提权后的自检仅使用临时缓存。
+          uv sync --locked --project backend
           sudo env \
             PATH="$PATH" \
-            UV_CACHE_DIR="$UV_CACHE_DIR" \
+            UV_NO_CACHE=1 \
             UV_PYTHON="$UV_PYTHON" \
             UV_PYTHON_INSTALL_DIR="$UV_PYTHON_INSTALL_DIR" \
             COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME" \
