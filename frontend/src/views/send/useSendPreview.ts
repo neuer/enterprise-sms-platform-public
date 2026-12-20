@@ -1,5 +1,6 @@
 import { computed, ref, watch, type ComputedRef, type Ref } from "vue"
 
+import { ApiRequestError } from "../../api/client"
 import { previewBilling, type BillingPreview, type Category } from "../../api/webMessages"
 import type { FinalContentParts, RiskLine } from "../../components/SendPrecheckCards.vue"
 import { isSessionAbortError, useSessionOriginGuard } from "../../composables/useSessionGenerationGuard"
@@ -38,6 +39,7 @@ export function useSendPreview(options: SendPreviewOptions) {
   const captureOrigin = useSessionOriginGuard()
   const previewLoading = ref(false)
   const previewError = ref("")
+  const previewRejected = ref(false)
 
   const previewKey = computed(() =>
     JSON.stringify({
@@ -129,10 +131,20 @@ export function useSendPreview(options: SendPreviewOptions) {
         controller.signal,
       )
       if (!isCurrentPreview(generation, controller, key) || !isCurrent()) return
-      if (isValidPreview(result)) preview.value = result
-      else previewError.value = "预检结果不完整"
+      if (isValidPreview(result)) {
+        preview.value = result
+        previewRejected.value = false
+      } else previewError.value = "预检结果不完整"
     } catch (error) {
       if (!isCurrentPreview(generation, controller, key) || !isCurrent() || isSessionAbortError(error)) return
+      // 只拦截与发送共用的明确校验拒绝。重试中的网络异常不能推翻上次拒绝。
+      if (
+        error instanceof ApiRequestError &&
+        ((error.status === 400 && error.code === "INVALID_PARAM") ||
+          (error.status === 422 && ["TEMPLATE_PARAM_MISMATCH", "CONSENT_REQUIRED"].includes(error.code)))
+      ) {
+        previewRejected.value = true
+      }
       previewError.value = errorText(error, "预检失败")
     } finally {
       if (isCurrentPreview(generation, controller, key)) {
@@ -238,6 +250,7 @@ export function useSendPreview(options: SendPreviewOptions) {
     retirePreview()
     previewLoading.value = false
     previewError.value = ""
+    previewRejected.value = false
   }
 
   /** 卸载时清除待触发的防抖定时器。 */
@@ -248,6 +261,7 @@ export function useSendPreview(options: SendPreviewOptions) {
   return {
     previewLoading,
     previewError,
+    previewRejected,
     previewStale,
     finalParts,
     riskLines,

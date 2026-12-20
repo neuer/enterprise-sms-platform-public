@@ -499,12 +499,12 @@ describe("人工发送工作台", () => {
     } | null,
   }
 
-  function stubPreviewFetch(previewBody: unknown) {
+  function stubPreviewFetch(previewBody: unknown, previewStatus = 200) {
     return vi.fn(async (url: string) => {
       const target = String(url)
       if (target.endsWith("/billing/preview")) {
         return new Response(JSON.stringify(previewBody), {
-          status: 200,
+          status: previewStatus,
           headers: { "Content-Type": "application/json" },
         })
       }
@@ -575,6 +575,45 @@ describe("人工发送工作台", () => {
         expect(calls()).toBe(2 + index)
         expect(wrapper.text()).toContain("达到通知审批阈值")
       }
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("营销预检明确拒绝后，重新预检成功才解除同一草稿的发送禁用", async () => {
+    vi.useFakeTimers()
+    const request = stubPreviewFetch({ code: "INVALID_PARAM", message: "请补齐退订语", detail: null }, 400)
+    vi.stubGlobal("fetch", request)
+    const wrapper = mountSend()
+    try {
+      await flushPromises()
+      const vm = wrapper.vm as unknown as { form: Record<string, unknown> }
+      Object.assign(vm.form, {
+        category: "market",
+        content: "活动通知",
+        consentConfirmed: true,
+        mobilesText: "1" + "3".repeat(10),
+      })
+      await wrapper.vm.$nextTick()
+      await vi.advanceTimersByTimeAsync(650)
+      await flushPromises()
+      const button = wrapper.get("[data-testid='send-button']")
+      expect(wrapper.get(".preview-error").text()).toContain("请补齐退订语")
+      expect(button.attributes("disabled")).toBeDefined()
+      request.mockImplementation(stubPreviewFetch({ code: "DEPENDENCY_UNAVAILABLE", message: "暂不可用" }, 503))
+      await wrapper.get(".preview-error button").trigger("click")
+      await flushPromises()
+      expect(button.attributes("disabled")).toBeDefined()
+      request.mockImplementation(
+        stubPreviewFetch({ ...basePreview, unsubscribe_appended: true, final_content: "活动通知回T退订" }),
+      )
+      await wrapper.get(".preview-error button").trigger("click")
+      expect(button.attributes("disabled")).toBeDefined()
+      await flushPromises()
+      expect(button.attributes("disabled")).toBeUndefined()
+      expect(request.mock.calls.some(([url]) => String(url).endsWith("/messages/send"))).toBe(false)
     } finally {
       wrapper.unmount()
       vi.useRealTimers()

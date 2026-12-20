@@ -184,6 +184,7 @@ export function useSendDraft() {
       (!submissionAttempt.value &&
         (!recipientsReady.value ||
           !contentReady.value ||
+          previewRejected.value ||
           (form.category === "market" && !form.consentConfirmed) ||
           scheduleInPast.value ||
           contentTooLong.value ||
@@ -211,6 +212,7 @@ export function useSendDraft() {
   const {
     previewLoading,
     previewError,
+    previewRejected,
     previewStale,
     finalParts,
     riskLines,
