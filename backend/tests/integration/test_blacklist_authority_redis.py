@@ -108,7 +108,7 @@ async def test_partial_blacklist_cannot_be_read_or_published_after_losing_lease(
     monkeypatch.setattr(blacklist, "BLACKLIST_LOADED_KEY", loaded)
     monkeypatch.setattr(blacklist, "BLACKLIST_LOCK_KEY", lock)
     cache = RedisBlacklistCache(cast(BlacklistRedis, redis))
-    members = {format(i, "064x") for i in range(2500)}
+    members = {format(i, "064x") for i in range(10000)}
 
     async def current() -> set[str]:
         return members.copy()

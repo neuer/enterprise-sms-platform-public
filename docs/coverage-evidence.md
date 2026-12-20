@@ -24,4 +24,5 @@ Python 覆盖范围包括 `backend/app`、`scripts` 和 `deploy/scripts` 中的�
 
 - **前端**使用 Node 24 和 Python 3.12，在 `frontend/` 下运行 `npm run test:coverage`。CI 再运行 `python ../scripts/check_frontend_coverage.py verify --commit "$GITHUB_SHA"`，核对源码与配置摘要、实际执行的测试清单和报告哈希。`coverage/` 中保存 `coverage-summary.json`、`tests.json`、`manifest.json` 和 `lcov.info`。
 - **后端与运维**共用 `scripts/run_backend_tests.sh`。本地在隔离测试环境运行 `full <证据目录>`，依次执行 postgres、unit、merge。CI 分别运行 5 个 unit 分片和 4 个 PostgreSQL/Redis 分片，每片写入 `tests.json`、`.coverage` 和 `coverage-manifest.json`。全部成功后以 `merge <证据目录> 5 4` 生成 `coverage.json` 和独立收集的 `inventory.json`。[执行脚本](../scripts/run_backend_tests.sh) · [CI 工作流](../.github/workflows/ci.yml)
+- 后端分片与汇总制品名带有提交 SHA 和 `-attempt-<轮次>` 后缀。仅重跑失败任务时，CI 对同一次运行的每个分片分别选择最新轮次，保留未重跑分片的结果。每份制品独立解压，最新轮次不完整时禁止从旧轮次补文件。验收时按汇总任务实际轮次查找 `backend-coverage-<SHA>-attempt-<轮次>`。
 - 分片重跑时先废止旧成功回执。汇总核对同一 SHA、输入摘要、覆盖数据摘要及各分片实际执行的测试。分片缺失或重叠、源码清单不全、隔离分片出现 skip、关键用例未通过，均使门禁失败。前端还核对测试文件清单，拒绝重复文件、缺失或跳过的测试断言，以及与提交不匹配的证据。

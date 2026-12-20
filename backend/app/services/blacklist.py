@@ -57,6 +57,8 @@ BLACKLIST_HITS_SQL = f"""
 BLACKLIST_KEY = "blacklist:phone_hmacs"
 BLACKLIST_LOADED_KEY = "blacklist:phone_hmacs:loaded"
 BLACKLIST_LOCK_KEY = "blacklist:phone_hmacs:lock"
+# 每次传输至多 256 KiB 的十六进制摘要，同时给 Redis Lua 的 unpack 留出栈余量。
+_PUBLISH_BATCH_SIZE = 4096
 # 先验租约再写入。每批都检查同一个持有者，避免旧加载者在续期失败后覆盖新快照。
 # 批次之间保持 loaded 缺失；任何中断都只能留下不可读的部分集合。
 BLACKLIST_PUBLISH_LUA = """
@@ -211,9 +213,13 @@ class RedisBlacklistCache:
             raise BlacklistCacheUnavailable("blacklist authority unavailable") from None
         if not isinstance(flags, list) or len(flags) != len(ordered):
             raise BlacklistCacheUnavailable("blacklist changed during lookup")
-        if any(flag not in (0, 1) for flag in flags):
-            raise BlacklistCacheUnavailable("invalid blacklist lookup result")
-        return {value for value, present in zip(ordered, flags, strict=True) if present}
+        matches: set[str] = set()
+        for value, flag in zip(ordered, flags, strict=True):
+            if flag == 1:
+                matches.add(value)
+            elif flag != 0:
+                raise BlacklistCacheUnavailable("invalid blacklist lookup result")
+        return matches
 
     async def _rebuild(self, loader: Callable[[], Awaitable[set[str]]]) -> None:
         try:
@@ -223,7 +229,8 @@ class RedisBlacklistCache:
                 members = await loader()
                 remaining = len(members)
                 # 空集合也要删除旧 SET、写入完成标记。分批限制一次 Lua 解包的参数量。
-                for index, chunk in enumerate(batched(members, 1024) if members else ((),)):
+                chunks = batched(members, _PUBLISH_BATCH_SIZE) if members else ((),)
+                for index, chunk in enumerate(chunks):
                     remaining -= len(chunk)
                     published = await self.redis.eval(
                         BLACKLIST_PUBLISH_LUA, 3,

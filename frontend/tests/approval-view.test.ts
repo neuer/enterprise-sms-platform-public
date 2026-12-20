@@ -564,6 +564,35 @@ describe("审批中心", () => {
     )
   })
 
+  it.each([
+    [404, "该审批单已不存在"],
+    [409, "该审批单已被处理或状态已变化"],
+    [503, "详情暂时不可用"],
+  ] as const)("详情返回 %i 后关闭抽屉、刷新列表并允许重新审阅", async (status, message) => {
+    const item = makeItem()
+    const mock = stubApprovalsFetch({ list: listBody([item]), detail: { ...item, content: "恢复后的内容" } })
+    const wrapper = mountApproverView()
+    await flushPromises()
+    const before = listCalls(mock).length
+    mock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ code: "DETAIL_ERROR", message: "详情暂时不可用", detail: null }), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      }),
+    )
+    const open = () => wrapper.get(`[data-testid='approval-detail-${item.id}']`).trigger("click")
+    await open()
+    await flushPromises()
+    expect(document.body.textContent).toContain(message)
+    expect(wrapper.getComponent({ name: "ElDrawer" }).props("modelValue")).toBe(false)
+    expect(listCalls(mock)).toHaveLength(before + 1)
+    await open()
+    await flushPromises()
+    expect(wrapper.get("[data-testid='approval-detail-content']").text()).toBe("恢复后的内容")
+    expect(wrapper.get("[data-testid='drawer-approve']").attributes("disabled")).toBeUndefined()
+    expect(mock.mock.calls.some(([url]) => routeOf(url) === "decision")).toBe(false)
+  })
+
   it("决策返回 409 时提示已被处理、关闭抽屉并刷新列表", async () => {
     const item = makeItem()
     const fetchMock = stubApprovalsFetch({
