@@ -50,6 +50,7 @@ describe("人工发送工作台", () => {
     // 设计规范：末段斜纹填充，恒显 1 个灰色 ghost 块提示下一段边界
     expect(wrapper.findAll(".segment-fill.partial")).toHaveLength(1)
     expect(wrapper.findAll(".segment-ghost")).toHaveLength(1)
+    wrapper.unmount()
   })
 
   it("粘贴号码格式无效时即时提示并禁止提交", async () => {
@@ -78,6 +79,7 @@ describe("人工发送工作台", () => {
     await wrapper.vm.$nextTick()
     expect(wrapper.find("[data-testid='invalid-mobiles-hint']").exists()).toBe(false)
     expect(wrapper.get("[data-testid='send-button']").attributes("disabled")).toBeUndefined()
+    wrapper.unmount()
     vi.unstubAllGlobals()
   })
 
@@ -98,6 +100,7 @@ describe("人工发送工作台", () => {
     expect(wrapper.get("[data-testid='market-consent']").text()).toContain("已同意接收营销信息")
     expect(wrapper.get("[data-testid='send-button']").attributes("disabled")).toBeDefined()
     expect(wrapper.text()).toContain("勾选行为与操作人将写入审计日志")
+    wrapper.unmount()
     vi.unstubAllGlobals()
   })
 
@@ -150,6 +153,7 @@ describe("人工发送工作台", () => {
     await wrapper.vm.$nextTick()
     expect(wrapper.findAll("[data-testid='template-param']")).toHaveLength(2)
     expect(wrapper.text()).toContain("模板渲染预览")
+    wrapper.unmount()
     vi.unstubAllGlobals()
   })
 
@@ -206,6 +210,7 @@ describe("人工发送工作台", () => {
     expect(vm.form.templateId).toBe("7")
     await wrapper.vm.$nextTick()
     expect(wrapper.findAll("[data-testid='template-param']")).toHaveLength(2)
+    wrapper.unmount()
     vi.unstubAllGlobals()
   })
 
@@ -247,19 +252,21 @@ describe("人工发送工作台", () => {
     const vm = wrapper.vm as unknown as { form: { contentMode: string; templateId: string } }
     expect(vm.form.contentMode).toBe("content")
     expect(vm.form.templateId).toBe("")
+    wrapper.unmount()
     vi.unstubAllGlobals()
   })
 
   it("剔除清单使用带 Bearer 的按钮下载而不是裸链接", async () => {
     sessionStorage.setItem("sms_token", "jwt")
+    const importId = "c0a80101-0000-4000-8000-000000000001"
     const imported = {
-      import_id: "imp-1",
+      import_id: importId,
       valid: 1,
       invalid: 1,
       duplicate: 0,
       blacklisted: 0,
-      invalid_download_url: "/api/v1/web/messages/import/imp-1/invalid-file",
-      expires_at: "2026-07-13T08:00:00+08:00",
+      invalid_download_url: `/api/v1/web/messages/import/${importId}/invalid-file`,
+      expires_at: new Date(Date.now() + 3600_000).toISOString(),
       status: "ready" as const,
       error: null,
     }
@@ -298,6 +305,7 @@ describe("人工发送工作台", () => {
       imported.invalid_download_url,
       expect.objectContaining({ headers: expect.objectContaining({ Authorization: expect.any(String) }) }),
     )
+    wrapper.unmount()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
@@ -374,6 +382,7 @@ describe("人工发送工作台", () => {
 
     expect(sentBodies).toHaveLength(3)
     expect(sentBodies[2].biz_id).not.toBe(sentBodies[0].biz_id)
+    wrapper.unmount()
     vi.unstubAllGlobals()
     sessionStorage.removeItem("sms_token")
   })
@@ -490,12 +499,12 @@ describe("人工发送工作台", () => {
     } | null,
   }
 
-  function stubPreviewFetch(previewBody: unknown) {
+  function stubPreviewFetch(previewBody: unknown, previewStatus = 200) {
     return vi.fn(async (url: string) => {
       const target = String(url)
       if (target.endsWith("/billing/preview")) {
         return new Response(JSON.stringify(previewBody), {
-          status: 200,
+          status: previewStatus,
           headers: { "Content-Type": "application/json" },
         })
       }
@@ -531,6 +540,114 @@ describe("人工发送工作台", () => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
     sessionStorage.removeItem("sms_token")
+  })
+
+  it("同人数号码格式变坏或大文本解析期间，立即撤下上次的计费、审批和配额", async () => {
+    vi.useFakeTimers()
+    const request = stubPreviewFetch({ ...basePreview, approval_required: true })
+    const calls = () => request.mock.calls.filter(([url]) => String(url).endsWith("/billing/preview")).length
+    vi.stubGlobal("fetch", request)
+    const wrapper = mountSend()
+    try {
+      await flushPromises()
+      const vm = wrapper.vm as unknown as { form: { mobilesText: string; content: string } }
+      const valid = ["1" + "3".repeat(10), "1" + "5".repeat(10)].join("\n")
+      vm.form.mobilesText = valid
+      vm.form.content = "维护通知"
+      await wrapper.vm.$nextTick()
+      await vi.advanceTimersByTimeAsync(650)
+      await flushPromises()
+      expect(wrapper.text()).toContain("达到通知审批阈值")
+      expect(wrapper.text()).toContain("3,412 / 20,000")
+      for (const [index, text] of [valid.slice(0, -1), valid + " ".repeat(2_100)].entries()) {
+        vm.form.mobilesText = text
+        await wrapper.vm.$nextTick()
+        expect(wrapper.find("[data-testid='final-content']").exists()).toBe(false)
+        expect(wrapper.text()).not.toContain("3,412 / 20,000")
+        expect(wrapper.text()).not.toContain("达到通知审批阈值")
+        expect(wrapper.get("[data-testid='send-button']").text()).not.toContain("提交审批")
+        await vi.advanceTimersByTimeAsync(700)
+        expect(calls()).toBe(1 + index)
+        if (!index) vm.form.mobilesText = valid
+        await wrapper.vm.$nextTick()
+        await vi.advanceTimersByTimeAsync(650)
+        await flushPromises()
+        expect(calls()).toBe(2 + index)
+        expect(wrapper.text()).toContain("达到通知审批阈值")
+      }
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("营销预检明确拒绝后，重新预检成功才解除同一草稿的发送禁用", async () => {
+    vi.useFakeTimers()
+    const request = stubPreviewFetch({ code: "INVALID_PARAM", message: "请补齐退订语", detail: null }, 400)
+    vi.stubGlobal("fetch", request)
+    const wrapper = mountSend()
+    try {
+      await flushPromises()
+      const vm = wrapper.vm as unknown as { form: Record<string, unknown> }
+      Object.assign(vm.form, {
+        category: "market",
+        content: "活动通知",
+        consentConfirmed: true,
+        mobilesText: "1" + "3".repeat(10),
+      })
+      await wrapper.vm.$nextTick()
+      await vi.advanceTimersByTimeAsync(650)
+      await flushPromises()
+      const button = wrapper.get("[data-testid='send-button']")
+      expect(wrapper.get(".preview-error").text()).toContain("请补齐退订语")
+      expect(button.attributes("disabled")).toBeDefined()
+      request.mockImplementation(stubPreviewFetch({ code: "DEPENDENCY_UNAVAILABLE", message: "暂不可用" }, 503))
+      await wrapper.get(".preview-error button").trigger("click")
+      await flushPromises()
+      expect(button.attributes("disabled")).toBeDefined()
+      request.mockImplementation(
+        stubPreviewFetch({ ...basePreview, unsubscribe_appended: true, final_content: "活动通知回T退订" }),
+      )
+      await wrapper.get(".preview-error button").trigger("click")
+      expect(button.attributes("disabled")).toBeDefined()
+      await flushPromises()
+      expect(button.attributes("disabled")).toBeUndefined()
+      expect(request.mock.calls.some(([url]) => String(url).endsWith("/messages/send"))).toBe(false)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("异常预检响应只提示重新预检，重试不会提交短信", async () => {
+    vi.useFakeTimers()
+    const request = stubPreviewFetch({ ...basePreview, quota_cost: null })
+    vi.stubGlobal("fetch", request)
+    const wrapper = mountSend()
+    try {
+      await flushPromises()
+      const vm = wrapper.vm as unknown as { form: { mobilesText: string; content: string } }
+      vm.form.mobilesText = "1" + "3".repeat(10)
+      vm.form.content = "维护通知"
+      await wrapper.vm.$nextTick()
+      await vi.advanceTimersByTimeAsync(650)
+      await flushPromises()
+      expect(wrapper.text()).toContain("预检结果不完整")
+      expect(wrapper.text()).not.toContain("等待服务端预检")
+      request.mockImplementation(stubPreviewFetch({ ...basePreview, quota_cost: 1 }))
+      await wrapper.get(".preview-error button").trigger("click")
+      await flushPromises()
+      expect(wrapper.find(".preview-error").exists()).toBe(false)
+      expect(wrapper.get("[data-testid='final-content']").text()).toBe(basePreview.final_content)
+      expect(request.mock.calls.filter(([url]) => String(url).endsWith("/billing/preview"))).toHaveLength(2)
+      expect(request.mock.calls.some(([url]) => String(url).endsWith("/messages/send"))).toBe(false)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
   })
 
   it("窗外营销测试发送显示立即发送，关闭测试后才显示安排发送", async () => {
@@ -599,13 +716,15 @@ describe("人工发送工作台", () => {
   it("文件导入展示解析状态并回填四类计数", async () => {
     sessionStorage.setItem("sms_token", "jwt")
     vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-08-20T09:40:58+08:00"))
+    const importId = "c0a80101-0000-4000-8000-000000000009"
     const readyBody = {
-      import_id: "imp-9",
+      import_id: importId,
       valid: 3,
       invalid: 1,
       duplicate: 1,
       blacklisted: 0,
-      invalid_download_url: null,
+      invalid_download_url: `/api/v1/web/messages/import/${importId}/invalid-file`,
       expires_at: "2026-08-20T09:41:00+08:00",
       status: "ready",
       error: null,
@@ -618,7 +737,7 @@ describe("人工发送工作台", () => {
           headers: { "Content-Type": "application/json" },
         })
       }
-      if (target.endsWith("/messages/import/imp-9")) {
+      if (target.endsWith(`/messages/import/${importId}`)) {
         return new Response(JSON.stringify(readyBody), { status: 200, headers: { "Content-Type": "application/json" } })
       }
       if (target.endsWith("/reports/dashboard")) {
@@ -647,7 +766,18 @@ describe("人工发送工作台", () => {
     expect(ready.text()).toContain("有效")
     expect(ready.text()).toContain("3")
     expect(ready.text()).toContain("格式无效")
-    expect(ready.text()).toContain("24 小时内有效")
+    expect(ready.text()).toContain("2026-08-20 09:41")
+    expect(ready.text()).not.toContain("24 小时")
+    const draft = wrapper.vm as unknown as { form: { content: string }; submit: () => Promise<void> }
+    draft.form.content = "通知"
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get("[data-testid='send-button']").attributes("disabled")).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(ready.text()).toContain("已过期")
+    expect(wrapper.get("[data-testid='download-invalid']").attributes("disabled")).toBeDefined()
+    expect(wrapper.get("[data-testid='send-button']").attributes("disabled")).toBeDefined()
+    await draft.submit()
+    expect(fetch.mock.calls.some(([url]) => String(url).endsWith("/messages/send"))).toBe(false)
     wrapper.unmount()
     vi.useRealTimers()
     vi.unstubAllGlobals()
@@ -686,6 +816,9 @@ describe("人工发送工作台", () => {
   it("粘贴预检按去重后口径预估计费", async () => {
     sessionStorage.setItem("sms_token", "jwt")
     vi.useFakeTimers()
+    vi.stubGlobal("matchMedia", (query: string) =>
+      Object.assign(new EventTarget(), { matches: query === "(max-width: 760px)" }),
+    )
     const bodies: Array<{ accepted_count: number }> = []
     const base = stubPreviewFetch(basePreview)
     vi.stubGlobal(
@@ -705,6 +838,9 @@ describe("人工发送工作台", () => {
     await wrapper.vm.$nextTick()
     await vi.waitFor(() => expect(bodies.at(-1)?.accepted_count).toBe(2))
     expect(wrapper.get("[data-testid='audience-removed']").text()).toMatch(/重复\s*1/)
+    const jump = wrapper.get("[data-testid='send-jumpbar']")
+    expect(jump.text()).toMatch(/2\s*个号码/)
+    expect(jump.text()).toContain("查看发送确认")
     wrapper.unmount()
     vi.useRealTimers()
     vi.unstubAllGlobals()

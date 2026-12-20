@@ -25,7 +25,13 @@ class ReportingConnection(FakeConnection):
         self.calls.append((sql, params))
         if "stat_scope_day" in sql:
             return FakeResult(rows=self.missing)
-        return FakeResult(rows=self.rows)
+        return FakeResult(
+            rows=[
+                {**row, "section": section}
+                for section in ("overview", "trend", "page")
+                for row in self.rows
+            ]
+        )
 
 
 @pytest.mark.asyncio
@@ -56,6 +62,7 @@ async def test_app_week_query_uses_fixed_bucket_join_and_department_scope() -> N
     )
 
     assert rows.items[0].dim_label == "OA应用" and rows.items[0].total_segments == 12
+    assert len(connection.calls) == 1
     sql, params = connection.calls[0]
     assert "date_trunc('week', s.stat_date)::date" in sql
     assert "JOIN app a ON CAST(a.id AS text)=s.dim_value" in sql
@@ -68,6 +75,8 @@ async def test_app_week_query_uses_fixed_bucket_join_and_department_scope() -> N
         "category": "notice",
         "scope_dept": "业务一部",
         "test_scope": "all",
+        "size": 20,
+        "offset": 0,
     }
     assert all("s.test_scope=:test_scope" in sql for sql, _ in connection.calls)
     assert all("stat_scope_day" not in sql for sql, _ in connection.calls)
@@ -127,5 +136,6 @@ async def test_false_scope_is_one_layer_and_missing_marker_is_not_zero() -> None
         is_test=True,
     )
     assert (await repository.query(ready)).items == ()
+    assert len(connection.calls) == 2
     assert connection.calls[0][0].count("stat_scope_day") == 1
     assert all(params["test_scope"] == "test" for _, params in connection.calls[1:])

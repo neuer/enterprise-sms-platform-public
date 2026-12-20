@@ -157,6 +157,7 @@ paths:
         类别策略：verify 不查黑名单走 realtime 队列；notice 走 realtime；market 走 bulk 且受发送时间窗约束，
         按上海时间早于窗口起点则顺延至当日起点，达到窗口终点则顺延至次日起点（status=scheduled，deferred_reason=market_window）。
         营销请求的输入号码数达到 market_approval_threshold 时，应用须预先开启 allow_market_api_bulk，否则返回 403 FORBIDDEN。
+        营销正文渲染后不得为空。末尾缺少配置的退订语时默认自动追加，关闭自动追加后须由调用方提供，缺失返回 400 INVALID_PARAM。
       security: [{ ApiKeyAuth: [] }]
       requestBody:
         required: true
@@ -576,6 +577,7 @@ paths:
     post:
       tags: [messages]
       summary: Web 人工发送（notice/market；按类别阈值进入审批）
+      description: 营销正文渲染后不得为空。关闭自动追加时正文末尾须包含配置的退订语，缺失返回 400 INVALID_PARAM。测试发送同样校验正文、退订语和营销同意。
       security: [{ BearerAuth: [] }]
       requestBody:
         required: true
@@ -640,6 +642,7 @@ paths:
     post:
       tags: [messages]
       summary: Web发送预检与计费预估（计费结果唯一来自 services/billing.py）
+      description: 预检与实际发送共用营销正文、退订语及同意校验。关闭自动追加后末尾缺少配置的退订语时返回 400 INVALID_PARAM。
       security: [{ BearerAuth: [] }]
       requestBody:
         required: true
@@ -709,6 +712,7 @@ paths:
     post:
       tags: [messages]
       summary: 上传号码文件（xlsx/csv），登记异步解析任务
+      description: 导入包与剔除清单共用 expires_at，按创建时的 import_expire_hours 计算，默认 24 小时。
       security: [{ BearerAuth: [] }]
       requestBody:
         required: true
@@ -939,7 +943,7 @@ paths:
   /api/v1/web/messages/import/{import_id}/invalid-file:
     get:
       tags: [messages]
-      summary: 下载导入剔除清单（仅phone_mask+原行号+原因，24h内有效）
+      summary: 下载导入剔除清单（仅phone_mask+原行号+原因，导入包到期前有效）
       security: [{ BearerAuth: [] }]
       parameters:
         - { name: import_id, in: path, required: true, schema: { type: string, format: uuid } }

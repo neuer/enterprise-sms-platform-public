@@ -14,7 +14,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
@@ -169,3 +169,65 @@ async def test_pages_sort_scope_empty_and_global_trend(report_engine: AsyncEngin
         ordered = await service.get(**filters, sort=sort, order="desc", size=100)
         keys = [getattr(item, sort) for item in ordered.items]
         assert keys == sorted(keys, reverse=True)
+
+
+@pytest.mark.parametrize("granularity", ["day", "week", "month"])
+async def test_summary_trend_and_page_share_one_read(
+    report_engine: AsyncEngine,
+    granularity: str,
+) -> None:
+    """同名部门与合并的“其他”分开统计，翻页或空页均只查询一次授权数据。"""
+    await seed(report_engine, apps=8, days=35)
+    async with report_engine.begin() as connection:
+        await connection.execute(
+            text("""
+            UPDATE stat_daily SET dim_type='dept', total_segments=(9-total)*2,
+              dim_value=CASE WHEN dim_value='1' THEN '其他'
+                WHEN dim_value='2' THEN '' ELSE dim_value END
+        """)
+        )
+    service = service_for(report_engine)
+    queries: list[str] = []
+
+    @event.listens_for(report_engine.sync_engine, "before_cursor_execute")
+    def record(
+        conn: Any,
+        cursor: Any,
+        statement: str,
+        parameters: Any,
+        context: Any,
+        executemany: bool,
+    ) -> None:
+        queries.append(statement)
+
+    filters: dict[str, Any] = {
+        "granularity": granularity,
+        "group_by": "dept",
+        "category": "all",
+        "start": date(2024, 1, 1),
+        "end": date(2024, 2, 4),
+        "role": "admin",
+        "dept": "A",
+        "metric": "total_segments",
+        "size": 3,
+        "sort": "total_segments",
+        "order": "desc",
+    }
+    first = await service.get(**filters)
+    assert len(queries) == 1
+    assert first.dimension_total == 8 and len(first.items) == 3
+    assert [(d.dim_value, d.is_other) for d in first.dim_summary] == [
+        ("其他", False),
+        ("", False),
+        ("3", False),
+        ("4", False),
+        ("5", False),
+        ("", True),
+    ]
+    assert [sum(s.total_segments) for s in first.trend.series] == [
+        value * 2 * 35 for value in (8, 7, 6, 5, 4, 3 + 2 + 1)
+    ]
+    beyond = await service.get(**filters, page=100)
+    assert len(queries) == 2
+    assert not beyond.items and beyond.trend == first.trend and beyond.summary == first.summary
+    assert beyond.total == first.total and beyond.dim_summary == first.dim_summary

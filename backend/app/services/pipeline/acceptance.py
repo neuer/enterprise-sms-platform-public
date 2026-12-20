@@ -68,13 +68,16 @@ def prepare_content(
     if category == "market" and channel == "web" and not consent_confirmed:
         raise ConsentRequired("Web 营销发送必须确认已获用户同意")
     content = rendered_content
-    if (
-        category == "market"
-        and unsubscribe_auto_append
-        and unsubscribe_suffix
-        and not content.endswith(unsubscribe_suffix)
-    ):
-        content += unsubscribe_suffix
+    if category == "market":
+        # 旧配置可能是空串，不能让 endswith("") 把所有正文判作已有退订语。
+        if not unsubscribe_suffix.strip():
+            raise InvalidContent("营销退订语配置为空，请联系管理员")
+        if not content.strip():
+            raise InvalidContent("营销短信正文不能为空")
+        if not content.endswith(unsubscribe_suffix):
+            if not unsubscribe_auto_append:
+                raise InvalidContent("营销短信正文末尾须包含平台配置的退订语")
+            content += unsubscribe_suffix
     send_content = content
     billing_content = f"{sign_name or ''}{content}"
     if not send_content or len(send_content) > 500 or len(billing_content) > 500:

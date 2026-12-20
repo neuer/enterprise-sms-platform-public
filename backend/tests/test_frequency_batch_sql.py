@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from uuid import UUID, uuid4
 
 import pytest
@@ -40,6 +39,7 @@ class RecordingConnection:
         self.statements: list[str] = []
         self.aliases: dict[str, UUID] = {}
         self.subjects: dict[UUID, str] = {}
+        self.bound: list[str] = []
 
     async def execute(self, statement: object, parameters: dict[str, object] | None = None):
         sql = str(statement)
@@ -64,14 +64,14 @@ class RecordingConnection:
                 ]
             )
         if "INSERT INTO usage_frequency_subject" in sql:
-            for row in json.loads(str(params["subjects"])):
-                self.subjects[UUID(str(row["id"]))] = str(row["projection_hmac"])
+            self.subjects.update(zip(params["ids"], params["digests"], strict=True))
             return _Result()
         if "INSERT INTO usage_frequency_alias" in sql:
-            for row in json.loads(str(params["aliases"])):
-                hmac = str(row["phone_hmac"])
-                if hmac not in self.aliases:
-                    self.aliases[hmac] = UUID(str(row["subject_id"]))
+            for subject, _version, hmac in zip(
+                params["subject_ids"], params["versions"], params["digests"], strict=True
+            ):
+                self.bound.append(hmac)
+                self.aliases.setdefault(hmac, subject)
             return _Result()
         raise AssertionError(f"unexpected SQL: {sql}")
 
@@ -133,6 +133,7 @@ async def test_existing_subjects_are_reused_with_one_alias_lookup_chunk() -> Non
     assert {item.subject_id for item in resolved} == set(connection.subjects)
     assert sum("FROM usage_frequency_alias" in sql for sql in connection.statements) == 2
     assert sum("FROM usage_frequency_subject" in sql for sql in connection.statements) == 1
+    assert not any("INSERT INTO usage_frequency_alias" in sql for sql in connection.statements)
     assert len(connection.statements) <= 6
 
 
@@ -157,6 +158,43 @@ async def test_alias_conflict_fail_closed_when_bind_loses_the_race() -> None:
     racing = RacingConnection()
     with pytest.raises(UsageReservationConflict, match="alias write conflict"):
         await _ensure_frequency_subjects_many(racing, [item])
+
+
+@pytest.mark.asyncio
+async def test_mixed_aliases_insert_only_missing_digests_and_keep_duplicate_order() -> None:
+    old, rotated, fresh = [decision_item(name, versions=2) for name in ("old", "rotation", "new")]
+    connection = RecordingConnection()
+    for item in (old, rotated):
+        sid = uuid4()
+        connection.subjects[sid] = item.hmac_aliases[1]
+        connection.aliases[item.hmac_aliases[1]] = sid
+    connection.aliases[old.phone_hmac] = connection.aliases[old.hmac_aliases[1]]
+    batch = [old, rotated, fresh, rotated]
+    resolved, merged = await _ensure_frequency_subjects_many(connection, batch)
+    assert not merged
+    assert [item.phone_hmac for item in resolved] == [item.phone_hmac for item in batch]
+    assert resolved[1].subject_id == resolved[3].subject_id
+    assert connection.bound == [rotated.phone_hmac, *fresh.hmac_aliases.values()]
+
+
+@pytest.mark.asyncio
+async def test_missing_rotated_alias_is_not_accepted_as_a_complete_binding() -> None:
+    """仍能找到旧摘要也不能把缺少新版本的主体视作完整。"""
+    item = decision_item("partial", versions=2)
+
+    class IncompleteConnection(RecordingConnection):
+        async def execute(self, statement: object, parameters: dict[str, object] | None = None):
+            result = await super().execute(statement, parameters)
+            if "INSERT INTO usage_frequency_alias" in str(statement):
+                self.aliases.pop(item.phone_hmac)
+            return result
+
+    connection = IncompleteConnection()
+    old_id = uuid4()
+    connection.subjects[old_id] = item.hmac_aliases[1]
+    connection.aliases[item.hmac_aliases[1]] = old_id
+    with pytest.raises(UsageReservationConflict, match="alias write conflict"):
+        await _ensure_frequency_subjects_many(connection, [item])
 
 
 @pytest.mark.asyncio

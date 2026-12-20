@@ -1914,29 +1914,47 @@ async def test_r10_fault_rolls_back_fact_projection_and_outbox(
 
 @pytest.mark.asyncio
 async def test_r10_commit_reply_loss_and_expired_window_preserve_new_window(
-    env: Any, monkeypatch: pytest.MonkeyPatch,
+    env: Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from datetime import UTC, datetime, timedelta
 
-    import app.services.usage_ledger.release as ledger_module
+    from app.services.usage_ledger.common import frequency_windows
 
     case = await _r10_case(env, "failed")
-    future = datetime.now(UTC) + timedelta(days=2)
+    now = datetime.now(UTC)
+    old, expired, _, old_day, _ = frequency_windows(now - timedelta(minutes=2))
+    current, expires, _, day, _ = frequency_windows(now)
     async with env.engine.begin() as connection:
-        key = await connection.scalar(text(
-            "SELECT projection_key FROM usage_frequency_entry WHERE reservation_id=:id LIMIT 1"
-        ), {"id": case.reservation})
-        assert key is not None
-        await connection.execute(text(
-            "UPDATE usage_projection SET window_key=:window,value=7,expires_at=:expires "
-            "WHERE dimension_key=:key"
-        ), {"key": key, "window": future.strftime("%Y%m%d%H%M"),
-            "expires": future + timedelta(days=1)})
+        # 用真实过期明细覆盖两种情况。一个旧窗已清理，另外两个号码已有新窗。
+        keys = (
+            (
+                await connection.execute(
+                    text("""
+            UPDATE usage_frequency_entry
+            SET window_key=:window,usage_date=:day,expires_at=:expires
+            WHERE reservation_id=:id AND window_kind='minute'
+            RETURNING projection_key
+        """),
+                    {"id": case.reservation, "window": old, "day": old_day, "expires": expired},
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(keys) == 3
+        await connection.execute(
+            text("DELETE FROM usage_projection WHERE dimension_key=:key"), {"key": keys[0]}
+        )
+        await connection.execute(
+            text("""
+            UPDATE usage_projection
+            SET window_key=:window,value=7,usage_date=:day,expires_at=:expires
+            WHERE dimension_key=ANY(CAST(:keys AS text[]))
+        """),
+            {"keys": keys[1:], "window": current, "day": day, "expires": expires},
+        )
 
-    async def future_now(_connection: Any) -> Any:
-        return future
-
-    monkeypatch.setattr(ledger_module, "_database_now", future_now)
     run = env.service._run_not_accepted
 
     async def lose_reply(current: Any) -> None:
@@ -1952,9 +1970,13 @@ async def test_r10_commit_reply_loss_and_expired_window_preserve_new_window(
     assert await env.service.apply_effect(case.resolution)
     assert await _r10_snapshot(env, case) == once
     async with env.engine.connect() as connection:
-        assert await connection.scalar(text(
-            "SELECT value FROM usage_projection WHERE dimension_key=:key"
-        ), {"key": key}) == 7
+        remaining = (await connection.execute(text("""
+            SELECT dimension_key,value,window_key,expires_at FROM usage_projection
+            WHERE dimension_key=ANY(CAST(:keys AS text[]))
+        """), {"keys": keys})).all()
+        assert {tuple(row) for row in remaining} == {
+            (key, 7, current, expires) for key in keys[1:]
+        }
 
 
 @pytest.mark.asyncio

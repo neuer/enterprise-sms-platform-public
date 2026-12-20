@@ -1,5 +1,6 @@
 import { computed, ref, watch, type ComputedRef, type Ref } from "vue"
 
+import { ApiRequestError } from "../../api/client"
 import { previewBilling, type BillingPreview, type Category } from "../../api/webMessages"
 import type { FinalContentParts, RiskLine } from "../../components/SendPrecheckCards.vue"
 import { isSessionAbortError, useSessionOriginGuard } from "../../composables/useSessionGenerationGuard"
@@ -8,12 +9,10 @@ import { errorText } from "../../lib/error"
 /** 预检依赖的发送表单字段；与页面 form 同一 reactive 对象，只读。 */
 export interface SendPreviewForm {
   category: Category
-  source: "paste" | "import"
   contentMode: "content" | "template"
   content: string
   signName: string
   isTest: boolean
-  scheduledAt: string
   consentConfirmed: boolean
 }
 
@@ -23,10 +22,8 @@ export interface SendPreviewOptions {
   preview: Ref<BillingPreview | null>
   contentPayload: () => { content: string } | { template_id: number; template_params: string[] }
   previewCount: ComputedRef<number>
-  recipientCount: ComputedRef<number>
+  recipientsReady: ComputedRef<boolean>
   contentReady: ComputedRef<boolean>
-  importState: Ref<"idle" | "parsing" | "ready" | "failed">
-  invalidMobiles: ComputedRef<string[]>
   renderedTemplate: ComputedRef<string>
   scheduledAtValue: ComputedRef<string>
   isDisposed: () => boolean
@@ -37,11 +34,12 @@ export interface SendPreviewOptions {
  * 同时派生最终内容构成与风险合规行。每次调用新建状态，不在模块级持有任何草稿。
  */
 export function useSendPreview(options: SendPreviewOptions) {
-  const { form, preview, contentPayload, previewCount, recipientCount, contentReady } = options
-  const { importState, invalidMobiles, renderedTemplate, scheduledAtValue, isDisposed } = options
+  const { form, preview, contentPayload, previewCount, recipientsReady, contentReady } = options
+  const { renderedTemplate, scheduledAtValue, isDisposed } = options
   const captureOrigin = useSessionOriginGuard()
   const previewLoading = ref(false)
   const previewError = ref("")
+  const previewRejected = ref(false)
 
   const previewKey = computed(() =>
     JSON.stringify({
@@ -53,29 +51,45 @@ export function useSendPreview(options: SendPreviewOptions) {
       isTest: form.isTest,
     }),
   )
-  const lastPreviewKey = ref("")
+  const previewStale = ref(false)
   let previewTimer: number | undefined
   // 预检请求真实取消：代际区分内容相同的两次请求，避免 A→B→A 把旧取消当成当前结果。
   let previewAbort: AbortController | undefined
   let previewGeneration = 0
 
   const previewReady = computed(
-    () =>
-      contentReady.value &&
-      recipientCount.value > 0 &&
-      (form.source === "paste" || importState.value === "ready") &&
-      (form.category !== "market" || form.consentConfirmed) &&
-      !(form.source === "paste" && invalidMobiles.value.length > 0),
+    () => contentReady.value && recipientsReady.value && (form.category !== "market" || form.consentConfirmed),
   )
 
-  const previewStale = computed(() => preview.value !== null && lastPreviewKey.value !== previewKey.value)
-
   function isValidPreview(value: BillingPreview | null): value is BillingPreview {
+    const nonnegative = (n: number) => Number.isSafeInteger(n) && n >= 0
+    const positive = (n: number) => Number.isSafeInteger(n) && n > 0
+    const quota = value?.quota
     return (
       !!value &&
-      typeof value.final_length === "number" &&
+      positive(value.final_length) &&
+      positive(value.est_segments) &&
+      positive(value.quota_cost) &&
+      positive(value.next_segment_at) &&
+      typeof value.approval_required === "boolean" &&
+      typeof value.unsubscribe_appended === "boolean" &&
+      typeof value.final_content === "string" &&
+      value.final_content.length > 0 &&
+      (value.deferred_reason == null || value.deferred_reason === "market_window") &&
       Array.isArray(value.segment_parts) &&
-      typeof value.final_content === "string"
+      value.segment_parts.length === value.est_segments &&
+      value.segment_parts.every(
+        (part) =>
+          part &&
+          positive(part.capacity) &&
+          positive(part.used) &&
+          part.used <= part.capacity &&
+          typeof part.partial === "boolean",
+      ) &&
+      (quota == null ||
+        (nonnegative(quota.limit) &&
+          nonnegative(quota.used) &&
+          (quota.remaining === null || nonnegative(quota.remaining))))
     )
   }
 
@@ -85,6 +99,7 @@ export function useSendPreview(options: SendPreviewOptions) {
       generation === previewGeneration &&
       previewAbort === controller &&
       !controller.signal.aborted &&
+      previewReady.value &&
       key === previewKey.value
     )
   }
@@ -116,34 +131,46 @@ export function useSendPreview(options: SendPreviewOptions) {
         controller.signal,
       )
       if (!isCurrentPreview(generation, controller, key) || !isCurrent()) return
-      previewError.value = ""
       if (isValidPreview(result)) {
         preview.value = result
-        lastPreviewKey.value = key
-      } else {
-        preview.value = null
-        lastPreviewKey.value = ""
-      }
+        previewRejected.value = false
+      } else previewError.value = "预检结果不完整"
     } catch (error) {
       if (!isCurrentPreview(generation, controller, key) || !isCurrent() || isSessionAbortError(error)) return
+      // 只拦截与发送共用的明确校验拒绝。重试中的网络异常不能推翻上次拒绝。
+      if (
+        error instanceof ApiRequestError &&
+        ((error.status === 400 && error.code === "INVALID_PARAM") ||
+          (error.status === 422 && ["TEMPLATE_PARAM_MISMATCH", "CONSENT_REQUIRED"].includes(error.code)))
+      ) {
+        previewRejected.value = true
+      }
       previewError.value = errorText(error, "预检失败")
     } finally {
-      if (isCurrentPreview(generation, controller, key)) previewLoading.value = false
+      if (isCurrentPreview(generation, controller, key)) {
+        previewLoading.value = false
+        previewStale.value = false
+      }
     }
   }
 
-  watch(previewKey, () => {
-    window.clearTimeout(previewTimer)
-    if (!previewReady.value) {
-      retirePreview()
-      preview.value = null
-      previewError.value = ""
-      previewLoading.value = false
-      lastPreviewKey.value = ""
-      return
-    }
-    previewTimer = window.setTimeout(() => void runPreview(previewKey.value), 600)
+  // 就绪性可能在人数不变时变化。先取消并撤下上次结果，不能把旧计费与新人数组合。
+  watch([previewKey, previewReady], ([key, ready]) => {
+    clearPreviewTimer()
+    abortPreview()
+    previewStale.value = ready && (preview.value !== null || previewStale.value)
+    preview.value = null
+    if (!ready || isDisposed()) return
+    previewTimer = window.setTimeout(() => {
+      if (!isDisposed() && previewReady.value && key === previewKey.value) void runPreview(key)
+    }, 600)
   })
+
+  function retryPreview(): void {
+    if (isDisposed() || !previewReady.value || !previewError.value || previewLoading.value) return
+    clearPreviewTimer()
+    void runPreview(previewKey.value)
+  }
 
   // 最终内容按构成拆分：签名 + 正文 + 服务端追加的退订语；对不上时整体平铺，不伪造高亮。
   const finalParts = computed<FinalContentParts | null>(() => {
@@ -176,7 +203,7 @@ export function useSendPreview(options: SendPreviewOptions) {
         desc: "提交后进入待审批队列，通过后排期发送；驳回自动回补配额。",
       })
     }
-    if (preview.value?.deferred_reason === "market_window" && !form.isTest) {
+    if (preview.value?.deferred_reason === "market_window" && !form.isTest && !scheduledAtValue.value) {
       lines.push({
         tone: "warn",
         title: "当前处于营销时间窗外",
@@ -185,7 +212,7 @@ export function useSendPreview(options: SendPreviewOptions) {
     } else if (
       form.category === "market" &&
       !form.isTest &&
-      !form.scheduledAt &&
+      !scheduledAtValue.value &&
       preview.value &&
       preview.value.deferred_reason === null
     ) {
@@ -223,6 +250,7 @@ export function useSendPreview(options: SendPreviewOptions) {
     retirePreview()
     previewLoading.value = false
     previewError.value = ""
+    previewRejected.value = false
   }
 
   /** 卸载时清除待触发的防抖定时器。 */
@@ -230,5 +258,15 @@ export function useSendPreview(options: SendPreviewOptions) {
     window.clearTimeout(previewTimer)
   }
 
-  return { previewLoading, previewError, previewStale, finalParts, riskLines, abortPreview, clearPreviewTimer }
+  return {
+    previewLoading,
+    previewError,
+    previewRejected,
+    previewStale,
+    finalParts,
+    riskLines,
+    abortPreview,
+    clearPreviewTimer,
+    retryPreview,
+  }
 }

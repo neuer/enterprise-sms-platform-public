@@ -15,6 +15,8 @@ export interface DebouncedEntries {
    * 允许调用方整体重写（如去重后回写），但必须保持与文本内容同步。
    */
   entries: ShallowRef<string[]>
+  /** 大文本正在等待解析时，依赖号码数量的预检须先撤下旧结果。 */
+  pending: Readonly<Ref<boolean>>
   /** 提交 / 剔除等即时路径先落盘待定解析，绝不使用防抖窗口内的过期结果。 */
   flush: () => void
 }
@@ -29,10 +31,12 @@ export function useDebouncedEntries(text: Ref<string>, options: UseDebouncedEntr
   const debounceMs = options.debounceMs ?? 300
 
   const entries = shallowRef<string[]>(options.parse(text.value))
+  const pending = shallowRef(false)
   let timer: number | undefined
 
   function parseNow(value: string): void {
     entries.value = options.parse(value)
+    pending.value = false
   }
 
   // flush: "sync" 让 watcher 随赋值同步运行：flush() 被调用时待定定时器必然已建立，
@@ -46,6 +50,7 @@ export function useDebouncedEntries(text: Ref<string>, options: UseDebouncedEntr
         parseNow(value)
         return
       }
+      pending.value = true
       timer = window.setTimeout(() => {
         timer = undefined
         parseNow(value)
@@ -65,5 +70,5 @@ export function useDebouncedEntries(text: Ref<string>, options: UseDebouncedEntr
     onScopeDispose(() => window.clearTimeout(timer))
   }
 
-  return { entries, flush }
+  return { entries, pending, flush }
 }

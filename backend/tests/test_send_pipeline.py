@@ -39,6 +39,7 @@ from app.services.pipeline import (
     IdempotencyConflict,
     InFlightLimitExceeded,
     InFlightQueryUnavailable,
+    InvalidContent,
     MarketApiBulkForbidden,
     PipelineConfig,
     SendPipeline,
@@ -2385,6 +2386,40 @@ async def test_web_market_uses_independent_threshold_and_waits_for_approval() ->
     assert store.commands[0].principal == OPERATOR
     assert store.commands[0].approval_threshold == 2
     assert publisher.events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("channel", "is_test"), [("api", False), ("web", False), ("web", True)])
+async def test_market_requires_configured_suffix_before_usage_when_manual(
+    channel: str, is_test: bool
+) -> None:
+    store = FakeStore()
+    publisher = FakePublisher()
+    ledger = FakeUsageLedger()
+    pipeline = SendPipeline(
+        usage_ledger=ledger,
+        store=store,
+        idempotency=FakeIdempotency(),
+        crypto=crypto(),
+        publisher=publisher,
+        config=PipelineConfig(unsubscribe_auto_append=False, unsubscribe_suffix="退订回N"),
+    )
+    app = ApiAppContext(7, "app", "平台部", frozenset({"market"}))
+    with pytest.raises(InvalidContent, match="退订语"):
+        await pipeline.accept(
+            app,
+            SendRequest(
+                "market",
+                ["1" + "0" * 10],
+                content="活动回T退订",
+                channel=channel,
+                consent_confirmed=True,
+                actor=OPERATOR if channel == "web" else None,
+                is_test=is_test,
+                biz_id="manual-suffix",
+            ),
+        )
+    assert not store.commands and not publisher.events and not ledger.started
 
 
 @pytest.mark.asyncio

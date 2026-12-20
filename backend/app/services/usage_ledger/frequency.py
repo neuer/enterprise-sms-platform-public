@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from datetime import date, datetime
@@ -275,7 +274,12 @@ class UsageFrequencyMixin(UsageProjectionMixin):
         allowed = [False] * len(items)
         rows: list[ProjectionRow] = []
         if replay_items:
-            rows.extend(await _projection_rows(connection, replay_keys))
+            replay_rows = await _projection_rows(connection, replay_keys)
+            if len(replay_rows) != len(set(replay_keys)) or any(
+                row.kind != "frequency" for row in replay_rows
+            ):
+                raise UsageProjectionUnavailable("frequency projection unavailable")
+            rows.extend(replay_rows)
             for index, _item, existing_rows in replay_items:
                 allowed[index] = all(existing_rows.values())
         if new_items:
@@ -312,147 +316,98 @@ class UsageFrequencyMixin(UsageProjectionMixin):
         usage_date: date,
         day_expires: datetime,
     ) -> tuple[list[tuple[int, bool]], tuple[ProjectionRow, ...]]:
-        spec_rows: list[dict[str, object]] = []
-        item_specs: list[
-            tuple[int, ResolvedFrequencySubject, tuple[tuple[str, str, str, int, datetime], ...]]
-        ] = []
-        unique_items: list[tuple[int, ResolvedFrequencySubject]] = []
-        seen_subjects: set[UUID] = set()
-        for index, item in items:
-            if item.subject_id in seen_subjects:
-                continue
-            seen_subjects.add(item.subject_id)
-            unique_items.append((index, item))
-        for index, item in unique_items:
-            keys = _frequency_projection_keys(category, app_id, item.projection_hmac)
-            specs: tuple[tuple[str, str, str, int, datetime], ...]
-            if category == "verify":
-                specs = (
-                    (
-                        "minute",
-                        minute_window,
-                        keys[0],
-                        limits.verify_per_minute,
-                        minute_expires,
-                    ),
-                    (
-                        "day",
-                        day_window,
-                        keys[1],
-                        limits.verify_per_day,
-                        day_expires,
-                    ),
-                )
-            else:
-                specs = (
-                    (
-                        "day",
-                        day_window,
-                        keys[0],
-                        limits.market_per_day,
-                        day_expires,
-                    ),
-                )
-            item_specs.append((index, item, specs))
-            for window_kind, window_key, key, _limit, expires_at in specs:
-                spec_rows.append(
-                    {
-                        "subject_id": str(item.subject_id),
-                        "window_kind": window_kind,
-                        "window_key": window_key,
-                        "projection_key": key,
-                        "expires_at": expires_at.isoformat(),
-                    }
-                )
-        spec_payload = json.dumps(spec_rows, separators=(",", ":"))
+        """单块内以主体去重。计数只读 PostgreSQL 事实，保留重复项的输入次序。"""
+
+        if not items:
+            return [], ()
+        subjects = {item.subject_id: item.projection_hmac for _index, item in items}
+        # 顺序与 _frequency_projection_keys 一致。窗口与阈值整块共享，不逐号码传输。
+        windows: tuple[tuple[str, str, int, datetime], ...]
+        if category == "verify":
+            windows = (
+                ("minute", minute_window, limits.verify_per_minute, minute_expires),
+                ("day", day_window, limits.verify_per_day, day_expires),
+            )
+            scope = "e.app_id IS NULL"
+        else:
+            windows = (("day", day_window, limits.market_per_day, day_expires),)
+            scope = "e.app_id=:frequency_app_id"
         count_result = await connection.execute(
             text(
-                """
-                WITH expected AS (
-                  SELECT *
-                  FROM jsonb_to_recordset(CAST(:specs AS jsonb)) AS item(
-                    subject_id uuid,window_kind text,window_key text,
-                    projection_key text,expires_at timestamptz
-                  )
-                )
-                SELECT
-                  expected.subject_id,
-                  expected.projection_key,
-                  count(e.reservation_id)::bigint value
-                FROM expected
+                f"""
+                SELECT s.subject_id,w.window_kind,count(e.reservation_id) AS value
+                FROM unnest(CAST(:subjects AS uuid[])) AS s(subject_id)
+                CROSS JOIN unnest(CAST(:kinds AS text[]),CAST(:keys AS text[]))
+                  AS w(window_kind,window_key)
                 LEFT JOIN (
                   usage_frequency_entry e
                   JOIN usage_reservation r
                     ON r.id=e.reservation_id
                    AND r.state IN ('reserved','committed','uncertain')
-                ) ON e.subject_id=expected.subject_id
-                  AND e.category=:category
-                  AND e.app_id IS NOT DISTINCT FROM :frequency_app_id
-                  AND e.window_kind=expected.window_kind
-                  AND e.window_key=expected.window_key
-                  AND e.counted
-                GROUP BY expected.subject_id,expected.projection_key
+                ) ON e.subject_id=s.subject_id
+                  AND e.category=:category AND {scope}
+                  AND e.window_kind=w.window_kind AND e.window_key=w.window_key AND e.counted
+                LEFT JOIN usage_projection p
+                  ON p.dimension_key=e.projection_key AND p.kind='frequency'
+                GROUP BY s.subject_id,w.window_kind
+                HAVING count(e.reservation_id)=count(p.dimension_key)
                 """
             ),
             {
-                "specs": spec_payload,
+                "subjects": list(subjects),
+                "kinds": [spec[0] for spec in windows],
+                "keys": [spec[1] for spec in windows],
                 "category": category,
-                "frequency_app_id": app_id if category == "market" else None,
+                "frequency_app_id": app_id,
             },
         )
-        counts: dict[tuple[UUID, str], int] = {
-            (UUID(str(item["subject_id"])), str(item["projection_key"])): int(item["value"])
-            for item in count_result.mappings()
+        counts = {
+            (UUID(str(row["subject_id"])), str(row["window_kind"])): int(row["value"])
+            for row in count_result.mappings()
         }
-        decisions: list[tuple[int, bool]] = []
-        entry_payload: list[dict[str, object]] = []
+        if len(counts) != len(subjects) * len(windows):
+            # 只有不存在 counted 明细的窗口才是零。已计数但缺投影时禁止从 1 重新起算。
+            raise UsageProjectionUnavailable("frequency projection unavailable")
+
+        allowed_by_subject: dict[UUID, bool] = {}
+        entries: list[tuple[UUID, str, str, str, bool, datetime]] = []
         changes: list[_ProjectionChange] = []
-        for index, item, specs in item_specs:
+        for subject_id, projection_hmac in subjects.items():
             allowed = all(
-                counts[(item.subject_id, key)] + 1 <= limit
-                for _window_kind, _window_key, key, limit, _expires_at in specs
+                counts[subject_id, kind] < limit for kind, _window, limit, _expires in windows
             )
-            decisions.append((index, allowed))
-            if allowed:
-                for _window_kind, window_key, key, _limit, expires_at in specs:
-                    counts[(item.subject_id, key)] += 1
+            allowed_by_subject[subject_id] = allowed
+            keys = _frequency_projection_keys(category, app_id, projection_hmac)
+            for key, (kind, window, _limit, expires) in zip(keys, windows, strict=True):
+                entries.append((subject_id, kind, window, key, allowed, expires))
+                if allowed:
                     changes.append(
                         _ProjectionChange(
                             dimension_key=key,
                             kind="frequency",
                             usage_date=usage_date,
-                            window_key=window_key,
+                            window_key=window,
                             delta=1,
-                            expires_at=expires_at,
+                            expires_at=expires,
                         )
                     )
-            for window_kind, window_key, key, _limit, expires_at in specs:
-                entry_payload.append(
-                    {
-                        "subject_id": str(item.subject_id),
-                        "window_kind": window_kind,
-                        "window_key": window_key,
-                        "projection_key": key,
-                        "counted": allowed,
-                        "expires_at": expires_at.isoformat(),
-                    }
-                )
+        ids, kinds, window_keys, projection_keys, counted, expiries = zip(*entries, strict=True)
         await connection.execute(
             text(
                 """
                 INSERT INTO usage_frequency_entry(
                   reservation_id,subject_id,app_id,category,
-                  window_kind,window_key,usage_date,projection_key,
-                  counted,expires_at
+                  window_kind,window_key,usage_date,projection_key,counted,expires_at
                 )
                 SELECT
                   :reservation_id,item.subject_id,:app_id,:category,
                   item.window_kind,item.window_key,:usage_date,
                   item.projection_key,item.counted,item.expires_at
-                FROM jsonb_to_recordset(CAST(:entries AS jsonb)) AS item(
-                  subject_id uuid,window_kind text,window_key text,
-                  projection_key text,counted boolean,expires_at timestamptz
-                )
+                FROM unnest(
+                  CAST(:subjects AS uuid[]),CAST(:kinds AS text[]),CAST(:keys AS text[]),
+                  CAST(:projections AS text[]),CAST(:counted AS boolean[]),
+                  CAST(:expiries AS timestamptz[])
+                ) AS item(subject_id,window_kind,window_key,projection_key,counted,expires_at)
                 """
             ),
             {
@@ -460,30 +415,14 @@ class UsageFrequencyMixin(UsageProjectionMixin):
                 "app_id": app_id if category == "market" else None,
                 "category": category,
                 "usage_date": usage_date,
-                "entries": json.dumps(entry_payload, separators=(",", ":")),
+                "subjects": ids,
+                "kinds": kinds,
+                "keys": window_keys,
+                "projections": projection_keys,
+                "counted": counted,
+                "expiries": expiries,
             },
         )
-        merged_changes: dict[str, _ProjectionChange] = {}
-        for change in changes:
-            current = merged_changes.get(change.dimension_key)
-            if current is None:
-                merged_changes[change.dimension_key] = change
-                continue
-            merged_changes[change.dimension_key] = _ProjectionChange(
-                dimension_key=change.dimension_key,
-                kind=change.kind,
-                usage_date=change.usage_date,
-                window_key=change.window_key,
-                delta=current.delta + change.delta,
-                expires_at=max(current.expires_at, change.expires_at),
-            )
-        rows = (
-            await _change_projections(connection, tuple(merged_changes.values()))
-            if merged_changes
-            else ()
-        )
-        allowed_by_subject = {
-            item.subject_id: allowed
-            for (_index, item, _specs), (_idx, allowed) in zip(item_specs, decisions, strict=True)
-        }
+        # projection_hmac 在主体表唯一，主体去重后每个窗口只产生一个维度。
+        rows = await _change_projections(connection, changes)
         return [(index, allowed_by_subject[item.subject_id]) for index, item in items], rows

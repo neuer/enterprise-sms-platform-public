@@ -21,7 +21,7 @@ export interface FinalContentParts {
 const props = defineProps<{
   preview: BillingPreview | null
   finalParts: FinalContentParts | null
-  /** 受理号码数（去重与黑名单剔除后），同时作为计费乘数。 */
+  /** 预检计费人数。最终黑名单和频控结果以受理响应为准。 */
   audienceCount: number
   removedDuplicate: number
   /** 粘贴号码在受理时才判定黑名单，此时为 null。 */
@@ -56,7 +56,7 @@ const quotaAfterPct = computed(() => {
 
 <template>
   <section v-if="finalParts" class="rail-card">
-    <header>最终内容预览 <small>用户实收</small></header>
+    <header>最终内容预览 <small>以受理时的内容为准</small></header>
     <p class="final-content" data-testid="final-content"
       ><span v-if="finalParts.sign" class="fx-sign">{{ finalParts.sign }}</span
       >{{ finalParts.body }}<span v-if="finalParts.suffix" class="fx-suffix">{{ finalParts.suffix }}</span></p
@@ -74,7 +74,7 @@ const quotaAfterPct = computed(() => {
     <header>受众</header>
     <div class="audience-meter">
       <strong data-testid="recipient-count">{{ formatNumber(audienceCount) }}</strong>
-      <span>受理号码（去重与黑名单剔除后）</span>
+      <span>预估号码数（以受理结果为准）</span>
     </div>
     <div class="removed" data-testid="audience-removed">
       <span
@@ -89,7 +89,7 @@ const quotaAfterPct = computed(() => {
   </section>
 
   <section v-if="preview" class="rail-card">
-    <header>计费 <small>services/billing.py 单点口径</small></header>
+    <header>计费 <small>按去重后的号码数预估</small></header>
     <BillingSegments :parts="preview.segment_parts" :next-hint="nextSegmentHint" />
     <div class="cost-line">
       <span class="fx">{{ formatNumber(audienceCount) }} 号码 × {{ preview.est_segments }} 计费条 =</span>

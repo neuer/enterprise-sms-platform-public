@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import inspect
+import os
 import random
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -12,6 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
+from app.services import raw_spill_stream
 from app.services.crypto import (
     BOUND_ENVELOPE_MAGIC,
     NONCE_SIZE,
@@ -381,3 +384,113 @@ def test_near_quota_still_refuses_unproven_64mib(tmp_path: Path) -> None:
         store.open_stream("report", make_crypto(b"r"))
     assert list(tmp_path.glob("*.reserve")) == []
     assert list(tmp_path.glob("*.stream*")) == []
+
+
+def test_full_frame_keeps_data_after_interruption_before_write(tmp_path: Path) -> None:
+    """写入前的一次性失败不丢失刚接收的整帧，异常退出仍按截断隔离。"""
+
+    class InterruptedOnce(CountingCrypto):
+        interrupted = False
+
+        def encrypt_bound_bytes(self, plaintext: bytes, context: EncryptionContext) -> Any:
+            if context.column == "chunk" and not self.interrupted:
+                self.interrupted = True
+                raise RuntimeError("synthetic pre-write interruption")
+            return super().encrypt_bound_bytes(plaintext, context)
+
+    store = RawSpillStore(tmp_path)
+    counted = InterruptedOnce(make_crypto(b"r"))
+    stream = store.open_stream("reply", counted, capture_bytes=INTERNAL_FRAME_SIZE)
+    with pytest.raises(RuntimeError, match="pre-write interruption"), stream:
+        stream.announce(http_status=200)
+        assert stream.feed(b"a" * (INTERNAL_FRAME_SIZE - 1))
+        stream.feed(b"b")
+    assert stream.frame_count == 1
+    assert stream.pending_plaintext_bytes == 0
+    (recovered,) = store.list_pending_streams(make_crypto(b"r"))
+    assert recovered.plaintext_bytes == INTERNAL_FRAME_SIZE
+    assert recovered.capture_state == CAPTURE_TRUNCATED and recovered.quarantined
+
+
+@pytest.mark.parametrize("fault", [errno.EIO, errno.ENOSPC])
+def test_full_frame_does_not_write_twice_after_sync_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: int
+) -> None:
+    """文件可能已有本帧时，退出清理不得重复追加或签发完整页脚。"""
+    store = RawSpillStore(tmp_path)
+    stream = store.open_stream("report", make_crypto(b"r"), capture_bytes=INTERNAL_FRAME_SIZE)
+    stream.announce(http_status=200)
+    before = stream.path.stat().st_size
+    monkeypatch.setattr(raw_spill_stream, "SYNC_EVERY_BYTES", 1)
+    real_sync = os.fsync
+    attempts = 0
+
+    def interrupt_once(fd: int) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError(fault, "synthetic sync failure")
+        real_sync(fd)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", interrupt_once)
+        with stream:
+            if fault == errno.ENOSPC:
+                assert not stream.feed(b"x" * INTERNAL_FRAME_SIZE)
+            else:
+                with pytest.raises(OSError, match="synthetic sync failure"):
+                    stream.feed(b"x" * INTERNAL_FRAME_SIZE)
+    length = before + INTERNAL_FRAME_SIZE + DATA_FRAME_OVERHEAD_BYTES
+    assert stream.path.stat().st_size == length
+    assert not stream.flush()
+    assert not stream.feed(b"more")
+    stream.finish(complete=True, http_status=200)
+    assert stream.capture_state == CAPTURE_TRUNCATED
+    assert stream.path.stat().st_size == length
+    (recovered,) = store.list_pending_streams(make_crypto(b"r"))
+    assert recovered.plaintext_bytes == INTERNAL_FRAME_SIZE
+    assert recovered.capture_state == CAPTURE_TRUNCATED and recovered.quarantined
+
+
+@pytest.mark.parametrize("fault", ["no-write", "partial", "unknown-size"])
+def test_only_known_empty_append_can_retry_last_short_frame(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    """尾帧写入失败，只有能证明未写任何字节才允许退出时继续落盘。"""
+    store = RawSpillStore(tmp_path)
+    stream = store.open_stream("reply", make_crypto(b"r"))
+    stream.announce(http_status=200)
+    assert stream.feed(b"prefix") and stream.flush()
+    before = stream.path.stat().st_size
+    assert stream.feed(b"pending")
+    real_open = Path.open
+    real_stat = Path.stat
+
+    def interrupted(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path == stream.path and args == ("ab",):
+            if fault == "partial":
+                with real_open(path, "ab") as target:
+                    target.write(b"\x00")
+            raise OSError(errno.ENOSPC, "simulated append failure")
+        return real_open(path, *args, **kwargs)
+
+    def unavailable(path: Path, *args: Any, **kwargs: Any) -> os.stat_result:
+        if path == stream.path:
+            raise OSError(errno.EIO, "size unavailable")
+        return real_stat(path, *args, **kwargs)
+
+    with stream, monkeypatch.context() as patch:
+        patch.setattr(Path, "open", interrupted)
+        if fault == "unknown-size":
+            patch.setattr(Path, "stat", unavailable)
+        if fault == "partial":
+            stream.finish(complete=True)
+        else:
+            assert not stream.flush()
+    if fault != "no-write":
+        assert not stream.flush()
+        assert stream.capture_state == CAPTURE_TRUNCATED
+        assert stream.path.stat().st_size == before + (1 if fault == "partial" else 0)
+    (recovered,) = store.list_pending_streams(make_crypto(b"r"))
+    assert recovered.plaintext_bytes == len(b"prefixpending" if fault == "no-write" else b"prefix")
+    assert recovered.capture_state == CAPTURE_TRUNCATED and recovered.quarantined

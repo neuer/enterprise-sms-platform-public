@@ -16,6 +16,7 @@ from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.services.freq import FrequencyLimits
+from app.services.pipeline_repository import SqlPipelineStore
 from app.services.quota import QuotaExceeded
 from app.services.usage_ledger import (
     FrequencyDecisionItem,
@@ -39,10 +40,16 @@ from app.services.usage_ledger.frequency_subjects import (
     _ensure_frequency_subject,
 )
 from app.services.usage_ledger.projection import (
+    _change_projections,
     _lock_projection_keys,
+    _ProjectionChange,
 )
 from app.services.usage_ledger.release import _request_release
-from tests.integration.pipeline_postgres_fixtures import ProjectionRedis
+from tests.integration.pipeline_postgres_fixtures import (
+    ProjectionRedis,
+    insert_app_on_conn,
+    transaction_ledger,
+)
 
 pytestmark = pytest.mark.skipif(
     "OUTBOX_POSTGRES_DSN" not in os.environ,
@@ -2677,6 +2684,212 @@ async def test_expired_source_merge_and_release_are_safe_under_concurrency() -> 
         assert await service.apply_release(reservation_id) == 0
     finally:
         await cleanup()
+        await engine.dispose()
+
+
+@pytest.mark.parametrize("boundary", ["minute", "day"])
+async def test_delayed_frequency_writer_cannot_roll_back_a_newer_window(
+    boundary: str,
+) -> None:
+    """先受理的请求可能后拿到锁。旧窗迟到写入和回补均不得影响当前窗。"""
+    engine = create_async_engine(make_url(os.environ["OUTBOX_POSTGRES_DSN"]))
+    key = f"freq:v:{_unique_digest('ab')}:{boundary[0]}"
+    day = date(2026, 12, 20)
+    before = datetime(2026, 12, 20, 16, tzinfo=UTC)
+    if boundary == "day":
+        old, new = "20261220", "20261221"
+        later = before + timedelta(days=1)
+        new_day = day + timedelta(days=1)
+    else:
+        before -= timedelta(minutes=1)
+        later = before + timedelta(minutes=1)
+        old, new = str(int(before.timestamp() // 60) - 1), str(int(before.timestamp() // 60))
+        new_day = day
+    previous = _ProjectionChange(key, "frequency", day, old, 1, before)
+    current = _ProjectionChange(key, "frequency", new_day, new, 1, later)
+    try:
+        async with engine.connect() as connection:
+            await _change_projections(connection, [previous])
+            await _change_projections(connection, [current])
+            (active,) = await _change_projections(connection, [current])
+            assert active.value == 2
+            other = f"freq:v:{_unique_digest('cd')}:d"
+            mixed = await _change_projections(
+                connection,
+                [previous, _ProjectionChange(other, "frequency", day, "20261220", 1, before)],
+            )
+            by_key = {row.dimension_key: row for row in mixed}
+            assert by_key[other].value == 1
+            assert by_key[key].value == 2 and by_key[key].expires_at == later
+            assert by_key[key].version == active.version
+            for window_day, window, expires, expected in [
+                (day, old, before, 2),
+                (new_day, new, later, 1),
+            ]:
+                (released,) = await _change_projections(
+                    connection,
+                    [
+                        _ProjectionChange(
+                            key,
+                            "frequency",
+                            window_day,
+                            window,
+                            -1,
+                            expires,
+                            reset_on_window_change=False,
+                        )
+                    ],
+                )
+                assert released.value == expected
+                assert released.usage_date == new_day and released.expires_at == later
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.parametrize("dimension", ["app", "dept", "volume", "frequency"])
+@pytest.mark.parametrize("retry", [False, True])
+async def test_existing_facts_without_projection_do_not_restart_at_zero(
+    dimension: str, retry: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """空账本允许首笔。已有明细时丢失一个维度，新预扣及同预留重试均须失败关闭。"""
+    engine = create_async_engine(make_url(os.environ["OUTBOX_POSTGRES_DSN"]), hide_parameters=True)
+    now = datetime.now(UTC)
+    date_key, _, expires = shanghai_day(now)
+    try:
+        async with engine.connect() as connection:
+            nonce = uuid4().hex
+            app = await insert_app_on_conn(connection, nonce)
+            dept = f"账本部-{nonce[:8]}"
+            ledger = transaction_ledger(connection, now)
+            store = SqlPipelineStore(settings=cast(Any, SimpleNamespace()))
+            monkeypatch.setattr(store, "_engine", ledger._engine)
+            digest = _unique_digest("cd")
+
+            async def reserve() -> UUID:
+                result = await ledger.start_reservation(
+                    request_key=f"acceptance:{uuid4()}", app_id=app, dept=dept, category="market"
+                )
+                return result.reservation_id
+
+            async def charge(rid: UUID) -> None:
+                if dimension == "frequency":
+                    assert await ledger.allow_frequency(
+                        rid,
+                        "market",
+                        app_id=app,
+                        phone_hmac=digest,
+                        hmac_aliases={1: digest},
+                        limits=FrequencyLimits(1, 10, 3),
+                    )
+                else:
+                    await ledger.reserve_quota(
+                        rid,
+                        app_id=app,
+                        dept=dept,
+                        category="market",
+                        date_key=date_key,
+                        cost=4,
+                        app_limit=5 if dimension == "app" else 0,
+                        dept_limit=5 if dimension == "dept" else 0,
+                        expires_at=expires,
+                    )
+
+            assert await store.read_dept_quota_usage(dept, now=now) == 0
+            first = await reserve()
+            await charge(first)
+            await charge(first)
+            if dimension == "dept":
+                assert await store.read_dept_quota_usage(dept, now=now) == 4
+            key = {
+                "app": f"quota:app:{app}:{date_key}",
+                "dept": f"quota:dept:{dept}:{date_key}",
+                "volume": f"quota:volume:app:{app}:market:{date_key}",
+                "frequency": f"freq:m:{app}:{digest}:d",
+            }[dimension]
+            current = await connection.scalar(
+                text("DELETE FROM usage_projection WHERE dimension_key=:key RETURNING value"),
+                {"key": key},
+            )
+            assert current == (1 if dimension == "frequency" else 4)
+            if dimension == "dept":
+                with pytest.raises(UsageProjectionUnavailable):
+                    await store.read_dept_quota_usage(dept, now=now)
+            target = first if retry else await reserve()
+            with pytest.raises(UsageProjectionUnavailable):
+                await charge(target)
+            facts = await connection.execute(
+                text(
+                    """
+                    SELECT
+                      (SELECT count(*) FROM usage_projection WHERE dimension_key=:key),
+                      (SELECT count(*) FROM usage_quota_entry WHERE reservation_id=:r),
+                      (SELECT count(*) FROM usage_frequency_entry WHERE reservation_id=:r)
+                    """
+                ),
+                {"key": key, "r": target},
+            )
+            expected = (0, 1) if dimension == "frequency" else (3, 0)
+            assert facts.one() == (0, *(expected if retry else (0, 0)))
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.parametrize("category", ["verify", "market"])
+async def test_mixed_frequency_counts_respect_scope_rotation_and_replay(category: str) -> None:
+    """旧主体、轮换主体、新主体和重复项混排，验证全局及应用作用域、顺序和重放。"""
+    engine = create_async_engine(make_url(os.environ["OUTBOX_POSTGRES_DSN"]), hide_parameters=True)
+    now = datetime.now(UTC)
+    limits = FrequencyLimits(1, 10, 1)
+    digests = [_unique_digest(prefix) for prefix in ("ab", "cd", "ef", "01", "23")]
+    first, second, third, rotated, extra = digests
+    old = FrequencyDecisionItem(first, {1: first})
+    fresh = FrequencyDecisionItem(second, {1: second})
+    other = FrequencyDecisionItem(third, {1: third})
+    new_version = FrequencyDecisionItem(rotated, {1: first, 2: rotated})
+    try:
+        async with engine.connect() as connection:
+            a = await insert_app_on_conn(connection, uuid4().hex)
+            b = await insert_app_on_conn(connection, uuid4().hex, api_key_hash="c" * 64)
+            ledger = transaction_ledger(connection, now)
+
+            async def reserve(app: int) -> UUID:
+                result = await ledger.start_reservation(
+                    request_key=f"acceptance:{uuid4()}",
+                    app_id=app,
+                    dept="平台部",
+                    category=category,
+                )
+                return result.reservation_id
+
+            async def decide(rid: UUID, app: int, items: list[FrequencyDecisionItem]) -> list[bool]:
+                return await ledger.allow_frequency_many(
+                    rid, category, app_id=app, items=items, limits=limits
+                )
+
+            assert await decide(await reserve(a), a, [old, other]) == [True, True]
+            assert await decide(await reserve(b), b, [other]) == [category == "market"]
+            target = await reserve(a)
+            assert await decide(target, a, [fresh, new_version, fresh]) == [True, False, True]
+            mixed = [new_version, fresh, other, FrequencyDecisionItem(extra, {1: extra}), fresh]
+            assert await decide(target, a, mixed) == [False, True, False, True, True]
+            assert await decide(target, a, mixed[::-1]) == [True, True, False, True, False]
+            counts = await connection.execute(
+                text(
+                    "SELECT count(*), count(*) FILTER (WHERE counted), count(DISTINCT subject_id) "
+                    "FROM usage_frequency_entry WHERE reservation_id=:r"
+                ),
+                {"r": target},
+            )
+            windows = 2 if category == "verify" else 1
+            assert counts.one() == (4 * windows, 2 * windows, 4)
+            assert await connection.scalar(
+                text(
+                    "SELECT count(*) FROM usage_frequency_alias "
+                    "WHERE phone_hmac=ANY(CAST(:digests AS char(64)[]))"
+                ),
+                {"digests": digests},
+            ) == len(digests)
+    finally:
         await engine.dispose()
 
 

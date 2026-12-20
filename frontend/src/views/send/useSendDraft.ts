@@ -110,7 +110,11 @@ export function useSendDraft() {
     splitPreviewParts(selectedTemplate.value?.content ?? "", templateParams.value),
   )
 
-  const { entries: pastedMobiles, flush: flushMobilesParse } = useDebouncedEntries(toRef(form, "mobilesText"), {
+  const {
+    entries: pastedMobiles,
+    pending: parsingMobiles,
+    flush: flushMobilesParse,
+  } = useDebouncedEntries(toRef(form, "mobilesText"), {
     parse: parseMobiles,
   })
 
@@ -149,6 +153,22 @@ export function useSendDraft() {
 
   const recipientLimitExceeded = computed(() => recipientCount.value > MAX_RECIPIENTS_PER_BATCH)
 
+  const importExpiry = computed(() =>
+    form.source === "import" && importState.value === "ready" && imported.value
+      ? Date.parse(imported.value.expires_at)
+      : null,
+  )
+  const importExpired = computed(() => importExpiry.value !== null && importExpiry.value <= nowMs.value)
+  const recipientsReady = computed(
+    () =>
+      recipientCount.value > 0 &&
+      !recipientLimitExceeded.value &&
+      !testLimitExceeded.value &&
+      (form.source === "paste"
+        ? invalidMobiles.value.length === 0
+        : importState.value === "ready" && !importExpired.value),
+  )
+
   // 定时必须落在未来时刻；过期时间提交只会被服务端拒绝，提前禁用并提示。
   const scheduleInPast = computed(
     () =>
@@ -162,12 +182,10 @@ export function useSendDraft() {
     () =>
       busy.value ||
       (!submissionAttempt.value &&
-        (recipientCount.value === 0 ||
-          (form.source === "paste" && invalidMobiles.value.length > 0) ||
+        (!recipientsReady.value ||
           !contentReady.value ||
+          previewRejected.value ||
           (form.category === "market" && !form.consentConfirmed) ||
-          testLimitExceeded.value ||
-          recipientLimitExceeded.value ||
           scheduleInPast.value ||
           contentTooLong.value ||
           templateParamsTooLong.value ||
@@ -191,20 +209,27 @@ export function useSendDraft() {
     }
   }
 
-  const { previewLoading, previewError, previewStale, finalParts, riskLines, abortPreview, clearPreviewTimer } =
-    useSendPreview({
-      form,
-      preview,
-      contentPayload,
-      previewCount,
-      recipientCount,
-      contentReady,
-      importState,
-      invalidMobiles,
-      renderedTemplate,
-      scheduledAtValue,
-      isDisposed: () => disposed,
-    })
+  const {
+    previewLoading,
+    previewError,
+    previewRejected,
+    previewStale,
+    finalParts,
+    riskLines,
+    abortPreview,
+    clearPreviewTimer,
+    retryPreview,
+  } = useSendPreview({
+    form,
+    preview,
+    contentPayload,
+    previewCount,
+    recipientsReady: computed(() => recipientsReady.value && (form.source !== "paste" || !parsingMobiles.value)),
+    contentReady,
+    renderedTemplate,
+    scheduledAtValue,
+    isDisposed: () => disposed,
+  })
 
   // 表单任何实质变更（含号码文本、模板参数按下标原地编辑、导入包切换）都作废上一受理结果并轮换幂等键；
   // 多源逐项浅比较，不再对 mobilesText 等大字段做全量 JSON 序列化。
@@ -287,7 +312,8 @@ export function useSendDraft() {
   /** 下载导入剔除清单（只含掩码与原因）；迟到响应必须仍属于快照中的导入包。 */
   async function downloadInvalidFile(): Promise<void> {
     const current = imported.value
-    if (!current?.invalid_download_url || !current.import_id) return
+    nowMs.value = Date.now()
+    if (!current?.invalid_download_url || !current.import_id || importExpired.value) return
     const isCurrent = captureOrigin()
     const snapshotId = current.import_id
     const snapshotUrl = current.invalid_download_url
@@ -392,22 +418,14 @@ export function useSendDraft() {
   }
 
   /** 提交发送：组包携带当前幂等键，代际与草稿修订号守卫丢弃过期响应。 */
-  function scheduleExpiredNow(): boolean {
-    return (
-      form.scheduleEnabled &&
-      !!form.scheduledAt &&
-      Number.isFinite(Date.parse(form.scheduledAt)) &&
-      Date.parse(form.scheduledAt) <= Date.now()
-    )
-  }
-
   async function submit(): Promise<void> {
     if (busy.value || disposed) return
     const retry = submissionAttempt.value
     // 大文本粘贴后 300ms 防抖窗口内也可能点击提交：先落盘最新解析，再做禁用校验与组包。
     flushMobilesParse()
-    if (!retry && scheduleExpiredNow()) {
-      nowMs.value = Date.now()
+    // 即使定时器在后台被暂停，首次提交也须按当前时间检查。原请求确认沿用冻结快照。
+    nowMs.value = Date.now()
+    if (!retry && scheduleInPast.value) {
       errorMessage.value = "定时时间早于当前时刻；请选择未来的发送时间，或取消定时立即发送。"
       return
     }
@@ -535,7 +553,7 @@ export function useSendDraft() {
     consumedImportId.value = null
   }
 
-  const scheduleClock = usePolling(
+  const draftClock = usePolling(
     () => {
       nowMs.value = Date.now()
       return false
@@ -543,10 +561,12 @@ export function useSendDraft() {
     {
       intervalMs: 1000,
       immediate: true,
-      enabled: () => form.scheduleEnabled && !!form.scheduledAt && Number.isFinite(Date.parse(form.scheduledAt)),
+      enabled: () =>
+        (form.scheduleEnabled && !!form.scheduledAt && Number.isFinite(Date.parse(form.scheduledAt))) ||
+        (importExpiry.value !== null && importExpiry.value > nowMs.value),
     },
   )
-  scheduleClock.start()
+  draftClock.start()
 
   function abortUpload(): void {
     uploadAbort?.abort()
@@ -560,12 +580,14 @@ export function useSendDraft() {
     contentTooLong,
     templateParamsTooLong,
     importState,
+    importExpired,
     importFilename,
     importError,
     preview,
     previewLoading,
     previewError,
     previewStale,
+    retryPreview,
     busy,
     submissionPhase,
     submittedSummary,

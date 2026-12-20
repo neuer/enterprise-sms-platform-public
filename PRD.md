@@ -157,7 +157,7 @@ Web(Vue3) ──JWT────▶  │  认证/RBAC │ 发送流水线 │ 管
 | 黑名单 | 不拦截 | 默认拦截，应用可关 | 强制拦截 |
 | **号码级频控（v1.2）** | 同号码 **1条/分钟、10条/天**（全局跨应用） | 默认不限 | 同号码同应用 **1条/天** |
 | 审批（仅 Web） | 不适用（仅 API） | ≥ approval_threshold（默认100） | ≥ market_approval_threshold（默认50） |
-| 营销合规 | — | — | 合规要求含退订语，默认按需在末尾追加“回T退订”；关闭自动追加时需调用方提供（见 NFR-04）；Web 提交须勾选"已获用户同意"并记审计 |
+| 营销合规 | — | — | 营销正文不能为空。渲染后若末尾缺少配置的退订语，默认自动追加（初始值“回T退订”）。关闭自动追加时由调用方提供，缺失则拒绝。Web 提交须勾选“已获用户同意”并记审计 |
 | 敏感词/去重/配额/审计 | 全类别一致执行 | 同左 | 同左 |
 | 厂商 QPS | realtime 预留 reserved_realtime_qps（默认2） | 同左 | 仅用剩余额度 |
 
@@ -180,7 +180,7 @@ Web(Vue3) ──JWT────▶  │  认证/RBAC │ 发送流水线 │ 管
 - API 发送免人工审批。market 的原始号码数达到 market_approval_threshold（默认 50）时须预先启用应用 allow_market_api_bulk，否则返回 403 FORBIDDEN；受理后仍受配额、限流、频控与时间窗约束
 
 #### FR-02 Web 人工发送
-- 号码来源：手工粘贴 或 import_task 引用（上传 xlsx/csv：**单文件≤10MB、≤5万号码**（可配），openpyxl 只读流式解析防炸弹；有效号码逐条落 import_phone 的 enc/hmac/mask/key_version；预检出有效/无效/重复/黑名单四类；剔除清单仅含掩码号码、原行号与原因，24h 有效）
+- 号码来源：手工粘贴 或 import_task 引用（上传 xlsx/csv：**单文件≤10MB、≤5万号码**（可配），openpyxl 只读流式解析防炸弹；有效号码逐条落 import_phone 的 enc/hmac/mask/key_version；预检出有效/无效/重复/黑名单四类；剔除清单仅含掩码号码、原行号与原因）。导入包与剔除清单默认 24h 有效，按 import_expire_hours 计算，界面显示服务端返回的 expires_at。到期后不允许新发送或下载清单，受理结果未知的请求仍可使用原幂等键与原提交内容确认结果。
 - 类别选择（notice/market）、模板渲染预览、定时、**计费条与配额消耗预览**
 - **market 强制勾选"已获用户同意发送营销信息"**，勾选行为与操作人记入审计
 - **测试发送（v1.2）**：勾选后号码数上限由 test_send_max 控制（默认 5），仅支持立即发送，豁免营销时间窗与审批，黑名单/敏感词/频控/配额照常执行；批次标记 is_test，报表可过滤
@@ -353,7 +353,7 @@ Web(Vue3) ──JWT────▶  │  认证/RBAC │ 发送流水线 │ 管
 | NFR-01 | 性能：日均 1万~10万条；API 受理 P95<2000ms（万级批次<3s，含加密与计费计算）；verify 端到端 P95<2s |
 | NFR-02 | 可用性（Phase 0 单主 + 旧系统回退）：一台 12 vCPU/48 GiB 生产 VM 运行 Core、PostgreSQL 与三个 Redis 域的 Compose；**短信发送能力业务 RTO ≤ 12h、平台数据 RPO ≤ 24h**。`outage_start` 取最早的业务不可用证据或受控关闭新入口时刻，发现、决策、冻结和在途分类都计入；首批应用在新平台恢复，或完成“冻结上游与新平台发送面、稳定水位、分类 uncertain/submitted、路由互斥、切到旧系统并做最小发送验收”任一路径后，业务 RTO 才停止。旧系统切回不恢复新平台数据库，不能抵扣 RPO；新平台恢复耗时作为 `platform_recovery_elapsed` 另记。每日加密数据库备份保留 35 天，生产快照只在从预生产资源池按需创建的一次性、空白、隔离恢复机上验证；共享应用预生产不安装生产恢复材料、不承担生产快照恢复演练。冷备节点与备出口暂非首发硬门禁；其未建设意味着主节点、主出口或同园区故障时只能切回旧系统并另行恢复新平台，禁止宣称主备切换或机房级灾备已经具备。目标态仍是 broker/auth/control 三个独立高可用 Redis 故障域；Phase 0 已选同一生产 VM 内三个 `isolated-standalone` 实例，三者必须保持 host:port、数据目录、ACL 身份和密码隔离并强制 TLS 传输，但同时与 Core/PostgreSQL 共享 VM、宿主、维护窗口，Redis 三域共享 Redis VMDK 与 TLS 服务端私钥，是明确接受的共同故障域。生产必须显式设置 `REDIS_HA_MODE=isolated-standalone` 并由正式入口叠加 TLS/持久化合同；真实托管高可用才可设置 `managed`，禁止把单机伪报为 managed。精确最终 SHA 的配置校验、Compose 展开、26 件 secret、三域 ACL/TLS、业务回退演练和正式 release evidence 任一未通过即发布 No-Go。 |
 | NFR-03 | 安全：生产运行凭据与三个 Redis ACL 密码仅 Docker secrets；DB owner 与 auth/accept/send/callback/export/scheduler/metrics 七职责分离，运行角色非 owner/超级用户、无 DDL 且 audit 不可修改/删除；API Key 哈希+双Key；JWT jti 吊销+强制下线；HTTPS；登录锁定+IP限流；回调 HMAC+CIDR 白名单 |
-| NFR-04 | 合规：PIPL 加密/脱敏/解密审计；等保三级审计只增 36 个月；**营销合规要求退订语、用户同意留痕和退订即时加黑**。当前 Web 强制确认同意；关闭自动追加时，流水线未强制拒绝缺退订语的正文。退订回复当前需人工一键加黑，即时处置仍需上线验收。 |
+| NFR-04 | 合规：PIPL 加密/脱敏/解密审计；等保三级审计只增 36 个月；**营销合规要求退订语、用户同意留痕和退订即时加黑**。Web 强制确认同意。营销预检与新发送（含测试发送）共用退订语校验，关闭自动追加且末尾缺少指定退订语、退订语配置为空或营销正文为空时返回 400 INVALID_PARAM，不预留用量。退订回复当前需人工一键加黑，即时处置仍需上线验收。 |
 | NFR-05 | 可观测：JSON 日志（手机号强制掩码）、`/livez`（进程存活）、`/readyz`（接流条件）、受 CIDR+Bearer 双重保护的 Prometheus/运维指标（双队列/速率/厂商错误/uncertain/回调失败/频控剔除数/Outbox积压、失败次数、最老事件年龄、dead-letter、用量投影漂移维度数与绝对差）；漂移日志、告警与解释输出不得包含手机号或 HMAC |
 | NFR-06 | 兼容：Chrome/Edge 最新版；Python 3.12、PostgreSQL 16、Redis 7 |
 | NFR-07 | 运行时边界：必须显式声明 `ENVIRONMENT=development|test|production`，模式与 DEBUG/Mock 组合不一致即启动失败；生产关闭 Swagger/ReDoc/OpenAPI；API client 与 Web user 路由必须声明认证 dependency 并由契约测试覆盖；QPS、导入大小/行数、超时与锁定时间必须有上界及跨字段校验 |

@@ -6,7 +6,6 @@ from typing import Any
 import pytest
 
 from app.services.usage_ledger import (
-    APPLY_PROJECTION_LUA,
     ProjectionRow,
     UsageLedgerService,
     UsageProjectionUnavailable,
@@ -28,90 +27,12 @@ from app.services.usage_ledger.frequency_merge import (
     _frequency_window_sort_key,
 )
 from app.services.usage_ledger.projection import (
-    APPLY_PROJECTIONS_LUA,
-    BEGIN_PROJECTION_REBUILD_LUA,
     PROJECTION_REBUILD_KEY,
-    PUBLISH_PROJECTION_READY_LUA,
-    RENEW_PROJECTION_REBUILD_LUA,
     _latest_projection_rows,
     _ProjectionChange,
-)
-from app.services.usage_ledger.release import (
     _release_change_should_apply,
 )
-
-
-class ProjectionRedis:
-    def __init__(self) -> None:
-        self.values: dict[str, str] = {}
-        self.fail = False
-
-    async def get(self, name: str) -> str | None:
-        if self.fail:
-            raise ConnectionError
-        return self.values.get(name)
-
-    async def set(self, name: str, value: Any, **kwargs: Any) -> bool:
-        if self.fail:
-            raise ConnectionError
-        if kwargs.get("nx") and name in self.values:
-            return False
-        self.values[name] = str(value)
-        return True
-
-    async def mget(self, keys: list[str]) -> list[str | None]:
-        if self.fail:
-            raise ConnectionError
-        return [self.values.get(key) for key in keys]
-
-    async def eval(self, script: str, numkeys: int, *args: Any) -> int:
-        if self.fail:
-            raise ConnectionError
-        if script == BEGIN_PROJECTION_REBUILD_LUA:
-            barrier, ready, token, _ttl = args
-            self.values[str(barrier)] = str(token)
-            self.values.pop(str(ready), None)
-            return 1
-        if script == RENEW_PROJECTION_REBUILD_LUA:
-            barrier, token, _ttl = args
-            return int(self.values.get(str(barrier)) == str(token))
-        if script == PUBLISH_PROJECTION_READY_LUA:
-            keys, arguments = args[:numkeys], args[numkeys:]
-            owner = self.values.get(str(keys[0]))
-            token = str(arguments[0])
-            if (not token and owner is not None) or (token and owner != token):
-                return 0
-            for key in keys[1:]:
-                self.values[str(key)] = "1"
-            if token:
-                self.values.pop(str(keys[0]), None)
-            return 1
-        if script == APPLY_PROJECTION_LUA:
-            assert numkeys == 2
-            key, version_key, value, version, _expires_at = args
-            rows = [(key, version_key, value, version)]
-        else:
-            assert script == APPLY_PROJECTIONS_LUA and numkeys % 2 == 0
-            keys = args[:numkeys]
-            values = args[numkeys:]
-            rows = [
-                (
-                    keys[index * 2],
-                    keys[index * 2 + 1],
-                    values[index * 3],
-                    values[index * 3 + 1],
-                )
-                for index in range(numkeys // 2)
-            ]
-        applied = 0
-        for key, version_key, value, version in rows:
-            current = int(self.values.get(str(version_key), "-1"))
-            if current > int(version):
-                continue
-            self.values[str(key)] = str(value)
-            self.values[str(version_key)] = str(version)
-            applied += 1
-        return applied
+from tests.support.usage_redis import ProjectionRedis
 
 
 @pytest.mark.asyncio
@@ -723,6 +644,11 @@ async def test_cancelled_apply_rows_marks_reservation_uncertain_under_shield(
             now=now,
         )
     else:
+        keys = [
+            "quota:app:7:20260822",
+            "quota:dept:平台部:20260822",
+            "quota:volume:app:7:notice:20260822",
+        ]
         connection = FakeConnection(
             [
                 FakeResult(
@@ -737,18 +663,18 @@ async def test_cancelled_apply_rows_marks_reservation_uncertain_under_shield(
                         "dept_limit": 200,
                     }
                 ),
-                FakeResult(scalar=3),
-                FakeResult(scalars=["quota:app:7:20260822"]),
+                FakeResult(scalars=keys),
                 FakeResult(
                     [
                         {
-                            "dimension_key": "quota:app:7:20260822",
+                            "dimension_key": key,
                             "kind": "quota",
                             "usage_date": date(2026, 8, 22),
                             "value": 2,
                             "version": 5,
                             "expires_at": expires,
                         }
+                        for key in keys
                     ]
                 ),
             ]

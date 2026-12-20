@@ -107,7 +107,8 @@ class WebContentModel(BaseModel):
         max_length=MAX_TEMPLATE_PARAMS,
     )
     sign_name: str | None = Field(default=None, max_length=32)
-    consent_confirmed: bool = False
+    consent_confirmed: bool = Field(default=False, strict=True)
+    is_test: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def content_or_template(self) -> WebContentModel:
@@ -138,8 +139,7 @@ class MessageTimelineRequest(BaseModel):
 
 
 class BillingPreviewRequest(WebContentModel):
-    accepted_count: int = Field(ge=0, le=50_000)
-    is_test: bool = False
+    accepted_count: int = Field(strict=True, ge=0, le=50_000)
 
 
 class WebSendRequest(WebContentModel):
@@ -147,7 +147,6 @@ class WebSendRequest(WebContentModel):
     import_id: UUID | None = None
     biz_id: str = Field(min_length=1, max_length=32)
     scheduled_at: datetime | None = None
-    is_test: bool = False
     remark: str | None = Field(default=None, max_length=200)
 
     @model_validator(mode="after")
