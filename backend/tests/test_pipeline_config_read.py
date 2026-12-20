@@ -66,12 +66,12 @@ async def test_config_filter_preserves_policy_and_observes_changes_without_cache
     assert first["vendor_batch_size"] == "400"
     assert first["dept_daily_quota"] == "10"
     assert database.selected_rows == [len(database.config) - 100]
-    database.config["unsubscribe_suffix"] = "退订回N"
+    database.config["sensitive_hit_action"] = "audit"
     database.quotas["second"] = 30
     second = await store.load_config("second")
-    assert second["unsubscribe_suffix"] == "退订回N"
+    assert second["sensitive_hit_action"] == "audit"
     assert second["dept_daily_quota"] == "30"
-    assert first["unsubscribe_suffix"] != second["unsubscribe_suffix"]
+    assert first["sensitive_hit_action"] != second["sensitive_hit_action"]
     assert (await store.load_config("missing"))["dept_daily_quota"] == "0"
     database.fail = True
     with pytest.raises(ConnectionError):

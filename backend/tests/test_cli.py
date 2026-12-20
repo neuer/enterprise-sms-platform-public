@@ -60,7 +60,6 @@ def test_seed_manifest_has_fixed_users_apps_template_and_sign() -> None:
     assert [(app.name, app.allowed_categories) for app in module.DEV_APPS] == [
         ("app-iam", "verify"),
         ("app-oa", "notice"),
-        ("app-mkt", "market"),
     ]
     assert {app.rate_limit_per_min for app in module.DEV_APPS} == {10_000}
     assert module.DEV_TEMPLATE.vendor_state == "approved"
@@ -73,7 +72,7 @@ def test_database_seed_commands_only_contain_key_hashes() -> None:
     commands = module.seed_commands(keys)
     serialized_params = json.dumps([params for _, params in commands], ensure_ascii=False)
 
-    assert len(commands) == 10
+    assert len(commands) == 9
     assert "UPDATE auth_provider" in commands[0][0]
     assert commands[0][1] == {"provider_code": "ad"}
     mapping_sql, mapping_params = commands[1]

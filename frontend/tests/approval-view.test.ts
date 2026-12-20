@@ -241,7 +241,7 @@ describe("审批中心", () => {
 
   it("本人提交的待审批单显示回避提示且无操作按钮", async () => {
     const mine = makeItem({ applicant: "renamed-approver", applicant_account_id: 3 })
-    const others = makeItem({ category: "market", trigger_threshold: 50 })
+    const others = makeItem({ category: "notice", trigger_threshold: 120 })
     stubApprovalsFetch({ list: listBody([mine, others], { ...DEFAULT_COUNTS, pending: 2 }) })
 
     const wrapper = mountApproverView()
@@ -250,7 +250,7 @@ describe("审批中心", () => {
     expect(wrapper.get(`[data-testid='approval-avoid-${mine.id}']`).text()).toBe("本人提交 · 按规则回避")
     expect(wrapper.find(`[data-testid='approval-actions-${mine.id}']`).exists()).toBe(false)
     expect(wrapper.find(`[data-testid='approval-actions-${others.id}']`).exists()).toBe(true)
-    expect(wrapper.text()).toContain("营销 ≥ 50 个号码")
+    expect(wrapper.text()).toContain("通知 ≥ 120 个号码")
   })
 
   it.each([
@@ -363,12 +363,12 @@ describe("审批中心", () => {
     expect(document.body.textContent).toContain("审批已驳回")
   })
 
-  it("抽屉按需加载正文并内联决策，窗外营销改派定时回显去向", async () => {
-    const item = makeItem({ category: "market", total: 3200, estimated_segments: 3840 })
+  it("抽屉按需加载正文并内联决策，通知预约回显定时去向", async () => {
+    const item = makeItem({ category: "notice", total: 3200, estimated_segments: 3840 })
     const fetchMock = stubApprovalsFetch({
       list: listBody([item]),
       detail: { ...item, content: "【企业短信】会员日活动，回T退订" },
-      decision: { status: "approved", batch_status: "scheduled", deferred_reason: "market_window" },
+      decision: { status: "approved", batch_status: "scheduled", deferred_reason: null },
     })
 
     const wrapper = mountApproverView()
@@ -384,15 +384,15 @@ describe("审批中心", () => {
     expect(wrapper.get("[data-testid='approval-detail-content']").text()).toContain("会员日活动，回T退订")
     expect(wrapper.text()).toContain("按需解密 · 本次查看已写敏感读审计")
     expect(wrapper.text()).toContain("待审内容（OTP 已等长打码）")
-    expect(wrapper.text()).toContain("营销 / 批量通道")
-    expect(wrapper.text()).toContain("通过后 → 排队中 · 批量通道")
+    expect(wrapper.text()).toContain("通知 / 实时通道")
+    expect(wrapper.text()).toContain("通过后 → 排队中 · 实时通道")
     expect(wrapper.text()).toContain("过期自动作废并释放配额")
     expect(wrapper.text()).not.toContain("已剔除")
     expect(drawer.props("size")).toBe("min(560px, 92vw)")
 
     const rejectButton = wrapper.get("[data-testid='drawer-reject']")
     expect(rejectButton.attributes("disabled")).toBeDefined()
-    await wrapper.get("[data-testid='drawer-decision-reason']").setValue("同意，注意营销时间窗")
+    await wrapper.get("[data-testid='drawer-decision-reason']").setValue("同意，按计划发送")
     const confirm = vi.spyOn(ElMessageBox, "confirm").mockResolvedValue("confirm" as never)
     await wrapper.get("[data-testid='drawer-approve']").trigger("click")
     await flushPromises()
@@ -406,10 +406,10 @@ describe("审批中心", () => {
     const decisionCall = fetchMock.mock.calls.find((call) => String(call[0]).includes("/decision"))
     expect(JSON.parse(String(decisionCall![1]?.body))).toEqual({
       action: "approve",
-      reason: "同意，注意营销时间窗",
+      reason: "同意，按计划发送",
       expected_generation: 1,
     })
-    expect(document.body.textContent).toContain("批次已改派为定时发送")
+    expect(document.body.textContent).toContain("批次已进入定时发送计划")
     expect(drawer.props("modelValue")).toBe(false)
   })
 

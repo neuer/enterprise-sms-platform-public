@@ -17,11 +17,10 @@ OPERATOR = SecurityPrincipal(11, 101, "operator01", "平台部", "operator")
 APPROVER = SecurityPrincipal(12, 102, "approver01", "平台部", "approver")
 
 
-def test_notice_and_market_use_independent_thresholds() -> None:
-    assert requires_approval("web", "notice", 100, notice_threshold=100, market_threshold=50)
-    assert not requires_approval("web", "notice", 99, notice_threshold=100, market_threshold=50)
-    assert requires_approval("web", "market", 50, notice_threshold=100, market_threshold=50)
-    assert not requires_approval("api", "market", 1000, notice_threshold=100, market_threshold=50)
+def test_web_notice_uses_threshold_and_api_does_not_require_approval() -> None:
+    assert requires_approval("web", "notice", 100, notice_threshold=100)
+    assert not requires_approval("web", "notice", 99, notice_threshold=100)
+    assert not requires_approval("api", "notice", 1000, notice_threshold=100)
 
 
 class FakeRepository:

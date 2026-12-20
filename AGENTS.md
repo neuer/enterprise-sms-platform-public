@@ -16,7 +16,7 @@
 - 前端：Vue 3 + Vite + TypeScript + Pinia + Element Plus + ECharts
 - 存储：PostgreSQL 16（asyncpg）、Redis 7（队列/配额/限流/幂等/JWT黑名单/缓存）
 - 部署：Docker Compose；python:3.12-alpine / node:24-alpine（构建）/ nginx:stable-alpine / postgres:16-alpine / redis:7-alpine；生产基础镜像固定 digest，四个最终镜像必须通过独立 Trivy 门禁；`deploy/docker-compose.yml` 的服务/队列/secrets 名不可改
-- 关键库：ldap3、pyahocorasick、httpx、openpyxl、cryptography（AES-GCM）
+- 关键库：ldap3、pyahocorasick、httpx、cryptography（AES-GCM）
 - 可变业务参数读取 `sys_config`；运行凭据按规则 1 的文件边界与明确例外处理。
 
 ## 按任务读取
@@ -42,7 +42,7 @@
  - batch: pending_approval→(queued|scheduled|rejected|expired)；scheduled→(queued|cancelled)，原有审批单的 Web 批次改期时 scheduled→pending_approval；queued→sending→completed；sending→completed_unknown(uncertain 保守终态)；sending→balance_blocked→queued(人工恢复)
  - chunk: pending→submitting→(submitted|retrying|failed|uncertain|split_capacity_blocked|failover_pending)；retrying→submitting；failover_pending→submitting（仅 claim_next_vendor_invoke CAS）；submitting→failover_pending（safe reject 且有合法下一候选）；submitting|failover_pending→failed（无下一候选或策略不允许）；submitting|split_capacity_blocked→failed（仅供应商 1006 原子拆分成功）；split_capacity_blocked 不得回呼厂商，由 reconcile 在有余量后重试同一 split generation；uncertain→submitted(仅 reconcile 证据)或 unknown_terminal(超过 uncertain_max_lifetime_hours)
  - 禁止自动重发，禁止把旧 uncertain 改回 pending，禁止 uncertain 后自动切换供应商；failover_pending 不得按 submitting 超时转 uncertain
-10. 类别策略（队列路由/时间窗/黑名单开关/审批阈值/QPS 预留）集中在 `services/category.py`，禁止散落 if-else
+10. 类别策略（队列路由/黑名单开关/审批阈值/QPS 预留）集中在 `services/category.py`，禁止散落 if-else
 11. **配额/频控事实账本**：PostgreSQL `usage_reservation` 与明细表是唯一事实源，状态至少覆盖 reserved/committed/release_requested/released/uncertain，稳定请求、释放事件和投影版本受唯一约束。Redis 只存带版本的绝对值投影，可从事实重建；marker 缺失、重建中或 Redis 不可确认时发送入口 503 失败关闭，禁止把缺失计数当零。驳回/过期/取消/全量剔除/入库失败/幂等复用统一经事务性 Outbox 请求释放，重复消费不得二次回补；号码频控仅计 counted=true 的已接受号码，HMAC 轮换经不可逆 alias 归并（[恢复手册](docs/runbooks/usage-ledger-recovery.md)）
 12. 审批回避：接口层校验 approver != applicant（403），DB CHECK 兜底
 13. 回调安全：URL 保存与出站前双重校验内网 CIDR 白名单；签名 `X-Sms-Signature = hex(HMAC-SHA256(callback_secret, f"{timestamp}.{raw_body}"))` + `X-Sms-Timestamp`；超时由 callback_timeout_seconds 控制（默认 5s）；投递失败（含 4xx）按 callback_retry_schedule 重试 5 次（默认 60/300/900/3600/3600s），耗尽后置 dead 并告警
@@ -50,9 +50,9 @@
 15. 时间一律 TIMESTAMPTZ / ISO8601 +08:00；禁 naive datetime（静态门禁）
 16. API 错误统一 `{code, message, detail}`；禁止裸 500
 17. 库表变更只走 Alembic；手机号相关表新增列必须遵守规则 2 的四列规范
-18. **计费条计算只允许 `services/billing.py`**（`1 if L≤70 else ceil(L/67)`，L=含签名与退订语的最终内容长度）；预扣/回补、预估、统计全部调用它（静态门禁，前后端）
-19. 号码频控走规则 11 的账本：verify 按号码全局计数，market 按应用与号码计数；窗口对齐分钟/上海自然日，app.freq_override 优先于 sys_config。新业务复用 `UsageLedgerService`，不得以 Redis INCR+EXPIRE 作为唯一事实；`services/freq.py` 仅保留共享配置值，不承载计数实现
-20. 营销合规在流水线单点处理：market 内容缺退订语且 unsubscribe_auto_append=true 时自动追加（在计费条计算**之前**）；Web market 未勾选同意 → 422 CONSENT_REQUIRED；consent_confirmed 与操作人写入审计
+18. **计费条计算只允许 `services/billing.py`**（`1 if L≤70 else ceil(L/67)`，L=含签名的最终内容长度）；预扣/回补、预估、统计全部调用它（静态门禁，前后端）
+19. 号码频控走规则 11 的账本：verify 按号码全局计数，notice 不做号码频控；窗口对齐分钟/上海自然日，app.freq_override 优先于 sys_config。新业务复用 `UsageLedgerService`，不得以 Redis INCR+EXPIRE 作为唯一事实；`services/freq.py` 仅保留共享配置值，不承载计数实现
+20. **发送范围（D131）**：API 只发 verify/notice，Web 只发 notice，均直接提供号码。禁止恢复号码文件上传、解析、下载、试发及营销发送。历史营销和试发只能查询、对账和处置，禁止重发、补发或改投通知；退订回复加黑仍受保护
 21. **审计载荷禁止包含手机号列表**（明文或密文皆禁），只允许号码数量与 batch_no 引用（DB CHECK `ck_audit_payload_no_pii`）
 22. 模板渲染 `services/template.py` 单点实现：`{1}..{n}` 全量替换，参数个数不符 422 TEMPLATE_PARAM_MISMATCH，渲染后长度>500 拒绝（静态门禁：占位解析）
 23. **模板厂商格式转换**：平台 `{n}` + var_specs(max_len) 提交 BindTemplate 时按序转为厂商 `{s<max_len>}`；渲染时校验每个参数长度 ≤ max_len（预防厂商 10002）；只在 template.py 实现
@@ -69,10 +69,10 @@
 34. **beat 调度读取时机**：间隔在 beat 启动时读 sys_config，修改需重启 beat（界面提示）；禁止动态热更调度
 35. **迁移基准**：首个迁移以 `schema.sql` 为唯一输入；此后**手写** Alembic 迁移并同步回写 `schema.sql`，`models/` 不承载声明式 SQLAlchemy metadata，禁止以 autogenerate 为权威；`scripts_support/check_migration.py` 与迁移基线测试比对两种建法，差异即失败；运行角色不得具备 DDL 权限，未来表不得默认授权
 36. **前端资源自包含**：字体经 npm 包或系统栈回退，构建产物不得引用运行时外部 CDN（静态门禁）
-37. **敏感中间产物**：callback_task 只存消息引用与无 PII 元数据；import 号码逐条落 import_phone 四列；剔除清单只含 phone_mask、原行号和原因；decrypted 导出文件仍须 AES-GCM 密文落盘、下载时流式解密
+37. **敏感中间产物**：callback_task 只存消息引用与无 PII 元数据；历史导入数据仍须加密，运行角色无权访问 import_task 和 import_phone；decrypted 导出文件仍须 AES-GCM 密文落盘、下载时流式解密
 38. **真实联调已下线（D128）**：`/configs`「真实联调」页、`POST /api/v1/messages/uat-send`、测试号码与每日预算等全部移除；development/test 必须 `VENDOR_MOCK=1`，真实厂商只在 production 配置下可达。不得恢复非生产直连真实厂商的开关、入口、挂载或契约（静态门禁）
 39. **开发与测试部署解耦**：完成功能与定向测试后推送短生命周期分支；测试服务器只跑 Mock、不保存正式厂商凭据；只在需要共享验收时，按 [MAINTENANCE 按需测试部署](MAINTENANCE.md#按需测试部署) 对合并后的精确 `origin/main` 铲掉重建，以 `state=rebuilt` 与表面验收为成功判据；生产发布不走该入口
-40. **显式运行时与认证边界**：必须设置 `ENVIRONMENT=development|test|production`，与 DEBUG/Mock 组合不一致时启动失败；生产关闭 Swagger、ReDoc 与 OpenAPI。API client 与 Web user 路由分别显式声明 API Key/Bearer dependency，禁止按路径或 Header 猜测；遗漏 dependency 由契约测试阻断。QPS、导入大小/行数、超时与锁定时间必须有上界及跨字段约束
+40. **显式运行时与认证边界**：必须设置 `ENVIRONMENT=development|test|production`，与 DEBUG/Mock 组合不一致时启动失败；生产关闭 Swagger、ReDoc 与 OpenAPI。API client 与 Web user 路由分别显式声明 API Key/Bearer dependency，禁止按路径或 Header 猜测；遗漏 dependency 由契约测试阻断。QPS、号码数量、超时与锁定时间必须有上界及跨字段约束
 41. **Redis 故障域与 ACL**（完整合同见 [deploy/redis-ha.md](deploy/redis-ha.md)）：broker、auth、control 使用不同 endpoint、独立 ACL 密码、进程/容器、AOF 与数据目录；部署模式（managed / 经批准的单 VM 隔离形态）按链接文档选择，单 VM 不能声称高可用。API 不得获得 broker secret，worker-callback 不得获得 auth secret；auth 故障 fail closed，broker 失败由 PostgreSQL Outbox 保留事实，control 只从 PostgreSQL 重建
 42. **历史导出与 Broker 职责边界**：approver 的本人历史导出也必须匹配当前非空部门，角色/部门变更不得因历史创建权恢复跨部门或全局下载。worker/beat/dispatcher 使用按职责派生且独立挂载的 broker ACL 凭据，禁止共享 unacked/pidbox 或跨职责入队；消费入口固定白名单及数据库状态复核必须保留，跨队列恢复通过 Outbox；根种子与首次启用要求见 [deploy/redis-ha.md](deploy/redis-ha.md)
 

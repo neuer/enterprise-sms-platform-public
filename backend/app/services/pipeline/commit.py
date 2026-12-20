@@ -68,22 +68,21 @@ class AcceptanceCommitMixin(AcceptanceStagesMixin):
         save_attempted = False
         try:
             await acceptance.check_ownership()
-            scheduled_status, deferred_reason, scheduled_at = self._schedule(request)
-            status: Literal["queued", "scheduled", "pending_approval"] = scheduled_status
-            if not request.is_test and requires_approval(
+            scheduled_at = request.scheduled_at
+            status: Literal["queued", "scheduled", "pending_approval"] = (
+                "scheduled" if scheduled_at is not None else "queued"
+            )
+            if requires_approval(
                 request.channel,
                 request.category,
                 len(accepted),
                 notice_threshold=self.config.approval_threshold,
-                market_threshold=self.config.market_approval_threshold,
             ):
                 if not isinstance(request.actor, (SecurityPrincipal, UncertainEffectPrincipal)):
                     raise ValueError("Web 审批申请人不能为空")
                 status = "pending_approval"
             approval_threshold = (
-                self.config.market_approval_threshold
-                if status == "pending_approval" and request.category == "market"
-                else self.config.approval_threshold
+                self.config.approval_threshold
                 if status == "pending_approval"
                 else None
             )
@@ -100,10 +99,6 @@ class AcceptanceCommitMixin(AcceptanceStagesMixin):
                 if verifier is None:
                     raise ValueError("system resend principal is not forgeable")
                 await verifier(principal)
-            if request.import_reservation_id is not None and (
-                request.channel != "web" or not isinstance(principal, SecurityPrincipal)
-            ):
-                raise ValueError("导入包预留只能绑定 Web 稳定主体")
             if not isinstance(
                 principal,
                 (SecurityPrincipal, ApplicationPrincipal, UncertainEffectPrincipal),
@@ -148,7 +143,7 @@ class AcceptanceCommitMixin(AcceptanceStagesMixin):
                 segments=prepared.segments,
                 quota_cost=hold.cost,
                 status=status,
-                deferred_reason=deferred_reason,
+                deferred_reason=None,
                 scheduled_at=scheduled_at,
                 request_hash=acceptance.request_hash,
                 request_hash_key_version=acceptance.request_hash_key_version,
@@ -158,14 +153,11 @@ class AcceptanceCommitMixin(AcceptanceStagesMixin):
                 principal=principal,
                 approval_expire_hours=self.config.approval_expire_hours,
                 approval_threshold=approval_threshold,
-                is_test=request.is_test,
-                consent_confirmed=request.consent_confirmed,
                 remark=request.remark,
                 resend_of=request.resend_of,
                 failed_sources=request.failed_sources,
                 resend_supplement_id=request.resend_supplement_id,
                 usage_reservation_id=acceptance.usage_reservation_id,
-                import_reservation_id=request.import_reservation_id,
                 inflight_reservation_id=getattr(acceptance.inflight, "id", None),
                 inflight_reservation_generation=getattr(acceptance.inflight, "generation", None),
                 idempotency_claim_token=(claim_token.split(":", 1)[0] if claim_token else None),
@@ -201,7 +193,7 @@ class AcceptanceCommitMixin(AcceptanceStagesMixin):
         return _PersistedBatch(
             stored=stored,
             status=status,
-            deferred_reason=deferred_reason,
+            deferred_reason=None,
             scheduled_at=scheduled_at,
         )
 

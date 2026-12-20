@@ -8,7 +8,7 @@ defineProps<{
   result: SendResult
   busy: boolean
   copied: boolean
-  /** 提交时快照的类别 · 来源 · 时间摘要。 */
+  /** 提交时快照的类别和时间摘要。 */
   summary: string
 }>()
 
@@ -23,15 +23,9 @@ function sendStatusLabel(status: SendResult["status"]): string {
   return STATUS_LABELS[status] ?? status
 }
 
-function deferredReasonText(reason: string): string {
-  if (reason === "market_window") return "超出营销发送时间窗，已转为定时发送"
-  return `窗外转定时原因：${reason}`
-}
-
 function sendSuccessText(result: SendResult): string {
   const parts = [`批次 ${result.batch_no} 已受理，状态：${sendStatusLabel(result.status)}`]
   if (result.idempotent) parts.push("本次为幂等命中，返回历史批次，未重复发送")
-  if (result.deferred_reason) parts.push(deferredReasonText(result.deferred_reason))
   return parts.join("。")
 }
 

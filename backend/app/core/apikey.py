@@ -23,13 +23,14 @@ from app.core.client_ip import trusted_client_ip
 from app.core.errors import ApiError
 from app.core.sql_repository import SqlRepositoryBase
 from app.services.catalog_source import SOURCE_ACCESS_SQL
+from app.services.category import SEND_CATEGORIES
 from app.services.crypto import ParsedKeyring, parse_secret_keyring
 from app.settings import Settings, get_settings
 
 PREFIX_LENGTH = 8
 MIN_KEY_LENGTH = 16
 MAX_ALLOWED_IPS = 50
-VALID_CATEGORIES = frozenset({"verify", "notice", "market"})
+STORED_CATEGORIES = SEND_CATEGORIES | {"market"}
 LOGGER = logging.getLogger(__name__)
 
 
@@ -212,7 +213,6 @@ class ApiKeyCandidate:
     recipient_limit_per_min: int = 10_000
     segment_limit_per_min: int = 10_000
     max_in_flight_chunks: int = 200
-    allow_market_api_bulk: bool = False
     ip_allowlist_exempt_until: datetime | None = None
     unlimited_quota_exempt_until: datetime | None = None
     catalog_unrestricted_source: bool = False
@@ -233,7 +233,6 @@ class ApiAppContext:
     recipient_limit_per_min: int = 10_000
     segment_limit_per_min: int = 10_000
     max_in_flight_chunks: int = 200
-    allow_market_api_bulk: bool = False
     ip_allowlist_exempt_until: datetime | None = None
     unlimited_quota_exempt_until: datetime | None = None
     catalog_unrestricted_source: bool = False
@@ -254,7 +253,6 @@ class AppSendPolicy(TypedDict):
     recipient_limit_per_min: int
     segment_limit_per_min: int
     max_in_flight_chunks: int
-    allow_market_api_bulk: bool
     allowed_ips: tuple[str, ...]
     ip_allowlist_exempt_until: datetime | None
     unlimited_quota_exempt_until: datetime | None
@@ -264,7 +262,7 @@ class AppSendPolicy(TypedDict):
 APP_SEND_POLICY_COLUMNS = """id, name, dept, allowed_categories, default_sign,
  daily_quota, blacklist_check, freq_override, rate_limit_per_min,
  recipient_limit_per_min, segment_limit_per_min, max_in_flight_chunks,
- allow_market_api_bulk, allowed_ips, ip_allowlist_exempt_until,
+ allowed_ips, ip_allowlist_exempt_until,
  unlimited_quota_exempt_until"""
 
 
@@ -315,12 +313,11 @@ def load_app_send_policy(row: RowMapping | Mapping[str, object]) -> AppSendPolic
     segment_limit_per_min = _policy_int(values, "segment_limit_per_min", 1, 100_000_000)
     max_in_flight_chunks = _policy_int(values, "max_in_flight_chunks", 1, 100_000)
     blacklist_check = _policy_bool(values, "blacklist_check")
-    allow_market_api_bulk = _policy_bool(values, "allow_market_api_bulk")
     name = _policy_str(values, "name")
     dept = _policy_str(values, "dept")
     allowed_categories = _policy_str(values, "allowed_categories")
     categories = frozenset(item.strip() for item in allowed_categories.split(","))
-    if not categories or not categories.issubset(VALID_CATEGORIES):
+    if not categories or not categories.issubset(STORED_CATEGORIES):
         raise ValueError("invalid app send policy")
     raw_override = values["freq_override"]
     freq_override: dict[str, int] | None = None
@@ -343,8 +340,9 @@ def load_app_send_policy(row: RowMapping | Mapping[str, object]) -> AppSendPolic
                 or not 1 <= raw_val <= frequency_bounds[raw_key]
             ):
                 raise ValueError("invalid app send policy")
-            parsed_override[raw_key] = raw_val
-        freq_override = parsed_override
+            if raw_key != "market_per_day":
+                parsed_override[raw_key] = raw_val
+        freq_override = parsed_override or None
     ip_allowlist_exempt_until = _optional_policy_datetime(values, "ip_allowlist_exempt_until")
     unlimited_quota_exempt_until = _optional_policy_datetime(
         values,
@@ -377,7 +375,6 @@ def load_app_send_policy(row: RowMapping | Mapping[str, object]) -> AppSendPolic
         "recipient_limit_per_min": recipient_limit_per_min,
         "segment_limit_per_min": segment_limit_per_min,
         "max_in_flight_chunks": max_in_flight_chunks,
-        "allow_market_api_bulk": allow_market_api_bulk,
         "allowed_ips": allowed_ips,
         "ip_allowlist_exempt_until": ip_allowlist_exempt_until,
         "unlimited_quota_exempt_until": unlimited_quota_exempt_until,
@@ -391,7 +388,7 @@ def app_context_from_send_policy(policy: AppSendPolicy) -> ApiAppContext:
         app_id=policy["app_id"],
         name=policy["name"],
         dept=policy["dept"],
-        allowed_categories=categories,
+        allowed_categories=categories & SEND_CATEGORIES,
         default_sign=policy["default_sign"],
         daily_quota=policy["daily_quota"],
         blacklist_check=policy["blacklist_check"],
@@ -401,7 +398,6 @@ def app_context_from_send_policy(policy: AppSendPolicy) -> ApiAppContext:
         recipient_limit_per_min=policy["recipient_limit_per_min"],
         segment_limit_per_min=policy["segment_limit_per_min"],
         max_in_flight_chunks=policy["max_in_flight_chunks"],
-        allow_market_api_bulk=policy["allow_market_api_bulk"],
         ip_allowlist_exempt_until=policy["ip_allowlist_exempt_until"],
         unlimited_quota_exempt_until=policy["unlimited_quota_exempt_until"],
     )
@@ -664,7 +660,7 @@ class ApiKeyAuthenticator:
                 categories = frozenset(
                     item.strip() for item in candidate.allowed_categories.split(",") if item.strip()
                 )
-                if not categories or not categories.issubset(VALID_CATEGORIES):
+                if not categories or not categories.issubset(STORED_CATEGORIES):
                     raise InvalidApiKey("API Key 无效")
                 await self._maybe_rehash(
                     key,
@@ -675,7 +671,7 @@ class ApiKeyAuthenticator:
                     candidate.app_id,
                     candidate.name,
                     candidate.dept,
-                    categories,
+                    categories & SEND_CATEGORIES,
                     candidate.default_sign,
                     candidate.daily_quota,
                     candidate.blacklist_check,
@@ -685,7 +681,6 @@ class ApiKeyAuthenticator:
                     candidate.recipient_limit_per_min,
                     candidate.segment_limit_per_min,
                     candidate.max_in_flight_chunks,
-                    candidate.allow_market_api_bulk,
                     candidate.ip_allowlist_exempt_until,
                     candidate.unlimited_quota_exempt_until,
                     candidate.catalog_unrestricted_source,

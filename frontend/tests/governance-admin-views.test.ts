@@ -53,7 +53,6 @@ const app = {
   recipient_limit_per_min: 10000,
   segment_limit_per_min: 10000,
   max_in_flight_chunks: 200,
-  allow_market_api_bulk: false,
   blacklist_check: true,
   freq_override: null,
   allowed_ips: [],
@@ -365,7 +364,7 @@ describe("管理员治理页面", () => {
       ...app,
       daily_quota: 50000,
       blacklist_check: false,
-      freq_override: { verify_per_minute: 2, market_per_day: 1 },
+      freq_override: { verify_per_minute: 2, verify_per_day: 10 },
       callback_url: "https://callback.internal/sms",
       callback_report_enabled: true,
     }
@@ -397,7 +396,7 @@ describe("管理员治理页面", () => {
     expect(wrapper.text()).toContain("每分钟限流")
     expect(wrapper.text()).toContain("频控覆盖")
     expect(wrapper.text()).toContain("验证码 2/分")
-    expect(wrapper.text()).toContain("营销 1/日")
+    expect(wrapper.text()).toContain("验证码 10/日")
     expect(wrapper.text()).toContain("密钥与回调")
     expect(wrapper.text()).toContain("https://callback.internal/sms")
     expect(wrapper.text()).toContain("已配置")
@@ -722,7 +721,6 @@ describe("管理员治理页面", () => {
       recipient_limit_per_min: disabledApp.recipient_limit_per_min,
       segment_limit_per_min: disabledApp.segment_limit_per_min,
       max_in_flight_chunks: disabledApp.max_in_flight_chunks,
-      allow_market_api_bulk: disabledApp.allow_market_api_bulk,
       blacklist_check: disabledApp.blacklist_check,
       freq_override: disabledApp.freq_override,
       allowed_ips: disabledApp.allowed_ips,
@@ -865,7 +863,7 @@ describe("管理员治理页面", () => {
     vi.unstubAllGlobals()
   })
 
-  it("频控覆盖只接受三个文档键和正整数", async () => {
+  it("频控覆盖只接受验证码的两个频控键和正整数", async () => {
     const fetch = vi.fn().mockImplementation(async () => response([app]))
     vi.stubGlobal("fetch", fetch)
     const wrapper = mount(AppManagementView, {
@@ -885,6 +883,7 @@ describe("管理员治理页面", () => {
     expect(overrideInput.attributes("placeholder")).not.toContain("verify_minute")
 
     for (const invalid of [
+      '{"market_per_day":1}',
       '{"verify_minute":2}',
       '{"verify_per_minute":true}',
       '{"verify_per_minute":0}',
@@ -983,6 +982,7 @@ describe("管理员治理页面", () => {
     const curlBody = wrapper.get("[data-testid='demo-script-body-curl']")
     // 必须用双引号包裹，shell 才会展开 $SMS_API_KEY；单引号会把字面量发给服务端。
     expect(curlBody.text()).toContain('-H "X-Api-Key: $SMS_API_KEY"')
+    expect(curlBody.text()).toContain('"category":"verify"')
     expect(curlBody.text()).toContain('"template_id":12')
     expect(curlBody.text()).toContain('"template_params":["示例参数1","示例参数2"]')
     expect(curlBody.text()).toContain("138****8000")

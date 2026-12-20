@@ -6,7 +6,6 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import UUID
 
@@ -14,10 +13,10 @@ from app.core.ratelimit import TokenBucket
 from app.core.runtime_resources import redis_client
 from app.core.worker_runtime import run_worker_async
 from app.services.alert_repository import SqlAlertService
-from app.services.category import DEFAULT_MARKET_WINDOW, coerce_market_dispatch
+from app.services.category import is_retired_send
 from app.services.crypto import CryptoService
 from app.services.dispatch_blacklist import DispatchAction, phones_for_invoke
-from app.services.outbox import OutboxClaim, OutboxDeferred, OutboxExecutor
+from app.services.outbox import OutboxClaim, OutboxExecutor
 from app.services.outbox_repository import SqlOutboxRepository
 from app.services.vendor_alert import RedisVendorAlertMonitor, VendorAlertRedis
 from app.settings import Settings, get_settings
@@ -112,8 +111,6 @@ class SendWorker(_SendErrorAndFailoverMixin):
         router: VendorRouter | None = None,
         health: Callable[[], Awaitable[tuple[VendorHealth, ...]]] | None = None,
         registry: tuple[VendorRecord, ...] | None = None,
-        market_window: Callable[[], Awaitable[str]] | None = None,
-        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.gateway = gateway
         self.store = store
@@ -126,9 +123,6 @@ class SendWorker(_SendErrorAndFailoverMixin):
         self.vendor_qps = vendor_qps
         self.reserved_realtime_qps = reserved_realtime_qps
         self.sleeper = sleeper
-        self.market_window = market_window
-        self.clock = clock
-        self.market_defer_until: datetime | None = None
 
     async def _record_failure(self, chunk: ChunkPayload, code: int) -> None:
         try:
@@ -211,11 +205,6 @@ class SendWorker(_SendErrorAndFailoverMixin):
         health = await self._health_snapshot(platform_paused=False)
         if not any(item.vendor_id == vendor_id and item.available for item in health):
             return SubmitOutcome.PAUSED
-        if chunk.category == "market" and not chunk.is_test:
-            window = await self.market_window() if self.market_window else DEFAULT_MARKET_WINDOW
-            state, _, self.market_defer_until = coerce_market_dispatch(self.clock(), window, None)
-            if state != "queued":
-                return SubmitOutcome.PAUSED
         return None
 
     async def _claim_after_token(
@@ -344,7 +333,8 @@ class SendWorker(_SendErrorAndFailoverMixin):
         lane: Literal["realtime", "bulk"],
         allow_split: bool = True,
     ) -> SubmitOutcome:
-        self.market_defer_until = None
+        if is_retired_send(chunk.category, chunk.is_test):
+            raise ValueError("已下线的发送类型不能下发")
         retry_index = chunk.retry_count
         attempts = list(await self._load_attempts(chunk))
         claimed = False
@@ -663,7 +653,6 @@ async def _components() -> tuple[SendWorker, SqlChunkStore, ZhihuiClient, int]:
         vendor_qps=vendor_qps,
         reserved_realtime_qps=reserved,
         gateways={PRIMARY_VENDOR_ID: gateway},
-        market_window=store.load_market_window,
     )
     return worker, store, gateway, batch_size
 
@@ -712,11 +701,7 @@ async def _run_chunk(
                 "send-bulk" if lane == "bulk" else "send-realtime",
                 success=True,
             )
-        return ChunkTaskResult(
-            1,
-            outcome,
-            worker.market_defer_until if outcome is SubmitOutcome.PAUSED else None,
-        )
+        return ChunkTaskResult(1, outcome)
     finally:
         await gateway.aclose()
 
@@ -724,8 +709,6 @@ async def _run_chunk(
 async def _process_chunk(chunk_id: int, *, fail_closed_on_pause: bool = False) -> ChunkTaskResult:
     result = await _run_chunk(chunk_id, fail_closed_on_pause=fail_closed_on_pause)
     if fail_closed_on_pause and result.outcome is SubmitOutcome.PAUSED:
-        if result.next_attempt_at is not None:
-            raise OutboxDeferred(result.next_attempt_at)
         raise SendQueuePaused("send queue is paused")
     return result
 

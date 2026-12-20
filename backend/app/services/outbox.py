@@ -22,9 +22,6 @@ LOGGER = logging.getLogger(__name__)
 # 独立锚点不会被 dispatcher 的基础设施重试时钟向后推迟。
 OUTBOX_CAPACITY_ACTIVE_SQL = """
 state IN ('pending','leased','published','processing')
-AND NOT (state='pending' AND event_type='chunk.ready'
-         AND last_error IS NOT DISTINCT FROM 'MarketWindowDeferred'
-         AND COALESCE(capacity_eligible_at,next_attempt_at)>now())
 """
 OUTBOX_CAPACITY_AGE_SQL = """
 COALESCE(capacity_eligible_at,created_at)
@@ -68,7 +65,6 @@ TASK_NAMES = {
     "app.tasks.bind_sign",
     "app.tasks.bind_template",
     "app.tasks.sync_template",
-    "app.tasks.process_import",
     "app.tasks.send.process_batch",
     "app.tasks.send.process_chunk",
     "app.tasks.deliver_callback",
@@ -93,7 +89,6 @@ MANUAL_JOB_TASK_NAMES = frozenset(
         "app.tasks.anomaly_scan",
         "app.tasks.dispatch_callbacks",
         "app.tasks.dispatch_exports",
-        "app.tasks.dispatch_imports",
         "app.tasks.cleanup_exports",
         "app.tasks.aggregate_stats",
         "app.tasks.housekeeping",
@@ -267,15 +262,6 @@ def validate_spec(spec: OutboxEventSpec) -> None:
         and spec.args == (spec.aggregate_id,)
         and spec.dedup_key == f"usage.release:{spec.aggregate_id}"
     )
-    import_parse_reference = (
-        spec.task_name == "app.tasks.process_import"
-        and spec.event_type == "import.ready"
-        and spec.aggregate_type == "import_task"
-        and spec.queue == "bulk"
-        and UUID_REFERENCE.fullmatch(spec.aggregate_id) is not None
-        and spec.args == (spec.aggregate_id,)
-        and spec.dedup_key == f"import.parse:{spec.aggregate_id}"
-    )
     uncertain_effect_reference = (
         spec.task_name == "app.tasks.outbox.apply_uncertain_effect"
         and spec.event_type == "uncertain.effect"
@@ -375,8 +361,6 @@ def validate_spec(spec: OutboxEventSpec) -> None:
     usage_projection_reference = _usage_projection_reference(spec)
     if spec.task_name == "app.tasks.outbox.release_usage" and not usage_release_reference:
         raise ValueError("invalid usage release outbox contract")
-    if spec.task_name == "app.tasks.process_import" and not import_parse_reference:
-        raise ValueError("invalid import parse outbox contract")
     if spec.task_name == "app.tasks.outbox.publish_usage_projection" and not (
         usage_projection_reference
     ):
@@ -402,7 +386,6 @@ def validate_spec(spec: OutboxEventSpec) -> None:
         raise ValueError("invalid sign adoption outbox contract")
     if (
         not usage_release_reference
-        and not import_parse_reference
         and not usage_projection_reference
         and not chunk_ready_reference
         and not uncertain_effect_reference
@@ -453,15 +436,6 @@ class OutboxRepository(Protocol):
     async def heartbeat(self, event_id: UUID, lease_id: UUID, *, lease_seconds: int) -> bool: ...
 
     async def complete(self, event_id: UUID, lease_id: UUID) -> None: ...
-
-    async def defer_execution(
-        self,
-        event_id: UUID,
-        lease_id: UUID,
-        next_attempt_at: datetime,
-        *,
-        reason: str = "MarketWindowDeferred",
-    ) -> None: ...
 
     async def fail_execution(
         self,
@@ -557,21 +531,6 @@ class OutboxDispatcher:
         return published
 
 
-class OutboxDeferred(RuntimeError):
-    """业务日历或资源准入尚未到期；保留事件和失败预算，稍后重新检查权威策略。"""
-
-    def __init__(
-        self,
-        next_attempt_at: datetime,
-        reason: str = "MarketWindowDeferred",
-    ) -> None:
-        if next_attempt_at.tzinfo is None or next_attempt_at.utcoffset() is None:
-            raise ValueError("deferred time must include timezone")
-        super().__init__("business window deferred")
-        self.next_attempt_at = next_attempt_at
-        self.reason = _safe_error(reason)
-
-
 class OutboxExecutor:
     """消费者按 event ID 领取执行租约并周期续租；重复投递只执行一次。"""
 
@@ -640,21 +599,6 @@ class OutboxExecutor:
                 result = await effect(claim)
             if lease_lost.is_set():
                 raise OutboxLeaseLost("outbox execution lease was lost")
-        except OutboxDeferred as deferred:
-            if lease_lost.is_set():
-                raise OutboxLeaseLost("outbox execution lease was lost") from None
-            if expected_type not in {"chunk.ready", "import.ready"}:
-                await self.repository.fail_execution(
-                    claim.event_id, claim.lease_id, "InvalidDeferral"
-                )
-                raise
-            await self.repository.defer_execution(
-                claim.event_id,
-                claim.lease_id,
-                deferred.next_attempt_at,
-                reason=deferred.reason,
-            )
-            return cast(T, 0)
         except Exception as exc:
             if not lease_lost.is_set():
                 await self.repository.fail_execution(

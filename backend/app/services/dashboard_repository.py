@@ -328,7 +328,7 @@ class SqlDashboardRepository(SqlRepositoryBase):
                     SELECT key,value FROM sys_config
                     WHERE key IN (
                       'vendor_qps','reserved_realtime_qps',
-                      'balance_alert_threshold','test_send_max'
+                      'balance_alert_threshold'
                     )
                     """
             )
@@ -413,7 +413,6 @@ class SqlDashboardRepository(SqlRepositoryBase):
             return DashboardFacts(
                 categories=categories,
                 pending_approvals=pending,
-                test_send_max=policy.test_send_max,
                 trend=trend,
                 operations=DashboardOperationsFacts(
                     current_balance,

@@ -116,7 +116,7 @@ const detailTrail = computed<TrailStep[]>(() => {
         <span>发送效果预览（签名自动拼接于内容最前）</span>
         <p class="sign-preview-text">【{{ detail.name }}】您的验证码为 123456，5 分钟内有效，请勿泄露。</p>
         <small class="sign-proof-hint"
-          >本签名 +{{ signDisplayLength(detail.name) }} 字（含方括号）· 含签名与退订语 ≤70 字计 1 条</small
+          >本签名 +{{ signDisplayLength(detail.name) }} 字（含方括号）· 含签名 ≤70 字计 1 条</small
         >
       </div>
       <dl class="sign-fact-grid">

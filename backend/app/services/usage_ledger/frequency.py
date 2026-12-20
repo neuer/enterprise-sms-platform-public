@@ -83,7 +83,7 @@ class UsageFrequencyMixin(UsageProjectionMixin):
 
         if category == "notice":
             return [True] * len(items)
-        if category not in {"verify", "market"}:
+        if category != "verify":
             raise ValueError("unsupported frequency category")
         validated: list[FrequencyDecisionItem] = []
         for item in items:
@@ -236,7 +236,7 @@ class UsageFrequencyMixin(UsageProjectionMixin):
 
         if not items:
             return [], ()
-        expected_windows = ("minute", "day") if category == "verify" else ("day",)
+        expected_windows = ("minute", "day")
         existing = await connection.execute(
             text(
                 """
@@ -323,18 +323,13 @@ class UsageFrequencyMixin(UsageProjectionMixin):
         subjects = {item.subject_id: item.projection_hmac for _index, item in items}
         # 顺序与 _frequency_projection_keys 一致。窗口与阈值整块共享，不逐号码传输。
         windows: tuple[tuple[str, str, int, datetime], ...]
-        if category == "verify":
-            windows = (
-                ("minute", minute_window, limits.verify_per_minute, minute_expires),
-                ("day", day_window, limits.verify_per_day, day_expires),
-            )
-            scope = "e.app_id IS NULL"
-        else:
-            windows = (("day", day_window, limits.market_per_day, day_expires),)
-            scope = "e.app_id=:frequency_app_id"
+        windows = (
+            ("minute", minute_window, limits.verify_per_minute, minute_expires),
+            ("day", day_window, limits.verify_per_day, day_expires),
+        )
         count_result = await connection.execute(
             text(
-                f"""
+                """
                 SELECT s.subject_id,w.window_kind,count(e.reservation_id) AS value
                 FROM unnest(CAST(:subjects AS uuid[])) AS s(subject_id)
                 CROSS JOIN unnest(CAST(:kinds AS text[]),CAST(:keys AS text[]))
@@ -345,7 +340,7 @@ class UsageFrequencyMixin(UsageProjectionMixin):
                     ON r.id=e.reservation_id
                    AND r.state IN ('reserved','committed','uncertain')
                 ) ON e.subject_id=s.subject_id
-                  AND e.category=:category AND {scope}
+                  AND e.category=:category AND e.app_id IS NULL
                   AND e.window_kind=w.window_kind AND e.window_key=w.window_key AND e.counted
                 LEFT JOIN usage_projection p
                   ON p.dimension_key=e.projection_key AND p.kind='frequency'
@@ -358,7 +353,6 @@ class UsageFrequencyMixin(UsageProjectionMixin):
                 "kinds": [spec[0] for spec in windows],
                 "keys": [spec[1] for spec in windows],
                 "category": category,
-                "frequency_app_id": app_id,
             },
         )
         counts = {
@@ -412,7 +406,7 @@ class UsageFrequencyMixin(UsageProjectionMixin):
             ),
             {
                 "reservation_id": reservation_id,
-                "app_id": app_id if category == "market" else None,
+                "app_id": None,
                 "category": category,
                 "usage_date": usage_date,
                 "subjects": ids,

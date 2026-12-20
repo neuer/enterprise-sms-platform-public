@@ -88,18 +88,21 @@ result="$(
        AND NOT has_table_privilege('sms_send','sms_sign','DELETE')
        AND NOT has_table_privilege('sms_send','sms_sign','TRUNCATE')),
       (has_table_privilege('sms_send','user_account','SELECT')
-       AND has_table_privilege('sms_send','import_task','SELECT')
-       AND has_table_privilege('sms_send','import_task','UPDATE')
-       AND has_table_privilege('sms_send','import_task','DELETE')
-       AND NOT has_table_privilege('sms_send','import_task','INSERT')
-       AND has_table_privilege('sms_send','import_phone','SELECT')
-       AND has_table_privilege('sms_send','import_phone','INSERT')
-       AND has_table_privilege('sms_send','import_phone','DELETE')
-       AND NOT has_table_privilege('sms_send','import_phone','UPDATE')
+       AND (SELECT bool_and(
+         NOT has_table_privilege(role_name,rel,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+         AND NOT has_any_column_privilege(role_name,rel,'SELECT,INSERT,UPDATE,REFERENCES')
+       ) FROM runtime CROSS JOIN unnest(ARRAY[
+         'import_task','import_phone','retired_send_config_archive'
+       ]) AS retired(rel))
+       AND (SELECT bool_and(
+         NOT has_sequence_privilege(role_name,rel,'USAGE,SELECT,UPDATE')
+       ) FROM runtime CROSS JOIN unnest(ARRAY[
+         'import_task_id_seq','import_phone_id_seq'
+       ]) AS retired(rel))
        AND has_table_privilege('sms_send','idempotency_record','DELETE')
        AND has_table_privilege('sms_send','callback_task','DELETE')
        AND has_table_privilege('sms_send','callback_report_event','DELETE')
-       AND has_sequence_privilege('sms_send','import_phone_id_seq','USAGE')),
+       AND NOT has_column_privilege('sms_send','app','allow_market_api_bulk','SELECT')),
       (has_column_privilege('sms_metrics','sms_batch','category','SELECT')
        AND has_column_privilege('sms_metrics','sms_chunk','status','SELECT')
        AND has_column_privilege('sms_metrics','outbox_event','queue','SELECT')

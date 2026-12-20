@@ -222,6 +222,8 @@ def _start_ephemeral_postgres() -> tuple[str, str]:
             "-d",
             "--name",
             name,
+            "--tmpfs",
+            "/var/lib/postgresql/data:rw,nosuid,nodev,size=512m",
             "-e",
             "POSTGRES_HOST_AUTH_METHOD=trust",
             "-e",
@@ -234,8 +236,9 @@ def _start_ephemeral_postgres() -> tuple[str, str]:
         ]
     )
     for _ in range(60):
+        # 初始化进程只监听 Unix socket，需等正式进程开始接受 TCP 连接。
         ready = _docker(
-            ["docker", "exec", name, "pg_isready", "-U", "sms", "-d", "sms"],
+            ["docker", "exec", name, "pg_isready", "-h", "127.0.0.1", "-U", "sms", "-d", "sms"],
             check=False,
         )
         if ready.returncode == 0:

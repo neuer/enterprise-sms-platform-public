@@ -162,7 +162,6 @@ async def test_resend_uses_stable_cross_actor_action_scope() -> None:
                 channel="api",
                 send_content_enc=content,
                 sign_name=None,
-                consent_confirmed=False,
                 is_test=False,
                 failed_phones=(
                     EncryptedFailedPhone(

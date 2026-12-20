@@ -3,7 +3,7 @@
 > 自动化执行环境：隔离 Mock 栈（VENDOR_MOCK=1、AUTH_MOCK=1、告警渠道为空的 log-sink；Mock 契约见 vendor-api.md）。任何自动化用例不得请求真实 LDAP、厂商、企微或 SMTP。
 > 每例记录：执行人 / 日期 / 结果（P/F）/ 截图或日志编号，汇总到受限测试归档；真实
 > 号码、内部证据与报告不进入公开仓库。
-> 角色账号：admin01 / approver01 / operator01 / viewer01（seed-dev mock 用户，密码从本机 0600 `ldap_bind_password` secret 读取）+ 应用 app-iam(verify)、app-oa(notice)、app-mkt(market)。Phase 0 真人 UAT 在隔离 Mock 环境中使用四个本地账号重复 01–04，无需专用预生产机。开发和测试保持 `AUTH_MOCK=1`、`VENDOR_MOCK=1`，认证 Mock 只替代 AD 校验。生产在获批窗口以 `AUTH_MOCK=0` 复核本地登录和角色权限。AD 登录与角色映射仅在 AD Provider 后续启用前另行复验。
+> 角色账号：admin01 / approver01 / operator01 / viewer01（seed-dev mock 用户，密码从本机 0600 `ldap_bind_password` secret 读取）+ 应用 app-iam(verify)、app-oa(notice)。Phase 0 真人 UAT 在隔离 Mock 环境中使用四个本地账号重复 01–04，无需专用预生产机。开发和测试保持 `AUTH_MOCK=1`、`VENDOR_MOCK=1`，认证 Mock 只替代 AD 校验。生产在获批窗口以 `AUTH_MOCK=0` 复核本地登录和角色权限。AD 登录与角色映射仅在 AD Provider 后续启用前另行复验。
 > 默认黑盒脚本 `scripts/e2e_api.py` 覆盖 05–20、24–27 和 29，共 21 项；其余用例按页面或专项执行。
 > 用例临时修改 sys_config 时，必须先保存原值并在 finally 阶段恢复；失败退出也必须恢复，禁止污染后续用例。
 
@@ -14,13 +14,13 @@
 | 03 | 登录 IP 限流 | 同 IP 5min 内错 20 次（脚本） | 返回 429，IP 封 15min，正确密码也被拒 | 3章 |
 | 04 | 强制下线 | admin 对 operator01 执行 revoke | 其已登录会话下一请求 401 | FR-18a |
 | 05 | API 发送+幂等 | app-oa 同 biz_id 提交 2 次 | 第 2 次 idempotent=true 且批次号相同，只发一次 | FR-01 |
-| 06 | 类别越权 | app-iam(仅verify) 发 market | 403 CATEGORY_NOT_ALLOWED | FR-00 |
+| 06 | 类别越权 | app-iam(仅verify) 发 notice | 403 CATEGORY_NOT_ALLOWED | FR-00 |
 | 07 | verify 频控 | 同一固定分钟内先发 A，再发 A+B | 第二批只受理 B，removed_freq_limit=1 | FR-11a |
-| 08 | market 时间窗 | 21:30 提交 market | status=scheduled，次日08:00，deferred_reason=market_window，可取消 | FR-00 |
-| 09 | 退订语自动追加 | market 内容不含退订语 | 下发内容尾部含"回T退订"，计费长度含之 | FR-00 |
-| 10 | 营销同意留痕 | 页面未勾选时检查提交禁用，调用 Web 发送接口提交 consent_confirmed=false | 422 CONSENT_REQUIRED；勾选后审计含 consent 记录 | FR-02 |
-| 11 | 审批阈值与回避 | operator01 发 60 号码 market；operator01 兼 approver 审自己 | 进入待审批（阈值50）；自审 403，approver01 可通过 | FR-04 |
-| 12 | 审批过期 | 在隔离 Mock 栈内将市场审批阈值临时设为 1，创建一单，仅调整该审批行在 5 秒后到期；到期后触发扫描并恢复阈值 | status=expired，配额回补；log-sink 的 alert_log/通知记录存在 | FR-04 |
+| 08 | 营销类别已退役 | app-oa 发 market | 400 INVALID_PARAM，不生成批次 | FR-00 |
+| 09 | 旧 Web 入口关闭 | 使用营销类别、试发、同意、导入引用并检查旧上传、进度、下载入口 | 旧发送参数 400，三个旧路由 404 | FR-02 |
+| 10 | 通知预览与发送 | 预览无签名 70 和 71 字通知，发送后者 | 预览分别 1 和 2 条，Mock 收到原正文，审计仅含批次号和号码数 | FR-00a/02 |
+| 11 | 审批阈值与回避 | operator01 发 100 号码 notice；operator01 兼 approver 审自己 | 进入待审批（阈值100）；自审 403，approver01 可通过 | FR-04 |
+| 12 | 审批过期 | 在隔离 Mock 栈内将通知审批阈值临时设为 1，创建一单，仅调整该审批行在 5 秒后到期；到期后触发扫描并恢复阈值 | status=expired，配额回补；log-sink 的 alert_log/通知记录存在 | FR-04 |
 | 13 | 计费条 | 150 字内容发 100 号码 | est_segments=3，quota_cost=300，配额扣减一致 | FR-00a |
 | 14 | 黑名单/敏感词 | 名单号码+敏感词内容各一批 | 分别 removed_blacklist 计数 / 422 SENSITIVE_WORD | FR-09/10 |
 | 15 | 定时取消 | 定时批次到点前取消 | status=cancelled，配额回补 | FR-03 |
@@ -39,4 +39,4 @@
 | 28 | 号码时间线 | 对同一测试号发 notice、verify，再用 mock enqueue_reply 注入其回复 | 时间线按时序合并三事件，verify 内容已打码，回复右缩进标"↩ 用户回复"，徽标显示近30日量 | FR-26 |
 | 29 | 应用 IP 白名单 | admin 将测试应用 allowed_ips 设为仅办公室出口 CIDR；分别从白名单内/外来源调用 API 发送，再清空恢复 | 白名单内 200；白名单外 403 IP_NOT_ALLOWED 且不消耗限流/配额；清空后任意来源 200 | FR-18 |
 
-附加抽查（29 项业务用例之外的 DB/存储/日志检查）：七个运行角色均非 owner/超级用户，均无 audit_log 的 UPDATE/DELETE/TRUNCATE 权限，metrics 也无 INSERT 权限，callback/metrics 越权写入被拒，旧 sms_app 停用；raw_vendor_log 以 payload_enc 保存报文并以不含手机号的 custom_ids 建索引；callback_task 无 phone/body；导入逐号保存号码保护四列；decrypted 导出磁盘文件不可 grep 出 11 位号码；全量日志无 11 位连续手机号；stat_daily 的受理计费条与同一上海自然日、同一维度及测试范围内的消息数乘所属批次 segments 的总和一致。
+附加抽查（29 项业务用例之外的 DB/存储/日志检查）：七个运行角色均非 owner/超级用户，均无 audit_log 的 UPDATE/DELETE/TRUNCATE 权限，metrics 也无 INSERT 权限，callback/metrics 越权写入被拒，旧 sms_app 停用；raw_vendor_log 以 payload_enc 保存报文并以不含手机号的 custom_ids 建索引；callback_task 无 phone/body；旧号码包表对运行角色不可读写；decrypted 导出磁盘文件不可 grep 出 11 位号码；全量日志无 11 位连续手机号；stat_daily 的受理计费条与同一上海自然日、同一维度及测试范围内的消息数乘所属批次 segments 的总和一致。

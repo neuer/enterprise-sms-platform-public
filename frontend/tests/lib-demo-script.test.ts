@@ -12,7 +12,7 @@ import {
 } from "../src/lib/demoScript"
 
 const context: DemoContext = {
-  app: { id: 7, name: "业务通知" } as DemoContext["app"],
+  app: { id: 7, name: "业务通知", allowed_categories: ["notice", "verify"] } as DemoContext["app"],
   templateId: 42,
   templateName: "登录验证码",
   templateContent: "验证码{1}，{2}分钟内有效",
@@ -42,7 +42,7 @@ describe("demoScript 接入示例生成", () => {
     expect(paramsLiteral("php", ["a", "b"])).toBe("['a', 'b']")
   })
 
-  it("payloadJson 固定 notice 类别与掩码号码，不携带明文手机号", () => {
+  it("payloadJson 使用获准的 notice 类别与掩码号码，不携带明文手机号", () => {
     const payload = JSON.parse(payloadJson(context))
     expect(payload).toEqual({
       category: "notice",
@@ -63,6 +63,16 @@ describe("demoScript 接入示例生成", () => {
     // 不出现明文手机号与疑似硬编码 Key
     expect(script).not.toMatch(/1\d{10}/)
     expect(script).not.toMatch(/X-Api-Key["']?\s*[:=]\s*["'][A-Za-z0-9]{16,}/)
+  })
+
+  it.each([...DEMO_LANGUAGES])("%s 仅生成当前获准类别，空权限时不生成发送示例", (language) => {
+    const app = { ...context.app, allowed_categories: ["verify"] as DemoContext["app"]["allowed_categories"] }
+    const script = buildDemoScript(language, { ...context, app })
+    expect(script).toContain("verify")
+    expect(script).not.toContain("notice")
+    const noSend = { ...context, app: { ...app, allowed_categories: [] } }
+    expect(buildDemoScript(language, noSend)).toBe("")
+    expect(payloadJson(noSend)).toBe("")
   })
 
   it("无模板内容时省略内容行", () => {

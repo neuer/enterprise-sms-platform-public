@@ -4,11 +4,7 @@ import type { components, paths } from "./types.gen"
 
 export type FrequencyOverride = components["schemas"]["FrequencyOverride"]
 
-const frequencyOverrideKeys = new Set<keyof FrequencyOverride>([
-  "verify_per_minute",
-  "verify_per_day",
-  "market_per_day",
-])
+const frequencyOverrideKeys = new Set<keyof FrequencyOverride>(["verify_per_minute", "verify_per_day"])
 
 export function parseFrequencyOverride(input: string): FrequencyOverride | null {
   if (!input.trim()) return null

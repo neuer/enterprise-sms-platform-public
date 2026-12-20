@@ -7,11 +7,11 @@ from starlette.routing import Route
 
 from app.core.request_limits import (
     API_JSON_BODY_LIMIT,
-    IMPORT_BODY_LIMIT,
-    IMPORT_PATH,
     RequestBodyLimitMiddleware,
     body_limit_for,
 )
+
+IMPORT_PATH = "/api/v1/web/messages/import"
 
 
 async def echo(request: object) -> JSONResponse:
@@ -32,7 +32,7 @@ def _client() -> TestClient:
 
 def test_body_limit_for_matches_nginx_routes() -> None:
     assert body_limit_for("/api/v1/messages/send", "POST") == API_JSON_BODY_LIMIT
-    assert body_limit_for(IMPORT_PATH, "POST") == IMPORT_BODY_LIMIT
+    assert body_limit_for(IMPORT_PATH, "POST") == API_JSON_BODY_LIMIT
     assert body_limit_for(IMPORT_PATH, "GET") == 0
     assert body_limit_for("/readyz", "GET") == 0
     assert body_limit_for("/readyz", "POST") == 0
@@ -70,12 +70,9 @@ def test_oversized_json_is_rejected_before_route() -> None:
     assert "x" not in response.text
 
 
-def test_import_route_allows_larger_body_than_json_api() -> None:
+def test_retired_upload_path_has_no_special_size_allowance() -> None:
     client = _client()
-    allowed = client.post(IMPORT_PATH, content=b"y" * (API_JSON_BODY_LIMIT + 8))
-    assert allowed.status_code == 200
-    assert allowed.json()["n"] == API_JSON_BODY_LIMIT + 8
-    denied = client.post(IMPORT_PATH, content=b"y" * (IMPORT_BODY_LIMIT + 1))
+    denied = client.post(IMPORT_PATH, content=b"y" * (API_JSON_BODY_LIMIT + 1))
     assert denied.status_code == 413
     assert denied.json()["code"] == "PAYLOAD_TOO_LARGE"
 

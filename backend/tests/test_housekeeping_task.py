@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any, cast
 
 from app.core.jobtrack import JOB_SPECS, JobSpec
@@ -28,9 +27,8 @@ async def test_housekeeping_queues_next_bounded_round_when_work_remains(
     from app.tasks import housekeeping as task_module
 
     settings = Mock()
-    settings.import_storage_dir = Path("/tmp")
     service = Mock()
-    service.run = AsyncMock(return_value=CleanupCounts(imports=32, has_more=True))
+    service.run = AsyncMock(return_value=CleanupCounts(raw=32, has_more=True))
     monkeypatch.setattr(task_module, "get_settings", lambda: settings)
     monkeypatch.setattr(task_module, "SqlHousekeepingRepository", lambda _: object())
     monkeypatch.setattr(task_module, "HousekeepingService", lambda *_: service)

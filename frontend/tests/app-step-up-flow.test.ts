@@ -19,7 +19,6 @@ const app = {
   recipient_limit_per_min: 10000,
   segment_limit_per_min: 10000,
   max_in_flight_chunks: 200,
-  allow_market_api_bulk: false,
   blacklist_check: true,
   freq_override: null,
   allowed_ips: [],
@@ -137,7 +136,7 @@ describe("应用二次认证 HTTP 与生命周期", () => {
       wrapper.findComponent(AppEditorDrawer).vm.$emit("save", payload, app.name, app.id, app.updated_at)
       await flushPromises()
       payload.dept = "changed-after-confirmation"
-      payload.allowed_categories.push("market")
+      payload.allowed_categories.push("notice")
       controller.updatePassword("synthetic-password")
       await controller.submit()
       await flushPromises()
@@ -229,7 +228,6 @@ describe("应用二次认证 HTTP 与生命周期", () => {
         recipient_limit_per_min: 1000,
         segment_limit_per_min: 1000,
         max_in_flight_chunks: 50,
-        allow_market_api_bulk: false,
         blacklist_check: true,
         freq_override: null,
         allowed_ips: ["10.0.0.0/8"],

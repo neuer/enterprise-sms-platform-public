@@ -40,8 +40,6 @@ from app.services.pipeline import (
     IdempotencyConflict,
     InFlightLimitExceeded,
     InFlightQueryUnavailable,
-    InvalidContent,
-    MarketApiBulkForbidden,
     PipelineConfig,
     SendPipeline,
     SendRequest,
@@ -840,7 +838,6 @@ async def test_api_accept_limits_once_and_checks_admission_before_and_after_rend
             mobiles=("13800138000",),
             content="维护通知",
             biz_id="api-admission",
-            is_test=True,
         ),
     )
 
@@ -1159,33 +1156,28 @@ async def test_unknown_biz_id_still_hits_send_limiter() -> None:
 
 
 @pytest.mark.asyncio
-async def test_market_api_bulk_requires_explicit_preauthorization() -> None:
-    mobiles = [f"1380013{index:04d}" for index in range(50)]
+@pytest.mark.parametrize("channel", ["api", "web"])
+async def test_market_blocked_before_reservation_even_with_old_grant(channel: str) -> None:
+    store = FakeStore()
+    ledger = FakeUsageLedger()
     pipeline = SendPipeline(
-        usage_ledger=FakeUsageLedger(),
-        store=FakeStore(),
+        usage_ledger=ledger,
+        store=store,
         idempotency=FakeIdempotency(),
         crypto=crypto(),
         publisher=FakePublisher(),
-        config=PipelineConfig(market_approval_threshold=50),
+        config=PipelineConfig(),
     )
-    with pytest.raises(MarketApiBulkForbidden, match="未预授权"):
+    with pytest.raises(ValueError, match="仅支持"):
         await pipeline.accept(
             ApiAppContext(7, "app", "平台部", frozenset({"market"})),
-            SendRequest("market", mobiles, content="活动通知回T退订", biz_id="mkt-1"),
+            SendRequest(
+                "market", ["13800138000"], content="活动通知", biz_id="retired",
+                channel=channel, actor=OPERATOR if channel == "web" else None,
+            ),
         )
-    allowed = ApiAppContext(
-        7,
-        "app",
-        "平台部",
-        frozenset({"market"}),
-        allow_market_api_bulk=True,
-    )
-    result = await pipeline.accept(
-        allowed,
-        SendRequest("market", mobiles, content="活动通知回T退订", biz_id="mkt-2"),
-    )
-    assert result.accepted == 50
+    assert not ledger.started
+    assert not store.commands
 
 
 @pytest.mark.asyncio
@@ -1557,7 +1549,7 @@ async def test_unrepresentable_schedule_fails_before_idempotency_claim(instant: 
 
 
 @pytest.mark.asyncio
-async def test_initial_accept_checks_final_market_window_before_reservation() -> None:
+async def test_initial_accept_rejects_late_schedule_before_reservation() -> None:
     store = FakeStore()
     ledger = FakeUsageLedger()
     pipeline = SendPipeline(
@@ -1569,17 +1561,16 @@ async def test_initial_accept_checks_final_market_window_before_reservation() ->
         config=PipelineConfig(max_schedule_ahead_days=1),
         clock=lambda: datetime(2026, 7, 11, 14, 0, tzinfo=UTC),
     )
-    app = ApiAppContext(1, "app", "研发部", frozenset({"market"}))
-    # 当地时间 22:00 申请次日 21:00，实际要到第三天 08:00 才能下发。
+    app = ApiAppContext(1, "app", "研发部", frozenset({"notice"}))
     with pytest.raises(ValueError, match="不能超过"):
         await pipeline.accept(
             app,
             SendRequest(
-                "market",
+                "notice",
                 ["13800138000"],
-                content="营销通知",
-                scheduled_at=datetime(2026, 7, 12, 13, 0, tzinfo=UTC),
-                biz_id="window-crosses-limit",
+                content="维护通知",
+                scheduled_at=datetime(2026, 7, 12, 14, 1, tzinfo=UTC),
+                biz_id="schedule-crosses-limit",
             ),
         )
     assert not store.commands
@@ -2193,20 +2184,17 @@ async def test_sensitive_audit_policy_records_count_and_allows_send() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("category", "content", "channel", "consent"),
+    ("category", "content", "channel"),
     [
-        ("notice", "系统通知", "api", False),
-        ("verify", "验证码123456", "api", False),
-        ("market", "营销活动回T退订", "api", False),
-        ("notice", "系统通知", "web", False),
-        ("market", "营销活动回T退订", "web", True),
+        ("notice", "系统通知", "api"),
+        ("verify", "验证码123456", "api"),
+        ("notice", "系统通知", "web"),
     ],
 )
-async def test_sensitive_audit_accepts_notice_verify_and_market(
+async def test_sensitive_audit_accepts_notice_and_verify(
     category: str,
     content: str,
     channel: str,
-    consent: bool,
 ) -> None:
     store = FakeStore()
     store.sensitive_hits_result = ["敏感"]
@@ -2226,7 +2214,6 @@ async def test_sensitive_audit_accepts_notice_verify_and_market(
             ["13800138000"],
             content=content,
             channel=channel,
-            consent_confirmed=consent,
             actor=ADMIN if channel == "web" else None,
         ),
     )
@@ -2323,8 +2310,8 @@ async def test_all_filtered_reserves_no_quota_so_no_refund_is_needed() -> None:
     )
     with pytest.raises(AllFiltered):
         await pipeline.accept(
-            ApiAppContext(7, "app", "平台部", frozenset({"market"})),
-            SendRequest("market", ["13800138000"], content="营销回T退订"),
+            ApiAppContext(7, "app", "平台部", frozenset({"notice"})),
+            SendRequest("notice", ["13800138000"], content="维护通知"),
         )
     assert ledger.quota == []
     assert ledger.releases == []
@@ -2345,11 +2332,11 @@ async def test_pipeline_historical_blacklist_filters_active_protected_phone() ->
     )
 
     result = await pipeline.accept(
-        ApiAppContext(7, "app", "平台部", frozenset({"market"})),
+        ApiAppContext(7, "app", "平台部", frozenset({"notice"})),
         SendRequest(
-            "market",
+            "notice",
             ["13800138000", "13900139000"],
-            content="营销回T退订",
+            content="维护通知",
         ),
     )
 
@@ -2384,7 +2371,7 @@ async def test_plain_send_uses_same_oldest_retained_hmac_for_frequency() -> None
 
 
 @pytest.mark.asyncio
-async def test_web_market_uses_independent_threshold_and_waits_for_approval() -> None:
+async def test_small_web_notice_at_threshold_waits_for_approval() -> None:
     store = FakeStore()
     publisher = FakePublisher()
     pipeline = SendPipeline(
@@ -2393,16 +2380,15 @@ async def test_web_market_uses_independent_threshold_and_waits_for_approval() ->
         idempotency=FakeIdempotency(),
         crypto=crypto(),
         publisher=publisher,
-        config=PipelineConfig(approval_threshold=100, market_approval_threshold=2),
+        config=PipelineConfig(approval_threshold=2),
     )
     result = await pipeline.accept(
-        ApiAppContext(7, "app", "平台部", frozenset({"market"})),
+        ApiAppContext(7, "app", "平台部", frozenset({"notice"})),
         SendRequest(
-            "market",
+            "notice",
             ["13800138000", "13900139000"],
-            content="活动回T退订",
+            content="维护通知",
             channel="web",
-            consent_confirmed=True,
             actor=OPERATOR,
         ),
     )
@@ -2410,70 +2396,6 @@ async def test_web_market_uses_independent_threshold_and_waits_for_approval() ->
     assert store.commands[0].principal == OPERATOR
     assert store.commands[0].approval_threshold == 2
     assert publisher.events == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("channel", "is_test"), [("api", False), ("web", False), ("web", True)])
-async def test_market_requires_configured_suffix_before_usage_when_manual(
-    channel: str, is_test: bool
-) -> None:
-    store = FakeStore()
-    publisher = FakePublisher()
-    ledger = FakeUsageLedger()
-    pipeline = SendPipeline(
-        usage_ledger=ledger,
-        store=store,
-        idempotency=FakeIdempotency(),
-        crypto=crypto(),
-        publisher=publisher,
-        config=PipelineConfig(unsubscribe_auto_append=False, unsubscribe_suffix="退订回N"),
-    )
-    app = ApiAppContext(7, "app", "平台部", frozenset({"market"}))
-    with pytest.raises(InvalidContent, match="退订语"):
-        await pipeline.accept(
-            app,
-            SendRequest(
-                "market",
-                ["1" + "0" * 10],
-                content="活动回T退订",
-                channel=channel,
-                consent_confirmed=True,
-                actor=OPERATOR if channel == "web" else None,
-                is_test=is_test,
-                biz_id="manual-suffix",
-            ),
-        )
-    assert not store.commands and not publisher.events and not ledger.started
-
-
-@pytest.mark.asyncio
-async def test_market_test_send_bypasses_window_and_approval_but_keeps_controls() -> None:
-    store = FakeStore()
-    publisher = FakePublisher()
-    pipeline = SendPipeline(
-        usage_ledger=FakeUsageLedger(),
-        store=store,
-        idempotency=FakeIdempotency(),
-        crypto=crypto(),
-        publisher=publisher,
-        config=PipelineConfig(market_approval_threshold=1),
-        clock=lambda: datetime(2026, 7, 11, 22, 0, tzinfo=UTC),
-    )
-    result = await pipeline.accept(
-        ApiAppContext(7, "app", "平台部", frozenset({"market"})),
-        SendRequest(
-            "market",
-            ["13800138000"],
-            content="测试回T退订",
-            channel="web",
-            consent_confirmed=True,
-            actor=OPERATOR,
-            is_test=True,
-        ),
-    )
-    assert result.status == "queued"
-    assert store.commands[0].is_test is True
-    assert publisher.events == [("new-batch", "bulk")]
 
 
 @pytest.mark.asyncio
@@ -2683,30 +2605,6 @@ async def test_protect_plain_phones_splits_beyond_one_thousand() -> None:
     assert candidates == {}
     assert hmacs == {}
     assert aliases == {}
-
-
-@pytest.mark.asyncio
-async def test_test_send_rejects_explicit_schedule() -> None:
-    pipeline = SendPipeline(
-        usage_ledger=FakeUsageLedger(),
-        store=FakeStore(),
-        idempotency=FakeIdempotency(),
-        crypto=crypto(),
-        publisher=FakePublisher(),
-        config=PipelineConfig(),
-        clock=lambda: datetime(2026, 7, 11, 8, 0, tzinfo=UTC),
-    )
-    with pytest.raises(ValueError, match="测试发送不支持定时投递"):
-        await pipeline.accept(
-            ApiAppContext(1, "app", "研发部", frozenset({"notice"})),
-            SendRequest(
-                "notice",
-                ["13800138000"],
-                content="通知",
-                is_test=True,
-                scheduled_at=datetime(2026, 7, 12, 8, 0, tzinfo=UTC),
-            ),
-        )
 
 
 def test_request_hash_normalizes_mobile_order_and_timezone() -> None:

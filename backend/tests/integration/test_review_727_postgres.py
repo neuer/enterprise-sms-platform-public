@@ -430,7 +430,6 @@ async def test_failed_resend_rechecks_after_source_batch_lock() -> None:
             channel="web",
             dept="synthetic",
             category="notice",
-            is_test=False,
             app_id=None,
             failed_sources=(FailedSourceReference(message.id, message.created_at, "a" * 64, 1),),
         )
@@ -469,11 +468,9 @@ async def test_failed_resend_rechecks_after_source_batch_lock() -> None:
 
 
 @pytest.mark.asyncio
-async def test_market_outbox_wait_does_not_exhaust_failure_budget(
+async def test_retired_market_outbox_replay_never_reaches_gateway(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from datetime import datetime
-
     from app.services.outbox import OutboxEventSpec
     from app.services.outbox_repository import SqlOutboxRepository, enqueue_outbox
     from app.tasks import send
@@ -494,8 +491,7 @@ async def test_market_outbox_wait_does_not_exhaust_failure_budget(
                 return chunk, "bulk"
 
         store = Store()
-        now = datetime.fromisoformat("2041-01-01T22:00:00+08:00")
-        worker = send.SendWorker(gateway, store, FakeBucket(), clock=lambda: now)
+        worker = send.SendWorker(gateway, store, FakeBucket())
 
         async def components():
             return worker, store, gateway, 1
@@ -520,51 +516,20 @@ async def test_market_outbox_wait_does_not_exhaust_failure_budget(
                     "chunk.ready:7",
                 ),
             )
-        for _ in range(13):
-            leases = await repository.lease_due(limit=1, lease_seconds=30)
-            assert len(leases) == 1
-            await repository.mark_published(event_id, leases[0].lease_id)
+        leases = await repository.lease_due(limit=1, lease_seconds=30)
+        assert len(leases) == 1
+        await repository.mark_published(event_id, leases[0].lease_id)
+        with pytest.raises(ValueError, match="已下线"):
             await send._process_chunk_event(7, str(event_id))
-            async with scoped.connect() as connection:
-                row = (
-                    await connection.execute(
-                        text(
-                            "SELECT state,attempts,failure_count,next_attempt_at "
-                            "FROM outbox_event WHERE id=:id"
-                        ),
-                        {"id": event_id},
-                    )
-                ).one()
-            assert (row.state, row.attempts, row.failure_count) == ("pending", 0, 0)
-            assert row.next_attempt_at == datetime.fromisoformat("2041-01-02T08:00:00+08:00")
-            assert await repository.lease_due(limit=1, lease_seconds=30) == []
-            # 加速再次检查策略，不改失败次数；真实消费者链每次重新读取窗口。
-            async with scoped.begin() as connection:
+        assert gateway.calls == 0
+        async with scoped.connect() as connection:
+            row = (
                 await connection.execute(
-                    text("UPDATE outbox_event SET next_attempt_at=now() WHERE id=:id"),
+                    text("SELECT state,failure_count FROM outbox_event WHERE id=:id"),
                     {"id": event_id},
                 )
-        from app.services.outbox import OUTBOX_CAPACITY_ACTIVE_SQL
-        async with scoped.connect() as connection:
-            await connection.execute(text(
-                "UPDATE outbox_event SET next_attempt_at='2041-01-02T08:00:00+08:00'"
-            ))
-            assert await connection.scalar(text(
-                f"SELECT count(*) FROM outbox_event WHERE {OUTBOX_CAPACITY_ACTIVE_SQL}"
-            )) == 0
-        assert gateway.calls == 0
-        now = datetime.fromisoformat("2041-01-02T08:00:00+08:00")
-        leases = await repository.lease_due(limit=1, lease_seconds=30)
-        await repository.mark_published(event_id, leases[0].lease_id)
-        await send._process_chunk_event(7, str(event_id))
-        assert gateway.calls == 1
-        async with scoped.connect() as connection:
-            assert (
-                await connection.scalar(
-                    text("SELECT state FROM outbox_event WHERE id=:id"), {"id": event_id}
-                )
-                == "completed"
-            )
+            ).one()
+            assert tuple(row) == ("pending", 1)
 
 
 @pytest.mark.asyncio

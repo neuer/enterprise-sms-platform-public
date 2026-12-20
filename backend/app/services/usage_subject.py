@@ -8,6 +8,8 @@ from typing import Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.services.category import SEND_CATEGORIES
+
 SYSTEM_UNCERTAIN_RESEND_APP_NAME = "system-uncertain-resend"
 UsageSubjectKind = Literal["api_app", "system_effect"]
 
@@ -32,7 +34,7 @@ class UsageSubject:
         dept = self.dept.strip()
         if not dept or len(dept) > 128:
             raise ValueError("usage subject dept required")
-        if self.category not in {"verify", "notice", "market"}:
+        if self.category not in SEND_CATEGORIES:
             raise ValueError("usage subject category invalid")
         if self.kind == "system_effect" and (
             self.resolution_id is None
@@ -109,7 +111,7 @@ async def load_system_uncertain_resend_app(
     categories = frozenset(
         item.strip()
         for item in str(row["allowed_categories"]).split(",")
-        if item.strip()
+        if item.strip() in SEND_CATEGORIES
     )
     daily_quota = int(row["daily_quota"])
     if int(row["id"]) < 1 or daily_quota < 1 or not categories:

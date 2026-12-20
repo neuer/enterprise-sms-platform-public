@@ -47,7 +47,7 @@ ROLES = (
     "sms_metrics",
 )
 BASELINE_REVISION = "0001_schema_v16"
-HEAD_REVISION = "0002_retire_security_daily"
+HEAD_REVISION = "0003_retire_import_test_market"
 BACKEND = Path(__file__).resolve().parents[2]
 
 
@@ -539,6 +539,143 @@ async def test_daily_retirement_preserves_history_and_only_closes_daily_jobs(
             """), {"role": role})
         await db.execute(text("SET LOCAL ROLE sms_accept"))
         assert await db.scalar(text("SELECT count(*) FROM sys_config WHERE key='vendor_qps'")) == 1
+
+
+@pytest.mark.authorization
+async def test_send_retirement_drains_old_work_preserves_history_and_revokes_import_access(
+    migration_database: tuple[AsyncEngine, URL], tmp_path: Path,
+) -> None:
+    """旧库有未完成工作时整笔回滚，清理后只封存退役配置和调度。"""
+    owner, _ = migration_database
+    config = migration_config(tmp_path)
+    previous = "0002_retire_security_daily"
+    await asyncio.to_thread(command.upgrade, config, previous)
+    async with owner.begin() as db:
+        await db.execute(text("""
+            UPDATE sys_config SET value='19' WHERE key='test_send_max'
+        """))
+        initial = (await db.execute(text("SELECT * FROM sys_config ORDER BY key"))).all()
+        await db.execute(text("""
+            INSERT INTO sms_batch
+              (batch_no,category,is_test,consent_confirmed,channel,dept,
+               display_content_enc,send_content_enc,status)
+            VALUES (repeat('a',32),'market',false,true,'web','test','x','y','scheduled'),
+                   (repeat('b',32),'notice',true,false,'web','test','x','y','queued'),
+                   (repeat('c',32),'notice',false,false,'web','test','x','y','scheduled')
+        """))
+        await db.execute(text("""
+            INSERT INTO import_task (creator,filename,expires_at)
+            VALUES ('test','upload.csv',now()+interval '24 hours')
+        """))
+        await db.execute(text("""
+            INSERT INTO outbox_event
+              (id,dedup_key,event_type,aggregate_type,aggregate_id,task_name,queue,args,state)
+            SELECT gen_random_uuid(),'import.parse:'||import_id,'import.ready','import_task',
+                   import_id::text,'app.tasks.process_import','bulk',jsonb_build_array(import_id),
+                   'dead' FROM import_task
+        """))
+        await db.execute(text("""
+            INSERT INTO outbox_event
+              (id,dedup_key,event_type,aggregate_type,aggregate_id,task_name,queue,args)
+            SELECT gen_random_uuid(),'job.trigger:'||job||':'||gen_random_uuid()::text,
+                   'job.trigger','job',job,'app.tasks.outbox.trigger_job','bulk',
+                   jsonb_build_array('app.tasks.'||job)
+            FROM (VALUES ('dispatch_imports'),('dispatch_exports')) AS tasks(job)
+        """))
+
+    async def blocked(reason: str) -> None:
+        with pytest.raises(Exception, match=reason):
+            await asyncio.to_thread(command.upgrade, config, "head")
+        async with owner.connect() as db:
+            assert await db.scalar(text("SELECT version_num FROM alembic_version")) == previous
+            remaining = (await db.execute(text("SELECT * FROM sys_config ORDER BY key"))).all()
+            assert remaining == initial
+            assert await db.scalar(text(
+                "SELECT count(*) FROM outbox_event WHERE state='completed'"
+            )) == 0
+
+    await blocked("drain import payloads")
+    async with owner.begin() as db:
+        await db.execute(text("INSERT INTO user_account (display_name) VALUES ('test')"))
+        await db.execute(text("""
+            UPDATE import_task SET state='consumed',reservation_id=gen_random_uuid(),
+              reserved_by_account_id=(SELECT min(id) FROM user_account), reserved_at=now(),
+              reservation_expires_at=now(), consumed_at=now(),
+              consumed_batch_id=(SELECT id FROM sms_batch WHERE batch_no=repeat('c',32))
+        """))
+    await blocked("drain import payloads")
+    async with owner.begin() as db:
+        await db.execute(text("UPDATE import_task SET payload_purged_at=now()"))
+    await blocked("resolve pending market or test sends")
+    async with owner.begin() as db:
+        await db.execute(text("UPDATE sms_batch SET status='cancelled' WHERE category='market'"))
+    await blocked("resolve pending market or test sends")
+    async with owner.begin() as db:
+        await db.execute(text("UPDATE sms_batch SET status='completed_unknown' WHERE is_test"))
+        await db.execute(text("""
+            INSERT INTO sms_chunk(batch_id,chunk_no,custom_id,phone_count,status,uncertain_since)
+            SELECT id,1,repeat('b',32),1,'uncertain',now() FROM sms_batch WHERE is_test
+        """))
+        await db.execute(text("""
+            INSERT INTO sms_uncertain_resolution(chunk_id,batch_id,action,proposer_account_id)
+            SELECT id,batch_id,'resend_new_batch',(SELECT min(id) FROM user_account) FROM sms_chunk
+        """))
+    await blocked("resolve pending market or test resend decisions")
+    async with owner.begin() as db:
+        await db.execute(text("""
+            UPDATE sms_uncertain_resolution SET state='cancelled_before_effect'
+        """))
+    await asyncio.to_thread(command.upgrade, config, "head")
+    async with owner.begin() as db:
+        assert await db.scalar(text("SELECT version_num FROM alembic_version")) == HEAD_REVISION
+        assert await db.scalar(text("SELECT count(*) FROM retired_send_config_archive")) == 9
+        assert await db.scalar(text("""
+            SELECT value FROM retired_send_config_archive WHERE key='test_send_max'
+        """)) == "19"
+        assert (await db.execute(text("""
+            SELECT * FROM sys_config UNION ALL SELECT * FROM retired_send_config_archive
+            ORDER BY key
+        """))).all() == initial
+        assert await db.scalar(text("""
+            SELECT count(*) FROM import_task t JOIN sms_batch b ON t.consumed_batch_id=b.id
+            WHERE b.status='scheduled' AND t.payload_purged_at IS NOT NULL
+        """)) == 1
+        assert await db.scalar(text("""
+            SELECT count(*) FROM sms_batch
+            WHERE (category='market' AND consent_confirmed AND status='cancelled')
+               OR (is_test AND status='completed_unknown')
+        """)) == 2
+        assert await db.scalar(text("""
+            SELECT count(*) FROM outbox_event WHERE state='completed'
+              AND last_error='import_retired' AND completed_at IS NOT NULL
+        """)) == 2
+        assert await db.scalar(text("""
+            SELECT state FROM outbox_event WHERE aggregate_id='dispatch_exports'
+        """)) == "pending"
+        for role in ROLES:
+            assert not await db.scalar(text("""
+                SELECT bool_or(has_table_privilege(
+                    :role, rel, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'
+                ) OR has_any_column_privilege(:role, rel, 'SELECT,INSERT,UPDATE,REFERENCES'))
+                FROM unnest(ARRAY['import_task','import_phone','retired_send_config_archive'])
+                AS t(rel)
+            """), {"role": role})
+            assert not await db.scalar(text("""
+                SELECT bool_or(has_sequence_privilege(:role, rel, 'USAGE,SELECT,UPDATE'))
+                FROM unnest(ARRAY['import_task_id_seq','import_phone_id_seq']) AS t(rel)
+            """), {"role": role})
+        await db.execute(text("SET LOCAL ROLE sms_accept"))
+        for stmt, constraint in (
+            ("INSERT INTO sys_config(key,value) VALUES ('test_send_max','1')",
+             "ck_sys_config_retired_send"),
+            ("UPDATE sms_batch SET status='queued' WHERE is_test",
+             "ck_batch_retired_send_terminal"),
+            ("UPDATE outbox_event SET state='pending' WHERE aggregate_id='dispatch_imports'",
+             "ck_outbox_retired_import_closed"),
+        ):
+            with pytest.raises(Exception, match=constraint):
+                async with db.begin_nested():
+                    await db.execute(text(stmt))
 
 
 async def test_real_alembic_baseline_creates_runtime_tables_and_rejects_downgrade(

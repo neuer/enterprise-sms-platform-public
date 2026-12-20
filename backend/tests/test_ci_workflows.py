@@ -380,6 +380,11 @@ def test_g2_restores_dependency_caches_and_always_renders_timing() -> None:
         assert token in build_cache["with"]["key"]
 
     gate = next(step for step in g2["steps"] if step.get("id") == "authoritative-g2")
+    # setup-uv 以 runner 身份回收缓存，不能让 sudo 在该目录留下 root 所有的文件。
+    setup, separator, privileged = gate["run"].partition("sudo env")
+    assert separator and "uv sync --locked --project backend" in setup
+    assert "UV_NO_CACHE=1" in privileged
+    assert "UV_CACHE_DIR=" not in privileged
     assert gate["env"] == {
         "G2_DOCKER_CACHE_DIR": "${{ runner.temp }}/g2-buildkit-cache",
         "G2_TIMING_FILE": "${{ runner.temp }}/g2-timing.jsonl",

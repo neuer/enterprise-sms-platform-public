@@ -55,7 +55,6 @@ function toggleGroup(group: string): void {
 const GROUP_ORDER = ["运行调度", "发送策略", "安全控制", "告警通知", "生命周期"]
 
 const FORMAT_HINTS: Record<string, string> = {
-  market_send_window: "格式：递增的 HH:MM-HH:MM（如 08:00-21:00）",
   callback_retry_schedule: "格式：五个递增正整数秒数，逗号分隔",
   callback_allow_cidrs: "格式：批准私网 CIDR，逗号分隔",
   alert_mail_to: "格式：邮箱地址，逗号分隔；留空则仅落日志",

@@ -10,6 +10,7 @@ from sqlalchemy import text
 from app.core.auth.accounts import ActorPrincipal
 from app.core.sql_repository import SqlRepositoryBase
 from app.services.batch_query import BatchAccessScope, BatchNotFound
+from app.services.category import is_retired_send
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.pipeline.contracts import FailedSourceReference, SendRequest
 from app.services.resend_eligibility import ResendBlocked, read_coverage
@@ -37,7 +38,6 @@ class ResendSource:
     channel: str
     send_content_enc: bytes
     sign_name: str | None
-    consent_confirmed: bool
     is_test: bool
     failed_phones: tuple[EncryptedFailedPhone, ...]
 
@@ -75,6 +75,7 @@ class SqlResendRepository(SqlRepositoryBase):
                     JOIN sms_batch child ON child.id=a.child_batch_id
                     WHERE b.batch_no=:batch_no AND {predicate} AND b.channel=:channel
                       AND b.status IN ('completed','completed_unknown')
+                      AND b.category IN ('verify','notice') AND NOT b.is_test
                       AND NOT a.coverage_needs_review
                       AND NOT EXISTS (
                         SELECT 1 FROM sms_message m WHERE m.batch_id=b.id
@@ -103,7 +104,7 @@ class SqlResendRepository(SqlRepositoryBase):
                     f"""
                         SELECT trim(b.batch_no) AS batch_no,b.category,b.channel,
                                b.dept,b.send_content_enc,b.sign_name,
-                               b.consent_confirmed,b.is_test
+                               b.is_test
                         FROM sms_batch b
                         WHERE b.batch_no=:batch_no AND {predicate}
                         """
@@ -157,7 +158,6 @@ class SqlResendRepository(SqlRepositoryBase):
                 channel=str(batch["channel"]),
                 send_content_enc=cast(bytes, batch["send_content_enc"]),
                 sign_name=(str(batch["sign_name"]) if batch["sign_name"] is not None else None),
-                consent_confirmed=bool(batch["consent_confirmed"]),
                 is_test=bool(batch["is_test"]),
                 failed_phones=phones,
             )
@@ -184,6 +184,8 @@ class ResendService:
         actor: ActorPrincipal | None = None,
     ) -> SendRequest:
         source = await self.repository.load(batch_no, scope)
+        if is_retired_send(source.category, source.is_test):
+            raise ResendBlocked("send_type_retired")
         if not source.failed_phones:
             raise NoFailedRecipients("原批次没有失败号码可重发")
         mobiles = tuple(
@@ -205,10 +207,8 @@ class ResendService:
             content=content,
             sign_name=source.sign_name,
             channel=source.channel,
-            consent_confirmed=source.consent_confirmed,
             actor=actor,
             biz_id=RESEND_FAILED_BIZ_ID,
-            is_test=source.is_test,
             resend_of=source.batch_no,
             failed_sources=tuple(
                 item.source for item in source.failed_phones if item.source is not None

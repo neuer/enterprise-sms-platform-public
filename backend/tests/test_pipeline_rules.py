@@ -4,92 +4,27 @@ import pytest
 
 from app.services.category import CategoryNotAllowed, policy_for_category
 from app.services.masking import mask_phone_text, mask_verify_otp
-from app.services.pipeline import ConsentRequired, InvalidContent, prepare_content
+from app.services.pipeline import prepare_content
 
 
 def test_category_policy_is_the_only_queue_and_blacklist_matrix() -> None:
     verify = policy_for_category("verify", {"verify", "notice"})
     notice = policy_for_category("notice", {"verify", "notice"}, notice_blacklist=False)
-    market = policy_for_category("market", {"market"})
 
     assert (verify.queue, verify.blacklist_required) == ("realtime", False)
     assert (notice.queue, notice.blacklist_required) == ("realtime", False)
-    assert (market.queue, market.blacklist_required) == ("bulk", True)
     with pytest.raises(CategoryNotAllowed):
-        policy_for_category("market", {"notice"})
+        policy_for_category("verify", {"notice"})
 
 
-def test_market_suffix_is_appended_before_billing_and_not_duplicated() -> None:
-    prepared = prepare_content(
-        category="market",
-        channel="api",
-        rendered_content="新品发布",
-        sign_name="【青鸾】",
-        unsubscribe_suffix="回T退订",
-        unsubscribe_auto_append=True,
-        consent_confirmed=False,
-        verify_otp_mask=True,
-    )
-    assert prepared.send_content == "新品发布回T退订"
-    assert prepared.persisted_content == prepared.send_content
-    assert prepared.segments == 1
-
-    existing = prepare_content(
-        category="market",
-        channel="api",
-        rendered_content="新品发布回T退订",
-        sign_name=None,
-        unsubscribe_suffix="回T退订",
-        unsubscribe_auto_append=True,
-        consent_confirmed=False,
-        verify_otp_mask=True,
-    )
-    assert existing.send_content.count("回T退订") == 1
-
-
-@pytest.mark.parametrize("auto_append", [True, False])
-def test_legacy_empty_suffix_rejects_only_marketing(auto_append: bool) -> None:
-    def render(category: str) -> str:
-        return prepare_content(
-            category=category,
-            channel="api",
-            rendered_content="通知",
-            sign_name=None,
-            unsubscribe_suffix="   ",
-            unsubscribe_auto_append=auto_append,
-            consent_confirmed=False,
-            verify_otp_mask=True,
-        ).send_content
-
-    with pytest.raises(InvalidContent, match="退订语"):
-        render("market")
-    assert render("notice") == render("verify") == "通知"
-
-
-def test_market_rejects_empty_body_before_automatic_suffix() -> None:
-    with pytest.raises(InvalidContent, match="正文"):
+@pytest.mark.parametrize("channel", ["api", "web"])
+def test_retired_market_is_rejected_before_billing(channel: str) -> None:
+    with pytest.raises(ValueError, match="仅支持"):
         prepare_content(
             category="market",
-            channel="web",
-            rendered_content="　 ",
-            sign_name="【活动】",
-            unsubscribe_suffix="回T退订",
-            unsubscribe_auto_append=True,
-            consent_confirmed=True,
-            verify_otp_mask=True,
-        )
-
-
-def test_web_market_requires_consent_but_api_market_does_not() -> None:
-    with pytest.raises(ConsentRequired):
-        prepare_content(
-            category="market",
-            channel="web",
+            channel=channel,
             rendered_content="活动通知",
             sign_name=None,
-            unsubscribe_suffix="回T退订",
-            unsubscribe_auto_append=True,
-            consent_confirmed=False,
             verify_otp_mask=True,
         )
 
@@ -117,9 +52,6 @@ def test_verify_uses_original_for_send_and_masked_value_for_persistence() -> Non
         channel="api",
         rendered_content="验证码123456",
         sign_name="【青鸾】",
-        unsubscribe_suffix="回T退订",
-        unsubscribe_auto_append=True,
-        consent_confirmed=False,
         verify_otp_mask=True,
     )
     assert prepared.send_content == "验证码123456"
@@ -149,9 +81,6 @@ def test_phone_in_send_content_is_preserved_only_for_send_and_masked_for_persist
         channel="api",
         rendered_content="请确认手机号13800138000",
         sign_name="【青鸾】",
-        unsubscribe_suffix="回T退订",
-        unsubscribe_auto_append=True,
-        consent_confirmed=False,
         verify_otp_mask=True,
     )
 

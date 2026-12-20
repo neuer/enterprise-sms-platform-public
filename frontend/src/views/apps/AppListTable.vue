@@ -75,6 +75,7 @@ function quotaTone(app: ManagedApp): "" | "warn" | "over" {
       <el-table-column label="允许类别" min-width="150">
         <template #default="{ row }">
           <div class="apps-categories">
+            <span v-if="!row.allowed_categories.length" class="apps-cell-sub">无发送权限</span>
             <CategoryTag v-for="category in row.allowed_categories" :key="category" :category="category" />
           </div>
         </template>

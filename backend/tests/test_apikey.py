@@ -35,13 +35,19 @@ class FakeRepository:
 
 
 @pytest.mark.asyncio
-async def test_authenticator_accepts_current_key_and_injects_categories() -> None:
+@pytest.mark.parametrize(("stored", "expected"), [
+    ("notice,market", frozenset({"notice"})), ("market", frozenset()),
+    ("verify,notice", frozenset({"verify", "notice"})),
+])
+async def test_authenticator_filters_retired_categories_without_widening_access(
+    stored: str, expected: frozenset[str]
+) -> None:
     key = "current_key_with_enough_entropy_123"
     candidate = ApiKeyCandidate(
         app_id=7,
         name="app-oa",
         dept="业务一部",
-        allowed_categories="notice,market",
+        allowed_categories=stored,
         current_hash=digest(key),
         previous_hash=None,
         previous_expires_at=None,
@@ -53,7 +59,7 @@ async def test_authenticator_accepts_current_key_and_injects_categories() -> Non
     context = await auth.authenticate(key)
 
     assert repository.prefixes == [key[:8]]
-    assert context == ApiAppContext(7, "app-oa", "业务一部", frozenset({"notice", "market"}))
+    assert context == ApiAppContext(7, "app-oa", "业务一部", expected)
 
 
 @pytest.mark.asyncio

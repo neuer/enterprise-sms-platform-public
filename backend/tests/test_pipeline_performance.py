@@ -93,7 +93,7 @@ def pipeline_for(idempotency: Any, *, store: Any = None, ledger: Any = None) -> 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("category,expected_calls", [("notice", 0), ("verify", 3), ("market", 3)])
+@pytest.mark.parametrize("category,expected_calls", [("notice", 0), ("verify", 3)])
 async def test_pipeline_collapses_short_request_renewals_with_real_coordinator(
     category: str, expected_calls: int
 ) -> None:
@@ -110,7 +110,7 @@ async def test_pipeline_collapses_short_request_renewals_with_real_coordinator(
     coordinator = IdempotencyCoordinator(redis, store, clock=lambda: 0.0)
     pipeline = pipeline_for(coordinator, store=store, ledger=ledger)
     await pipeline.accept(
-        ApiAppContext(1, "app", "研发部", frozenset({category}), allow_market_api_bulk=True),
+        ApiAppContext(1, "app", "研发部", frozenset({category})),
         SendRequest(
             category,
             [f"1380013{index:04d}" for index in range(401)],

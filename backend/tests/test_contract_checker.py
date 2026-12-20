@@ -88,7 +88,6 @@ def test_frequency_override_contract_is_closed_and_explicit() -> None:
     assert schema["properties"] == {
         "verify_per_minute": {"type": "integer", "minimum": 1, "maximum": 100},
         "verify_per_day": {"type": "integer", "minimum": 1, "maximum": 10_000},
-        "market_per_day": {"type": "integer", "minimum": 1, "maximum": 1_000},
     }
     for method in ("post",):
         freq_override = document["paths"]["/api/v1/web/admin/apps"][method]["requestBody"][

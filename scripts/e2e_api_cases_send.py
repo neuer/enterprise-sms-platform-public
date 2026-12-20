@@ -16,7 +16,7 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 from e2e_api_client import _UatClientMixin  # noqa: E402
-from e2e_api_contracts import SHANGHAI, UatFailure, _e2e  # noqa: E402
+from e2e_api_contracts import UatFailure, _e2e  # noqa: E402
 
 
 class _UatSendCasesMixin(_UatClientMixin):
@@ -61,9 +61,9 @@ class _UatSendCasesMixin(_UatClientMixin):
         response = self.api_send(
             "06",
             app="app-iam",
-            category="market",
+            category="notice",
             mobiles=[self.phone(6, 0)],
-            content="类别越权验收回T退订",
+            content="类别越权验收",
             biz_suffix="deny",
         )
         self._expect("06", response, 403, code="CATEGORY_NOT_ALLOWED")
@@ -99,94 +99,81 @@ class _UatSendCasesMixin(_UatClientMixin):
             raise UatFailure("UAT-07 frequency removal mismatch")
 
     def case_08(self) -> None:
-        self._wait_admission_ready_for_volume("08")
-        now = datetime.now(UTC).astimezone(SHANGHAI)
-        window, expected_start = _e2e().closed_market_window(now)
-        previous_window = self.set_config("market_send_window", window)
-        data = self._expect(
+        self._expect(
             "08",
             self.api_send(
                 "08",
-                app="app-mkt",
+                app="app-oa",
                 category="market",
                 mobiles=[self.phone(8, 0)],
-                content="营销窗验收回T退订",
-                biz_suffix="window",
+                content="已下线类别验收",
+                biz_suffix="retired",
             ),
-            200,
+            400,
+            code="INVALID_PARAM",
         )
-        batch_no = data.get("batch_no")
-        scheduled_at = data.get("scheduled_at")
-        try:
-            scheduled = (
-                datetime.fromisoformat(scheduled_at)
-                if isinstance(scheduled_at, str)
-                else None
-            )
-        except ValueError:
-            scheduled = None
-        if (
-            data.get("status") != "scheduled"
-            or data.get("deferred_reason") != "market_window"
-            or scheduled is None
-            or scheduled.tzinfo is None
-            or abs((scheduled - expected_start).total_seconds()) > 1
-            or scheduled <= now
-            or not isinstance(batch_no, str)
-        ):
-            raise UatFailure("UAT-08 market deferral mismatch")
-        cancelled = self._request(
-            self.api,
-            "POST",
-            f"/api/v1/messages/batches/{urllib.parse.quote(batch_no)}/cancel",
-            headers=self._api_key("app-mkt"),
-        )
-        self._expect("08", cancelled, 200)
-        self._put_config("market_send_window", previous_window)
 
     def case_09(self) -> None:
-        source_content = "营" * 70
-        data = self._expect(
-            "09",
-            self.web_send(
-                category="market",
-                mobiles=[self.phone(9, 0)],
-                content=source_content,
-                consent_confirmed=True,
-                is_test=True,
-            ),
-            200,
+        headers = self._bearer("operator01")
+        reference = "11111111-1111-4111-8111-111111111111"
+        retired: tuple[dict[str, object], ...] = (
+            {"category": "market"}, {"is_test": True}, {"is_test": False},
+            {"consent_confirmed": True}, {"import_id": reference},
         )
-        batch_no = data.get("batch_no")
-        if not isinstance(batch_no, str) or data.get("est_segments") != 2:
-            raise UatFailure("UAT-09 acceptance mismatch")
-        call = self.wait_send("09", batch_no)
-        if call.get("content") != source_content + "回T退订":
-            raise UatFailure("UAT-09 unsubscribe suffix missing")
+        for index, fields in enumerate(retired):
+            response = self._request(
+                self.api, "POST", "/api/v1/web/messages/send",
+                payload={
+                    "category": "notice", "content": "旧参数拒绝验收",
+                    "mobiles": [self.phone(9, index)], "biz_id": f"old-{self.run_id}-{index}",
+                    **fields,
+                },
+                headers=headers,
+            )
+            self._expect("09", response, 400, code="INVALID_PARAM")
+            preview = self._request(
+                self.api, "POST", "/api/v1/web/billing/preview",
+                payload={
+                    "category": "notice", "content": "旧参数拒绝验收",
+                    "accepted_count": 1, **fields,
+                },
+                headers=headers,
+            )
+            self._expect("09", preview, 400, code="INVALID_PARAM")
+        root = "/api/v1/web/messages/import"
+        for method, path in (
+            ("POST", root), ("GET", f"{root}/{reference}"),
+            ("GET", f"{root}/{reference}/invalid-file"),
+        ):
+            self._expect("09", self._request(self.api, method, path, headers=headers), 404)
 
     def case_10(self) -> None:
-        denied = self.web_send(
-            category="market",
-            mobiles=[self.phone(10, 0)],
-            content="营销同意验收回T退订",
-            consent_confirmed=False,
-            is_test=True,
-        )
-        self._expect("10", denied, 422, code="CONSENT_REQUIRED")
+        self._wait_admission_ready_for_volume("10")
+        for length, expected in ((70, 1), (71, 2)):
+            preview = self._expect(
+                "10",
+                self._request(
+                    self.api, "POST", "/api/v1/web/billing/preview",
+                    payload={"category": "notice", "accepted_count": 1, "content": "通" * length},
+                    headers=self._bearer("operator01"),
+                ),
+                200,
+            )
+            if (
+                preview.get("quota_cost") != expected
+                or preview.get("final_content") != "通" * length
+            ):
+                raise UatFailure("UAT-10 notice preview mismatch")
         accepted = self._expect(
             "10",
-            self.web_send(
-                category="market",
-                mobiles=[self.phone(10, 1)],
-                content="营销同意验收回T退订",
-                consent_confirmed=True,
-                is_test=True,
-            ),
+            self.web_send(category="notice", mobiles=[self.phone(10, 1)], content="通" * 71),
             200,
         )
         batch_no = accepted.get("batch_no")
-        if not isinstance(batch_no, str):
-            raise UatFailure("UAT-10 batch missing")
+        if not isinstance(batch_no, str) or accepted.get("est_segments") != 2:
+            raise UatFailure("UAT-10 notice acceptance mismatch")
+        if self.wait_send("10", batch_no).get("content") != "通" * 71:
+            raise UatFailure("UAT-10 notice content changed")
         response = self._request(
             self.api,
             "GET",
@@ -207,30 +194,27 @@ class _UatSendCasesMixin(_UatClientMixin):
             else []
         )
         if not matched or not isinstance(matched[0].get("after_val"), dict):
-            raise UatFailure("UAT-10 consent audit missing")
+            raise UatFailure("UAT-10 notice audit missing")
         after = matched[0]["after_val"]
         serialized_after = json.dumps(after, ensure_ascii=False, sort_keys=True)
         if (
-            set(after) != {"batch_no", "phone_count", "consent_confirmed"}
+            set(after) != {"batch_no", "phone_count"}
             or after.get("batch_no") != batch_no
             or after.get("phone_count") != 1
-            or after.get("consent_confirmed") is not True
             or re.search(r"(?<!\d)1\d{10}(?!\d)", serialized_after) is not None
         ):
-            raise UatFailure("UAT-10 consent audit mismatch")
+            raise UatFailure("UAT-10 notice audit mismatch")
 
     def case_11(self) -> None:
-        # 独立分片也必须等真实 OPEN，不能依赖前一个营销场景预热。
+        # 独立分片也必须等真实 OPEN，不能依赖前一个发送场景预热。
         self.login("operator01")
         self._wait_admission_ready_for_volume("11")
         data = self._expect(
             "11",
             self.web_send(
-                category="market",
-                mobiles=[self.phone(11, index) for index in range(60)],
-                content="审批阈值验收回T退订",
-                consent_confirmed=True,
-                is_test=False,
+                category="notice",
+                mobiles=[self.phone(11, index) for index in range(100)],
+                content="审批阈值验收",
             ),
             200,
         )
@@ -276,17 +260,15 @@ class _UatSendCasesMixin(_UatClientMixin):
         # 登录可能等待认证准入；完成后复用隔离 UAT 的发送准备逻辑。
         self.login("operator01")
         self._wait_admission_ready_for_volume("12")
-        self.set_config("market_approval_threshold", "1")
+        self.set_config("approval_threshold", "1")
         quota_key = self._quota_key(0, self._today())
         before = self._probe().redis_int(quota_key)
         data = self._expect(
             "12",
             self.web_send(
-                category="market",
+                category="notice",
                 mobiles=[self.phone(12, 0)],
-                content="审批过期验收回T退订",
-                consent_confirmed=True,
-                is_test=False,
+                content="审批过期验收",
             ),
             200,
         )

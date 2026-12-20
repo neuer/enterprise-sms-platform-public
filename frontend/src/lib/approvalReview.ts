@@ -1,5 +1,5 @@
 import type { ApprovalListItem, DecisionOutcome } from "../api/approvals"
-import type { Category } from "../api/webMessages"
+import type { ApprovalCategory as Category } from "../api/approvals"
 import { formatDateTime } from "./time"
 
 export const APPROVAL_REASON_MAX = 256
@@ -49,9 +49,7 @@ export function previewDecision(item: ApprovalListItem, schedule: string): strin
 
 export function outcomeText(outcome: DecisionOutcome, lane: string): string {
   if (outcome.batch_status === "scheduled") {
-    return outcome.deferred_reason === "market_window"
-      ? "当前处于营销时间窗外，批次已改派为定时发送"
-      : "批次已进入定时发送计划"
+    return "批次已进入定时发送计划"
   }
   if (outcome.batch_status === "queued") return `批次已进入发送队列（${lane}）`
   return "批次已受理进入发送流程"

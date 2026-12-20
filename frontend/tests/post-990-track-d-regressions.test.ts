@@ -508,7 +508,6 @@ describe("Track D 回归：登出与会话退役在途写操作不误弹「会�
       recipient_limit_per_min: 1000,
       segment_limit_per_min: 1000,
       max_in_flight_chunks: 50,
-      allow_market_api_bulk: false,
       blacklist_check: true,
       freq_override: null,
       allowed_ips: ["10.0.0.0/8"],

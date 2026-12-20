@@ -640,7 +640,7 @@ async def test_cancelled_apply_rows_marks_reservation_uncertain_under_shield(
             "verify",
             app_id=7,
             items=(FrequencyDecisionItem(digest, {1: digest}),),
-            limits=FrequencyLimits(1, 5, 1),
+            limits=FrequencyLimits(1, 5),
             now=now,
         )
     else:

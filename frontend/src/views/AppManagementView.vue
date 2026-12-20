@@ -3,7 +3,6 @@ import { ElMessage } from "element-plus"
 import { computed, h, onMounted, ref, type VNode } from "vue"
 
 import { listConfigs } from "../api/admin"
-import type { ManagedApp } from "../api/apps"
 import AdminStepUpDialog from "../components/AdminStepUpDialog.vue"
 import ApiDemoDialog from "../components/ApiDemoDialog.vue"
 import AppDetailDrawer from "../components/AppDetailDrawer.vue"
@@ -12,13 +11,17 @@ import FilterSeg from "../components/FilterSeg.vue"
 import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import { useLatestRead } from "../composables/useLatestRead"
 import { isSessionAbortError, onSessionClearing } from "../composables/useSessionGenerationGuard"
-import { CATEGORY_OPTIONS, type MessageCategory } from "../lib/labels"
+import { CATEGORY_LABELS } from "../lib/labels"
+import type { ManagedApp } from "../api/apps"
 import AppListTable from "./apps/AppListTable.vue"
 import { useAppManagement } from "./apps/useAppManagement"
 
+type MessageCategory = ManagedApp["allowed_categories"][number]
+
 const CATEGORY_FILTERS: { label: string; value: MessageCategory | "all" }[] = [
   { label: "全部", value: "all" },
-  ...CATEGORY_OPTIONS,
+  { label: CATEGORY_LABELS.verify, value: "verify" },
+  { label: CATEGORY_LABELS.notice, value: "notice" },
 ]
 
 const STATUS_FILTERS: { label: string; value: "all" | "1" | "0" }[] = [

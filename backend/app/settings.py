@@ -165,7 +165,6 @@ class Settings(BaseSettings):
     metrics_allowed_cidrs: str = "127.0.0.1/32,::1/128"
     metrics_collection_timeout_seconds: float = 2.0
     metrics_snapshot_ttl_seconds: float = 15.0
-    import_storage_dir: Path = Path("/var/lib/sms/imports")
     export_storage_dir: Path = Path("/var/lib/sms/exports")
     raw_spill_dir: Path = Path("/var/lib/sms/raw-spill")
     raw_spill_max_total_bytes: int = 512 * 1024 * 1024

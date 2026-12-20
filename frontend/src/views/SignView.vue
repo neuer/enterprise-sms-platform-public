@@ -326,7 +326,7 @@ onMounted(load)
           <p>平台保存：{{ bareName }} <small>（裸名称，全局唯一）</small></p>
           <p class="sign-preview-text">下发与计费：【{{ bareName }}】</p>
           <small class="sign-proof-hint"
-            >计入每条计费长度 +{{ billingChars }} 字（含方括号）· 最终内容含签名与退订语 ≤70 字计 1 条</small
+            >计入每条计费长度 +{{ billingChars }} 字（含方括号）· 最终内容含签名 ≤70 字计 1 条</small
           >
         </template>
         <p v-else class="sign-preview-text">输入名称后实时预览规范化结果</p>

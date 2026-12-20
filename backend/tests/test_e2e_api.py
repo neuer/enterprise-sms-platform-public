@@ -8,10 +8,9 @@ import re
 import sys
 import time
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
-from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -33,7 +32,6 @@ from e2e_api import (  # noqa: E402
 )
 
 CONFIG_REVISION = "2026-01-01T00:00:00+00:00"
-RESTORE_REVISION = "2026-01-01T00:00:01+00:00"
 E2E_MODULE_PARTS = (
     "e2e_api_contracts.py",
     "e2e_api_client.py",
@@ -789,8 +787,8 @@ def test_approval_expiration_case_waits_for_alert_after_expired_state_is_visible
     batch_no = "b" * 32
     api = FakeHttp(
         [
-            config_rows("market_approval_threshold", "50"),
-            config_rows("market_approval_threshold", "50"),
+            config_rows("approval_threshold", "100"),
+            config_rows("approval_threshold", "100"),
             HttpResponse(200, {"token": "config-grant"}),
             HttpResponse(200, []),
             HttpResponse(
@@ -888,8 +886,8 @@ def test_approval_expiration_case_requires_reserve_refund_and_alert(
     batch_no = "b" * 32
     http = FakeHttp(
         [
-            config_rows("market_approval_threshold", "50"),
-            config_rows("market_approval_threshold", "50"),
+            config_rows("approval_threshold", "100"),
+            config_rows("approval_threshold", "100"),
             HttpResponse(200, {"token": "config-grant"}),
             HttpResponse(200, []),
             HttpResponse(
@@ -932,106 +930,35 @@ def test_approval_expiration_case_requires_reserve_refund_and_alert(
             suite.case_12()
 
 
-def test_market_window_is_outside_now_and_returns_exact_next_start() -> None:
-    shanghai = ZoneInfo("Asia/Shanghai")
-    now = datetime(2026, 7, 12, 21, 30, 20, tzinfo=shanghai)
-
-    window, expected = e2e_api.closed_market_window(now)
-
-    assert window == "21:32-21:33"
-    assert expected == datetime(2026, 7, 12, 21, 32, tzinfo=shanghai)
-
-    rollover = datetime(2026, 7, 12, 23, 58, tzinfo=shanghai)
-    window, expected = e2e_api.closed_market_window(rollover)
-    assert window == "00:00-00:01"
-    assert expected == datetime(2026, 7, 13, 0, 0, tzinfo=shanghai)
-
-
-def test_case08_restores_original_market_window_before_case09(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    shanghai = ZoneInfo("Asia/Shanghai")
-    expected_start = (datetime.now(shanghai) + timedelta(minutes=2)).replace(
-        second=0,
-        microsecond=0,
-    )
-    expected_end = expected_start + timedelta(minutes=1)
-    window = (
-        f"{expected_start.hour:02d}:{expected_start.minute:02d}-"
-        f"{expected_end.hour:02d}:{expected_end.minute:02d}"
-    )
-    previous = "07:13-19:47"
+def test_retired_api_and_web_cases_exercise_negative_contracts() -> None:
     http = FakeHttp(
-        [
-            HttpResponse(503, {"code": "DEPENDENCY_UNAVAILABLE"}),
-            config_rows("market_send_window", previous),
-            config_rows("market_send_window", previous),
-            HttpResponse(200, {"token": "initial-grant"}),
-            HttpResponse(200, []),
-            HttpResponse(
-                200,
-                {
-                    "batch_no": "b" * 32,
-                    "status": "scheduled",
-                    "deferred_reason": "market_window",
-                    "scheduled_at": expected_start.isoformat(),
-                },
-            ),
-            HttpResponse(200, {}),
-            config_rows("market_send_window", window, RESTORE_REVISION),
-            HttpResponse(200, {"token": "restore-grant"}),
-            HttpResponse(200, []),
-            config_rows("market_send_window", previous, RESTORE_REVISION),
-            HttpResponse(200, {"token": "cleanup-grant"}),
-            HttpResponse(200, []),
-        ]
+        [HttpResponse(400, {"code": "INVALID_PARAM"}) for _ in range(11)]
+        + [HttpResponse(404, {}) for _ in range(3)]
     )
-    class ReadyAdmissionProbe:
-        def psql_value(self, _sql: str, **_variables: str) -> str:
-            return "ready"
-
-    suite = UatSuite(
-        http,
-        None,
-        {"app-mkt": "memory-key", "app-iam": "memory-key"},
-        probe=ReadyAdmissionProbe(),  # type: ignore[arg-type]
-        run_id="fixed-run",
+    suite = UatSuite(http, None, {"app-oa": "memory-key"}, run_id="fixed-run")
+    suite._tokens["operator01"] = "synthetic-token"
+    suite.case_08()
+    suite.case_09()
+    payload = http.calls[0][1]["payload"]
+    assert isinstance(payload, dict) and payload["category"] == "market"
+    assert http.calls[0][1]["headers"] == {"X-Api-Key": "memory-key"}
+    assert [call[0][0] for call in http.calls[-3:]] == ["POST", "GET", "GET"]
+    path = http.calls[-1][0][1]
+    assert isinstance(path, str) and path.endswith("/invalid-file")
+    fields: tuple[tuple[str, object], ...] = (
+        ("category", "market"),
+        ("is_test", True),
+        ("is_test", False),
+        ("consent_confirmed", True),
+        ("import_id", "11111111-1111-4111-8111-111111111111"),
     )
-    suite.admission_snapshot_ttl_s = 0
-    suite._tokens["admin01"] = "memory-token"
-    monkeypatch.setattr(
-        e2e_api,
-        "closed_market_window",
-        lambda _now: (window, expected_start),
-    )
-    events: list[str] = []
-
-    def case09() -> None:
-        latest_config = [call for call in http.calls if call[0][1] == "/api/v1/web/admin/configs"][
-            -1
-        ]
-        assert latest_config[1]["payload"] == {
-            "items": [{"key": "market_send_window", "value": previous,
-                       "expected_updated_at": RESTORE_REVISION}]
-        }
-        events.append("case09")
-
-    suite.case_09 = case09  # type: ignore[method-assign]
-
-    suite.run(("08", "09"))
-
-    config_calls = [call for call in http.calls
-                    if call[0][:2] == ("PUT", "/api/v1/web/admin/configs")]
-    assert config_calls[0][1]["payload"] == {
-        "items": [{"key": "market_send_window", "value": window,
-                   "expected_updated_at": CONFIG_REVISION}]
-    }
-    assert config_calls[1][1]["payload"] == {
-        "items": [{"key": "market_send_window", "value": previous,
-                       "expected_updated_at": RESTORE_REVISION}]
-    }
-    assert events == ["case09"]
-    assert suite.rollback.restore() == ()
+    for index, (field, value) in enumerate(fields):
+        for offset, route in enumerate(("messages/send", "billing/preview")):
+            args, kwargs = http.calls[1 + 2 * index + offset]
+            assert args[:2] == ("POST", f"/api/v1/web/{route}")
+            body = kwargs["payload"]
+            assert isinstance(body, dict) and body[field] == value
+    assert not http.responses
 
 
 def test_safe_stat_snapshot_roundtrip() -> None:
@@ -1314,8 +1241,7 @@ def test_web_send_fixture_biz_id_cannot_collide_with_phone_detection(
     suite._tokens["operator01"] = "synthetic-token"
     monkeypatch.setattr(e2e_api, "uuid4", lambda: UUID(hex=nonce))
     suite.web_send(
-        category="market", mobiles=[suite.phone(9, 0)], content="合成内容",
-        consent_confirmed=True, is_test=True,
+        category="notice", mobiles=[suite.phone(9, 0)], content="合成内容",
     )
     payload = http.calls[0][1]["payload"]
     assert isinstance(payload, dict)

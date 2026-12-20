@@ -55,7 +55,7 @@ def _load_keys() -> dict[str, str]:
     if not raw_path:
         raise RuntimeError("PERF_KEYS_FILE is required")
     value: object = json.loads(Path(raw_path).read_text(encoding="utf-8"))
-    required = {"app-iam", "app-oa", "app-mkt"}
+    required = {"app-iam", "app-oa"}
     if not isinstance(value, dict) or not required.issubset(value):
         raise RuntimeError("PERF_KEYS_FILE is incomplete")
     if any(not isinstance(value[name], str) or not value[name] for name in required):
@@ -98,10 +98,6 @@ class SmsAllDayUser(HttpUser):
     def verify(self) -> None:
         self._send("app-iam", "verify", "验证码123456")
 
-    @task(3)
+    @task(8)
     def notice(self) -> None:
         self._send("app-oa", "notice", "全日性能验收通知")
-
-    @task(5)
-    def market(self) -> None:
-        self._send("app-mkt", "market", "全日性能验收活动回T退订")

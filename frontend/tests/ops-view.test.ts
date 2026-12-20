@@ -622,6 +622,45 @@ describe("统一运维中心", () => {
     vi.unstubAllGlobals()
   })
 
+  it("历史营销及试发分片保留事实处置，关闭新批次重发", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        response({
+          items: [
+            {
+              chunk_id: 7,
+              batch_no: "old",
+              custom_id: "legacy",
+              phone_count: 1,
+              vendor_code: null,
+              uncertain_since: "2026-07-12T08:00:00+08:00",
+              age_seconds: 260000,
+              status: "unknown_terminal",
+              resend_supported: false,
+              resolution_id: null,
+              resolution_action: null,
+              resolution_state: null,
+              proposer_account_id: null,
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 20,
+        }),
+      ),
+    )
+    const wrapper = await mountOps({ tab: "uncertain" })
+    try {
+      await flushPromises()
+      expect(wrapper.text()).toContain("保持未知")
+      expect(wrapper.text()).not.toContain("新批次重发")
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it("保守终态分片可提出并确认双人处置，且不把旧分片改回待发送", async () => {
     const fetch = vi.fn(async (input: string, init?: RequestInit) => {
       const url = String(input)
@@ -637,6 +676,7 @@ describe("统一运维中心", () => {
               uncertain_since: "2026-07-12T08:00:00+08:00",
               age_seconds: 260000,
               status: "unknown_terminal",
+              resend_supported: true,
               resolution_id: null,
               resolution_action: null,
               resolution_state: null,

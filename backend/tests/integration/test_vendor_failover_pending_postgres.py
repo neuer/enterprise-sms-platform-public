@@ -655,7 +655,7 @@ async def test_next_vendor_requires_category_and_adapter_match() -> None:
         await _prepare_db(engine)
         app_id = await _insert_app(engine, nonce)
         batch_id, chunk_id = await _seed_chunk(
-            engine, app_id=app_id, nonce=nonce, index=1, category="market"
+            engine, app_id=app_id, nonce=nonce, index=1, category="verify"
         )
         batch_ids.append(batch_id)
         chunk_ids.append(chunk_id)

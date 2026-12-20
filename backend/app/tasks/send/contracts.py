@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
 from enum import StrEnum
 from typing import Literal, Protocol
 
@@ -130,7 +129,6 @@ class ChunkTaskResult:
 
     processed: int
     outcome: SubmitOutcome | None
-    next_attempt_at: datetime | None = None
 
 
 def chunk_result_metrics(result: ChunkTaskResult) -> dict[str, int]:

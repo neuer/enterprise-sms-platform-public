@@ -48,7 +48,7 @@ def _app_config() -> AppCreateRequest:
     """在终端收集应用的非凭据策略。"""
     name = input("业务应用名：").strip()
     dept = input("所属部门：").strip()
-    categories = input("允许的短信类别（verify、notice、market，逗号分隔）：")
+    categories = input("允许的短信类别（verify、notice，逗号分隔）：")
     allowed_ips = input("业务系统来源 IP 或 CIDR（逗号分隔）：")
     quota = int(input("每天允许的计费条数：").strip())
     if quota <= 0 or not allowed_ips.strip():
