@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+import pytest
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
@@ -14,6 +15,7 @@ from app.core.errors import (
     api_error_handler,
     validation_error_handler,
 )
+from app.core.query_bounds import PAGE_MAX, SIGNED_BIGINT_MAX
 from app.services.reply_query import ReplyItem, ReplyNotFound, ReplyPage
 
 
@@ -164,6 +166,34 @@ def test_optout_missing_reply_returns_not_found() -> None:
     )
     assert response.status_code == 404
     assert response.json()["code"] == "NOT_FOUND"
+
+
+@pytest.mark.parametrize("page", [PAGE_MAX + 1, 2**63])
+def test_reply_page_bounds_reject_before_read_or_audit(page: int) -> None:
+    service = FakeService()
+    auditor = FakeAuditor()
+    response = client(service, "admin", auditor).post(
+        "/api/v1/web/replies", headers={"Authorization": "Bearer jwt"}, json={"page": page}
+    )
+    assert response.status_code == 400
+    assert response.json()["code"] == "INVALID_PARAM"
+    assert service.list_calls == auditor.calls == []
+
+
+def test_reply_id_and_page_allow_database_limits_but_reject_overflow() -> None:
+    service = FakeService()
+    http = client(service, "operator")
+    headers = {"Authorization": "Bearer jwt"}
+    path = "/api/v1/web/replies"
+    assert http.post(path, headers=headers, json={"page": PAGE_MAX}).status_code == 200
+    for value in (0, -1, SIGNED_BIGINT_MAX + 1):
+        response = http.post(f"{path}/{value}/blacklist", headers=headers)
+        assert response.status_code == 400
+        assert response.json()["code"] == "INVALID_PARAM"
+    assert not service.optout_calls
+    response = http.post(f"{path}/{SIGNED_BIGINT_MAX}/blacklist", headers=headers)
+    assert response.status_code == 200
+    assert service.optout_calls[0]["reply_id"] == SIGNED_BIGINT_MAX
 
 
 def test_blacklist_endpoint_is_audited() -> None:

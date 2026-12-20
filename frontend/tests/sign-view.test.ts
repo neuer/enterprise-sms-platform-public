@@ -271,6 +271,31 @@ describe("签名管理", () => {
     vi.unstubAllGlobals()
   })
 
+  it("签名按 Unicode 码点计数，带外括号粘贴时只提交裸名称", async () => {
+    const name = "𠮷".repeat(20)
+    const fetchMock = mockFetch([pendingSign])
+    const pinia = applyRole("admin")
+    const wrapper = mount(SignView, { attachTo: document.body, global: { plugins: [pinia, ElementPlus] } })
+    await flushPromises()
+    try {
+      await wrapper.get("[data-testid='new-sign']").trigger("click")
+      await flushPromises()
+      const input = document.querySelector(".el-drawer input") as HTMLInputElement
+      expect(input.hasAttribute("maxlength")).toBe(false)
+      input.value = "【" + name + "】"
+      input.dispatchEvent(new Event("input"))
+      await flushPromises()
+      expect(document.body.textContent).toContain("+22 字")
+      ;(document.querySelector("[data-testid='sign-submit']") as HTMLElement).click()
+      await flushPromises()
+      const write = fetchMock.mock.calls.find(([, init]) => (init as RequestInit)?.method === "POST")
+      expect(JSON.parse(String(write?.[1].body))).toEqual({ name })
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it("名称为空或含方括号时不发起提交请求", async () => {
     const fetchMock = mockFetch([pendingSign])
     const warning = vi.spyOn(ElMessage, "warning").mockImplementation(() => ({ close: () => undefined }))
@@ -285,6 +310,20 @@ describe("签名管理", () => {
     expect(warning).toHaveBeenCalledWith("请填写签名名称")
 
     const input = document.querySelector(".el-drawer input") as HTMLInputElement
+    input.value = "【】"
+    input.dispatchEvent(new Event("input"))
+    await flushPromises()
+    ;(document.querySelector("[data-testid='sign-submit']") as HTMLElement).click()
+    await flushPromises()
+    expect(warning).toHaveBeenLastCalledWith("请填写签名名称")
+
+    input.value = "𠮷".repeat(21)
+    input.dispatchEvent(new Event("input"))
+    await flushPromises()
+    ;(document.querySelector("[data-testid='sign-submit']") as HTMLElement).click()
+    await flushPromises()
+    expect(warning).toHaveBeenLastCalledWith("签名名称不能超过 20 字")
+
     input.value = "青鸾】平台"
     input.dispatchEvent(new Event("input"))
     await flushPromises()

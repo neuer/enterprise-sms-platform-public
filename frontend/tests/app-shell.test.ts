@@ -1,3 +1,4 @@
+import { ElButton } from "element-plus"
 import { flushPromises, mount } from "@vue/test-utils"
 import { createPinia } from "pinia"
 import { createMemoryHistory, createRouter } from "vue-router"
@@ -66,7 +67,10 @@ describe("应用骨架", () => {
     )
     const router = createRouter({
       history: createMemoryHistory(),
-      routes: [{ path: "/batches", component: { template: "<div />" } }],
+      routes: [
+        { path: "/batches", component: { template: "<div />" } },
+        { path: "/:pathMatch(.*)*", component: { template: "<div />" } },
+      ],
     })
     const pinia = createPinia()
     useSessionStore(pinia).apply("jwt", {
@@ -80,7 +84,7 @@ describe("应用骨架", () => {
     })
     await router.push("/batches")
     await router.isReady()
-    const wrapper = mount(App, { global: { plugins: [pinia, router] } })
+    const wrapper = mount(App, { global: { plugins: [pinia, router, ElButton] } })
     await flushPromises()
     await vi.advanceTimersByTimeAsync(120_000)
     expect(getBalance).not.toHaveBeenCalled()
@@ -111,7 +115,7 @@ describe("应用骨架", () => {
     await router.push("/apps")
     await router.isReady()
 
-    const wrapper = mount(App, { global: { plugins: [pinia, router] } })
+    const wrapper = mount(App, { global: { plugins: [pinia, router, ElButton] } })
     await flushPromises()
 
     expect(getBalance).toHaveBeenCalledTimes(1)
@@ -145,7 +149,7 @@ describe("应用骨架", () => {
     await router.push("/apps")
     await router.isReady()
 
-    const wrapper = mount(App, { global: { plugins: [pinia, router] } })
+    const wrapper = mount(App, { global: { plugins: [pinia, router, ElButton] } })
     try {
       await flushPromises()
       expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" })
@@ -184,7 +188,7 @@ describe("应用骨架", () => {
     await router.push("/dashboard")
     await router.isReady()
 
-    const wrapper = mount(App, { global: { plugins: [pinia, router] } })
+    const wrapper = mount(App, { global: { plugins: [pinia, router, ElButton] } })
     await flushPromises()
 
     expect(getBalance).not.toHaveBeenCalled()
@@ -223,7 +227,7 @@ describe("应用骨架", () => {
       dept: "平台技术部",
       role: "admin",
     })
-    const wrapper = mount(App, { global: { plugins: [pinia, router] } })
+    const wrapper = mount(App, { global: { plugins: [pinia, router, ElButton] } })
 
     expect(wrapper.get("[data-testid='brand']").text()).toContain("青鸾")
     expect(wrapper.get("nav").text()).toContain("仪表盘")
@@ -255,7 +259,7 @@ describe("应用骨架", () => {
     await router.push("/")
     await router.isReady()
 
-    const wrapper = mount(App, { global: { plugins: [pinia, router] } })
+    const wrapper = mount(App, { global: { plugins: [pinia, router, ElButton] } })
     const navigation = wrapper.get("nav").text()
     expect(navigation).toContain("统计报表")
     expect(navigation).toContain("批次列表")
@@ -287,7 +291,7 @@ describe("应用骨架", () => {
     await router.push("/")
     await router.isReady()
 
-    const wrapper = mount(App, { global: { plugins: [pinia, router] } })
+    const wrapper = mount(App, { global: { plugins: [pinia, router, ElButton] } })
     const navigation = wrapper.get("nav").text()
     expect(navigation).toContain("审批中心")
     expect(navigation).toContain("模板管理")
@@ -328,7 +332,7 @@ describe("应用骨架", () => {
     await router.push("/")
     await router.isReady()
 
-    const wrapper = mount(App, { global: { plugins: [pinia, router] } })
+    const wrapper = mount(App, { global: { plugins: [pinia, router, ElButton] } })
     await flushPromises()
 
     const badge = wrapper.get("a[href='/approvals'] .nav-badge")
@@ -374,7 +378,7 @@ describe("应用骨架", () => {
     await router.push("/approvals")
     await router.isReady()
 
-    const wrapper = mount(App, { global: { plugins: [pinia, router] } })
+    const wrapper = mount(App, { global: { plugins: [pinia, router, ElButton] } })
     await flushPromises()
     const badgeCalls = () => fetch.mock.calls.filter(([url]) => String(url).includes("/web/approvals?")).length
 
@@ -414,7 +418,7 @@ describe("应用骨架", () => {
     await router.push("/dashboard")
     await router.isReady()
 
-    const wrapper = mount(App, { attachTo: document.body, global: { plugins: [pinia, router] } })
+    const wrapper = mount(App, { attachTo: document.body, global: { plugins: [pinia, router, ElButton] } })
     const toggle = wrapper.get("[data-testid='navigation-toggle']")
     expect(wrapper.get("a[href='/dashboard']").attributes("aria-current")).toBe("page")
 
@@ -463,7 +467,7 @@ describe("应用骨架", () => {
     })
     await router.push("/dashboard")
     await router.isReady()
-    const wrapper = mount(App, { attachTo: document.body, global: { plugins: [pinia, router] } })
+    const wrapper = mount(App, { attachTo: document.body, global: { plugins: [pinia, router, ElButton] } })
     try {
       await wrapper.get("[data-testid='navigation-toggle']").trigger("click")
       await flushPromises()
@@ -524,7 +528,10 @@ describe("应用骨架", () => {
     }))
     const router = createRouter({
       history: createMemoryHistory(),
-      routes: [{ path: "/dashboard", component: { template: "<main><h1>仪表盘</h1></main>" } }],
+      routes: [
+        { path: "/dashboard", component: { template: "<main><h1>仪表盘</h1></main>" } },
+        { path: "/:pathMatch(.*)*", component: { template: "<div />" } },
+      ],
     })
     const pinia = createPinia()
     useSessionStore(pinia).apply("jwt", {
@@ -538,7 +545,7 @@ describe("应用骨架", () => {
     })
     await router.push("/dashboard")
     await router.isReady()
-    const wrapper = mount(App, { attachTo: document.body, global: { plugins: [pinia, router] } })
+    const wrapper = mount(App, { attachTo: document.body, global: { plugins: [pinia, router, ElButton] } })
     try {
       const close = wrapper.get("[data-testid='navigation-close']").element as HTMLElement
       const rect = close.getBoundingClientRect()
@@ -581,7 +588,7 @@ describe("应用骨架", () => {
     })
     await router.push("/dashboard")
     await router.isReady()
-    const wrapper = mount(App, { global: { plugins: [pinia, router] } })
+    const wrapper = mount(App, { global: { plugins: [pinia, router, ElButton] } })
 
     session.clear()
     window.dispatchEvent(new Event("sms:unauthorized"))
@@ -614,7 +621,7 @@ describe("应用骨架", () => {
     })
     await router.push("/dashboard")
     await router.isReady()
-    const wrapper = mount(App, { global: { plugins: [pinia, router] } })
+    const wrapper = mount(App, { global: { plugins: [pinia, router, ElButton] } })
 
     window.dispatchEvent(
       new StorageEvent("storage", { key: SESSION_CLEAR_SIGNAL_KEY, newValue: retireSignal(session) }),
@@ -661,7 +668,7 @@ describe("应用骨架", () => {
     vi.stubGlobal("fetch", fetch)
     await router.push("/dashboard")
     await router.isReady()
-    const wrapper = mount(App, { global: { plugins: [pinia, router] } })
+    const wrapper = mount(App, { global: { plugins: [pinia, router, ElButton] } })
     const { authorizedFetch } = await import("../src/api/client")
     const pending = authorizedFetch("/api/v1/web/reports/dashboard", { method: "GET" })
     const assertion = expect(pending).rejects.toThrow("会话已切换")
@@ -700,7 +707,7 @@ describe("应用骨架", () => {
     vi.spyOn(session, "revalidateOnResume").mockResolvedValue(false)
     await router.push("/dashboard")
     await router.isReady()
-    const wrapper = mount(App, { global: { plugins: [pinia, router] } })
+    const wrapper = mount(App, { global: { plugins: [pinia, router, ElButton] } })
 
     const persisted = new Event("pageshow")
     Object.defineProperty(persisted, "persisted", { value: true })
@@ -751,7 +758,7 @@ describe("应用骨架", () => {
     await router.push("/dashboard")
     await router.isReady()
     const wrapper = mount(App, {
-      global: { plugins: [pinia, router], stubs: { DailyPasswordChangeDialog } },
+      global: { plugins: [pinia, router, ElButton], stubs: { DailyPasswordChangeDialog } },
     })
 
     expect(wrapper.find("[data-testid='change-password']").exists()).toBe(true)
@@ -791,7 +798,7 @@ describe("应用骨架", () => {
     await router.push("/login")
     await router.isReady()
 
-    const wrapper = mount(App, { global: { plugins: [createPinia(), router] } })
+    const wrapper = mount(App, { global: { plugins: [createPinia(), router, ElButton] } })
 
     expect(wrapper.get("[data-testid='login-page']").text()).toBe("登录")
     expect(wrapper.find("nav").exists()).toBe(false)
@@ -823,7 +830,7 @@ describe("应用骨架", () => {
     )
     await router.push("/dashboard")
     await router.isReady()
-    const wrapper = mount(App, { global: { plugins: [pinia, router] } })
+    const wrapper = mount(App, { global: { plugins: [pinia, router, ElButton] } })
 
     await wrapper.get("[data-testid='logout']").trigger("click")
     await flushPromises()

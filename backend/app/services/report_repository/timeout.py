@@ -90,7 +90,7 @@ class _SqlReportTimeoutMixin(SqlRepositoryBase):
                       WHERE EXISTS (
                         SELECT 1
                         FROM sms_message m
-                        JOIN sms_chunk c ON c.id=m.chunk_id
+                        JOIN sms_chunk c ON c.id=m.chunk_id AND c.batch_id=m.batch_id
                         WHERE m.batch_id=b.id
                           AND m.status='sent'
                           AND c.submitted_at < now() - make_interval(hours=>:hours)
@@ -128,7 +128,7 @@ class _SqlReportTimeoutMixin(SqlRepositoryBase):
                     WHERE EXISTS (
                       SELECT 1
                       FROM sms_message m
-                      JOIN sms_chunk c ON c.id=m.chunk_id
+                      JOIN sms_chunk c ON c.id=m.chunk_id AND c.batch_id=m.batch_id
                       WHERE m.batch_id=b.id
                         AND m.status='sent'
                         AND c.submitted_at < now() - make_interval(hours=>:hours)
@@ -211,7 +211,7 @@ class _SqlReportTimeoutMixin(SqlRepositoryBase):
                 SELECT EXISTS (
                   SELECT 1
                   FROM sms_message m
-                  JOIN sms_chunk c ON c.id=m.chunk_id
+                  JOIN sms_chunk c ON c.id=m.chunk_id AND c.batch_id=m.batch_id
                   WHERE m.batch_id=:batch_id
                     AND m.status='sent'
                     AND c.submitted_at < now() - make_interval(hours=>:hours)

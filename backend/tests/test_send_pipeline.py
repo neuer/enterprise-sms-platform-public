@@ -1507,6 +1507,63 @@ async def test_web_idempotency_isolates_different_accounts_with_same_biz_id() ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("instant", ["0001-01-01T00:00:00+08:00", "9999-12-31T23:59:59-08:00"])
+async def test_unrepresentable_schedule_fails_before_idempotency_claim(instant: str) -> None:
+    ledger = FakeUsageLedger()
+    pipeline = SendPipeline(
+        usage_ledger=ledger,
+        store=FakeStore(),
+        idempotency=FakeIdempotency(),
+        crypto=crypto(),
+        publisher=FakePublisher(),
+        config=PipelineConfig(),
+    )
+    app = ApiAppContext(1, "app", "研发部", frozenset({"notice"}))
+    with pytest.raises(ValueError, match="scheduled_at"):
+        await pipeline.accept(
+            app,
+            SendRequest(
+                "notice",
+                ["13800138000"],
+                content="通知",
+                scheduled_at=datetime.fromisoformat(instant),
+                biz_id="extreme-time",
+            ),
+        )
+    assert not ledger.started
+
+
+@pytest.mark.asyncio
+async def test_initial_accept_checks_final_market_window_before_reservation() -> None:
+    store = FakeStore()
+    ledger = FakeUsageLedger()
+    pipeline = SendPipeline(
+        usage_ledger=ledger,
+        store=store,
+        idempotency=FakeIdempotency(),
+        crypto=crypto(),
+        publisher=FakePublisher(),
+        config=PipelineConfig(max_schedule_ahead_days=1),
+        clock=lambda: datetime(2026, 7, 11, 14, 0, tzinfo=UTC),
+    )
+    app = ApiAppContext(1, "app", "研发部", frozenset({"market"}))
+    # 当地时间 22:00 申请次日 21:00，实际要到第三天 08:00 才能下发。
+    with pytest.raises(ValueError, match="不能超过"):
+        await pipeline.accept(
+            app,
+            SendRequest(
+                "market",
+                ["13800138000"],
+                content="营销通知",
+                scheduled_at=datetime(2026, 7, 12, 13, 0, tzinfo=UTC),
+                biz_id="window-crosses-limit",
+            ),
+        )
+    assert not store.commands
+    assert not ledger.started
+
+
+@pytest.mark.asyncio
 async def test_initial_accept_rejects_past_or_beyond_max_schedule_window() -> None:
     pipeline = SendPipeline(
         usage_ledger=FakeUsageLedger(),

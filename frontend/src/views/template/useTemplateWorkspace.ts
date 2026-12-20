@@ -18,6 +18,7 @@ import { contentPlaceholders, vendorPreviewOf } from "../../lib/templatePreview"
 import { useSessionStore } from "../../stores/session"
 
 const DEFAULT_MAX_LEN = 10
+export const MAX_TEMPLATE_PARAMS = 20
 
 export interface TemplateWorkspaceOptions {
   confirmAuditedAction: (options: ConfirmAuditedActionOptions) => Promise<boolean>
@@ -59,13 +60,20 @@ export function useTemplateWorkspace(options: TemplateWorkspaceOptions) {
     form.content ? vendorPreviewOf(form.content, form.var_specs) : "填写内容后实时预览",
   )
 
+  const placeholders = computed(() => {
+    const { positions, invalidTokens } = contentPlaceholders(form.content)
+    return { used: [...new Set(positions)].sort((a, b) => a - b), invalidTokens }
+  })
+
   /** 提交前的即时反馈，与服务端校验（占位与 var_specs 一一对应、从 1 连续）保持一致。 */
   const contentIssue = computed(() => {
     if (!form.content) return ""
-    const { positions, invalidTokens } = contentPlaceholders(form.content)
+    const { used, invalidTokens } = placeholders.value
     if (invalidTokens > 0) return "模板仅允许使用 {1}..{n} 格式占位"
-    const used = [...new Set(positions)].sort((a, b) => a - b)
+    if (used.length > MAX_TEMPLATE_PARAMS) return `模板最多支持 ${MAX_TEMPLATE_PARAMS} 个变量`
     if (used.some((pos, index) => pos !== index + 1)) return "内容占位必须从 {1} 开始连续编号"
+    if (form.var_specs.some(({ max_len }) => !Number.isInteger(max_len) || max_len < 1 || max_len > 100))
+      return "变量最大长度必须为 1 到 100 之间的整数"
     const declared = form.var_specs.map((spec) => spec.pos)
     const missing = used.filter((pos) => !declared.includes(pos))
     const unused = declared.filter((pos) => !used.includes(pos))
@@ -77,10 +85,9 @@ export function useTemplateWorkspace(options: TemplateWorkspaceOptions) {
 
   /** 变量声明随内容自动识别：占位集合变化时增删行，已设最大长度按 pos 保留。 */
   function syncVariablesFromContent(): void {
-    const { positions } = contentPlaceholders(form.content)
     const keep = new Map(form.var_specs.map((spec) => [spec.pos, spec.max_len]))
-    form.var_specs = [...new Set(positions)]
-      .sort((a, b) => a - b)
+    form.var_specs = placeholders.value.used
+      .slice(0, MAX_TEMPLATE_PARAMS)
       .map((pos) => ({ pos, max_len: keep.get(pos) ?? DEFAULT_MAX_LEN }))
   }
 

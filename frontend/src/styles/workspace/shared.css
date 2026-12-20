@@ -1,5 +1,17 @@
 /* 共享件：检索条 / 规则条 / 确认框 / 空态 / 标签 / 表格空态覆写（按页复制即缺陷，见块内注释）。 */
 /* filter-grid 十二列栅格与 filter-toolbar 紧凑工具栏均已随各页检索条改造退役（最后使用方为 AuditView），不得复活。 */
+.code-point-field {
+  width: 100%;
+  min-width: 0;
+}
+
+.code-point-exceeded {
+  margin: 4px 0 0;
+  color: var(--verm-text);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+
 .reply-heading,
 .blacklist-heading,
 .user-heading,

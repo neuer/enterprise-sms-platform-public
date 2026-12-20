@@ -43,7 +43,7 @@ class SqlReplyRepository(SqlRawRepository):
                           RETURNING event_key
                         ), matched AS (
                           SELECT c.batch_id FROM sms_chunk c
-                          JOIN sms_message m ON m.chunk_id=c.id
+                          JOIN sms_message m ON m.chunk_id=c.id AND m.batch_id=c.batch_id
                           WHERE (
                             (CAST(:match_custom_id AS varchar(32)) IS NOT NULL
                               AND c.custom_id=CAST(:match_custom_id AS varchar(32)))

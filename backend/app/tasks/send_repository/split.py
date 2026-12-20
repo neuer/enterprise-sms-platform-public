@@ -13,17 +13,28 @@ from app.tasks.send import (
 SPLIT_GENERATION = 1
 
 
+async def _lock_split_batch(connection: AsyncConnection, batch_id: int) -> None:
+    """保留既有双整数锁键。超过 int32 的批次使用命名的 bigint 事务锁。"""
+
+    if batch_id <= 2**31 - 1:
+        await connection.execute(
+            text("SELECT pg_advisory_xact_lock(43, :batch)"), {"batch": batch_id}
+        )
+    else:
+        await connection.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:name, 43))"),
+            {"name": f"split-batch:{batch_id}"},
+        )
+
+
 async def complete_vendor_split(
     connection: AsyncConnection,
     chunk: ChunkPayload,
 ) -> list[int]:
     """同一事务扩容、终结父分片并创建身份化子分片；容量不足则阻塞且不回呼厂商。"""
 
-    await connection.execute(
-        text("SELECT pg_advisory_xact_lock(43, :batch)"),
-        {"batch": int(chunk.batch_id)},
-    )
-    existing = await _existing_split_children(connection, chunk.chunk_id)
+    await _lock_split_batch(connection, chunk.batch_id)
+    existing = await _existing_split_children(connection, chunk.chunk_id, chunk.batch_id)
     if len(existing) == 2:
         return existing
     if existing:
@@ -34,9 +45,9 @@ async def complete_vendor_split(
         await connection.execute(
             text(
                 "SELECT status FROM sms_chunk "
-                "WHERE id=:id AND parent_chunk_id IS NULL FOR UPDATE"
+                "WHERE id=:id AND batch_id=:batch_id AND parent_chunk_id IS NULL FOR UPDATE"
             ),
-            {"id": chunk.chunk_id},
+            {"id": chunk.chunk_id, "batch_id": chunk.batch_id},
         )
     ).scalar_one_or_none()
     if parent_status not in {"submitting", "split_capacity_blocked"}:
@@ -99,9 +110,7 @@ async def retry_capacity_blocked_splits(
     ).mappings().all()
     # 本入口必须从未持有业务行锁的事务调用；先取得全部 advisory、chunk、batch。
     for batch_id in sorted({int(row["batch_id"]) for row in rows}):
-        await connection.execute(
-            text("SELECT pg_advisory_xact_lock(43, :batch)"), {"batch": batch_id}
-        )
+        await _lock_split_batch(connection, batch_id)
     await lock_send_chunks(connection, [int(row["id"]) for row in rows])
     retried = 0
     for row in rows:
@@ -127,6 +136,7 @@ async def retry_capacity_blocked_splits(
 async def _existing_split_children(
     connection: AsyncConnection,
     parent_chunk_id: int,
+    batch_id: int,
 ) -> list[int]:
     rows = (
         await connection.execute(
@@ -134,12 +144,12 @@ async def _existing_split_children(
                 """
                 SELECT id
                 FROM sms_chunk
-                WHERE parent_chunk_id=:parent_id
+                WHERE parent_chunk_id=:parent_id AND batch_id=:batch_id
                   AND split_generation=:generation
                 ORDER BY child_ordinal
                 """
             ),
-            {"parent_id": parent_chunk_id, "generation": SPLIT_GENERATION},
+            {"parent_id": parent_chunk_id, "batch_id": batch_id, "generation": SPLIT_GENERATION},
         )
     ).scalars()
     return [int(item) for item in rows]
@@ -234,9 +244,10 @@ async def _create_split_children(
             await connection.execute(
                 text(
                     "SELECT id,created_at FROM sms_message "
-                    "WHERE chunk_id=:id ORDER BY id,created_at"
+                    "WHERE batch_id=:batch_id AND chunk_id=:id AND status='pending' "
+                    "ORDER BY id,created_at FOR UPDATE"
                 ),
-                {"id": chunk.chunk_id},
+                {"id": chunk.chunk_id, "batch_id": chunk.batch_id},
             )
         ).mappings()
     )

@@ -32,7 +32,6 @@ import { useSessionStore } from "../stores/session"
 const { confirmAuditedAction } = useConfirmActions()
 const captureOrigin = useSessionOriginGuard()
 const session = useSessionStore()
-// 测试环境未安装路由时 useRouter 返回 undefined，跳转入口做空值守卫。
 const router = useRouter()
 const phone = ref("")
 const range = ref<ShanghaiCivilRange | null>(null)
@@ -123,7 +122,7 @@ function setDisposition(next: ReplyDisposition): void {
 
 /** 跳转批次列表并直达该批次详情抽屉（批次页消费 batch_no 查询参数）。 */
 function openBatch(batchNo: string): void {
-  void router?.push({ name: "batches", query: { batch_no: batchNo } })
+  void router.push({ name: "batches", query: { batch_no: batchNo } })
 }
 
 async function optout(item: ReplyItem): Promise<void> {

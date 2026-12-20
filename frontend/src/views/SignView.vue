@@ -316,15 +316,12 @@ onMounted(load)
       <el-form-item class="sign-name-item" :error="nameIssue || undefined">
         <template #label>
           签名名称
-          <i>1–20 字 · 不得包含方括号</i>
+          <i>1–20 字 · 粘贴时可带外层【】</i>
         </template>
-        <el-input v-model="name" maxlength="20" data-testid="sign-name-input">
-          <template #prepend>【</template>
-          <template #append>】</template>
-        </el-input>
+        <el-input v-model="name" data-testid="sign-name-input" placeholder="请输入签名名称" />
       </el-form-item>
       <div class="sign-content-block sign-editor-preview">
-        <span>规范化预览（服务端 format_sign_name 唯一实现）</span>
+        <span>签名预览</span>
         <template v-if="billingChars !== null">
           <p>平台保存：{{ bareName }} <small>（裸名称，全局唯一）</small></p>
           <p class="sign-preview-text">下发与计费：【{{ bareName }}】</p>

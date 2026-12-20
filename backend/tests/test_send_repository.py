@@ -195,6 +195,8 @@ async def test_payload_decrypts_pending_phones_without_recipient_filter() -> Non
     payload = await store._payload(connection, 7)  # type: ignore[arg-type]
 
     assert payload.phones == ("13800138000",)
+    assert "m.batch_id=:batch_id" in connection.calls[1][0]
+    assert connection.calls[1][1] == {"chunk_id": 7, "batch_id": 3}
 
 
 @pytest.mark.asyncio
@@ -556,13 +558,15 @@ async def test_submitted_and_uncertain_transitions_clear_submitting_timestamp(
 ) -> None:
     store = chunk_store()
     connection = _sequence_connection(
-        [FakeResult(scalar=7), FakeResult()]
+        [FakeResult(scalar=11), FakeResult()]
     )
     monkeypatch.setattr(store, "_engine", lambda: FakeEngine(connection))
 
     await store.mark_submitted(7, "task-1")
 
     assert "submitting_since=NULL" in connection.calls[0][0]
+    assert "RETURNING batch_id" in connection.calls[0][0]
+    assert connection.calls[1][1] == {"id": 7, "batch_id": 11}
     task_pseudonym = str(connection.calls[0][1]["task_id"])
     assert len(task_pseudonym) == 64
     assert "task-1" not in task_pseudonym
@@ -733,7 +737,7 @@ async def test_mark_failed_aggregates_batch_and_only_enqueues_terminal_callback(
     assert "status='failed'" in connection.calls[2][0]
     assert "status='submitting'" in connection.calls[2][0]
     assert "submitting_since=NULL" in connection.calls[2][0]
-    assert connection.calls[3][1] == {"id": 7}
+    assert connection.calls[3][1] == {"id": 7, "batch_id": 11}
     aggregate_sql = connection.calls[4][0]
     assert "count(*) FILTER (WHERE status='delivered')" in aggregate_sql
     assert "count(*) FILTER (WHERE status='failed')" in aggregate_sql
@@ -996,7 +1000,7 @@ async def test_delay_exhaustion_fails_submitting_chunk(
     assert fail_params == {
         "id": 7, "code": 1011, "reason": "delayed_retry_exhausted",
     }
-    assert connection.calls[4][1] == {"id": 7}
+    assert connection.calls[4][1] == {"id": 7, "batch_id": 11}
     aggregate_sql = connection.calls[5][0]
     assert "count(*) FILTER (WHERE status='failed')" in aggregate_sql
     assert "s.active=0" in aggregate_sql

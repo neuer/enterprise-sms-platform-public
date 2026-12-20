@@ -104,6 +104,16 @@ describe("无障碍样式契约", () => {
     expect(css).toMatch(/\.config-tabs,\s*\.ops-tabs\s*\{[^}]*overflow-x:\s*auto/s)
   })
 
+  it("运维熔断横幅的操作在窄屏占独立一行，两颗按钮放不下时换行", () => {
+    const ops = readFileSync(resolve(process.cwd(), "src/styles/workspace/ops.css"), "utf8")
+    const mobile = ops.slice(ops.lastIndexOf("@media (max-width: 760px)"))
+    expect(mobile).toMatch(/\.circuit-banner\s*\{[^}]*display:\s*grid/)
+    const actions = /\.circuit-actions\s*\{([^}]*)\}/.exec(mobile)?.[1]
+    expect(actions).toContain("grid-column: 1 / -1")
+    expect(actions).toContain("flex-wrap: wrap")
+    expect(actions).toContain("margin-left: 0")
+  })
+
   it("移动治理列表在加载期间保留可见高度", () => {
     expect(css).toMatch(
       /\.approval-rows,[\s\S]*\.sign-mobile-list,[\s\S]*\.blacklist-mobile-list,[\s\S]*\.user-mobile-list\s*\{[^}]*min-height:\s*120px/s,

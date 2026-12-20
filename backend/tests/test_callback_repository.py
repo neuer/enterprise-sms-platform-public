@@ -401,6 +401,7 @@ async def test_admin_page_returns_only_safe_summary_fields() -> None:
     assert "CAST(:app_id AS bigint)" in sql
     assert "CAST(:event AS varchar(20))" in sql
     assert "trim(b.batch_no) ILIKE :batch_no" in sql
+    assert "ORDER BY t.created_at DESC,t.id DESC" in sql
     assert "callback_batch_event e" in sql
     assert "finished_snapshot" in sql
     # LIKE 通配符必须被转义，批次号子串两端补 %

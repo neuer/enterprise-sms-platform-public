@@ -70,19 +70,22 @@ class SqlUncertainRepository(SqlRepositoryBase):
                         UPDATE sms_chunk SET status='submitted',vendor_task_id=:task_id,
                           submitted_at=COALESCE(submitted_at,now())
                         WHERE id=:id AND status='uncertain'
+                        RETURNING batch_id
                         """
                 ),
                 {"id": chunk_id, "task_id": task_id},
             )
-            if result.rowcount == 1:
+            batch_id = result.scalar_one_or_none()
+            if batch_id is not None:
                 await connection.execute(
                     text(
                         """
-                            UPDATE sms_message SET status='sent' WHERE chunk_id=:id
+                            UPDATE sms_message SET status='sent'
+                            WHERE batch_id=:batch_id AND chunk_id=:id
                               AND status='pending'
                             """
                     ),
-                    {"id": chunk_id},
+                    {"id": chunk_id, "batch_id": int(batch_id)},
                 )
 
     async def alert_overdue(self, chunk: UncertainChunk) -> None:
@@ -138,11 +141,11 @@ class SqlUncertainRepository(SqlRepositoryBase):
                 text(
                     """
                         UPDATE sms_message SET status='unknown'
-                        WHERE chunk_id=:chunk_id
+                        WHERE batch_id=:batch_id AND chunk_id=:chunk_id
                           AND status IN ('pending','sent')
                         """
                 ),
-                {"chunk_id": chunk.chunk_id},
+                {"chunk_id": chunk.chunk_id, "batch_id": batch_id},
             )
             aggregate = await connection.execute(
                 text(

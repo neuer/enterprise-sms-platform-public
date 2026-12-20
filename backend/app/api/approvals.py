@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.api.auth import ERROR_RESPONSE
 from app.api.authorization import ApproverActor
+from app.api.parameters import BigintId
 from app.core.audit import audited
 from app.core.client_ip import trusted_client_ip
 from app.core.errors import ApiError
@@ -80,7 +81,7 @@ class DecisionOutcome(BaseModel):
 class DecisionRequest(BaseModel):
     action: Literal["approve", "reject"]
     reason: str | None = Field(default=None, max_length=256)
-    expected_generation: int = Field(ge=1)
+    expected_generation: int = Field(strict=True, ge=1, le=2_147_483_647)
 
 
 async def get_approval_service(_actor: ApproverActor) -> ApprovalService:
@@ -143,7 +144,7 @@ async def list_approvals(
     responses={401: ERROR_RESPONSE, 403: ERROR_RESPONSE, 404: ERROR_RESPONSE},
 )
 async def get_approval(
-    id: int,
+    id: BigintId,
     request: Request,
     actor: ApproverActor,
     auditor: Annotated[SensitiveReadAuditor, Depends(get_sensitive_read_auditor)],
@@ -171,7 +172,7 @@ async def get_approval(
 )
 @audited("approval_decision")
 async def decide_approval(
-    id: int,
+    id: BigintId,
     payload: DecisionRequest,
     request: Request,
     service: Annotated[ApprovalService, Depends(get_approval_service)],

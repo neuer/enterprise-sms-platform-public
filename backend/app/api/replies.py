@@ -13,9 +13,11 @@ from redis.asyncio import Redis
 
 from app.api.auth import ERROR_RESPONSE, bearer_scheme
 from app.api.authorization import WebActor, WriterActor, require_writer_actor
+from app.api.parameters import BigintId, Phone
 from app.core.audit import audited
 from app.core.client_ip import trusted_client_ip
 from app.core.errors import ApiError
+from app.core.query_bounds import PAGE_MAX
 from app.services.blacklist import RedisBlacklistCache
 from app.services.crypto import CryptoService
 from app.services.reply_query import (
@@ -49,11 +51,11 @@ class ReplyPageModel(BaseModel):
 class ReplyListRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    phone: Annotated[str, Field(pattern=r"^1\d{10}$")] | None = None
+    phone: Phone | None = None
     start: datetime | None = None
     end: datetime | None = None
     disposition: Literal["all", "pending_optout", "blacklisted"] = "all"
-    page: int = Field(default=1, ge=1)
+    page: int = Field(default=1, ge=1, le=PAGE_MAX)
 
 
 async def get_reply_service(_actor: WebActor) -> AsyncIterator[ReplyQueryService]:
@@ -68,8 +70,6 @@ async def get_reply_service(_actor: WebActor) -> AsyncIterator[ReplyQueryService
         )
     finally:
         await redis.aclose()
-
-
 
 
 def get_reply_write_service(
@@ -132,7 +132,7 @@ async def list_replies(
 )
 @audited("reply_optout")
 async def blacklist_reply(
-    id: int,
+    id: BigintId,
     request: Request,
     service: Annotated[ReplyQueryService, Depends(get_reply_write_service)],
     claims: WriterActor,

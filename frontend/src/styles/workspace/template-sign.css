@@ -189,6 +189,12 @@
   padding-right: 4px;
 }
 
+.template-content-item .el-form-item__error,
+.sign-name-item .el-form-item__error {
+  position: static;
+  line-height: 1.5;
+}
+
 .variable-row {
   display: flex;
   gap: 10px;
@@ -197,12 +203,12 @@
 
 .variable-row code {
   width: 38px;
+  overflow-wrap: anywhere;
   color: var(--verdi-l);
   font-family: var(--mono);
 }
 
 .variable-note {
-  margin-left: auto;
   color: var(--tx-3);
   font-size: var(--fs-2xs);
 }
@@ -340,6 +346,10 @@
 
 .sign-editor-preview {
   margin-top: 4px;
+}
+
+.sign-editor-foot > div {
+  flex-shrink: 0;
 }
 
 @media (max-width: 760px) {

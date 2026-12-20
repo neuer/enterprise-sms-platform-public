@@ -1,3 +1,4 @@
+import { createViewRouter } from "./view-router"
 import { flushPromises, mount } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
 import ElementPlus from "element-plus"
@@ -6,6 +7,10 @@ import { vi } from "vitest"
 
 import BillingSegments from "../src/components/BillingSegments.vue"
 import SendView from "../src/views/SendView.vue"
+
+function mountSend() {
+  return mount(SendView, { global: { plugins: [ElementPlus, createViewRouter()] } })
+}
 
 describe("人工发送工作台", () => {
   it("测试发送显示后端运行策略中的号码上限", async () => {
@@ -19,7 +24,7 @@ describe("人工发送工作台", () => {
           ),
       ),
     )
-    const wrapper = mount(SendView, { global: { plugins: [ElementPlus] } })
+    const wrapper = mountSend()
     await flushPromises()
 
     expect(wrapper.text()).toContain("≤7 个号码")
@@ -57,7 +62,7 @@ describe("人工发送工作台", () => {
             new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } }),
         ),
     )
-    const wrapper = mount(SendView, { global: { plugins: [ElementPlus] } })
+    const wrapper = mountSend()
     const vm = wrapper.vm as unknown as { form: { mobilesText: string; content: string } }
     vm.form.content = "维护通知"
     // 10 位号码不满足 ^1\d{10}$，服务端必然 400；客户端必须先行拦截并说明原因。
@@ -86,7 +91,7 @@ describe("人工发送工作台", () => {
             new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } }),
         ),
     )
-    const wrapper = mount(SendView, { global: { plugins: [ElementPlus] } })
+    const wrapper = mountSend()
 
     await wrapper.get("[data-testid='category-market']").trigger("click")
 
@@ -131,7 +136,7 @@ describe("人工发送工作台", () => {
             new Response(JSON.stringify(templates), { status: 200, headers: { "Content-Type": "application/json" } }),
         ),
     )
-    const wrapper = mount(SendView, { global: { plugins: [ElementPlus] } })
+    const wrapper = mountSend()
     await flushPromises()
     ;(wrapper.vm as unknown as { form: { contentMode: string } }).form.contentMode = "template"
     await wrapper.vm.$nextTick()
@@ -275,7 +280,7 @@ describe("人工发送工作台", () => {
       }),
     )
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined)
-    const wrapper = mount(SendView, { global: { plugins: [ElementPlus] } })
+    const wrapper = mountSend()
     ;(wrapper.vm as unknown as { form: { source: string } }).form.source = "import"
     await wrapper.vm.$nextTick()
     const upload = wrapper.findComponent({ name: "ElUpload" })
@@ -299,7 +304,7 @@ describe("人工发送工作台", () => {
 
   it("网络重试复用同一幂等键，修改内容后轮换新键", async () => {
     sessionStorage.setItem("sms_token", "jwt")
-    const sentBodies: Array<{ biz_id: string }> = []
+    const sentBodies: Array<{ biz_id: string; remark?: string }> = []
     const fetch = vi.fn(async (url: string, init?: RequestInit) => {
       const target = String(url)
       if (target.endsWith("/templates") || target.endsWith("/reports/dashboard")) {
@@ -336,7 +341,7 @@ describe("人工发送工作台", () => {
       return new Response(JSON.stringify({}), { status: 200, headers: { "Content-Type": "application/json" } })
     })
     vi.stubGlobal("fetch", fetch)
-    const wrapper = mount(SendView, { global: { plugins: [ElementPlus] } })
+    const wrapper = mountSend()
     await flushPromises()
 
     const vm = wrapper.vm as unknown as {
@@ -347,12 +352,17 @@ describe("人工发送工作台", () => {
     vm.form.content = "维护通知"
     await wrapper.vm.$nextTick()
 
+    const remark = "𠮷".repeat(200)
+    const remarkInput = wrapper.get<HTMLInputElement>("input[placeholder^='发送备注']")
+    expect(remarkInput.element.hasAttribute("maxlength")).toBe(false)
+    await remarkInput.setValue(remark)
     await wrapper.get("[data-testid='send-button']").trigger("click")
     await flushPromises()
     await wrapper.get("[data-testid='send-button']").trigger("click")
     await flushPromises()
 
     expect(sentBodies).toHaveLength(2)
+    expect(sentBodies.map((payload) => payload.remark)).toEqual([remark, remark])
     expect(sentBodies[0].biz_id).toBe(sentBodies[1].biz_id)
     // 契约 biz_id 最长 32 字符：UUID 必须去掉连字符，否则服务端 400 INVALID_PARAM。
     expect(sentBodies[0].biz_id).toMatch(/^[0-9a-f]{32}$/)
@@ -441,7 +451,7 @@ describe("人工发送工作台", () => {
         return new Response(JSON.stringify({}), { status: 200, headers: { "Content-Type": "application/json" } })
       }),
     )
-    const wrapper = mount(SendView, { global: { plugins: [ElementPlus] } })
+    const wrapper = mountSend()
     await flushPromises()
     const vm = wrapper.vm as unknown as {
       form: { category: string; mobilesText: string; content: string }
@@ -503,7 +513,7 @@ describe("人工发送工作台", () => {
     sessionStorage.setItem("sms_token", "jwt")
     vi.useFakeTimers()
     vi.stubGlobal("fetch", stubPreviewFetch(basePreview))
-    const wrapper = mount(SendView, { global: { plugins: [ElementPlus] } })
+    const wrapper = mountSend()
     await flushPromises()
     const vm = wrapper.vm as unknown as { form: { mobilesText: string; content: string; signName: string } }
     vm.form.mobilesText = "13800138000\n13800138001"
@@ -527,7 +537,7 @@ describe("人工发送工作台", () => {
     sessionStorage.setItem("sms_token", "jwt")
     vi.useFakeTimers()
     vi.stubGlobal("fetch", stubPreviewFetch({ ...basePreview, deferred_reason: "market_window" }))
-    const wrapper = mount(SendView, { global: { plugins: [ElementPlus] } })
+    const wrapper = mountSend()
     await flushPromises()
     const vm = wrapper.vm as unknown as {
       form: {
@@ -569,7 +579,7 @@ describe("人工发送工作台", () => {
     sessionStorage.setItem("sms_token", "jwt")
     vi.useFakeTimers()
     vi.stubGlobal("fetch", stubPreviewFetch({ ...basePreview, quota: null }))
-    const wrapper = mount(SendView, { global: { plugins: [ElementPlus] } })
+    const wrapper = mountSend()
     await flushPromises()
     const vm = wrapper.vm as unknown as { form: { mobilesText: string; content: string } }
     vm.form.mobilesText = "13800138000"
@@ -620,7 +630,7 @@ describe("人工发送工作台", () => {
       return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } })
     })
     vi.stubGlobal("fetch", fetch)
-    const wrapper = mount(SendView, { global: { plugins: [ElementPlus] } })
+    const wrapper = mountSend()
     await flushPromises()
     ;(wrapper.vm as unknown as { form: { source: string } }).form.source = "import"
     await wrapper.vm.$nextTick()
@@ -648,7 +658,7 @@ describe("人工发送工作台", () => {
     sessionStorage.setItem("sms_token", "jwt")
     vi.useFakeTimers()
     vi.stubGlobal("fetch", stubPreviewFetch({ ...basePreview, approval_required: true }))
-    const wrapper = mount(SendView, { global: { plugins: [ElementPlus] } })
+    const wrapper = mountSend()
     await flushPromises()
     const vm = wrapper.vm as unknown as {
       form: { category: string; mobilesText: string; content: string; consentConfirmed: boolean }
@@ -687,7 +697,7 @@ describe("人工发送工作台", () => {
         return base(url)
       }),
     )
-    const wrapper = mount(SendView, { global: { plugins: [ElementPlus] } })
+    const wrapper = mountSend()
     await flushPromises()
     const vm = wrapper.vm as unknown as { form: { mobilesText: string; content: string } }
     vm.form.mobilesText = "13800138000\n13800138001\n13800138000"
@@ -712,7 +722,7 @@ describe("人工发送工作台", () => {
           ),
       ),
     )
-    const wrapper = mount(SendView, { global: { plugins: [ElementPlus] } })
+    const wrapper = mountSend()
     await flushPromises()
     const vm = wrapper.vm as unknown as {
       form: { mobilesText: string; content: string; isTest: boolean; scheduledAt: string }
@@ -739,7 +749,7 @@ describe("人工发送工作台", () => {
   it("大文本粘贴的号码统计在 300ms 防抖后刷新", async () => {
     vi.useFakeTimers()
     vi.stubGlobal("fetch", stubPreviewFetch(basePreview))
-    const wrapper = mount(SendView, { global: { plugins: [ElementPlus] } })
+    const wrapper = mountSend()
     await flushPromises()
     const vm = wrapper.vm as unknown as { form: { mobilesText: string } }
     const mobiles = Array.from({ length: 300 }, (_, index) => `139${String(index).padStart(8, "0")}`)
@@ -791,7 +801,7 @@ describe("人工发送工作台", () => {
         return base(url)
       }),
     )
-    const wrapper = mount(SendView, { global: { plugins: [ElementPlus] } })
+    const wrapper = mountSend()
     await flushPromises()
     const vm = wrapper.vm as unknown as { form: { mobilesText: string; content: string } }
     vm.form.content = "维护通知"

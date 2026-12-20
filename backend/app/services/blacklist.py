@@ -18,6 +18,40 @@ from app.core.redis_eval import RedisEval
 from app.core.sensitive_text import reject_phone_in_text
 from app.services.crypto import PHONE_PATTERN, CryptoService
 
+# 主表是事实源。旧记录可能缺少别名，常规记录的同值别名无需重复返回。
+BLACKLIST_DIGESTS_SQL = """
+    SELECT blacklist_digest,hmac_digest FROM blacklist_hmac_alias
+    WHERE hmac_digest<>blacklist_digest
+    UNION ALL
+    SELECT phone_hmac,phone_hmac FROM blacklist
+"""
+
+# 别名主键以版本开头。按摘要匹配时先定位每个版本的首条记录，再查 (版本, 摘要)。
+# 两个分支都显式限定摘要，避免预编译通用计划按每条回复反复扫描整张别名表。
+# digest 只填固定列或绑定参数表达式。调用方按存在性或归属判断，允许同一归属多次命中。
+BLACKLIST_OWNERS_SQL = """
+    SELECT phone_hmac FROM blacklist WHERE phone_hmac={digest}
+    UNION ALL
+    SELECT ba.blacklist_digest FROM blacklist_hmac_alias ba
+    WHERE ba.hmac_digest={digest} AND ba.hmac_key_version=ANY(ARRAY(
+        WITH RECURSIVE versions(version) AS (
+          SELECT min(hmac_key_version) FROM blacklist_hmac_alias
+          UNION ALL
+          SELECT (
+            SELECT min(hmac_key_version) FROM blacklist_hmac_alias
+            WHERE hmac_key_version>v.version
+          )
+          FROM versions v WHERE v.version IS NOT NULL
+        )
+        SELECT version FROM versions WHERE version IS NOT NULL
+    ))
+"""
+BLACKLIST_HITS_SQL = f"""
+    SELECT candidate.digest
+    FROM unnest(CAST(:digests AS char(64)[])) AS candidate(digest)
+    WHERE EXISTS ({BLACKLIST_OWNERS_SQL.format(digest="candidate.digest")})
+"""
+
 BLACKLIST_KEY = "blacklist:phone_hmacs"
 BLACKLIST_LOADED_KEY = "blacklist:phone_hmacs:loaded"
 BLACKLIST_LOCK_KEY = "blacklist:phone_hmacs:lock"
@@ -316,8 +350,14 @@ class BlacklistService:
             suffix = f" 等共 {len(invalid_lines)}" if len(invalid_lines) > 5 else ""
             raise ValueError(f"第 {shown}{suffix} 行号码格式错误，应为 11 位手机号")
         entries_by_hmac: dict[str, BlacklistEntry] = {}
-        for phone in phones:
-            protected = self.crypto.protect_phone(phone, table="blacklist")
+        for index, phone in enumerate(phones):
+            # 先在缓存锁和数据库事务外分段准备，避免大批量加密占满事件循环。
+            if index and index % 500 == 0:
+                await asyncio.sleep(0)
+            result = self.crypto.protect_new_phone(phone, table="blacklist", seen=entries_by_hmac)
+            if result is None:
+                continue
+            protected, candidates = result
             entries_by_hmac[protected.phone_hmac] = BlacklistEntry(
                 protected.phone_hmac,
                 protected.phone_enc,
@@ -325,7 +365,7 @@ class BlacklistService:
                 protected.key_version,
                 source,
                 remark,
-                hmac_candidates=tuple(self.crypto.hmac_candidates(phone).items()),
+                hmac_candidates=tuple(candidates.items()),
             )
         entries = list(entries_by_hmac.values())
 

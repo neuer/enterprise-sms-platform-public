@@ -1,3 +1,4 @@
+import { createViewRouter } from "./view-router"
 import { flushPromises, mount } from "@vue/test-utils"
 import ElementPlus, { ElMessage, ElMessageBox } from "element-plus"
 import { createPinia } from "pinia"
@@ -60,7 +61,7 @@ it.each(cases)(
     })
     const wrapper = mount(page === "sign" ? SignView : TemplateView, {
       attachTo: document.body,
-      global: { plugins: [pinia, ElementPlus] },
+      global: { plugins: [pinia, ElementPlus, createViewRouter()] },
     })
     await flushPromises()
     if (operation === "create") {

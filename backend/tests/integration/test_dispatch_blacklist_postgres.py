@@ -27,7 +27,7 @@ from tests.integration.pipeline_postgres_fixtures import (
 from tests.integration.pipeline_postgres_fixtures import (
     seed_dispatch_batch as _seed,
 )
-from tests.support.crypto_fixtures import make_crypto
+from tests.support.crypto_fixtures import make_crypto, make_rotated_crypto
 
 pytestmark = pytest.mark.skipif(
     "OUTBOX_POSTGRES_DSN" not in os.environ,
@@ -49,8 +49,9 @@ def _chunk(chunk_id: int, *, category: str, status: str = "pending") -> ChunkPay
     )
 
 
-async def _blacklist(connection: Any, phone: str) -> str:
-    protected = make_crypto(b"k").protect_phone(phone)
+async def _blacklist(connection: Any, phone: str, *, rotated: bool = False) -> str:
+    crypto = make_rotated_crypto(b"k", b"n") if rotated else make_crypto(b"k")
+    protected = crypto.protect_phone(phone, table="blacklist")
     await connection.execute(
         text(
             """
@@ -74,7 +75,10 @@ async def _blacklist(connection: Any, phone: str) -> str:
             ) VALUES(:hmac,:version,:hmac)
             """
         ),
-        {"hmac": protected.phone_hmac, "version": int(protected.key_version) + 1},
+        {
+            "hmac": protected.phone_hmac,
+            "version": protected.key_version if rotated else int(protected.key_version) + 1,
+        },
     )
     return protected.phone_hmac
 
@@ -172,7 +176,13 @@ async def _cleanup(
 
 
 @pytest.mark.asyncio
-async def test_market_recheck_releases_only_the_unsent_number_once() -> None:
+@pytest.mark.parametrize("match", ["original", "rotated", "canonical_only", "old_alias"])
+async def test_market_recheck_releases_only_the_unsent_number_once(match: str) -> None:
+    crypto = (
+        make_rotated_crypto(b"k", b"n")
+        if match in {"rotated", "canonical_only"}
+        else make_crypto(b"k")
+    )
     engine = create_async_engine(make_url(os.environ["OUTBOX_POSTGRES_DSN"]))
     app_id = None
     batch_ids: list[int] = []
@@ -182,20 +192,33 @@ async def test_market_recheck_releases_only_the_unsent_number_once() -> None:
         nonce = uuid4().hex
         async with engine.begin() as connection:
             app_id = await _insert_app(connection, nonce, blacklist_check=False)
-            hmacs.append(await _blacklist(connection, "13800138001"))
+            blocked = "13800138001"
+            owner = await _blacklist(connection, blocked, rotated=match != "original")
+            hmacs.append(owner)
+            if match == "canonical_only":
+                await connection.execute(
+                    text("DELETE FROM blacklist_hmac_alias WHERE blacklist_digest=:owner"),
+                    {"owner": owner},
+                )
+            elif match == "old_alias":
+                await connection.execute(
+                    text(
+                        "INSERT INTO blacklist_hmac_alias("
+                        "blacklist_digest,hmac_key_version,hmac_digest) VALUES(:owner,1,:digest)"
+                    ),
+                    {"owner": owner, "digest": crypto.phone_hmac(blocked)},
+                )
             batch_id, chunk_id, batch_no = await _seed(
                 connection,
                 app_id=app_id,
                 category="market",
                 status="pending",
-                phones=["13800138000", "13800138001"],
+                phones=["13800138000", blocked],
                 reservation=True,
             )
             batch_ids.append(batch_id)
         async with engine.begin() as connection:
-            first = await decide_dispatch(
-                connection, make_crypto(b"k"), _chunk(chunk_id, category="market")
-            )
+            first = await decide_dispatch(connection, crypto, _chunk(chunk_id, category="market"))
         assert first.action is DispatchAction.SEND
         assert first.excluded_count == 1
         assert len(first.eligible_phones) == 1
@@ -250,9 +273,7 @@ async def test_market_recheck_releases_only_the_unsent_number_once() -> None:
         assert exclusions == 1
         assert audit_count == 1
         async with engine.begin() as connection:
-            second = await decide_dispatch(
-                connection, make_crypto(b"k"), _chunk(chunk_id, category="market")
-            )
+            second = await decide_dispatch(connection, crypto, _chunk(chunk_id, category="market"))
             amount_again = int(
                 (
                     await connection.execute(
@@ -272,6 +293,59 @@ async def test_market_recheck_releases_only_the_unsent_number_once() -> None:
         assert amount_again == 1
     finally:
         await _cleanup(engine, app_id=app_id, batch_ids=batch_ids, hmacs=hmacs)
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_recheck_matches_the_locked_batch_and_complete_message_key() -> None:
+    """创建时间不同的同 ID 记录及其他批次不可互相剔除或授权。"""
+
+    engine = create_async_engine(make_url(os.environ["OUTBOX_POSTGRES_DSN"]))
+    try:
+        await _prepare(engine)
+        async with engine.connect() as connection:
+            app_id = await _insert_app(connection, uuid4().hex, blacklist_check=True)
+            blocked, allowed, unrelated = (f"15{n:09d}" for n in (1, 2, 3))
+            await _blacklist(connection, blocked)
+            batch_id, chunk_id, _ = await _seed(
+                connection,
+                app_id=app_id,
+                category="market",
+                status="pending",
+                phones=[allowed, blocked],
+                reservation=True,
+            )
+            other_id, _, _ = await _seed(
+                connection,
+                app_id=app_id,
+                category="market",
+                status="pending",
+                phones=[unrelated],
+                reservation=False,
+            )
+            await connection.execute(
+                text(
+                    """
+                    UPDATE sms_message SET
+                      id=(SELECT min(id) FROM sms_message WHERE batch_id=:batch),
+                      created_at=created_at+interval '1 second'
+                    WHERE batch_id=:batch
+                      AND id=(SELECT max(id) FROM sms_message WHERE batch_id=:batch)
+                    """
+                ),
+                {"batch": batch_id},
+            )
+            await connection.execute(
+                text("UPDATE sms_message SET chunk_id=:chunk WHERE batch_id=:other"),
+                {"chunk": chunk_id, "other": other_id},
+            )
+            decision = await decide_dispatch(
+                connection, make_crypto(b"k"), _chunk(chunk_id, category="market")
+            )
+            assert decision.excluded_count == 1
+            assert len(decision.eligible_phones) == 1
+            assert decision.eligible_phones[0] == allowed
+    finally:
         await engine.dispose()
 
 
@@ -341,24 +415,29 @@ async def test_submitted_and_verify_do_not_release() -> None:
 
 
 @pytest.mark.asyncio
-async def test_subject_lock_blocks_until_the_holder_commits() -> None:
-    engine = create_async_engine(make_url(os.environ["OUTBOX_POSTGRES_DSN"]))
+@pytest.mark.parametrize("bulk", [False, True])
+async def test_subject_lock_blocks_until_the_holder_commits(bulk: bool) -> None:
+    engine = create_async_engine(make_url(os.environ["OUTBOX_POSTGRES_DSN"]), hide_parameters=True)
     digest = "ab" * 32
-    started, release = asyncio.Event(), asyncio.Event()
-
-    async def hold() -> None:
-        async with engine.begin() as connection:
-            await lock_blacklist_subjects(connection, [digest])
-            started.set()
-            await release.wait()
-
-    holder = asyncio.create_task(hold())
-    await asyncio.wait_for(started.wait(), 5)
+    subjects = [digest, *(f"{index:064x}" for index in range(49_999))] if bulk else [digest]
     try:
-        with pytest.raises(TimeoutError):
-            async with engine.begin() as connection:
-                await asyncio.wait_for(lock_blacklist_subjects(connection, [digest]), 0.2)
+        async with engine.begin() as holder:
+            await lock_blacklist_subjects(holder, subjects)
+            if bulk:
+                locks = await holder.scalar(
+                    text(
+                        "SELECT count(*) FROM pg_locks WHERE pid=pg_backend_pid() "
+                        "AND locktype='advisory'"
+                    )
+                )
+                assert locks == 1
+            else:
+                async with engine.begin() as other:
+                    await asyncio.wait_for(lock_blacklist_subjects(other, ["cd" * 32]), 2)
+            with pytest.raises(TimeoutError):
+                async with engine.begin() as waiter:
+                    await asyncio.wait_for(lock_blacklist_subjects(waiter, [digest]), 0.2)
+        async with engine.begin() as after:
+            await asyncio.wait_for(lock_blacklist_subjects(after, [digest]), 2)
     finally:
-        release.set()
-        await holder
         await engine.dispose()

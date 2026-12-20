@@ -29,6 +29,7 @@ from app.services.operations_query import (
     OperationsQueryService,
     SqlOperationsQueryRepository,
 )
+from app.services.reply_query import SqlReplyQueryRepository
 from tests.support.crypto_fixtures import make_crypto
 
 pytestmark = pytest.mark.skipif(
@@ -83,8 +84,10 @@ def _packed(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("has_reply_time", [True, False])
 async def test_timeline_http_serializes_postgres_instants_as_shanghai(
     accept_runtime: tuple[AsyncEngine, URL],
+    has_reply_time: bool,
 ) -> None:
     owner, accept_url = accept_runtime
     crypto = make_crypto(b"t")
@@ -220,7 +223,7 @@ async def test_timeline_http_serializes_postgres_instants_as_shanghai(
                 "phone_hmac": reply_phone.phone_hmac,
                 "phone_mask": reply_phone.phone_mask,
                 "key_version": reply_phone.key_version,
-                "reply_time": moments["reply"],
+                "reply_time": moments["reply"] if has_reply_time else None,
             },
         )
         epochs = {
@@ -237,7 +240,7 @@ async def test_timeline_http_serializes_postgres_instants_as_shanghai(
                         FROM sms_message m JOIN sms_batch b ON b.id=m.batch_id
                         WHERE b.batch_no=:verify
                         UNION ALL
-                        SELECT 'reply', extract(epoch FROM reply_time)
+                        SELECT 'reply', extract(epoch FROM COALESCE(reply_time,created_at))
                         FROM sms_reply WHERE event_key=:event_key
                         """
                     ),
@@ -245,14 +248,24 @@ async def test_timeline_http_serializes_postgres_instants_as_shanghai(
                 )
             ).mappings()
         }
-    service = OperationsQueryService(
-        SqlOperationsQueryRepository(
-            cast(Any, SimpleNamespace(database_url=accept_url)),
-            crypto,
-        ),
-        crypto,
-    )
+    settings = cast(Any, SimpleNamespace(database_url=accept_url))
+    service = OperationsQueryService(SqlOperationsQueryRepository(settings, crypto), crypto)
     try:
+        # 同一个绝对时刻在列表的筛选、展示和时间线中必须一致，旧记录可能缺少回复时间。
+        instant = moments["reply"] if has_reply_time else datetime(2026, 7, 15, tzinfo=UTC)
+        replies = SqlReplyQueryRepository(settings, crypto)
+        page = await replies.list_page(
+            phone_hmacs=(reply_phone.phone_hmac,),
+            start=instant,
+            end=instant,
+            page=1,
+            dept="平台部",
+        )
+        assert page.total == len(page.items) == 1
+        assert page.items[0].reply_time == instant
+        assert page.items[0].batch_no == notice_no
+        assert page.items[0].content == "回复正文"
+        assert epochs["reply"] == instant.timestamp()
         with correlation_scope():
             loaded = await service.timeline(
                 phone=phone,

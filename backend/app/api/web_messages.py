@@ -20,13 +20,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.api.auth import ERROR_RESPONSE, bearer_scheme
 from app.api.authorization import WebActor, WriterActor, require_approver_actor
 from app.api.messages import UNAVAILABLE_RESPONSE, BatchModel, _error
+from app.api.parameters import BigintId, JsonBigintId, Phone
 from app.core.apikey import ApiAppContext
 from app.core.audit import audited
 from app.core.auth.jwt import JwtClaims
 from app.core.bounded_executor import ExecutorBackpressure, run_bounded
 from app.core.client_ip import trusted_client_ip
 from app.core.errors import ApiError
-from app.core.query_bounds import PAGE_MAX, SIGNED_BIGINT_MAX
+from app.core.query_bounds import PAGE_MAX
 from app.core.runtime_resources import AsyncRedisClient, redis_client
 from app.core.sensitive_text import reject_phone_business_id
 from app.services.batch_query import BatchAccessScope, BatchQueryService
@@ -61,7 +62,7 @@ from app.services.runtime_policy import RuntimePolicy, SqlRuntimePolicyLoader
 from app.services.sensitive_read_audit import SensitiveReadAuditor, get_sensitive_read_auditor
 from app.services.sign import SignResolver
 from app.services.sign_repository import SqlSignRepository
-from app.services.template import TemplateParamMismatch
+from app.services.template import MAX_TEMPLATE_PARAMS, TemplateParamMismatch
 from app.settings import get_settings
 
 LOGGER = logging.getLogger(__name__)
@@ -69,7 +70,6 @@ router = APIRouter(prefix="/api/v1/web", tags=["messages"])
 
 
 Category = Literal["notice", "market"]
-Phone = Annotated[str, Field(pattern=r"^1\d{10}$")]
 
 DisplayStatus = Literal[
     "pending",
@@ -101,10 +101,10 @@ class WebContentModel(BaseModel):
 
     category: Category
     content: str | None = Field(default=None, max_length=500)
-    template_id: int | None = None
+    template_id: JsonBigintId | None = None
     template_params: list[Annotated[str, Field(max_length=200)]] | None = Field(
         default=None,
-        max_length=20,
+        max_length=MAX_TEMPLATE_PARAMS,
     )
     sign_name: str | None = Field(default=None, max_length=32)
     consent_confirmed: bool = False
@@ -299,7 +299,7 @@ async def list_web_batches(
     category: Annotated[Literal["verify", "notice", "market"] | None, Query()] = None,
     status: Annotated[str | None, Query(max_length=128)] = None,
     channel: Annotated[Literal["api", "web"] | None, Query()] = None,
-    app_id: Annotated[int | None, Query(ge=1, le=SIGNED_BIGINT_MAX)] = None,
+    app_id: Annotated[BigintId | None, Query()] = None,
     dept: Annotated[str | None, Query(max_length=128)] = None,
     is_test: Annotated[bool | None, Query()] = None,
     batch_no: Annotated[str | None, Query(max_length=64)] = None,
@@ -457,7 +457,7 @@ async def message_timeline(
 )
 @audited("message_phone_decrypt")
 async def decrypt_message_phone(
-    id: int,
+    id: BigintId,
     request: Request,
     response: Response,
     service: Annotated[OperationsQueryService, Depends(get_operations_query_service)],

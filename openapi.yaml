@@ -178,11 +178,11 @@ paths:
                   description: 须在应用 allowed_categories 范围内，否则 403 CATEGORY_NOT_ALLOWED
                 mobiles:
                   type: array
-                  items: { type: string, pattern: '^1\d{10}$' }
+                  items: { type: string, maxLength: 11, pattern: '^1\d{10}$' }
                   minItems: 1
                   maxItems: 10000
                 content: { anyOf: [{ type: string, maxLength: 500 }, { type: 'null' }], description: 与 template_id 二选一 }
-                template_id: { anyOf: [{ type: integer }, { type: 'null' }], description: 全局平台模板ID（非厂商ID），配合 template_params }
+                template_id: { anyOf: [{ type: integer, minimum: 1, exclusiveMaximum: 9223372036854775808 }, { type: 'null' }], description: 全局平台模板ID（非厂商ID），配合 template_params }
                 template_params:
                   anyOf:
                     - { type: array, items: { type: string, maxLength: 200 }, maxItems: 20 }
@@ -592,10 +592,10 @@ paths:
                   not: { required: [content] }
               properties:
                 category: { type: string, enum: [notice, market], description: verify 仅限 API 渠道 }
-                mobiles: { anyOf: [{ type: array, minItems: 1, maxItems: 50000, items: { type: string, pattern: '^1\d{10}$' } }, { type: 'null' }], description: 与 import_id 二选一 }
+                mobiles: { anyOf: [{ type: array, minItems: 1, maxItems: 50000, items: { type: string, maxLength: 11, pattern: '^1\d{10}$' } }, { type: 'null' }], description: 与 import_id 二选一 }
                 import_id: { anyOf: [{ type: string, format: uuid }, { type: 'null' }], description: 引用导入任务号码包 }
                 content: { anyOf: [{ type: string, maxLength: 500 }, { type: 'null' }] }
-                template_id: { anyOf: [{ type: integer }, { type: 'null' }], description: 全局平台模板ID（非厂商ID），须已审核通过 }
+                template_id: { anyOf: [{ type: integer, minimum: 1, exclusiveMaximum: 9223372036854775808 }, { type: 'null' }], description: 全局平台模板ID（非厂商ID），须已审核通过 }
                 template_params: { anyOf: [{ type: array, maxItems: 20, items: { type: string, maxLength: 200 } }, { type: 'null' }], description: 模板参数（v1.2，预览即渲染结果） }
                 sign_name: { anyOf: [{ type: string, maxLength: 32 }, { type: 'null' }] }
                 scheduled_at: { anyOf: [{ type: string, format: date-time }, { type: 'null' }] }
@@ -657,7 +657,7 @@ paths:
               properties:
                 category: { type: string, enum: [notice, market] }
                 content: { anyOf: [{ type: string, maxLength: 500 }, { type: 'null' }] }
-                template_id: { anyOf: [{ type: integer }, { type: 'null' }], description: 全局平台模板ID（非厂商ID），须已审核通过 }
+                template_id: { anyOf: [{ type: integer, minimum: 1, exclusiveMaximum: 9223372036854775808 }, { type: 'null' }], description: 全局平台模板ID（非厂商ID），须已审核通过 }
                 template_params: { anyOf: [{ type: array, maxItems: 20, items: { type: string, maxLength: 200 } }, { type: 'null' }] }
                 sign_name: { anyOf: [{ type: string, maxLength: 32 }, { type: 'null' }] }
                 accepted_count: { type: integer, minimum: 0, maximum: 50000 }
@@ -821,7 +821,7 @@ paths:
               additionalProperties: false
               required: [phone]
               properties:
-                phone: { type: string, pattern: '^1\d{10}$' }
+                phone: { type: string, maxLength: 11, pattern: '^1\d{10}$' }
                 start: { anyOf: [{ type: string, format: date-time }, { type: 'null' }] }
                 end: { anyOf: [{ type: string, format: date-time }, { type: 'null' }] }
                 category: { anyOf: [{ type: string, enum: [verify, notice, market] }, { type: 'null' }] }
@@ -879,7 +879,7 @@ paths:
               additionalProperties: false
               required: [phone]
               properties:
-                phone: { type: string, pattern: '^1\d{10}$' }
+                phone: { type: string, maxLength: 11, pattern: '^1\d{10}$' }
                 start: { anyOf: [{ type: string, format: date-time }, { type: 'null' }] }
                 end: { anyOf: [{ type: string, format: date-time }, { type: 'null' }] }
       responses:
@@ -922,7 +922,7 @@ paths:
       summary: 按角色解密单条消息手机号（approver/admin，强制审计）
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       responses:
         '200':
           description: 本次授权查看的明文手机号；不得缓存
@@ -932,7 +932,7 @@ paths:
                 type: object
                 required: [phone]
                 properties:
-                  phone: { type: string, pattern: '^1\d{10}$' }
+                  phone: { type: string, maxLength: 11, pattern: '^1\d{10}$' }
         '403': { description: FORBIDDEN, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '404': { $ref: '#/components/responses/NotFound' }
 
@@ -986,7 +986,7 @@ paths:
       summary: 审批单详情（含解密正文，逐条记敏感读审计）
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ApprovalDetail' } } } }
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -999,7 +999,7 @@ paths:
       summary: 审批通过/驳回（approver/admin；禁止审批本人提交）
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       requestBody:
         required: true
         content:
@@ -1010,7 +1010,7 @@ paths:
               properties:
                 action: { type: string, enum: [approve, reject] }
                 reason: { anyOf: [{ type: string, maxLength: 256 }, { type: 'null' }], description: 驳回时必填（去空白后非空）；通过时可选填审批意见 }
-                expected_generation: { type: integer, minimum: 1, description: 本次已展示的审阅版本。缺失、无效或与数据库不一致时返回 409，不能省略成当前版本 }
+                expected_generation: { type: integer, minimum: 1, maximum: 2147483647, description: 本次已展示的审阅版本。缺失、无效或与数据库不一致时返回 409，不能省略成当前版本 }
       responses:
         '200': { description: 处理成功, content: { application/json: { schema: { $ref: '#/components/schemas/DecisionOutcome' } } } }
         '400': { $ref: '#/components/responses/BadRequest' }
@@ -1047,6 +1047,7 @@ paths:
                 content: { type: string, minLength: 1, maxLength: 500, description: "平台占位 {1}..{n}" }
                 var_specs:
                   type: array
+                  maxItems: 20
                   description: "变量声明（v1.3，提交厂商时转 {s<max_len>}；渲染校验长度）"
                   items:
                     type: object
@@ -1064,7 +1065,7 @@ paths:
       summary: 模板详情
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Template' } } } }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -1074,7 +1075,7 @@ paths:
       description: 模板一旦取得厂商编号即不可原地编辑或重新绑定；被拒绝或撤销后应新建模板。
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       requestBody:
         required: true
         content:
@@ -1087,6 +1088,7 @@ paths:
                 content: { type: string, minLength: 1, maxLength: 500 }
                 var_specs:
                   type: array
+                  maxItems: 20
                   items:
                     type: object
                     required: [pos, max_len]
@@ -1101,7 +1103,7 @@ paths:
       summary: 删除未绑定厂商编号且未被批次引用的模板
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       responses:
         '204': { description: 已删除 }
         '409': { $ref: '#/components/responses/Conflict' }
@@ -1113,7 +1115,7 @@ paths:
       description: 已有厂商编号的待审核、已通过或已拒绝模板均可同步；仅为已授权的当前模板写入精确主键任务；同一模板在同一 UTC 分钟内重复请求会合并为同一 Outbox 意图。厂商状态可双向变化，HTTP 202 仅表示任务已入队。
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       responses:
         '202': { description: 已写入事务性任务队列 }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -1155,7 +1157,7 @@ paths:
       summary: 签名详情
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Sign' } } } }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -1164,7 +1166,7 @@ paths:
       summary: 修改被拒签名并重新排队提交审核（admin）
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       requestBody:
         required: true
         content:
@@ -1182,7 +1184,7 @@ paths:
       summary: 删除未通过且未被应用引用的签名（admin）
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       responses:
         '204': { description: 已删除 }
         '409': { $ref: '#/components/responses/Conflict' }
@@ -1194,7 +1196,7 @@ paths:
       description: 已有厂商编号的待审核、已通过或已拒绝签名均可同步；请求与人类审计原子写入事务性 Outbox，仅查询当前签名，同一签名在同一 UTC 分钟内重复请求会合并。厂商状态可双向变化，HTTP 202 仅表示任务已入队。
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       responses:
         '202': { description: 已写入事务性任务队列 }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -1212,7 +1214,7 @@ paths:
         不表示关联或状态同步完成。
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       requestBody:
         required: true
         content:
@@ -1248,7 +1250,7 @@ paths:
               type: object
               additionalProperties: false
               properties:
-                phone: { anyOf: [{ type: string, pattern: '^1\d{10}$' }, { type: 'null' }] }
+                phone: { anyOf: [{ type: string, maxLength: 11, pattern: '^1\d{10}$' }, { type: 'null' }] }
                 start: { anyOf: [{ type: string, format: date-time }, { type: 'null' }] }
                 end: { anyOf: [{ type: string, format: date-time }, { type: 'null' }] }
                 disposition:
@@ -1256,7 +1258,7 @@ paths:
                   enum: [all, pending_optout, blacklisted]
                   default: all
                   description: 处置筛选；pending_optout=退订语且未加黑（reply_event.is_optout），blacklisted=已加黑
-                page: { type: integer, minimum: 1, default: 1 }
+                page: { type: integer, minimum: 1, maximum: 1000000, default: 1 }
       responses:
         '200':
           description: OK
@@ -1278,7 +1280,7 @@ paths:
       summary: 将上行回复号码以 reply_optout 来源加入黑名单
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       responses:
         '200': { description: 已加入或幂等命中现有黑名单 }
         '403': { description: FORBIDDEN, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
@@ -1362,7 +1364,7 @@ paths:
       summary: 应用详情（不返回任何明文密钥）
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/App' } } } }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -1371,7 +1373,7 @@ paths:
       summary: 更新应用策略、配额、频控和回调配置
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
         - { name: X-App-Revision, in: header, required: true, schema: { type: string, format: date-time }, description: 最近读取的 updated_at；带时区，版本变化返回 409 且不得自动重放 }
         - { name: X-Admin-Step-Up, in: header, required: false, schema: { anyOf: [{ type: string, minLength: 1, maxLength: 256 }, { type: 'null' }] }, description: 当前操作用途绑定的单次授权；缺少或无效返回 401 }
       requestBody:
@@ -1420,7 +1422,7 @@ paths:
       summary: 停用应用并吊销当前/旧 API Key（保留历史数据）
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
         - { name: X-App-Revision, in: header, required: true, schema: { type: string, format: date-time }, description: 最近读取的 updated_at；带时区，版本变化返回 409 且不得自动重放 }
         - { name: X-Admin-Step-Up, in: header, required: false, schema: { anyOf: [{ type: string, minLength: 1, maxLength: 256 }, { type: 'null' }] }, description: 当前操作用途绑定的单次授权；缺少或无效返回 401 }
       responses:
@@ -1440,7 +1442,7 @@ paths:
       description: 生成新 Key（一次性明文返回），旧 Key 进入宽限期（默认72h）内仍有效，到期自动失效。
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
         - { name: X-App-Revision, in: header, required: true, schema: { type: string, format: date-time }, description: 最近读取的 updated_at；带时区，版本变化返回 409 且不得自动重放 }
         - { name: X-Admin-Step-Up, in: header, required: false, schema: { anyOf: [{ type: string, minLength: 1, maxLength: 256 }, { type: 'null' }] }, description: 当前操作用途绑定的单次授权；缺少或无效返回 401 }
       responses:
@@ -1468,7 +1470,7 @@ paths:
       summary: 提前作废宽限期旧 Key（v1.1）
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
         - { name: X-App-Revision, in: header, required: true, schema: { type: string, format: date-time }, description: 最近读取的 updated_at；带时区，版本变化返回 409 且不得自动重放 }
         - { name: X-Admin-Step-Up, in: header, required: false, schema: { anyOf: [{ type: string, minLength: 1, maxLength: 256 }, { type: 'null' }] }, description: 当前操作用途绑定的单次授权；缺少或无效返回 401 }
       responses:
@@ -1487,7 +1489,7 @@ paths:
       summary: 轮换回调签名密钥（v1.2，新密钥一次性明文返回）
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
         - { name: X-App-Revision, in: header, required: true, schema: { type: string, format: date-time }, description: 最近读取的 updated_at；带时区，版本变化返回 409 且不得自动重放 }
         - { name: X-Admin-Step-Up, in: header, required: false, schema: { anyOf: [{ type: string, minLength: 1, maxLength: 256 }, { type: 'null' }] }, description: 当前操作用途绑定的单次授权；缺少或无效返回 401 }
       responses:
@@ -1728,7 +1730,7 @@ paths:
       summary: 修改角色或恢复外部组映射跟随
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: account_id, in: path, required: true, schema: { type: integer } }
+        - { name: account_id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
         - { name: X-Admin-Step-Up, in: header, required: false, schema: { anyOf: [{ type: string, minLength: 1, maxLength: 256 }, { type: 'null' }] }, description: 高风险操作必需；绑定当前账号和会话、IP、用途、目标及参数，五分钟内单次消费 }
       requestBody:
         required: true
@@ -1752,7 +1754,7 @@ paths:
       summary: 启用或禁用平台主体
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: account_id, in: path, required: true, schema: { type: integer } }
+        - { name: account_id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
         - { name: X-Admin-Step-Up, in: header, required: false, schema: { anyOf: [{ type: string, minLength: 1, maxLength: 256 }, { type: 'null' }] }, description: 高风险操作必需；绑定当前账号和会话、IP、用途、目标及参数，五分钟内单次消费 }
       requestBody:
         required: true
@@ -1772,7 +1774,7 @@ paths:
       summary: 管理员重置本地账号临时密码
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: account_id, in: path, required: true, schema: { type: integer } }
+        - { name: account_id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
         - { name: X-Admin-Step-Up, in: header, required: false, schema: { anyOf: [{ type: string, minLength: 1, maxLength: 256 }, { type: 'null' }] }, description: 高风险操作必需；绑定当前账号和会话、IP、用途、目标及参数，五分钟内单次消费 }
       requestBody:
         required: true
@@ -1794,7 +1796,7 @@ paths:
       summary: 按 account_id 强制下线
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: account_id, in: path, required: true, schema: { type: integer } }
+        - { name: account_id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       responses:
         '200': { description: 已递增 security_version 并强制下线 }
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -1916,7 +1918,7 @@ paths:
       summary: 删除敏感词并原子重建Aho-Corasick自动机
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       responses:
         '204': { description: 已删除 }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -1965,7 +1967,7 @@ paths:
       security: [{ BearerAuth: [] }]
       parameters:
         - { name: status, in: query, required: false, schema: { anyOf: [{ type: string, enum: [pending, retrying, done, dead] }, { type: 'null' }] } }
-        - { name: app_id, in: query, required: false, schema: { anyOf: [{ type: integer, minimum: 1 }, { type: 'null' }] } }
+        - { name: app_id, in: query, required: false, schema: { anyOf: [{ type: integer, minimum: 1, maximum: 9223372036854775807 }, { type: 'null' }] } }
         - { name: event, in: query, required: false, schema: { anyOf: [{ type: string, enum: [batch.finished, message.report] }, { type: 'null' }] } }
         - { name: batch_no, in: query, required: false, schema: { anyOf: [{ type: string, maxLength: 32, description: 模糊匹配（ILIKE 通配符转义） }, { type: 'null' }] } }
         - { name: page, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 1000000, default: 1 } }
@@ -2016,7 +2018,7 @@ paths:
       summary: 手动重推 dead 回调（v1.1）
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       responses:
         '200': { description: 已重新入队 }
         '403': { description: FORBIDDEN, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
@@ -2032,7 +2034,7 @@ paths:
       description: 不改写旧 event_id。按当前批次汇总新建一条 batch.finished。永久撤销的旧任务拒绝补发，即使缺少历史快照或配置已恢复。其它重复调用返回已创建的事件。
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       responses:
         '200':
           description: 新事件已创建，或返回此前补发的同一事件
@@ -2187,7 +2189,7 @@ paths:
       summary: 对 unknown_terminal 分片提出双人处置
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: chunk_id, in: path, required: true, schema: { type: integer } }
+        - { name: chunk_id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       requestBody:
         required: true
         content:
@@ -2209,7 +2211,7 @@ paths:
         effect 使用受控 system_effect 主体或真实 source app，并继续走 Usage Ledger。
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: resolution_id, in: path, required: true, schema: { type: integer } }
+        - { name: resolution_id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       responses:
         '200': { description: 已确认, content: { application/json: { schema: { $ref: '#/components/schemas/UncertainResolutionModel' } } } }
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -2261,7 +2263,7 @@ paths:
       summary: 重放厂商原始报文（v1.1，解析失败兜底）
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       responses:
         '200':
           description: 已重放解析
@@ -2277,7 +2279,7 @@ paths:
       summary: parser 升级后重评估指定 raw 的解析面与重放资格（不投影业务）
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 9223372036854775807 } }
       responses:
         '200':
           description: 已重评估
@@ -2294,7 +2296,7 @@ paths:
       security: [{ BearerAuth: [] }]
       parameters:
         - { name: actor, in: query, required: false, schema: { anyOf: [{ type: string, maxLength: 64 }, { type: 'null' }] } }
-        - { name: actor_account_id, in: query, required: false, schema: { anyOf: [{ type: integer, minimum: 1 }, { type: 'null' }] }, description: 按不可变账号 ID 串联登录名变更前后的审计事件 }
+        - { name: actor_account_id, in: query, required: false, schema: { anyOf: [{ type: integer, minimum: 1, maximum: 9223372036854775807 }, { type: 'null' }] }, description: 按不可变账号 ID 串联登录名变更前后的审计事件 }
         - { name: correlation_id, in: query, required: false, schema: { anyOf: [{ type: string, format: uuid }, { type: 'null' }] }, description: 按 request ID 查询同一请求或异步链路的审计事件 }
         - { name: action, in: query, required: false, schema: { anyOf: [{ type: string, maxLength: 48 }, { type: 'null' }] } }
         - { name: exclude_action, in: query, required: false, schema: { anyOf: [{ type: string, maxLength: 48 }, { type: 'null' }] }, description: 从结果中排除指定动作（如默认折叠 session_refresh 高频会话事件）；与 action 精确过滤互斥使用 }
@@ -2460,10 +2462,10 @@ paths:
                     category: { anyOf: [{ type: string, enum: [verify, notice, market] }, { type: 'null' }] }
                     status: { anyOf: [{ type: string, enum: [pending, sent, delivered, failed, unknown, other] }, { type: 'null' }], description: 原始消息状态 }
                     display_status: { anyOf: [{ type: string, enum: [pending, sent, delivered, failed, unknown, other, cancelled, rejected, expired, needs_review] }, { type: 'null' }], description: 展示状态，与页面生命周期筛选一致 }
-                    app_id: { anyOf: [{ type: integer, minimum: 1 }, { type: 'null' }] }
+                    app_id: { anyOf: [{ type: integer, minimum: 1, exclusiveMaximum: 9223372036854775808 }, { type: 'null' }] }
                     dept: { anyOf: [{ type: string, maxLength: 128 }, { type: 'null' }], description: 不得包含手机号 }
                     batch_no: { anyOf: [{ type: string, maxLength: 32 }, { type: 'null' }], description: 32 位小写 hex 批次引用允许数字片段；其他值不得包含手机号 }
-                    phone: { anyOf: [{ type: string, pattern: '^1\d{10}$' }, { type: 'null' }], description: 请求后立即转phone_hmac，export_task.filters禁止保存明文 }
+                    phone: { anyOf: [{ type: string, maxLength: 11, pattern: '^1\d{10}$' }, { type: 'null' }], description: 请求后立即转phone_hmac，export_task.filters禁止保存明文 }
                     is_test: { anyOf: [{ type: boolean }, { type: 'null' }], description: 未传为全部；false 仅普通消息，必须显式传递 }
                 decrypted: { type: boolean, default: false, description: 是否导出明文手机号（按角色，记审计） }
       responses:
@@ -2912,7 +2914,7 @@ components:
     UnmatchedQueryModel:
       type: object
       properties:
-        phone: { anyOf: [{ type: string, pattern: '^1\d{10}$' }, { type: 'null' }] }
+        phone: { anyOf: [{ type: string, maxLength: 11, pattern: '^1\d{10}$' }, { type: 'null' }] }
         start: { description: "报告时间下界（含），按 report_time 过滤，须带时区", anyOf: [{ type: string, format: date-time }, { type: 'null' }] }
         end: { description: "报告时间上界（含），按 report_time 过滤，须带时区", anyOf: [{ type: string, format: date-time }, { type: 'null' }] }
         page: { type: integer, minimum: 1, maximum: 1000000, default: 1 }
@@ -2921,7 +2923,7 @@ components:
     UnmatchedExportModel:
       type: object
       properties:
-        phone: { anyOf: [{ type: string, pattern: '^1\d{10}$' }, { type: 'null' }] }
+        phone: { anyOf: [{ type: string, maxLength: 11, pattern: '^1\d{10}$' }, { type: 'null' }] }
         start: { description: "报告时间下界（含），按 report_time 过滤，须带时区", anyOf: [{ type: string, format: date-time }, { type: 'null' }] }
         end: { description: "报告时间上界（含），按 report_time 过滤，须带时区", anyOf: [{ type: string, format: date-time }, { type: 'null' }] }
         decrypted: { type: boolean, default: false }

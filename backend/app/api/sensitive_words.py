@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.api.auth import ERROR_RESPONSE
 from app.api.authorization import AdminActor
+from app.api.parameters import BigintId
 from app.core.audit import audited
 from app.core.errors import ApiError
 from app.core.query_bounds import PAGE_MAX
@@ -85,7 +86,7 @@ async def add_sensitive_words(
 @router.delete("/{id}", status_code=204, response_class=Response, responses={404: ERROR_RESPONSE})
 @audited("sensitive_word_delete")
 async def delete_sensitive_word(
-    id: int,
+    id: BigintId,
     request: Request,
     manager: Annotated[SensitiveWordManager, Depends(get_sensitive_word_manager)],
     actor: AdminActor,

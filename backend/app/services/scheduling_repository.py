@@ -46,7 +46,7 @@ class SqlSchedulingRepository(SqlRepositoryBase):
                         SELECT id, trim(batch_no) batch_no, category
                         FROM sms_batch
                         WHERE status='scheduled' AND scheduled_at<=now()
-                        ORDER BY scheduled_at
+                        ORDER BY scheduled_at,id
                         FOR UPDATE SKIP LOCKED LIMIT 100
                         """
                 )

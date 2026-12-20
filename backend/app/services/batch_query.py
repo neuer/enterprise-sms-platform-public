@@ -267,7 +267,7 @@ class BatchQueryService(SqlRepositoryBase):
         source = f"""
             FROM sms_message m
             JOIN sms_batch b ON b.id=m.batch_id
-            LEFT JOIN sms_chunk c ON c.id=m.chunk_id
+            LEFT JOIN sms_chunk c ON c.id=m.chunk_id AND c.batch_id=m.batch_id
             WHERE b.batch_no=:batch_no AND {predicate} {status_predicate} {display_predicate}
         """
         engine = self._engine()

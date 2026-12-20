@@ -740,6 +740,88 @@ describe("统一运维中心", () => {
   })
 })
 
+it("无主报告切到其他页签后完全隐藏，切回保留筛选且只展示当前面板", async () => {
+  const fetch = vi.fn(async (input: string, init?: RequestInit) =>
+    response(result(String(input), init?.method || "GET")),
+  )
+  vi.stubGlobal("fetch", fetch)
+  const wrapper = await mountOps({ tab: "unmatched" }, { attach: true })
+  try {
+    await flushPromises()
+    const field = wrapper.get<HTMLInputElement>("[data-testid='ops-unmatched-phone']")
+    await field.setValue("123")
+    expect(wrapper.get("#ops-panel-unmatched").isVisible()).toBe(true)
+    await wrapper.get("#ops-tab-jobs").trigger("click")
+    await flushPromises()
+    expect(wrapper.get("#ops-panel-unmatched").isVisible()).toBe(false)
+    expect(wrapper.get("#ops-panel-jobs").isVisible()).toBe(true)
+    await wrapper.get("#ops-tab-unmatched").trigger("click")
+    await flushPromises()
+    expect(wrapper.get("#ops-panel-jobs").isVisible()).toBe(false)
+    expect(wrapper.get("#ops-panel-unmatched").isVisible()).toBe(true)
+    expect(wrapper.get<HTMLInputElement>("[data-testid='ops-unmatched-phone']").element.value).toBe("123")
+  } finally {
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
+it("从无主报告切走时取消悬浮的明文下载验证，切回不恢复旧输入", async () => {
+  const fetch = vi.fn(async (input: string, init?: RequestInit) => {
+    const value = result(String(input), init?.method || "GET")
+    if (value && typeof value === "object" && "decrypted" in value) return response({ ...value, decrypted: true })
+    return response(value)
+  })
+  vi.stubGlobal("fetch", fetch)
+  const wrapper = await mountOps({ tab: "unmatched" }, { attach: true })
+  try {
+    await flushPromises()
+    await wrapper.get("#ops-panel-unmatched input[type='checkbox']").setValue(true)
+    await wrapper
+      .findAll("button")
+      .find((item) => item.text().includes("导出对账"))!
+      .trigger("click")
+    await flushPromises()
+    await wrapper.get("[data-testid='download-unmatched-export']").trigger("click")
+    await flushPromises()
+    const selector = "[data-testid='export-password-input']"
+    const input = document.querySelector<HTMLInputElement>(selector)!
+    expect(input).toBeTruthy()
+    input.value = "synthetic"
+    input.dispatchEvent(new Event("input"))
+    await wrapper.vm.$router.push({ path: "/ops", query: { tab: "jobs" } })
+    await flushPromises()
+    expect(document.querySelector(selector)).toBeNull()
+    await wrapper.get("#ops-tab-unmatched").trigger("click")
+    await flushPromises()
+    expect(document.querySelector(selector)).toBeNull()
+    expect(fetch.mock.calls.some(([url]) => /step-up|\/download/.test(String(url)))).toBe(false)
+  } finally {
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
+it("路由去掉页签参数后回到告警并保留独立查询条件", async () => {
+  const fetch = vi.fn(async (input: string, init?: RequestInit) =>
+    response(result(String(input), init?.method || "GET")),
+  )
+  vi.stubGlobal("fetch", fetch)
+  const wrapper = await mountOps({ tab: "jobs" }, { attach: true })
+  try {
+    await flushPromises()
+    await wrapper.vm.$router.push({ path: "/ops", query: { source: "dashboard" } })
+    await flushPromises()
+    expect(wrapper.get("#ops-tab-alerts").attributes("aria-selected")).toBe("true")
+    expect(wrapper.get("#ops-panel-alerts").isVisible()).toBe(true)
+    expect(wrapper.get("#ops-panel-jobs").isVisible()).toBe(false)
+    expect(wrapper.vm.$route.query).toEqual({ source: "dashboard" })
+  } finally {
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
 it("拆分后的页签切换取消旧读取，迟到失败不污染当前页签，切回保留筛选", async () => {
   const reads: { signal: AbortSignal; resolve: (value: ReturnType<typeof response>) => void }[] = []
   vi.stubGlobal(

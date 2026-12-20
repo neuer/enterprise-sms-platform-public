@@ -23,6 +23,7 @@ import {
   useSessionOriginGuard,
 } from "../../composables/useSessionGenerationGuard"
 import {
+  APPROVAL_REASON_MAX,
   REVIEW_STALE_TEXT,
   captureReview,
   formatSchedule,
@@ -31,6 +32,7 @@ import {
   reviewDrifted,
   type ApprovalReview,
 } from "../../lib/approvalReview"
+import { exceedsCodePoints } from "../../lib/codePoints"
 import { useConfirmActions } from "../../lib/confirm"
 import { errorText } from "../../lib/error"
 import { DEFAULT_PAGE_SIZE } from "../../lib/labels"
@@ -38,7 +40,6 @@ import { formatDurationHms } from "../../lib/time"
 import { useApprovalBadgeStore } from "../../stores/approvalBadge"
 import { useSessionStore } from "../../stores/session"
 
-const REASON_MAX_LENGTH = 256
 // 与 stores/approvalBadge.ts:7 的角标轮询间隔同值（30s）；调整需双向同步两处。
 const POLL_INTERVAL_MS = 30_000
 const TICK_INTERVAL_MS = 1_000
@@ -260,7 +261,7 @@ export function useApprovalWorkspace(fetchApprovalDetail: typeof getApproval = g
     if (!target || !snapshot || reviewStale.value) return
     const reason = decisionReasonTrimmed.value
     if (action === "reject" && !reason) return
-    if (reason.length > REASON_MAX_LENGTH) return
+    if (exceedsCodePoints(reason, APPROVAL_REASON_MAX)) return
     if (
       !(await confirmAuditedAction({
         isCurrent: () =>

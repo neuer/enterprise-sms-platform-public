@@ -1,3 +1,4 @@
+import { createViewRouter } from "./view-router"
 import { createPinia, setActivePinia } from "pinia"
 import { useSessionStore } from "../src/stores/session"
 import { flushPromises, mount } from "@vue/test-utils"
@@ -13,7 +14,6 @@ const api = vi.hoisted(() => ({
   downloadImportInvalidFile: vi.fn(),
 }))
 vi.mock("../src/api/webMessages", () => api)
-vi.mock("vue-router", () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock("../src/api/templates", () => ({ listTemplates: vi.fn().mockResolvedValue([]) }))
 vi.mock("../src/api/signs", () => ({ listSigns: vi.fn().mockResolvedValue([]) }))
 vi.mock("../src/api/dashboard", () => ({
@@ -49,7 +49,7 @@ function result(batch = "synthetic-batch"): SendResult {
   } as SendResult
 }
 async function setup() {
-  const wrapper = mount(SendView, { global: { plugins: [ElementPlus] } })
+  const wrapper = mount(SendView, { global: { plugins: [ElementPlus, createViewRouter()] } })
   await flushPromises()
   const vm = wrapper.vm as unknown as Editor
   vm.form.content = "合成通知"

@@ -10,7 +10,12 @@ from app.core.auth.accounts import SecurityPrincipal
 from app.core.query_bounds import ensure_page_offset
 from app.core.runtime_resources import bind_connection_audit_subject
 from app.core.sql_repository import SqlRepositoryBase
-from app.services.blacklist import BlacklistEntry, BlacklistPage, BlacklistUpsertResult
+from app.services.blacklist import (
+    BLACKLIST_DIGESTS_SQL,
+    BlacklistEntry,
+    BlacklistPage,
+    BlacklistUpsertResult,
+)
 from app.services.dispatch_blacklist import bump_blacklist_generation, lock_blacklist_subjects
 
 
@@ -18,6 +23,18 @@ def _escape_like(value: str) -> str:
     """转义 LIKE 通配符，配合 ESCAPE '\\' 使用。"""
 
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _entry_columns(entries: list[BlacklistEntry]) -> dict[str, object]:
+    """按同一行序构造批量绑定参数。密文仍以 bytea 传递。"""
+
+    return {
+        "canonical": [entry.phone_hmac for entry in entries],
+        "enc": [entry.phone_enc for entry in entries],
+        "mask": [entry.phone_mask for entry in entries],
+        "version": [entry.key_version for entry in entries],
+        "remark": [entry.remark for entry in entries],
+    }
 
 
 async def upsert_blacklist_entries(
@@ -62,34 +79,29 @@ async def upsert_blacklist_entries(
             str(row["blacklist_digest"]).strip()
         )
 
-    existing_rows: list[dict[str, object]] = []
-    new_rows: list[dict[str, object]] = []
-    canonical_aliases: list[tuple[str, tuple[tuple[int, str], ...]]] = []
+    existing_rows: list[BlacklistEntry] = []
+    current_owners: list[str] = []
+    new_rows: list[BlacklistEntry] = []
+    alias_owners: list[str] = []
+    alias_versions: list[int] = []
+    alias_digests: list[str] = []
     duplicate_owners: set[str] = set()
-    updated = 0
     for entry in entries:
         aliases = entry.hmac_candidates or ((entry.key_version, entry.phone_hmac),)
         owners = {
             owner for _version, digest in aliases for owner in owners_by_digest.get(digest, set())
         }
         if owners:
-            updated += 1
-            current = entry.phone_hmac if entry.phone_hmac in owners else sorted(owners)[0]
+            current = entry.phone_hmac if entry.phone_hmac in owners else min(owners)
             duplicate_owners.update(owners - {current})
+            current_owners.append(current)
+            existing_rows.append(entry)
         else:
-            current = None
-        params: dict[str, object] = {
-            "current": current,
-            "canonical": entry.phone_hmac,
-            "phone_enc": entry.phone_enc,
-            "phone_mask": entry.phone_mask,
-            "key_version": entry.key_version,
-            "source": source,
-            "remark": entry.remark,
-            "actor": principal.login_name,
-        }
-        (existing_rows if current is not None else new_rows).append(params)
-        canonical_aliases.append((entry.phone_hmac, aliases))
+            new_rows.append(entry)
+        for version, digest in aliases:
+            alias_owners.append(entry.phone_hmac)
+            alias_versions.append(version)
+            alias_digests.append(digest)
 
     if duplicate_owners:
         await connection.execute(
@@ -101,12 +113,17 @@ async def upsert_blacklist_entries(
             text(
                 """
                 UPDATE blacklist SET
-                  phone_hmac=:canonical,phone_enc=:phone_enc,phone_mask=:phone_mask,
-                  key_version=:key_version,source=:source,remark=:remark
-                WHERE phone_hmac=:current
+                  phone_hmac=r.canonical,phone_enc=r.enc,phone_mask=r.mask,
+                  key_version=r.version,source=:source,remark=r.remark
+                FROM unnest(
+                  CAST(:current AS char(64)[]), CAST(:canonical AS char(64)[]),
+                  CAST(:enc AS bytea[]), CAST(:mask AS text[]),
+                  CAST(:version AS smallint[]), CAST(:remark AS text[])
+                ) AS r(owner,canonical,enc,mask,version,remark)
+                WHERE blacklist.phone_hmac=r.owner
                 """
             ),
-            existing_rows,
+            {**_entry_columns(existing_rows), "current": current_owners, "source": source},
         )
     if new_rows:
         await connection.execute(
@@ -114,41 +131,56 @@ async def upsert_blacklist_entries(
                 """
                 INSERT INTO blacklist(
                   phone_hmac,phone_enc,phone_mask,key_version,source,remark,created_by
-                ) VALUES(
-                  :canonical,:phone_enc,:phone_mask,:key_version,:source,:remark,:actor
                 )
+                SELECT r.canonical,r.enc,r.mask,r.version,:source,r.remark,:actor
+                FROM unnest(
+                  CAST(:canonical AS char(64)[]), CAST(:enc AS bytea[]),
+                  CAST(:mask AS text[]), CAST(:version AS smallint[]), CAST(:remark AS text[])
+                ) AS r(canonical,enc,mask,version,remark)
                 """
             ),
-            new_rows,
+            {**_entry_columns(new_rows), "source": source, "actor": principal.login_name},
         )
-    canonical_hmacs = [canonical for canonical, _aliases in canonical_aliases]
-    await connection.execute(
-        text(
-            "DELETE FROM blacklist_hmac_alias "
-            "WHERE blacklist_digest=ANY(CAST(:hmacs AS char(64)[]))"
-        ),
-        {"hmacs": canonical_hmacs},
-    )
-    alias_rows = [
-        {
-            "canonical": canonical,
-            "version": version,
-            "digest": digest,
-        }
-        for canonical, aliases in canonical_aliases
-        for version, digest in aliases
-    ]
+    alias_columns = {"canonical": alias_owners, "version": alias_versions, "digest": alias_digests}
+    if existing_rows:
+        # 主键换版已通过外键级联。只移除不再保留的版本或已改变的索引。
+        await connection.execute(
+            text(
+                """
+                DELETE FROM blacklist_hmac_alias a
+                WHERE a.blacklist_digest=ANY(CAST(:owners AS char(64)[]))
+                  AND NOT EXISTS (
+                    SELECT 1 FROM unnest(
+                      CAST(:canonical AS char(64)[]), CAST(:version AS smallint[]),
+                      CAST(:digest AS char(64)[])
+                    ) AS kept(owner,version,digest)
+                    WHERE kept.owner=a.blacklist_digest AND kept.version=a.hmac_key_version
+                      AND kept.digest=a.hmac_digest
+                  )
+                """
+            ),
+            {**alias_columns, "owners": [entry.phone_hmac for entry in existing_rows]},
+        )
     await connection.execute(
         text(
             """
             INSERT INTO blacklist_hmac_alias(
               blacklist_digest,hmac_key_version,hmac_digest
-            ) VALUES(:canonical,:version,:digest)
+            )
+            SELECT incoming.* FROM unnest(
+              CAST(:canonical AS char(64)[]), CAST(:version AS smallint[]),
+              CAST(:digest AS char(64)[])
+            ) AS incoming(owner,version,digest)
+            WHERE NOT EXISTS (
+              SELECT 1 FROM blacklist_hmac_alias a
+              WHERE a.blacklist_digest=incoming.owner AND a.hmac_key_version=incoming.version
+                AND a.hmac_digest=incoming.digest
+            )
             ON CONFLICT(hmac_key_version,hmac_digest) DO UPDATE SET
               blacklist_digest=excluded.blacklist_digest
             """
         ),
-        alias_rows,
+        alias_columns,
     )
     await bind_connection_audit_subject(
         connection,
@@ -169,7 +201,7 @@ async def upsert_blacklist_entries(
             after={"count": len(entries), "source": source},
         ),
     )
-    return BlacklistUpsertResult(added=len(entries) - updated, updated=updated)
+    return BlacklistUpsertResult(added=len(new_rows), updated=len(existing_rows))
 
 
 class SqlBlacklistRepository(SqlRepositoryBase):
@@ -203,7 +235,7 @@ class SqlBlacklistRepository(SqlRepositoryBase):
                 text(
                     f"""
                         SELECT phone_hmac,phone_enc,phone_mask,key_version,source,remark,created_at
-                        FROM blacklist{where} ORDER BY created_at DESC
+                        FROM blacklist{where} ORDER BY created_at DESC,phone_hmac
                         LIMIT :limit OFFSET :offset
                         """  # noqa: S608
                 ),
@@ -218,7 +250,7 @@ class SqlBlacklistRepository(SqlRepositoryBase):
         engine = self._engine()
         async with engine.connect() as connection:
             result = await connection.execute(
-                text("SELECT hmac_digest FROM blacklist_hmac_alias")
+                text(f"SELECT hmac_digest FROM ({BLACKLIST_DIGESTS_SQL}) AS blocked")
             )
             return {str(value).strip() for value in result.scalars()}
 

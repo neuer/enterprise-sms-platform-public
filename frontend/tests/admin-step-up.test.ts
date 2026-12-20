@@ -9,15 +9,16 @@ import { useAdminStepUp, type AdminStepUpController } from "../src/composables/u
 const api = vi.hoisted(() => ({ issueAdminStepUp: vi.fn() }))
 vi.mock("../src/api/adminStepUp", () => api)
 
-function setup() {
+function setup(withDialog = false) {
   let controller!: AdminStepUpController
   const wrapper = mount(
     defineComponent({
       setup() {
         controller = useAdminStepUp()
-        return () => h("div")
+        return () => (withDialog ? h(AdminStepUpDialog, { controller }) : h("div"))
       },
     }),
+    withDialog ? { attachTo: document.body, global: { plugins: [ElementPlus] } } : {},
   )
   return { wrapper, controller }
 }
@@ -208,16 +209,7 @@ it.each(["success", "failure"])("新意图等待授权时，旧意图的 %s 不�
 
 it.each(["success", "failure"])("重认证弹窗自动关闭不吞掉在途业务写入的 %s", async (outcome) => {
   api.issueAdminStepUp.mockResolvedValueOnce("synthetic-grant")
-  let controller!: AdminStepUpController
-  const wrapper = mount(
-    defineComponent({
-      setup() {
-        controller = useAdminStepUp()
-        return () => h(AdminStepUpDialog, { controller })
-      },
-    }),
-    { attachTo: document.body, global: { plugins: [ElementPlus] } },
-  )
+  const { wrapper, controller } = setup(true)
   let resolve!: (value: string) => void
   let reject!: (value: Error) => void
   const action = vi.fn(
@@ -259,16 +251,7 @@ it("用户关闭重认证立即清空口令，迟到令牌不能执行写入", a
         grant = done
       }),
   )
-  let controller!: AdminStepUpController
-  const wrapper = mount(
-    defineComponent({
-      setup() {
-        controller = useAdminStepUp()
-        return () => h(AdminStepUpDialog, { controller })
-      },
-    }),
-    { attachTo: document.body, global: { plugins: [ElementPlus] } },
-  )
+  const { wrapper, controller } = setup(true)
   const action = vi.fn()
   const work = controller.run(intent, "取消测试", action)
   try {
@@ -290,16 +273,7 @@ it("用户关闭重认证立即清空口令，迟到令牌不能执行写入", a
 
 it("旧关闭动画的回写不能取消新打开的授权意图", async () => {
   api.issueAdminStepUp.mockResolvedValue("synthetic-grant")
-  let controller!: AdminStepUpController
-  const wrapper = mount(
-    defineComponent({
-      setup() {
-        controller = useAdminStepUp()
-        return () => h(AdminStepUpDialog, { controller })
-      },
-    }),
-    { attachTo: document.body, global: { plugins: [ElementPlus] } },
-  )
+  const { wrapper, controller } = setup(true)
   try {
     const first = controller.run(intent, "原意图", async () => "first")
     await flushPromises()

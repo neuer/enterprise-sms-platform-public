@@ -1,3 +1,4 @@
+import { createViewRouter } from "./view-router"
 import { flushPromises, mount } from "@vue/test-utils"
 import ElementPlus, { ElMessage, ElMessageBox } from "element-plus"
 import { createPinia, setActivePinia } from "pinia"
@@ -170,7 +171,7 @@ describe("Track D 回归：会话清理与空串错误消除 (P2-10)", () => {
     expect(msgWrapper.text()).toContain("BATCH-MSG-1")
     expect(msgWrapper.find(".message-badge").exists()).toBe(true)
 
-    const replyWrapper = mount(ReplyView, { global: { plugins: [pinia, ElementPlus] } })
+    const replyWrapper = mount(ReplyView, { global: { plugins: [pinia, ElementPlus, createViewRouter()] } })
     await flushPromises()
     await replyWrapper.get("[data-testid='reply-filter-phone']").setValue("13800138000")
     expect(replyWrapper.text()).toContain("BATCH-1")
@@ -448,7 +449,10 @@ describe("Track D 回归：前端状态竞争与 UI 残留 (P2-11)", () => {
     vi.spyOn(ElMessage, "success").mockImplementation(() => ({ close: () => undefined }))
 
     const pinia = applyAdminSession()
-    const wrapper = mount(TemplateView, { attachTo: document.body, global: { plugins: [pinia, ElementPlus] } })
+    const wrapper = mount(TemplateView, {
+      attachTo: document.body,
+      global: { plugins: [pinia, ElementPlus, createViewRouter()] },
+    })
     await flushPromises()
 
     await wrapper.get("[data-testid='template-detail-1']").trigger("click")
