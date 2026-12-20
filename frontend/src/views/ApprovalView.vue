@@ -219,6 +219,7 @@ onMounted(() => {
     :loading="loading"
     :deciding-id="decidingId"
     :current-account-id="session.accountId"
+    :can-approve="session.canApprove"
     @detail="showDetail"
     @quick="onQuick"
     @stale="onStaleReview"
@@ -277,7 +278,8 @@ onMounted(() => {
           <dt>审批有效期</dt>
           <dd>
             至 {{ formatDateTime(selected.expires_at) }}
-            <template v-if="selectedCountdown">（剩 {{ selectedCountdown }}）</template>
+            <template v-if="selectedCountdown === '已截止'">（已截止）</template>
+            <template v-else-if="selectedCountdown">（剩 {{ selectedCountdown }}）</template>
             。过期自动作废并释放配额
           </dd>
         </div>
@@ -358,6 +360,12 @@ onMounted(() => {
       <el-alert
         v-else-if="selected.status === 'pending' && selected.applicant_account_id === session.accountId"
         title="本人提交 · 按规则回避，平台已隐藏决策操作"
+        type="warning"
+        :closable="false"
+      />
+      <el-alert
+        v-else-if="detail && selected.status === 'pending'"
+        :title="selectedCountdown === '已截止' ? '已过审批截止时间，等待系统关闭' : '当前无法审批，请刷新列表核对状态'"
         type="warning"
         :closable="false"
       />

@@ -97,13 +97,72 @@ def test_invalid_coverage_counters_fail(source, value):
         evaluate(normalize(report, root=root))
 
 
-def _shard(root, directory, name="unit"):
+def _shard(root: Path, directory: Path, name: str = "unit") -> None:
     begin(directory, root=root, commit="a" * 40, shard=name)
     (directory / ".coverage").write_bytes(b"synthetic data file")
     (directory / "tests.json").write_text(json.dumps({
         "sha": "a" * 40, "shard": name, "exit_code": 0,
     }))
     stamp(directory, root=root, commit="a" * 40, shard=name)
+
+
+def _stage(root: Path, attempt: int) -> subprocess.CompletedProcess[str]:
+    script = Path(__file__).resolve().parents[2] / "scripts/coverage_runtime.py"
+    return subprocess.run(
+        [sys.executable, str(script), "stage", str(root / "merged"),
+         "--artifacts", str(root / "downloads"), "--attempt", str(attempt),
+         "--commit", "a" * 40],
+        capture_output=True, text=True, check=False,
+    )
+
+
+def test_partial_retry_uses_latest_attempt_for_each_shard(source: tuple[Path, object]) -> None:
+    root, _ = source
+    unit, pg = "unit-3-of-5", "postgres-2-of-4"
+
+    def download(name: str, attempt: int) -> Path:
+        return root / "downloads" / f"backend-{name}-{'a' * 40}-attempt-{attempt}" / name
+
+    # 分片单独重跑。数值 10 大于 9，旧失败回执不能盖掉新结果。
+    _shard(root, download(pg, 10), pg)
+    begin(download(pg, 9), root=root, commit="a" * 40, shard=pg)
+    _shard(root, download(unit, 1), unit)
+    (download(pg, 9) / "old-only").touch()
+    (download(pg, 10).parent / "coverage.ini").write_text("untrusted sibling")
+    result = _stage(root, 10)
+    assert result.returncode == 0, result.stderr
+    assert {entry.name for entry in (root / "merged").iterdir()} == {pg, unit}
+    for name in (unit, pg):
+        verify(root / "merged" / name, root=root, commit="a" * 40, shard=name)
+    assert not (root / "merged" / pg / "old-only").exists()
+    assert _stage(root, 10).returncode != 0
+
+
+def test_failed_latest_attempt_cannot_reuse_earlier_coverage(source: tuple[Path, object]) -> None:
+    root, _ = source
+    name = "postgres-2-of-4"
+    prefix = f"backend-{name}-{'a' * 40}-attempt-"
+    _shard(root, root / "downloads" / (prefix + "1") / name, name)
+    begin(root / "downloads" / (prefix + "2") / name, root=root, commit="a" * 40, shard=name)
+    assert _stage(root, 2).returncode == 0
+    with pytest.raises((ValueError, OSError)):
+        verify(root / "merged" / name, root=root, commit="a" * 40, shard=name)
+
+
+@pytest.mark.parametrize("sha,attempt", [("b" * 40, "1"), ("a" * 40, "3"), ("a" * 40, "01")])
+def test_artifacts_from_another_commit_or_invalid_attempt_fail(
+    source: tuple[Path, object], sha: str, attempt: str,
+) -> None:
+    root, _ = source
+    name = "unit-1-of-5"
+    _shard(root, root / "downloads" / f"backend-{name}-{sha}-attempt-{attempt}" / name, name)
+    assert _stage(root, 2).returncode != 0
+
+
+def test_no_shards_cannot_be_staged(tmp_path: Path) -> None:
+    (tmp_path / "downloads").mkdir()
+    assert _stage(tmp_path, 1).returncode != 0
+    assert not (tmp_path / "merged").exists()
 
 
 def test_complete_same_sha_shard_passes(source):

@@ -184,7 +184,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: backend-unit-${{ matrix.part }}-of-5-${{ github.sha }}
+          name: backend-unit-${{ matrix.part }}-of-5-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/backend-evidence/
           include-hidden-files: true
           if-no-files-found: error
@@ -227,7 +227,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: backend-postgres-${{ matrix.part }}-of-4-${{ github.sha }}
+          name: backend-postgres-${{ matrix.part }}-of-4-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/backend-evidence/
           include-hidden-files: true
           if-no-files-found: error
@@ -264,22 +264,27 @@ jobs:
       - name: Download unit evidence
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: backend-unit-*-of-5-${{ github.sha }}
-          merge-multiple: true
-          path: ${{ runner.temp }}/backend-evidence
+          pattern: backend-unit-*-of-5-${{ github.sha }}-attempt-*
+          merge-multiple: false
+          path: ${{ runner.temp }}/backend-artifacts
       - name: Download PostgreSQL evidence
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: backend-postgres-*-of-4-${{ github.sha }}
-          merge-multiple: true
-          path: ${{ runner.temp }}/backend-evidence
+          pattern: backend-postgres-*-of-4-${{ github.sha }}-attempt-*
+          merge-multiple: false
+          path: ${{ runner.temp }}/backend-artifacts
+      - name: Select latest attempt per backend shard
+        run: >-
+          python3 scripts/coverage_runtime.py stage "$RUNNER_TEMP/backend-evidence"
+          --artifacts "$RUNNER_TEMP/backend-artifacts"
+          --commit "$GITHUB_SHA" --attempt "$GITHUB_RUN_ATTEMPT"
       - name: Verify complete test inventory and independent coverage gates
         run: bash scripts/run_backend_tests.sh merge "${{ runner.temp }}/backend-evidence" 5 4
       - name: Upload merged coverage and inventory
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: backend-coverage-${{ github.sha }}
+          name: backend-coverage-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/backend-evidence/
           include-hidden-files: true
           retention-days: 7

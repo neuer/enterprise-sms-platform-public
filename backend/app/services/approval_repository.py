@@ -13,8 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.auth.accounts import SecurityPrincipal
 from app.core.query_bounds import ensure_page_offset
+from app.core.sensitive_text import mask_phone_in_text
 from app.core.sql_repository import SqlRepositoryBase
-from app.services.approval import ApprovalCase
+from app.services.alert import AlertService, alert_reference
+from app.services.alert_repository import TransactionalAlertRepository, alert_transaction
+from app.services.approval import ApprovalCase, notify_approval_expired
 from app.services.callback_repository import enqueue_batch_finished
 from app.services.category import (
     queue_for_category,
@@ -96,7 +99,8 @@ async def record_pending_approval_alert(
 ) -> None:
     """以无 PII log-sink 记录待审批通知，空渠道环境绝不外呼。"""
 
-    dedup_key = f"approval_pending:{batch_no}"
+    reference, reference_detail = alert_reference("batch_no", batch_no)
+    dedup_key = f"approval_pending:{reference}"
     if generation > 1:
         dedup_key += f":{generation}"
     await connection.execute(
@@ -113,8 +117,8 @@ async def record_pending_approval_alert(
         {
             "detail": json.dumps(
                 {
-                    "batch_no": batch_no,
-                    "dept": dept,
+                    **reference_detail,
+                    "dept": mask_phone_in_text(dept),
                     "category": category,
                     "total": total,
                     "generation": generation,
@@ -415,14 +419,17 @@ class SqlApprovalRepository(SqlRepositoryBase):
             return case
 
     async def expire_due(self) -> list[ApprovalCase]:
+        """先锁批次再锁审批，跳过忙单，每单独立提交状态、释放和通知。"""
+
         engine = self._engine()
         async with engine.connect() as connection:
             result = await connection.execute(
                 text(
                     """
-                        SELECT id FROM approval
-                        WHERE status='pending' AND expires_at<=now()
-                        ORDER BY expires_at,id LIMIT 500
+                        SELECT p.id FROM approval p JOIN sms_batch b ON b.id=p.batch_id
+                        WHERE p.status='pending' AND p.expires_at<=now()
+                          AND b.status='pending_approval'
+                        ORDER BY p.expires_at,p.id LIMIT 500
                         """
                 )
             )
@@ -431,68 +438,58 @@ class SqlApprovalRepository(SqlRepositoryBase):
         for approval_id in approval_ids:
             completed_case: ApprovalCase | None = None
             try:
-                async with engine.begin() as connection:
-                    await connection.execute(
-                        text(
-                            """
-                                SELECT b.id FROM approval p
-                                JOIN sms_batch b ON b.id=p.batch_id
-                                WHERE p.id=:approval_id
-                                FOR UPDATE OF b
-                                """
-                        ),
+                async with alert_transaction(engine) as connection:
+                    locked = await connection.execute(
+                        text("""
+                            SELECT b.id FROM approval p JOIN sms_batch b ON b.id=p.batch_id
+                            WHERE p.id=:approval_id AND b.status='pending_approval'
+                            FOR UPDATE OF b SKIP LOCKED
+                        """),
                         {"approval_id": approval_id},
                     )
-                    await connection.execute(
-                        text("SELECT id FROM approval WHERE id=:approval_id FOR UPDATE"),
-                        {"approval_id": approval_id},
-                    )
+                    batch_id = locked.scalar_one_or_none()
+                    if batch_id is None:
+                        continue
                     result = await connection.execute(
-                        text(
-                            """
-                                UPDATE approval p SET status='expired',decided_at=now()
-                                FROM sms_batch b
-                                WHERE b.id=p.batch_id AND p.id=:approval_id
-                                  AND p.status='pending' AND p.expires_at<=now()
-                                RETURNING b.id batch_id,p.id approval_id,
-                                  trim(b.batch_no) batch_no,p.applicant,
-                                  p.applicant_account_id,p.applicant_identity_id,
-                                  b.app_id,b.dept,
-                                  to_char(
-                                    b.created_at AT TIME ZONE 'Asia/Shanghai',
-                                    'YYYYMMDD'
-                                  ) quota_date,
-                                  b.quota_cost,b.category,p.status,b.status batch_status,
-                                  p.generation
-                                """
-                        ),
-                        {"approval_id": approval_id},
+                        text("""
+                            WITH due AS MATERIALIZED (
+                              SELECT id FROM approval
+                              WHERE id=:approval_id AND batch_id=:batch_id
+                                AND status='pending' AND expires_at<=now()
+                              FOR UPDATE SKIP LOCKED
+                            ), expired AS (
+                              UPDATE approval p SET status='expired',decided_at=now()
+                              FROM due WHERE p.id=due.id
+                              RETURNING p.id,p.batch_id,p.applicant,p.applicant_account_id,
+                                p.applicant_identity_id,p.status,p.generation
+                            )
+                            UPDATE sms_batch b SET status='expired',updated_at=now()
+                            FROM expired p
+                            WHERE b.id=p.batch_id AND b.status='pending_approval'
+                            RETURNING p.id approval_id,trim(b.batch_no) batch_no,p.applicant,
+                              p.applicant_account_id,p.applicant_identity_id,b.app_id,b.dept,
+                              to_char(b.created_at AT TIME ZONE 'Asia/Shanghai','YYYYMMDD')
+                                quota_date,
+                              b.quota_cost,b.category,p.status,b.status batch_status,p.generation
+                        """),
+                        {"approval_id": approval_id, "batch_id": batch_id},
                     )
                     row = result.mappings().one_or_none()
                     if row is None:
                         continue
                     case = _case(row)
-                    await connection.execute(
-                        text(
-                            """
-                                UPDATE sms_batch SET status='expired',updated_at=now()
-                                WHERE id=:batch_id
-                                """
-                        ),
-                        {"batch_id": int(row["batch_id"])},
-                    )
-                    await enqueue_batch_finished(connection, int(row["batch_id"]))
+                    await enqueue_batch_finished(connection, batch_id)
                     from app.services.send_inflight import request_inflight_release_for_batch
 
                     await request_inflight_release_for_batch(
                         connection,
-                        batch_id=int(row["batch_id"]),
+                        batch_id=batch_id,
                         reason="batch-expired",
                     )
                     release_event = f"approval:{case.approval_id}:expired"
                     if not await request_usage_release_for_batch(
                         connection,
-                        batch_id=int(row["batch_id"]),
+                        batch_id=batch_id,
                         event_id=release_event,
                     ):
                         await enqueue_outbox(
@@ -514,6 +511,9 @@ class SqlApprovalRepository(SqlRepositoryBase):
                                 dedup_key=release_event,
                             ),
                         )
+                    await notify_approval_expired(
+                        case, AlertService(TransactionalAlertRepository(connection))
+                    )
                     completed_case = case
             except (
                 SQLAlchemyError,

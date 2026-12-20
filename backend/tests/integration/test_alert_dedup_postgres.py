@@ -15,13 +15,15 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import text
 from sqlalchemy.engine import URL, make_url
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from app.core.audit import audit_uuid_ref
 from app.core.correlation import correlation_scope
 from app.core.runtime_resources import close_runtime_resources
 from app.services.alert_repository import SqlAlertRepository, SqlAlertService
-from app.services.approval import ApprovalCase, ApprovalService
+from app.services.approval import ApprovalCase, notify_approval_expired
+from app.services.outbox import OutboxEventSpec
+from app.services.outbox_repository import enqueue_outbox
 from app.services.reply_ingest import ReplyIngestService
 from app.services.report_ingest import FailureRateAlert, ReportIngestService
 from app.services.uncertain import UncertainChunk
@@ -104,26 +106,21 @@ async def test_business_uuid_alert_is_persisted_and_deduplicated(
             await service._alert_failure_rate(8)
 
     elif source == "approval_expired":
-        repository.expire_due = AsyncMock(
-            return_value=[
-                ApprovalCase(
-                    3,
-                    raw,
-                    "operator",
-                    7,
-                    "平台部",
-                    "20261110",
-                    20,
-                    "market",
-                    "expired",
-                    "expired",
-                )
-            ]
+        case = ApprovalCase(
+            3,
+            raw,
+            "operator",
+            7,
+            "平台部",
+            "20261110",
+            20,
+            "market",
+            "expired",
+            "expired",
         )
-        approval = ApprovalService(repository, alerts)
 
         async def emit() -> None:
-            assert await approval.expire_due() == 1
+            await notify_approval_expired(case, alerts)
 
     elif source == "report":
         report = ReportIngestService(None, repository, cast(Any, None), alerts=alerts)
@@ -399,14 +396,12 @@ async def test_winner_rollback_lets_the_waiter_create_one_alert_and_outbox(
     release = asyncio.Event()
     from app.services import alert_repository as alert_repository_module
 
-    real_enqueue = alert_repository_module.enqueue_outbox
-
-    async def flaky(connection: object, spec: object, **kwargs: object) -> object:
+    async def flaky(connection: AsyncConnection, spec: OutboxEventSpec) -> UUID:
         if not started.is_set():
             started.set()
             await release.wait()
             raise RuntimeError("synthetic outbox failure")
-        return await real_enqueue(connection, spec, **kwargs)
+        return await enqueue_outbox(connection, spec)
 
     monkeypatch.setattr(alert_repository_module, "enqueue_outbox", flaky)
 

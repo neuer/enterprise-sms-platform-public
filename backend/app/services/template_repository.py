@@ -8,8 +8,6 @@ from uuid import uuid4
 from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.core.audit import AuditEvent, insert_audit
-from app.core.auth.principal_context import current_audit_principal
 from app.core.runtime_resources import bind_connection_system_audit
 from app.core.sql_repository import SqlRepositoryBase
 from app.services.content_protection import decrypt_template_content, decrypt_template_name
@@ -21,10 +19,7 @@ from app.services.template_management import (
     TemplateStateConflict,
     TemplateStateUpdate,
 )
-from app.services.vendor_review import (
-    VENDOR_REVIEW_STATES,
-    normalize_vendor_reject_reason,
-)
+from app.services.vendor_review_repository import apply_vendor_states
 from app.settings import Settings
 
 SELECT_FIELDS = """
@@ -251,83 +246,7 @@ class SqlTemplateRepository(SqlRepositoryBase):
             return 0
         engine = self._engine()
         async with engine.begin() as connection:
-            applied = 0
-            for (
-                template_id,
-                expected_vendor_template_id,
-                expected_row_version,
-                state,
-                reason,
-            ) in states:
-                if state not in VENDOR_REVIEW_STATES:
-                    raise ValueError("invalid vendor template state")
-                reason = normalize_vendor_reject_reason(state, reason)
-                changed = await connection.execute(
-                    text(
-                        """
-                            UPDATE sms_template SET vendor_state=:state,
-                              vendor_reject_reason=:reason,updated_at=now()
-                            WHERE id=:id AND vendor_state IN
-                              ('pending','approved','rejected')
-                              AND vendor_template_id=:expected_vendor_template_id
-                              AND xmin::text::bigint=:expected_row_version
-                              AND (
-                                vendor_state IS DISTINCT FROM :state
-                                OR vendor_reject_reason IS DISTINCT FROM :reason
-                              )
-                            RETURNING id
-                            """
-                    ),
-                    {
-                        "id": template_id,
-                        "expected_vendor_template_id": expected_vendor_template_id,
-                        "expected_row_version": expected_row_version,
-                        "state": state,
-                        "reason": reason,
-                    },
-                )
-                if changed.scalar_one_or_none() is None:
-                    continue
-                principal = current_audit_principal()
-                if principal is None:
-                    await bind_connection_system_audit(
-                        connection,
-                        actor_name="vendor-state-sync",
-                        action="template_sync",
-                    )
-                    await connection.execute(
-                        text(
-                            """
-                                INSERT INTO audit_log(
-                                  actor,actor_subject_kind,role,action,object_type,
-                                  object_id,after_val
-                                ) VALUES(
-                                  'vendor-state-sync','system','system','template_sync',
-                                  'template',CAST(CAST(:id AS bigint) AS text),
-                                  jsonb_build_object('vendor_state',CAST(:state AS text))
-                                )
-                                """
-                        ),
-                        {"id": template_id, "state": state},
-                    )
-                else:
-                    await insert_audit(
-                        connection,
-                        AuditEvent(
-                            principal=principal,
-                            action="template_sync",
-                            object_type="template",
-                            object_id=str(template_id),
-                            role=(
-                                principal.role
-                                if hasattr(principal, "role")
-                                else None
-                            ),
-                            after={"vendor_state": state},
-                        ),
-                    )
-                applied += 1
-            return applied
+            return await apply_vendor_states(connection, "template", states)
 
     async def apply_binding(self, template_id: int, vendor_template_id: str) -> bool:
         """仅在仍待提交且尚无厂商 ID 时落绑定结果，并记录系统审计。"""

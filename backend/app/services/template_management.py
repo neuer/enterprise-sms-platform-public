@@ -8,6 +8,7 @@ from typing import Protocol, cast
 
 from app.services.template import VarSpecInput, to_vendor_template
 from app.services.vendor_review import (
+    VendorStateUpdate,
     map_vendor_review_state,
     persisted_vendor_id,
     returned_vendor_id,
@@ -36,7 +37,7 @@ class TemplateRecord:
     row_version: int = 0
 
 
-TemplateStateUpdate = tuple[int, str, int, str, str | None]
+TemplateStateUpdate = VendorStateUpdate
 
 
 class TemplateRepository(Protocol):

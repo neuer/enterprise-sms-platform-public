@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
+import shutil
 from pathlib import Path
 
 SOURCES = ("backend/app", "scripts", "deploy/scripts")
@@ -76,17 +78,46 @@ def verify(directory: Path, *, root: Path, commit: str, shard: str) -> None:
         raise ValueError("coverage shard data or source/SHA mismatch")
 
 
+def stage_shards(directory: Path, *, artifacts: Path, commit: str, attempt: int) -> None:
+    """逐分片选本次运行的最新轮次，完整复制后由 merge 核对摘要，禁止回退或混用文件。"""
+    pattern = re.compile(
+        r"backend-((?:unit|postgres)-[1-9][0-9]*-of-[1-9][0-9]*)-"
+        + re.escape(commit) + r"-attempt-([1-9][0-9]*)"
+    )
+    latest: dict[str, tuple[int, Path]] = {}
+    for item in artifacts.iterdir():
+        match = pattern.fullmatch(item.name)
+        if not match or int(match[2]) > attempt:
+            raise ValueError("unexpected coverage artifact or run attempt")
+        shard, number = match[1], int(match[2])
+        if shard not in latest or latest[shard][0] < number:
+            latest[shard] = number, item
+    if not latest:
+        raise ValueError("no coverage artifacts")
+    # 目录必须全新。失败重跑可能只有失败回执，不能补入上一轮的 .coverage。
+    directory.mkdir()
+    for shard, (number, item) in sorted(latest.items()):
+        print(f"coverage shard {shard} attempt {number}")
+        shutil.copytree(item / shard, directory / shard)
+
+
 def main() -> None:
     """供既有 backend 分片入口调用，不重复执行任何测试。"""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("prepare", "begin", "stamp", "verify"))
+    parser.add_argument("mode", choices=("prepare", "begin", "stamp", "verify", "stage"))
     parser.add_argument("path", type=Path)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--shard", default="unit")
+    parser.add_argument("--artifacts", type=Path)
+    parser.add_argument("--attempt", type=int)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     if args.mode == "prepare":
         write_config(args.path, root)
+    elif args.mode == "stage":
+        if args.artifacts is None or args.attempt is None:
+            parser.error("stage requires --artifacts and --attempt")
+        stage_shards(args.path, artifacts=args.artifacts, commit=args.commit, attempt=args.attempt)
     else:
         {"begin": begin, "stamp": stamp, "verify": verify}[args.mode](
             args.path, root=root, commit=args.commit, shard=args.shard,

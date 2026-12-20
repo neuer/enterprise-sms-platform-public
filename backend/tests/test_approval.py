@@ -10,6 +10,7 @@ from app.services.approval import (
     ApprovalService,
     SelfApprovalDenied,
     StateConflict,
+    notify_approval_expired,
     requires_approval,
 )
 
@@ -28,7 +29,6 @@ class FakeRepository:
         self.case = case
         self.batch_status = batch_status
         self.transitioned: list[tuple[int, str, str, str | None, int]] = []
-        self.expired: list[ApprovalCase] = []
 
     async def get(self, approval_id: int) -> ApprovalCase | None:
         return self.case if approval_id == self.case.approval_id else None
@@ -48,9 +48,6 @@ class FakeRepository:
             (approval_id, action, principal.login_name, reason, expected_generation)
         )
         return replace(self.case, batch_status=self.batch_status)
-
-    async def expire_due(self) -> list[ApprovalCase]:
-        return self.expired
 
 
 class FakeAlerts:
@@ -83,7 +80,7 @@ def case(*, applicant: str = "operator01", status: str = "pending") -> ApprovalC
 async def test_self_approval_is_rejected_before_state_transition() -> None:
     repository = FakeRepository(case())
     with pytest.raises(SelfApprovalDenied):
-        await ApprovalService(repository, FakeAlerts()).decide(
+        await ApprovalService(repository).decide(
             3, action="approve", principal=OPERATOR, reason=None, expected_generation=1
         )
     assert repository.transitioned == []
@@ -92,7 +89,7 @@ async def test_self_approval_is_rejected_before_state_transition() -> None:
 @pytest.mark.asyncio
 async def test_duplicate_decision_is_state_conflict() -> None:
     with pytest.raises(StateConflict):
-        service = ApprovalService(FakeRepository(case(status="approved")), FakeAlerts())
+        service = ApprovalService(FakeRepository(case(status="approved")))
         await service.decide(
             3, action="approve", principal=APPROVER, reason=None, expected_generation=1
         )
@@ -100,10 +97,8 @@ async def test_duplicate_decision_is_state_conflict() -> None:
 
 @pytest.mark.asyncio
 async def test_expiry_keeps_log_sink_alert_for_committed_expirations() -> None:
-    repository = FakeRepository(case())
-    repository.expired = [case()]
     alerts = FakeAlerts()
-    assert await ApprovalService(repository, alerts).expire_due() == 1
+    await notify_approval_expired(case(status="expired"), alerts)
     assert alerts.events == [
         {
             "alert_type": "approval_expired",
@@ -119,7 +114,7 @@ async def test_expiry_keeps_log_sink_alert_for_committed_expirations() -> None:
 @pytest.mark.asyncio
 async def test_decide_trims_reason_before_transition() -> None:
     repository = FakeRepository(case())
-    await ApprovalService(repository, FakeAlerts()).decide(
+    await ApprovalService(repository).decide(
         3, action="reject", principal=APPROVER, reason="  内容不合规  ", expected_generation=1
     )
     assert repository.transitioned == [(3, "reject", "approver01", "内容不合规", 1)]
@@ -129,7 +124,7 @@ async def test_decide_trims_reason_before_transition() -> None:
 async def test_reject_with_blank_reason_is_invalid_before_transition() -> None:
     repository = FakeRepository(case())
     with pytest.raises(ValueError, match="驳回必须填写原因"):
-        await ApprovalService(repository, FakeAlerts()).decide(
+        await ApprovalService(repository).decide(
             3, action="reject", principal=APPROVER, reason="   ", expected_generation=1
         )
     assert repository.transitioned == []
@@ -139,7 +134,7 @@ async def test_reject_with_blank_reason_is_invalid_before_transition() -> None:
 async def test_stale_generation_does_not_transition() -> None:
     repository = FakeRepository(replace(case(), generation=2))
     with pytest.raises(StateConflict, match="刷新"):
-        await ApprovalService(repository, FakeAlerts()).decide(
+        await ApprovalService(repository).decide(
             3, action="approve", principal=APPROVER, reason=None, expected_generation=1
         )
     assert repository.transitioned == []
@@ -153,7 +148,7 @@ async def test_decision_returns_the_committed_repository_result(
     action: str, batch_status: str
 ) -> None:
     repository = FakeRepository(case(), batch_status=batch_status)
-    result = await ApprovalService(repository, FakeAlerts()).decide(
+    result = await ApprovalService(repository).decide(
         3, action=action, principal=APPROVER, reason="审核结果", expected_generation=1
     )
     assert result.batch_status == batch_status

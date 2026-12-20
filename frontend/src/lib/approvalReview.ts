@@ -7,20 +7,55 @@ export const APPROVAL_REASON_MAX = 256
 /** 打开确认时冻结的审阅版本。轮询到的新对象不能替换它。 */
 export interface ApprovalReview {
   id: number
+  batchNo: string
+  applicantId: number | null
   generation: number
   scheduledAt: string | null
+  expiresAt: string
+  status: ApprovalListItem["status"]
+  batchStatus: string
 }
 
-export function captureReview(item: Pick<ApprovalListItem, "id" | "generation" | "scheduled_at">): ApprovalReview {
-  return { id: item.id, generation: item.generation, scheduledAt: item.scheduled_at }
+export function captureReview(item: ApprovalListItem): ApprovalReview {
+  return {
+    id: item.id,
+    batchNo: item.batch_no,
+    applicantId: item.applicant_account_id,
+    generation: item.generation,
+    scheduledAt: item.scheduled_at,
+    expiresAt: item.expires_at,
+    status: item.status,
+    batchStatus: item.batch_status,
+  }
 }
 
 export function reviewDrifted(review: ApprovalReview, items: readonly ApprovalListItem[]): boolean {
   const latest = items.find((item) => item.id === review.id)
-  return latest !== undefined && latest.generation !== review.generation
+  return (
+    !latest ||
+    latest.generation !== review.generation ||
+    latest.batch_no !== review.batchNo ||
+    latest.applicant_account_id !== review.applicantId ||
+    latest.scheduled_at !== review.scheduledAt ||
+    latest.expires_at !== review.expiresAt ||
+    latest.status !== review.status ||
+    latest.batch_status !== review.batchStatus
+  )
 }
 
-export const REVIEW_STALE_TEXT = "申请已改期，请重新打开并确认当前发送计划"
+/** 以当前时刻重新检查，避免确认框跨过截止时间或后台标签页暂停计时。 */
+export function approvalWindow(item: ApprovalListItem, now: number) {
+  const remaining = Date.parse(item.expires_at) - now
+  const open =
+    item.status === "pending" &&
+    item.batch_status === "pending_approval" &&
+    Number.isInteger(item.generation) &&
+    item.generation > 0 &&
+    remaining > 0
+  return { remaining, open }
+}
+
+export const REVIEW_STALE_TEXT = "审批状态或发送计划已变化，请刷新列表后重新核对"
 
 export function formatSchedule(value: string | null): string {
   return value ? formatDateTime(value) : "立即发送"
@@ -33,8 +68,7 @@ export function deciderLabel(item: Pick<ApprovalListItem, "approver" | "status">
 }
 
 export function drawerStatusLine(status: string, countdown: string | null, label: string): string {
-  if (status === "pending" && countdown && countdown !== "已临期截止") return `${label} · 剩 ${countdown}`
-  if (status === "pending" && countdown === "已临期截止") return `${label} · 已临期截止`
+  if (status === "pending" && countdown) return `${label} · ${countdown === "已截止" ? countdown : "剩 " + countdown}`
   return label
 }
 

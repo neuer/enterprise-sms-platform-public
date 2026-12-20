@@ -66,6 +66,30 @@ def assert_actions_are_immutable(workflow: dict[str, Any]) -> None:
         assert re.fullmatch(r"[0-9a-f]{40}", revision), uses
 
 
+def test_backend_shards_keep_retries_separate_until_verified_merge() -> None:
+    jobs = load_workflow(CI_WORKFLOW)["jobs"]
+    merge = jobs["backend-coverage"]
+    suffix = "${{ github.sha }}-attempt-${{ github.run_attempt }}"
+    for kind, count in (("unit", 5), ("postgres", 4)):
+        step = next(s for s in jobs[f"backend-{kind}"]["steps"]
+                    if s["name"] == f"Upload {kind} evidence")
+        expected = f"backend-{kind}-" + "${{ matrix.part }}" + f"-of-{count}-{suffix}"
+        assert step["with"]["name"] == expected
+        assert step["if"] == "${{ !cancelled() }}"
+        assert step["with"]["include-hidden-files"] is True
+        pattern = expected.replace("${{ matrix.part }}", "*")
+        pattern = pattern.replace("${{ github.run_attempt }}", "*")
+        download = next(s for s in merge["steps"] if s.get("with", {}).get("pattern") == pattern)
+        assert download["with"]["merge-multiple"] is False
+        assert download["with"]["path"] == "${{ runner.temp }}/backend-artifacts"
+    commands = job_commands(merge)
+    stage = commands.index("coverage_runtime.py stage")
+    assert stage < commands.index("run_backend_tests.sh merge")
+    assert '--attempt "$GITHUB_RUN_ATTEMPT"' in commands
+    upload = next(s for s in merge["steps"] if s["name"] == "Upload merged coverage and inventory")
+    assert upload["with"]["name"] == "backend-coverage-" + suffix
+
+
 def test_ci_workflow_runs_selected_checks_and_g2_in_parallel_before_gate() -> None:
     workflow = load_workflow(CI_WORKFLOW)
     triggers = workflow_triggers(workflow)

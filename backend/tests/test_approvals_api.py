@@ -17,6 +17,7 @@ from app.services.approval import (
     ApprovalService,
     SelfApprovalDenied,
 )
+from app.services.sensitive_read_audit import get_sensitive_read_auditor
 
 
 class FakeFacade:
@@ -131,7 +132,7 @@ def make_query_app(repository: FakeApprovalRepository, auditor: FakeAuditor) -> 
     app.include_router(api.router)
     app.dependency_overrides[get_auth_facade] = lambda: FakeFacade()
     app.dependency_overrides[api.get_approval_repository] = lambda: repository
-    app.dependency_overrides[api.get_sensitive_read_auditor] = lambda: auditor
+    app.dependency_overrides[get_sensitive_read_auditor] = lambda: auditor
     return app
 
 
@@ -332,17 +333,9 @@ class RecordingRepository:
             batch_status="rejected",
         )
 
-    async def expire_due(self) -> list[ApprovalCase]:
-        return []
-
-
-class NoopPort:
-    async def emit(self, **values: object) -> None:
-        return None
-
 
 def make_real_service(repository: RecordingRepository) -> ApprovalService:
-    return ApprovalService(repository, NoopPort())
+    return ApprovalService(repository)
 
 
 def test_decision_returns_outcome_body() -> None:

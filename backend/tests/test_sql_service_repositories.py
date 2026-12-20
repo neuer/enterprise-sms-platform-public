@@ -435,6 +435,26 @@ async def test_pending_approval_notification_is_log_sink_without_pii() -> None:
 
 
 @pytest.mark.asyncio
+async def test_reopened_approval_does_not_copy_phone_like_metadata_into_alerts() -> None:
+    connection = FakeConnection([FakeResult()])
+    digits = "1" + "2" * 10
+    await record_pending_approval_alert(
+        cast(AsyncConnection, connection),
+        batch_no="f" * 20 + digits + "a",
+        dept="部门" + digits,
+        category="notice",
+        total=7,
+        generation=2,
+    )
+    _, params = connection.calls[0]
+    assert isinstance(params, dict)
+    assert digits not in str(params)
+    assert "batch_no_ref" in params["detail"]
+    assert params["dedup_key"].startswith("approval_pending:uuid-alpha:")
+    assert params["dedup_key"].endswith(":2")
+
+
+@pytest.mark.asyncio
 async def test_approval_repository_returns_batch_status_for_enqueue_decision(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

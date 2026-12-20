@@ -25,8 +25,10 @@ import {
 import {
   APPROVAL_REASON_MAX,
   REVIEW_STALE_TEXT,
+  approvalWindow,
   captureReview,
   formatSchedule,
+  laneLabel,
   outcomeText,
   previewDecision,
   reviewDrifted,
@@ -70,33 +72,36 @@ export function useApprovalWorkspace(fetchApprovalDetail: typeof getApproval = g
   const selected = ref<ApprovalListItem | null>(null)
   const detail = ref<ApprovalDetail | null>(null)
   const detailLoading = ref(false)
+  const review = ref<ApprovalReview | null>(null)
+  const reviewStale = ref(false)
   const decisionReason = ref("")
   const lastUpdatedAt = ref<string | null>(null)
 
   const canApprove = computed(() => session.canApprove)
   const decisionReasonTrimmed = computed(() => decisionReason.value.trim())
+  const selectedWindow = computed(() => selected.value && approvalWindow(selected.value, now.value))
 
   const canDecideSelected = computed(
     () =>
       canApprove.value &&
       selected.value !== null &&
-      selected.value.status === "pending" &&
+      review.value !== null &&
+      selectedWindow.value?.open === true &&
       selected.value.applicant_account_id != null &&
       selected.value.applicant_account_id !== session.accountId,
   )
 
   const selectedCountdown = computed(() => {
     if (!selected.value?.expires_at || selected.value.status !== "pending") return null
-    const remaining = new Date(selected.value.expires_at).getTime() - now.value
-    if (Number.isNaN(remaining) || remaining <= 0) return "已临期截止"
+    const remaining = selectedWindow.value?.remaining
+    if (remaining === undefined || Number.isNaN(remaining)) return null
+    if (remaining <= 0) return "已截止"
     return formatDurationHms(remaining)
   })
 
   const detailRead = useLatestRead()
   let detailToken = 0
   let listEpoch = 0
-  const review = ref<ApprovalReview | null>(null)
-  const reviewStale = ref(false)
 
   const {
     items,
@@ -160,17 +165,23 @@ export function useApprovalWorkspace(fetchApprovalDetail: typeof getApproval = g
     decisionReason.value = ""
     drawerOpen.value = true
     const token = ++detailToken
+    const snapshot = captureReview(item)
     const signal = detailRead.start()
     const isCurrent = captureOrigin()
     detailLoading.value = true
     try {
       const result = await fetchApprovalDetail(item.id, signal)
       if (signal.aborted || token !== detailToken || !isCurrent()) return
+      if (!result || reviewDrifted(snapshot, [result]) || reviewDrifted(snapshot, items.value)) {
+        closeDrawer()
+        onStaleReview(item)
+        return
+      }
       detail.value = result
-      review.value = result ? captureReview(result) : null
+      review.value = snapshot
     } catch (error) {
       if (signal.aborted || token !== detailToken || !isCurrent() || isSessionAbortError(error)) return
-      drawerOpen.value = false
+      closeDrawer()
       if (error instanceof ApiRequestError && error.status === 409) {
         ElMessage.warning("该审批单已被处理或状态已变化，列表已刷新")
       } else if (error instanceof ApiRequestError && error.status === 404) {
@@ -196,11 +207,6 @@ export function useApprovalWorkspace(fetchApprovalDetail: typeof getApproval = g
     detailToken += 1
   }
 
-  function laneOf(id: number): string {
-    const item = items.value.find((entry) => entry.id === id) ?? detail.value ?? selected.value
-    return item?.category === "market" ? "批量通道" : "实时通道"
-  }
-
   async function submitDecision(
     id: number,
     action: ApprovalAction,
@@ -208,32 +214,36 @@ export function useApprovalWorkspace(fetchApprovalDetail: typeof getApproval = g
     expectedGeneration: number,
   ): Promise<void> {
     if (decidingId.value !== null) return
-    const target = items.value.find((item) => item.id === id) ?? selected.value
+    const target = items.value.find((item) => item.id === id)
     if (
       !canApprove.value ||
-      target?.id !== id ||
-      target.status !== "pending" ||
+      !target ||
+      target.generation !== expectedGeneration ||
+      !approvalWindow(target, Date.now()).open ||
       target.applicant_account_id == null ||
       target.applicant_account_id === session.accountId
     )
       return
     const isCurrent = captureOrigin()
+    const closeMatchingDrawer = () => {
+      if (selected.value?.id === id && selected.value.generation === expectedGeneration) closeDrawer()
+    }
     decidingId.value = id
     try {
       const outcome = await decideApproval(id, action, expectedGeneration, reason)
       if (!isCurrent()) return
       if (action === "approve") {
-        ElMessage.success(`审批已通过，${outcomeText(outcome, laneOf(id))}`)
+        ElMessage.success(`审批已通过，${outcomeText(outcome, laneLabel(target.category))}`)
       } else {
         ElMessage.success("审批已驳回，配额将由服务端幂等回补")
       }
-      closeDrawer()
+      closeMatchingDrawer()
       await load({ silent: true })
     } catch (error) {
       if (!isCurrent() || isSessionAbortError(error)) return
       if (error instanceof ApiRequestError && error.status === 409) {
         ElMessage.warning("该审批单已被处理或状态已变化，列表已刷新")
-        closeDrawer()
+        closeMatchingDrawer()
         await load({ silent: true })
       } else if (error instanceof ApiRequestError && error.status === 403) {
         ElMessage.error(error.message || "不能审批本人提交的审批单")
@@ -241,7 +251,7 @@ export function useApprovalWorkspace(fetchApprovalDetail: typeof getApproval = g
         ElMessage.error(errorText(error, "审批操作失败，请稍后重试"))
       }
     } finally {
-      decidingId.value = null
+      if (isCurrent()) decidingId.value = null
     }
   }
 
@@ -249,8 +259,8 @@ export function useApprovalWorkspace(fetchApprovalDetail: typeof getApproval = g
     void submitDecision(item.id, action, reason, item.generation)
   }
 
-  function onStaleReview(): void {
-    reviewStale.value = true
+  function onStaleReview(item: ApprovalListItem): void {
+    if (selected.value?.id === item.id) reviewStale.value = true
     ElMessage.warning(REVIEW_STALE_TEXT)
     void load({ silent: true })
   }
@@ -258,7 +268,7 @@ export function useApprovalWorkspace(fetchApprovalDetail: typeof getApproval = g
   async function submitDrawerDecision(action: ApprovalAction): Promise<void> {
     const target = selected.value
     const snapshot = review.value
-    if (!target || !snapshot || reviewStale.value) return
+    if (!target || !snapshot || reviewStale.value || !canDecideSelected.value || decidingId.value !== null) return
     const reason = decisionReasonTrimmed.value
     if (action === "reject" && !reason) return
     if (exceedsCodePoints(reason, APPROVAL_REASON_MAX)) return
@@ -268,7 +278,8 @@ export function useApprovalWorkspace(fetchApprovalDetail: typeof getApproval = g
           selected.value === target &&
           canDecideSelected.value &&
           !reviewStale.value &&
-          review.value?.generation === snapshot.generation,
+          review.value === snapshot &&
+          decisionReasonTrimmed.value === reason,
         title: action === "approve" ? "确认通过" : "确认驳回",
         body:
           action === "approve"
@@ -305,6 +316,7 @@ export function useApprovalWorkspace(fetchApprovalDetail: typeof getApproval = g
   onSessionClearing(
     () => {
       cancelList()
+      decidingId.value = null
       closeDrawer()
       items.value = []
       total.value = 0

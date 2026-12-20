@@ -6,6 +6,7 @@ from typing import Any, TypedDict, cast
 from uuid import UUID
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 import app.services.approval_repository as approval_repository_module
 import app.services.scheduling_repository as scheduling_repository_module
@@ -73,7 +74,7 @@ def test_report_event_key_is_stable_non_pii_and_binds_all_event_fields() -> None
 async def test_batch_finished_task_is_idempotent_reference_only() -> None:
     connection = FakeConnection([FakeResult()])
 
-    await enqueue_batch_finished(connection, 8)
+    await enqueue_batch_finished(cast(AsyncConnection, connection), 8)
 
     sql, params = connection.calls[0]
     assert "pg_advisory_xact_lock" in sql
@@ -83,6 +84,7 @@ async def test_batch_finished_task_is_idempotent_reference_only() -> None:
     assert "OR NOT EXISTS" in sql
     assert "ON CONFLICT DO NOTHING" in sql
     assert "source_report_event_key" in sql
+    assert isinstance(params, dict)
     assert params["batch_id"] == "8"
     assert params["source_report_event_key"] is None
     assert isinstance(params["correlation_id"], UUID)
@@ -96,14 +98,16 @@ async def test_batch_finished_report_revision_is_bound_to_event_key() -> None:
     connection = FakeConnection([FakeResult()])
 
     await enqueue_batch_finished(
-        connection,
+        cast(AsyncConnection, connection),
         8,
         source_report_event_key="a" * 64,
     )
 
-    assert connection.calls[0][1]["batch_id"] == "8"
-    assert connection.calls[0][1]["source_report_event_key"] == "a" * 64
-    assert isinstance(connection.calls[0][1]["correlation_id"], UUID)
+    params = connection.calls[0][1]
+    assert isinstance(params, dict)
+    assert params["batch_id"] == "8"
+    assert params["source_report_event_key"] == "a" * 64
+    assert isinstance(params["correlation_id"], UUID)
 
 
 @pytest.mark.asyncio
@@ -112,7 +116,8 @@ async def test_message_report_appends_reference_to_current_pending_minute_bucket
     created_at = datetime.fromisoformat("2026-07-12T08:00:00+08:00")
 
     await enqueue_message_report(
-        connection, batch_id=8, message_id=21, created_at=created_at, event_key="a" * 64
+        cast(AsyncConnection, connection),
+        batch_id=8, message_id=21, created_at=created_at, event_key="a" * 64
     )
 
     assert len(connection.calls) == 3
@@ -149,13 +154,15 @@ async def test_message_report_creates_reference_only_task_when_bucket_is_full_or
     created_at = datetime.fromisoformat("2026-07-12T08:00:00+08:00")
 
     await enqueue_message_report(
-        connection, batch_id=8, message_id=21, created_at=created_at, event_key="a" * 64
+        cast(AsyncConnection, connection),
+        batch_id=8, message_id=21, created_at=created_at, event_key="a" * 64
     )
 
     insert_sql, params = connection.calls[3]
     assert "message.report" in insert_sql
     assert "ARRAY[:message_id]" in insert_sql
     assert "ARRAY[:created_at]" in insert_sql
+    assert isinstance(params, dict)
     assert params["event_key"] == "a" * 64
     lowered = insert_sql.casefold()
     assert "payload" not in lowered and "body" not in lowered
@@ -168,7 +175,7 @@ async def test_message_report_replay_skips_reference_in_any_task_state() -> None
     event_time = datetime.fromisoformat("2026-07-12T08:00:00+08:00")
 
     await enqueue_message_report(
-        connection,
+        cast(AsyncConnection, connection),
         batch_id=8,
         message_id=21,
         created_at=event_time,
@@ -190,7 +197,7 @@ async def test_message_report_twice_in_one_transaction_appends_once() -> None:
 
     for _ in range(2):
         await enqueue_message_report(
-            connection,
+            cast(AsyncConnection, connection),
             batch_id=8,
             message_id=21,
             created_at=event_time,
@@ -219,18 +226,23 @@ async def test_different_report_time_is_a_distinct_callback_event() -> None:
     second = datetime.fromisoformat("2026-07-12T08:01:00+08:00")
 
     await enqueue_message_report(
-        connection, batch_id=8, message_id=21, created_at=first, event_key="a" * 64
+        cast(AsyncConnection, connection),
+        batch_id=8, message_id=21, created_at=first, event_key="a" * 64
     )
     await enqueue_message_report(
-        connection, batch_id=8, message_id=21, created_at=second, event_key="b" * 64
+        cast(AsyncConnection, connection),
+        batch_id=8, message_id=21, created_at=second, event_key="b" * 64
     )
 
     updates = [params for sql, params in connection.calls if "array_append" in sql]
-    assert [params["created_at"] for params in updates] == [first, second]
+    assert len(updates) == 2
+    for params, expected in zip(updates, (first, second), strict=True):
+        assert isinstance(params, dict)
+        assert params["created_at"] == expected
 
 
 @pytest.mark.asyncio
-async def test_approval_expiry_repository_commits_state_and_callback_only(
+async def test_approval_expiry_commits_state_callback_and_alert_together(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     row = {
@@ -246,20 +258,26 @@ async def test_approval_expiry_repository_commits_state_and_callback_only(
         "quota_cost": 1,
         "category": "market",
         "status": "expired",
-        "batch_status": "pending_approval",
+        "batch_status": "expired",
     }
-    connection = FakeConnection(
-        [
-            FakeResult(scalar_values=[3]),
-            FakeResult(),
-            FakeResult(),
-            FakeResult(rows=[row]),
-            FakeResult(),
-            FakeResult(),
-        ]
-    )
+
+    def result(sql: str, _params: object) -> FakeResult:
+        if "SELECT p.id FROM approval" in sql:
+            return FakeResult(scalar_values=[3])
+        if "FOR UPDATE OF b" in sql:
+            return FakeResult(scalar=8)
+        if "UPDATE approval p" in sql:
+            return FakeResult(row=row)
+        if "alert_channel_availability" in sql:
+            return FakeResult(row={"wecom_configured": False, "smtp_configured": False})
+        if "INSERT INTO alert_log" in sql:
+            assert connection.in_transaction()
+            return FakeResult(scalar=12)
+        return FakeResult()
+
+    connection = FakeConnection(handler=result)
     repository = SqlApprovalRepository()
-    repository._engine = lambda: FakeEngine(connection)  # type: ignore[method-assign]
+    monkeypatch.setattr(repository, "_engine", lambda: FakeEngine(connection))
     callback_batches: list[int] = []
     outbox_events: list[Any] = []
 
@@ -296,7 +314,9 @@ async def test_approval_expiry_repository_commits_state_and_callback_only(
     )
     assert outbox_events[0].dedup_key == "approval:3:expired"
     sql = " ".join(call[0] for call in connection.calls)
-    assert "INSERT INTO alert_log" not in sql
+    assert "INSERT INTO alert_log" in sql
+    assert connection.commits == 1 and connection.rollbacks == 0
+    assert connection.options["isolation_level"] == "READ COMMITTED"
 
 
 @pytest.mark.asyncio
@@ -316,15 +336,19 @@ async def test_approval_expiry_failure_isolated_to_one_item(
         "quota_cost": 1,
         "category": "notice",
         "status": "expired",
-        "batch_status": "pending_approval",
+        "batch_status": "expired",
     }
 
     class IsolatedFailureConnection(FakeConnection):
         async def execute(self, statement: object, params: Any = None) -> FakeResult:
             sql = str(statement)
             self.calls.append((sql, params))
-            if "SELECT id FROM approval" in sql:
+            if "SELECT p.id FROM approval" in sql:
                 return FakeResult(scalar_values=[3, 4])
+            if "FOR UPDATE OF b" in sql:
+                return FakeResult(scalar=params["approval_id"] + 5)
+            if "alert_channel_availability" in sql:
+                return FakeResult(row={"wecom_configured": False, "smtp_configured": False})
             if "UPDATE approval p SET status='expired'" in sql:
                 if params["approval_id"] == 3:
                     raise RuntimeError("synthetic item failure")
@@ -333,7 +357,7 @@ async def test_approval_expiry_failure_isolated_to_one_item(
 
     connection = IsolatedFailureConnection([])
     repository = SqlApprovalRepository()
-    repository._engine = lambda: FakeEngine(connection)  # type: ignore[method-assign]
+    monkeypatch.setattr(repository, "_engine", lambda: FakeEngine(connection))
     callbacks: list[int] = []
 
     async def callback(_connection: object, batch_id: int) -> None:
@@ -353,10 +377,13 @@ async def test_approval_expiry_failure_isolated_to_one_item(
 
     assert [item.approval_id for item in expired] == [4]
     assert callbacks == [9]
+    assert connection.commits == connection.rollbacks == 1
 
 
 @pytest.mark.asyncio
-async def test_approval_list_interpolates_scoped_source_clause() -> None:
+async def test_approval_list_interpolates_scoped_source_clause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     key = base64.b64encode(b"p" * 32).decode()
     crypto = CryptoService.from_secret_values(key, key)
     batch_no = "a" * 32
@@ -385,7 +412,7 @@ async def test_approval_list_interpolates_scoped_source_clause() -> None:
     }
     connection = FakeConnection([FakeResult(1), FakeResult(rows=[row])])
     repository = SqlApprovalRepository(crypto=crypto)
-    repository._engine = lambda: FakeEngine(connection)  # type: ignore[method-assign]
+    monkeypatch.setattr(repository, "_engine", lambda: FakeEngine(connection))
 
     page = await repository.list_page(status="pending", dept="业务一部", page=1)
 
@@ -394,6 +421,7 @@ async def test_approval_list_interpolates_scoped_source_clause() -> None:
     assert "{source}" not in select_sql
     assert "FROM approval p JOIN sms_batch b" in select_sql
     assert "AND p.dept ILIKE :dept" in select_sql
+    assert isinstance(params, dict)
     assert params["dept"] == "业务一部"
 
 
@@ -457,7 +485,7 @@ async def test_approval_rejection_enqueues_batch_finished_in_same_transaction(
             FakeResult(),
         ]
     )
-    repository._engine = lambda: FakeEngine(connection)  # type: ignore[method-assign]
+    monkeypatch.setattr(repository, "_engine", lambda: FakeEngine(connection))
 
     assert (
         await repository.transition(
@@ -530,7 +558,7 @@ async def test_scheduled_cancel_enqueues_batch_finished_in_same_transaction(
             FakeResult(),
         ]
     )
-    repository._engine = lambda: FakeEngine(connection)  # type: ignore[method-assign]
+    monkeypatch.setattr(repository, "_engine", lambda: FakeEngine(connection))
 
     assert await repository.cancel("BATCH-1", BatchAccessScope(all_departments=True))
     assert events == [8]
