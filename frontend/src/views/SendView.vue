@@ -15,6 +15,7 @@ import { isSessionAbortError, onSessionClearing } from "../composables/useSessio
 import { copyText } from "../lib/clipboard"
 import { codePointLength } from "../lib/codePoints"
 import { formatNumber } from "../lib/format"
+import ScheduleDateTimePicker from "../components/ScheduleDateTimePicker.vue"
 import { formatDateTime } from "../lib/time"
 import { useSendDraft } from "./send/useSendDraft"
 
@@ -56,6 +57,7 @@ const {
   previewCount,
   testLimitExceeded,
   recipientLimitExceeded,
+  scheduleInvalid,
   scheduleInPast,
   sendDisabled,
   removedDuplicate,
@@ -468,13 +470,10 @@ onBeforeUnmount(() => {
             <input v-model="form.scheduleEnabled" type="checkbox" :disabled="busy || form.isTest" />
             <span>定时发送<small>不勾选为立即发送；营销窗外自动转定时</small></span>
           </label>
-          <el-date-picker
+          <ScheduleDateTimePicker
             v-model="form.scheduledAt"
-            type="datetime"
-            popper-class="qingluan-date-popper"
-            value-format="YYYY-MM-DDTHH:mm:ss+08:00"
-            placeholder="选择发送时间（必填）"
-            aria-label="定时发送时间"
+            placeholder="选择上海时间（必填）"
+            label="定时发送时间（上海时间）"
             :disabled="busy || form.isTest || !form.scheduleEnabled"
           />
           <label class="opt">
@@ -484,7 +483,10 @@ onBeforeUnmount(() => {
             >
           </label>
         </div>
-        <p v-if="scheduleInPast" class="test-limit-hint" data-testid="schedule-past-hint">
+        <p v-if="scheduleInvalid" class="test-limit-hint" data-testid="schedule-invalid-hint">
+          请选择日历，或按 YYYY-MM-DD HH:mm:ss 填写有效的上海时间。
+        </p>
+        <p v-else-if="scheduleInPast" class="test-limit-hint" data-testid="schedule-past-hint">
           定时时间早于当前时刻；请选择未来的发送时间，或取消定时立即发送。
         </p>
         <p v-if="testLimitExceeded" class="test-limit-hint" data-testid="test-limit-hint">

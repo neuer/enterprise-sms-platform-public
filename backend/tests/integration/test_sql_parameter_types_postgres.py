@@ -23,7 +23,7 @@ from app.services.blacklist_repository import SqlBlacklistRepository
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.operations_query import SqlOperationsQueryRepository
 from app.services.pipeline_repository import SqlPipelineStore
-from app.services.reply_query import SqlReplyQueryRepository
+from app.services.reply_query import ReplyDisposition, SqlReplyQueryRepository
 from app.services.scheduling import SchedulingService, StateConflict
 from app.services.scheduling_repository import SqlSchedulingRepository
 from tests.integration.audit_fixtures import accept_runtime as accept_runtime
@@ -225,13 +225,34 @@ async def test_reschedule_writes_shanghai_audit_and_reopens_approval(
                 await connection.execute(
                     text(
                         """
-                        SELECT status, approver, expires_at
+                        SELECT status, approver, expires_at, generation
                         FROM approval WHERE batch_id=:batch_id
                         """
                     ),
                     {"batch_id": batch_id},
                 )
             ).mappings().one()
+            pending = await connection.execute(
+                text(
+                    """
+                    SELECT channels,detail FROM alert_log
+                    WHERE alert_type='approval_pending' AND detail->>'batch_no'=:batch_no
+                    """
+                ),
+                {"batch_no": batch_no},
+            )
+            assert [tuple(row) for row in pending] == [
+                (
+                    "log-sink",
+                    {
+                        "batch_no": batch_no,
+                        "category": "notice",
+                        "dept": "平台部",
+                        "total": 0,
+                        "generation": approval["generation"],
+                    },
+                )
+            ]
         assert batch["status"] == "pending_approval"
         assert abs(batch["scheduled_at"].timestamp() - scheduled_at.timestamp()) < 0.001
         audited = datetime.fromisoformat(str(audit["scheduled_at"]))
@@ -240,10 +261,16 @@ async def test_reschedule_writes_shanghai_audit_and_reopens_approval(
         assert str(audit["actor"]) == principal.login_name
         assert abs((expires_at - (scheduled_at + timedelta(days=7))).total_seconds()) < 1
         assert approval["status"] == "pending"
+        assert approval["generation"] == 2
         assert approval["approver"] is None
         assert approval["expires_at"] > datetime.now(UTC)
     finally:
         async with owner.begin() as connection:
+            await connection.execute(
+                text("DELETE FROM alert_log WHERE alert_type='approval_pending' "
+                     "AND detail->>'batch_no'=:no"),
+                {"no": batch_no},
+            )
             await connection.execute(
                 text("DELETE FROM approval WHERE batch_id=:id"), {"id": batch_id}
             )
@@ -305,6 +332,65 @@ async def test_api_reschedule_keeps_scheduled_without_reapproval(
             )
 
 
+@pytest.mark.asyncio
+async def test_scheduled_cancel_preserves_scope_and_releases_once(
+    accept_runtime: tuple[AsyncEngine, URL],
+) -> None:
+    owner, accept_url = accept_runtime
+    principal = await _admin(owner, f"cancel-{uuid4().hex[:8]}")
+    batch_no, batch_id, _ = await _scheduled_batch(
+        owner, make_crypto(b"k"), channel="web", with_approval=False,
+    )
+    service = SchedulingService(
+        SqlSchedulingRepository(_settings(accept_url)),
+        clock=lambda: datetime.now(UTC) - timedelta(minutes=1),
+    )
+    scope = BatchAccessScope(dept="平台部")
+    try:
+        with correlation_scope(), audit_principal_scope(principal):
+            with pytest.raises(StateConflict):
+                await service.cancel(batch_no, BatchAccessScope(dept="其他部门"))
+            # 服务层时钟滞后时，数据库仍拒绝已经过去的新发送时刻。
+            with pytest.raises(StateConflict):
+                await service.reschedule(batch_no, scope, datetime.now(UTC) - timedelta(seconds=1))
+            await service.cancel(batch_no, scope)
+            with pytest.raises(StateConflict):
+                await service.cancel(batch_no, scope)
+        async with owner.connect() as connection:
+            row = await connection.execute(
+                text("""
+                    SELECT b.status,
+                      (SELECT count(*) FROM audit_log WHERE object_id=:batch_no
+                         AND action='batch_cancel'),
+                      (SELECT count(*) FROM outbox_event WHERE aggregate_id=:batch_no
+                         AND event_type='quota.compensation')
+                    FROM sms_batch b WHERE b.id=:id
+                """),
+                {"id": batch_id, "batch_no": batch_no},
+            )
+            assert tuple(row.one()) == ("cancelled", 1, 1)
+    finally:
+        async with owner.begin() as connection:
+            await connection.execute(
+                text("DELETE FROM outbox_event WHERE aggregate_id=:batch_no"),
+                {"batch_no": batch_no},
+            )
+            await connection.execute(
+                text("DELETE FROM idempotency_record WHERE batch_id=:id"), {"id": batch_id}
+            )
+            await connection.execute(
+                text("DELETE FROM audit_log WHERE actor_account_id=:account"),
+                {"account": principal.account_id},
+            )
+            await connection.execute(text("DELETE FROM sms_batch WHERE id=:id"), {"id": batch_id})
+            await connection.execute(
+                text("DELETE FROM auth_identity WHERE id=:id"), {"id": principal.identity_id}
+            )
+            await connection.execute(
+                text("DELETE FROM user_account WHERE id=:id"), {"id": principal.account_id}
+            )
+
+
 async def _wait_for_row_lock(owner: AsyncEngine) -> None:
     import asyncio
     import time
@@ -320,7 +406,7 @@ async def _wait_for_row_lock(owner: AsyncEngine) -> None:
                             SELECT count(*) FROM pg_stat_activity
                             WHERE state='active'
                               AND wait_event_type='Lock'
-                              AND query ILIKE '%FOR UPDATE%'
+                              AND (query ILIKE '%FOR UPDATE%' OR query ILIKE '%UPDATE sms_batch%')
                               AND query ILIKE '%sms_batch%'
                             """
                         )
@@ -334,8 +420,12 @@ async def _wait_for_row_lock(owner: AsyncEngine) -> None:
 
 
 @pytest.mark.asyncio
-async def test_concurrent_expiry_conflicts_without_partial_reschedule(
+@pytest.mark.parametrize("action", ["cancel", "reschedule"])
+@pytest.mark.parametrize("reached_due_time", [False, True])
+async def test_schedule_change_rechecks_status_and_due_time_after_lock(
     accept_runtime: tuple[AsyncEngine, URL],
+    action: str,
+    reached_due_time: bool,
 ) -> None:
     import asyncio
 
@@ -348,11 +438,13 @@ async def test_concurrent_expiry_conflicts_without_partial_reschedule(
     scheduled_at = (datetime.now(UTC) + timedelta(days=4)).replace(microsecond=0)
     service = SchedulingService(SqlSchedulingRepository(_settings(accept_url)))
 
-    async def reschedule() -> None:
+    async def change_schedule() -> None:
         with correlation_scope(), audit_principal_scope(principal):
-            await service.reschedule(
-                batch_no, BatchAccessScope(all_departments=True), scheduled_at
-            )
+            scope = BatchAccessScope(all_departments=True)
+            if action == "cancel":
+                await service.cancel(batch_no, scope)
+            else:
+                await service.reschedule(batch_no, scope, scheduled_at)
 
     holder = await owner.connect()
     transaction = await holder.begin()
@@ -360,12 +452,20 @@ async def test_concurrent_expiry_conflicts_without_partial_reschedule(
         await holder.execute(
             text("SELECT id FROM sms_batch WHERE id=:id FOR UPDATE"), {"id": batch_id}
         )
-        task = asyncio.create_task(reschedule())
+        task = asyncio.create_task(change_schedule())
         await _wait_for_row_lock(owner)
-        await holder.execute(
-            text("UPDATE sms_batch SET status='expired', updated_at=now() WHERE id=:id"),
-            {"id": batch_id},
-        )
+        if reached_due_time:
+            # 让到点时刻落在等待区间内，事务启动时刻 now() 此时已过时。
+            original = (await holder.execute(
+                text("UPDATE sms_batch SET scheduled_at=clock_timestamp() "
+                     "WHERE id=:id RETURNING scheduled_at"),
+                {"id": batch_id},
+            )).scalar_one()
+        else:
+            await holder.execute(
+                text("UPDATE sms_batch SET status='expired', updated_at=now() WHERE id=:id"),
+                {"id": batch_id},
+            )
         await transaction.commit()
         with pytest.raises(StateConflict, match="仅 scheduled"):
             await task
@@ -382,14 +482,19 @@ async def test_concurrent_expiry_conflicts_without_partial_reschedule(
                         text(
                             """
                             SELECT count(*) FROM audit_log
-                            WHERE action='batch_reschedule' AND object_id=:batch_no
+                            WHERE action IN ('batch_reschedule','batch_cancel')
+                              AND object_id=:batch_no
                             """
                         ),
                         {"batch_no": batch_no},
                     )
                 ).scalar_one()
             )
-        assert row["status"] == "expired"
+            assert not await connection.scalar(
+                text("SELECT EXISTS(SELECT 1 FROM outbox_event WHERE aggregate_id=:batch_no)"),
+                {"batch_no": batch_no},
+            )
+        assert row["status"] == ("scheduled" if reached_due_time else "expired")
         assert abs(row["scheduled_at"].timestamp() - original.timestamp()) < 0.001
         assert audits == 0
     finally:
@@ -438,6 +543,11 @@ async def test_reschedule_audit_failure_rolls_back_the_batch(
                 (datetime.now(UTC) + timedelta(days=6)).replace(microsecond=0),
             )
         async with owner.connect() as connection:
+            assert not await connection.scalar(
+                text("SELECT 1 FROM alert_log WHERE alert_type='approval_pending' "
+                     "AND detail->>'batch_no'=:no"),
+                {"no": batch_no},
+            )
             row = (
                 await connection.execute(
                     text("SELECT status, scheduled_at FROM sms_batch WHERE id=:id"),
@@ -737,7 +847,10 @@ async def test_optout_admin_and_department_reencrypt_without_cross_department_wr
                 text("DELETE FROM blacklist_hmac_alias WHERE blacklist_digest=:hmac"),
                 {"hmac": admin_hmac},
             )
-        for disposition, expected in (("all", 1), ("blacklisted", 1), ("pending_optout", 0)):
+        dispositions: tuple[tuple[ReplyDisposition, int], ...] = (
+            ("all", 1), ("blacklisted", 1), ("pending_optout", 0)
+        )
+        for disposition, expected in dispositions:
             page = await repository.list_page(
                 phone_hmacs=(admin_hmac,),
                 start=None,

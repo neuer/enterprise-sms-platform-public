@@ -11,7 +11,7 @@ export function useBatchResendOps(deps: {
   selected: Ref<BatchItem | null>
   drawer: Ref<boolean>
   canResendFailed: ComputedRef<boolean>
-  detailUnconfirmed: Ref<boolean>
+  canWriteWebBatch: ComputedRef<boolean>
   openToken: () => number
   refreshSelected: () => Promise<void>
 }) {
@@ -30,11 +30,12 @@ export function useBatchResendOps(deps: {
     const target = deps.selected.value
     const batch = target.batch_no
     const isCurrent = captureResendDetail(batch)
+    const canConfirm = () => isCurrent() && deps.selected.value === target && deps.canResendFailed.value
     resending.value = true
     try {
       if (
         !(await confirmAuditedAction({
-          isCurrent: () => deps.selected.value === target && deps.canResendFailed.value,
+          isCurrent: canConfirm,
           title: "确认重发",
           body: "失败号码将生成新批次并完整重走频控、审批和时间窗。",
           auditNote: "重发行为与操作人将写入审计日志。",
@@ -42,6 +43,7 @@ export function useBatchResendOps(deps: {
         }))
       )
         return
+      if (!canConfirm()) return
       const result = await resendFailedBatch(batch)
       if (!isCurrent()) return
       resendChild.value = { parent: batch, batchNo: result.batch_no, status: result.status }
@@ -67,18 +69,23 @@ export function useBatchResendOps(deps: {
     if (
       !batch ||
       resending.value ||
-      deps.detailUnconfirmed.value ||
+      !deps.canWriteWebBatch.value ||
       batch.resend_block_reason !== "supplement_required"
     )
       return
     const isCurrent = captureResendDetail(batch.batch_no)
+    const canConfirm = () =>
+      isCurrent() &&
+      deps.canWriteWebBatch.value &&
+      deps.selected.value === batch &&
+      batch.resend_block_reason === "supplement_required"
     resending.value = true
     try {
       const preview = await previewResendSupplement(batch.batch_no)
-      if (!isCurrent()) return
+      if (!canConfirm()) return
       if (
         !(await confirmAuditedAction({
-          isCurrent: () => deps.selected.value === batch && batch.resend_block_reason === "supplement_required",
+          isCurrent: canConfirm,
           title: "确认补发未覆盖号码",
           body: `已覆盖 ${preview.covered_failed} 条，本次只补发未覆盖的 ${preview.uncovered_failed} 条。已覆盖号码不会再次发送。`,
           auditNote: "补发行为、操作人与原批次将写入审计日志。",
@@ -86,6 +93,7 @@ export function useBatchResendOps(deps: {
         }))
       )
         return
+      if (!canConfirm()) return
       const result = await confirmResendSupplement(batch.batch_no, preview.intent_id)
       if (!isCurrent()) return
       resendChild.value = { parent: batch.batch_no, batchNo: result.batch_no, status: result.status }

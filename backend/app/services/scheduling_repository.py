@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 
 from app.core.sql_repository import SqlRepositoryBase
+from app.services.approval_repository import record_pending_approval_alert
 from app.services.batch_query import BatchAccessScope
 from app.services.callback_repository import enqueue_batch_finished
 from app.services.category import (
@@ -16,8 +17,8 @@ from app.services.category import (
     queue_for_category,
 )
 from app.services.outbox import OutboxEventSpec
-from app.services.outbox_repository import enqueue_outbox
-from app.services.scheduling import ScheduledBatch
+from app.services.outbox_repository import enqueue_outbox, enqueue_send_ready
+from app.services.scheduling import ScheduledBatch, utc_now
 from app.services.usage_ledger import request_usage_release_for_batch
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -33,75 +34,71 @@ def _shanghai_iso(value: datetime) -> str:
 
 class SqlSchedulingRepository(SqlRepositoryBase):
     async def claim_due(self) -> list[ScheduledBatch]:
-        engine = self._engine()
-        async with engine.begin() as connection:
-            window_result = await connection.execute(
-                text("SELECT value FROM sys_config WHERE key='market_send_window'")
-            )
-            window = str(window_result.scalar() or DEFAULT_MARKET_WINDOW).strip()
-            now = datetime.now(UTC)
+        """一次锁定到期批次，同一营销窗口统一顺延，其余批次与发送事件一起提交。"""
+
+        async with self._engine().begin() as connection:
             result = await connection.execute(
-                text(
-                    """
-                        SELECT id, trim(batch_no) batch_no, category
-                        FROM sms_batch
-                        WHERE status='scheduled' AND scheduled_at<=now()
-                        ORDER BY scheduled_at,id
-                        FOR UPDATE SKIP LOCKED LIMIT 100
-                        """
-                )
+                text("""
+                    SELECT id,trim(batch_no) batch_no,category,is_test
+                    FROM sms_batch
+                    WHERE status='scheduled' AND scheduled_at<=now()
+                    ORDER BY scheduled_at,id
+                    FOR UPDATE SKIP LOCKED LIMIT 100
+                """)
             )
-            claimed: list[ScheduledBatch] = []
-            for row in result.mappings():
-                batch_id = int(row["id"])
-                batch_no = str(row["batch_no"])
-                category = str(row["category"])
-                if category == "market":
-                    status, deferred, scheduled_at = coerce_market_dispatch(
-                        now,
-                        window,
-                        None,
-                    )
-                    if status == "scheduled":
-                        await connection.execute(
-                            text(
-                                """
-                                    UPDATE sms_batch
-                                    SET scheduled_at=:scheduled_at,
-                                        deferred_reason=:deferred_reason,
-                                        updated_at=now()
-                                    WHERE id=:id AND status='scheduled'
-                                    """
-                            ),
-                            {
-                                "id": batch_id,
-                                "scheduled_at": scheduled_at,
-                                "deferred_reason": deferred,
-                            },
-                        )
-                        continue
-                await connection.execute(
-                    text(
-                        """
-                            UPDATE sms_batch SET status='queued',updated_at=now()
-                            WHERE id=:id AND status='scheduled'
-                            """
-                    ),
-                    {"id": batch_id},
+            rows = result.mappings().all()
+            market_ids = {
+                row["id"] for row in rows if row["category"] == "market" and not row["is_test"]
+            }
+            if market_ids:
+                window_result = await connection.execute(
+                    text("SELECT value FROM sys_config WHERE key='market_send_window'")
                 )
-                await enqueue_outbox(
-                    connection,
+                window = str(window_result.scalar() or DEFAULT_MARKET_WINDOW).strip()
+                status, deferred, scheduled_at = coerce_market_dispatch(utc_now(), window, None)
+                if status == "scheduled":
+                    await connection.execute(
+                        text("""
+                            UPDATE sms_batch SET scheduled_at=:scheduled_at,
+                              deferred_reason=:deferred_reason,updated_at=now()
+                            WHERE id=ANY(CAST(:ids AS bigint[])) AND status='scheduled'
+                        """),
+                        {
+                            "ids": list(market_ids),
+                            "scheduled_at": scheduled_at,
+                            "deferred_reason": deferred,
+                        },
+                    )
+                    rows = [row for row in rows if row["id"] not in market_ids]
+            if not rows:
+                return []
+            queued = await connection.execute(
+                text("""
+                    UPDATE sms_batch SET status='queued',updated_at=now()
+                    WHERE id=ANY(CAST(:ids AS bigint[])) AND status='scheduled'
+                    RETURNING id
+                """),
+                {"ids": [row["id"] for row in rows]},
+            )
+            if set(queued.scalars()) != {row["id"] for row in rows}:
+                raise RuntimeError("定时批次领取数量不符")
+            claimed = [ScheduledBatch(str(row["batch_no"]), str(row["category"])) for row in rows]
+            await enqueue_send_ready(
+                connection,
+                (
                     OutboxEventSpec(
                         event_type="batch.ready",
                         aggregate_type="sms_batch",
-                        aggregate_id=batch_no,
+                        aggregate_id=batch.batch_no,
                         task_name="app.tasks.send.process_batch",
-                        queue=queue_for_category(category),
-                        args=(batch_no,),
-                        dedup_key=f"scheduled:{batch_no}:ready",
-                    ),
-                )
-                claimed.append(ScheduledBatch(batch_no, category))
+                        queue=queue_for_category(batch.category),
+                        args=(batch.batch_no,),
+                        dedup_key=f"scheduled:{batch.batch_no}:ready",
+                    )
+                    for batch in claimed
+                ),
+                rearm=False,
+            )
             return claimed
 
     async def cancel(
@@ -115,8 +112,14 @@ class SqlSchedulingRepository(SqlRepositoryBase):
             result = await connection.execute(
                 text(
                     f"""
+                        WITH locked AS MATERIALIZED (
+                          SELECT b.id,b.scheduled_at FROM sms_batch b
+                          WHERE b.batch_no=:batch_no AND b.status='scheduled' AND {predicate}
+                          FOR UPDATE
+                        )
                         UPDATE sms_batch b SET status='cancelled',updated_at=now()
-                        WHERE b.batch_no=:batch_no AND b.status='scheduled' AND {predicate}
+                        FROM locked
+                        WHERE b.id=locked.id AND locked.scheduled_at>clock_timestamp()
                         RETURNING b.id,trim(b.batch_no) batch_no,b.category,b.app_id,b.dept,
                           to_char(b.created_at AT TIME ZONE 'Asia/Shanghai','YYYYMMDD') quota_date,
                           b.quota_cost
@@ -200,19 +203,25 @@ class SqlSchedulingRepository(SqlRepositoryBase):
             selected = await connection.execute(
                 text(
                     f"""
-                        SELECT b.id,b.channel,b.category,EXISTS(
-                          SELECT 1 FROM approval p WHERE p.batch_id=b.id
-                        ) had_approval FROM sms_batch b
-                        WHERE b.batch_no=:batch_no AND b.status='scheduled' AND {predicate}
-                        FOR UPDATE
+                        WITH locked AS MATERIALIZED (
+                          SELECT b.id,b.channel,b.category,b.dept,b.total,b.scheduled_at,EXISTS(
+                            SELECT 1 FROM approval p WHERE p.batch_id=b.id
+                          ) had_approval FROM sms_batch b
+                          WHERE b.batch_no=:batch_no AND b.status='scheduled' AND {predicate}
+                          FOR UPDATE
+                        )
+                        SELECT * FROM locked
+                        WHERE scheduled_at>clock_timestamp()
+                          AND CAST(:requested_at AS timestamptz)>clock_timestamp()
                         """
                 ),
-                {"batch_no": batch_no, **scope_params},
+                {"batch_no": batch_no, "requested_at": scheduled_at, **scope_params},
             )
             row = selected.mappings().one_or_none()
             if row is None:
                 return False
             effective = scheduled_at
+            decision_at = utc_now()
             deferred: str | None = None
             if str(row["category"]) == "market":
                 window_result = await connection.execute(
@@ -220,13 +229,13 @@ class SqlSchedulingRepository(SqlRepositoryBase):
                 )
                 window = str(window_result.scalar() or DEFAULT_MARKET_WINDOW).strip()
                 _dispatch, deferred, coerced = coerce_market_dispatch(
-                    datetime.now(UTC),
+                    decision_at,
                     window,
                     scheduled_at,
                 )
                 if coerced is not None:
                     effective = coerced
-            if effective > datetime.now(UTC) + timedelta(days=max_schedule_ahead_days):
+            if effective > decision_at + timedelta(days=max_schedule_ahead_days):
                 raise ValueError(f"scheduled_at 不能超过 {max_schedule_ahead_days} 天")
             audit_scheduled_at = _shanghai_iso(effective)
             needs_reapproval = row["channel"] == "web" and bool(row["had_approval"])
@@ -279,6 +288,14 @@ class SqlSchedulingRepository(SqlRepositoryBase):
                     {"id": row["id"], "expire_hours": approval_expire_hours},
                 )
                 generation = incremented.scalar_one()
+                await record_pending_approval_alert(
+                    connection,
+                    batch_no=batch_no,
+                    dept=str(row["dept"]),
+                    category=str(row["category"]),
+                    total=int(row["total"]),
+                    generation=generation,
+                )
             await connection.execute(
                 text(
                     """

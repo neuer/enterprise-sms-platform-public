@@ -20,7 +20,7 @@ from app.services.callback_repository import enqueue_batch_finished
 from app.services.category import queue_for_category
 from app.services.crypto import CryptoService
 from app.services.outbox import OutboxEventSpec
-from app.services.outbox_repository import enqueue_outbox
+from app.services.outbox_repository import enqueue_send_ready
 from app.services.report_projection import NO_REPORT_EVIDENCE
 from app.settings import Settings, get_settings
 from app.tasks import celery_app
@@ -216,10 +216,9 @@ class SqlChunkStore(ChunkPayloadMixin, VendorFailoverMixin):
     ) -> None:
         """在批次事务内登记分片发送事件；同 chunk 重复规划必须合同不变。"""
 
-        for chunk_id in chunk_ids:
-            dedup_key = f"chunk.ready:{chunk_id}"
-            await enqueue_outbox(
-                connection,
+        await enqueue_send_ready(
+            connection,
+            (
                 OutboxEventSpec(
                     event_type="chunk.ready",
                     aggregate_type="sms_chunk",
@@ -227,29 +226,12 @@ class SqlChunkStore(ChunkPayloadMixin, VendorFailoverMixin):
                     task_name="app.tasks.send.process_chunk",
                     queue=lane,
                     args=(chunk_id,),
-                    dedup_key=dedup_key,
-                ),
-            )
-            await connection.execute(
-                text(
-                    """
-                    UPDATE outbox_event SET
-                      state='pending',
-                      next_attempt_at=now(),
-                      attempts=0,
-                      failure_count=0,
-                      lease_id=NULL,
-                      lease_expires_at=NULL,
-                      last_error=NULL,
-                      completed_at=NULL,
-                      updated_at=now()
-                    WHERE dedup_key=:dedup_key
-                      AND event_type='chunk.ready'
-                      AND state IN ('completed','dead')
-                    """
-                ),
-                {"dedup_key": dedup_key},
-            )
+                    dedup_key=f"chunk.ready:{chunk_id}",
+                )
+                for chunk_id in chunk_ids
+            ),
+            rearm=True,
+        )
 
     async def mark_submitting(
         self,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import inspect
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ from typing import Any, cast
 from uuid import UUID
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 import app.services.pipeline_repository as pipeline_repository_module
 import app.services.reconcile_repository as reconcile_repository_module
@@ -28,6 +30,8 @@ from app.services.import_repository import (
     consume_import_reservation,
 )
 from app.services.imports import ImportPhone, ImportResult, RemovedPhone
+from app.services.outbox import OutboxContractConflict, OutboxEventSpec
+from app.services.outbox_repository import enqueue_send_ready
 from app.services.pipeline.factory import build_send_pipeline
 from app.services.pipeline_repository import SqlPipelineStore, SqlTemplateRenderer
 from app.services.reconcile_repository import SqlRecoveryRepository
@@ -36,6 +40,7 @@ from app.services.report_ingest import ProtectedReport, ReportApplyResult
 from app.services.report_repository import SqlReportRepository
 from app.services.resend import SqlResendRepository
 from app.services.scheduling_repository import SqlSchedulingRepository
+from app.services.sensitive import SensitiveWordIndex
 from app.services.sensitive_repository import SqlSensitiveWordRepository
 from app.services.sign_repository import SqlSignRepository
 from app.services.template_repository import SqlTemplateRepository
@@ -422,7 +427,7 @@ async def test_template_repository_delete_requires_unbound_unreferenced_row(
 async def test_pending_approval_notification_is_log_sink_without_pii() -> None:
     connection = FakeConnection([FakeResult()])
     await record_pending_approval_alert(
-        connection,
+        cast(AsyncConnection, connection),
         batch_no="batch-1",
         dept="业务一部",
         category="market",
@@ -430,7 +435,9 @@ async def test_pending_approval_notification_is_log_sink_without_pii() -> None:
     )
     sql, params = connection.calls[0]
     assert "alert_log" in sql
-    assert params["channels"] == "log-sink"  # type: ignore[index]
+    assert isinstance(params, dict)
+    assert params["channels"] == "log-sink"
+    assert params["dedup_key"] == "approval_pending:batch-1"
     assert "phone" not in str(params).lower()
 
 
@@ -632,6 +639,7 @@ async def test_import_repository_persists_reserves_and_scopes_removed_file(
     assert "FOR UPDATE OF t" in connection.calls[0][0]
     assert "state='reserved'" in connection.calls[1][0]
 
+    assert stored.invalid_file is not None
     connection = FakeConnection([FakeResult(scalar=stored.invalid_file)])
     bind_engine(monkeypatch, repository, connection)
     assert await repository.invalid_file(stored.import_id, principal=OPERATOR) == (
@@ -679,6 +687,58 @@ async def test_import_reservation_is_consumed_inside_batch_transaction() -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [[10], [9, 11]])
+async def test_claim_due_rolls_back_unexpected_queued_batches(
+    monkeypatch: pytest.MonkeyPatch, queued: list[int],
+) -> None:
+    repository = SqlSchedulingRepository()
+    connection = FakeConnection([
+        FakeResult(rows=[
+            {"id": i, "category": "notice", "is_test": False, "batch_no": f"BATCH-{i}"}
+            for i in (9, 10)
+        ]),
+        FakeResult(scalars=queued),
+    ])
+    bind_engine(monkeypatch, repository, connection)
+    with pytest.raises(RuntimeError, match="定时批次领取数量不符"):
+        await repository.claim_due()
+    assert (connection.commits, connection.rollbacks) == (0, 1)
+    assert len(connection.calls) == 2
+
+
+def _ready_event(chunk_id: int) -> OutboxEventSpec:
+    return OutboxEventSpec(
+        event_type="chunk.ready", aggregate_type="sms_chunk", aggregate_id=str(chunk_id),
+        task_name="app.tasks.send.process_chunk", queue="bulk", args=(chunk_id,),
+        dedup_key=f"chunk.ready:{chunk_id}",
+    )
+
+
+@pytest.mark.asyncio
+async def test_send_outbox_rejects_duplicate_or_unrelated_events_before_writing() -> None:
+    event = _ready_event(7)
+    connection = FakeConnection([])
+    db = cast(AsyncConnection, connection)
+    with pytest.raises(OutboxContractConflict, match="duplicate"):
+        await enqueue_send_ready(db, [event, event], rearm=True)
+    with pytest.raises(ValueError, match="immediate send"):
+        await enqueue_send_ready(db, [replace(event, event_type="callback.ready")], rearm=True)
+    assert not connection.calls
+
+
+@pytest.mark.asyncio
+async def test_send_outbox_missing_returned_key_never_rearms_partial_work() -> None:
+    events = [_ready_event(7), _ready_event(8)]
+    first = {**asdict(events[0]), "args": list(events[0].args)}
+    connection = FakeConnection([FakeResult(rows=[first])])
+    with pytest.raises(OutboxContractConflict, match="incomplete"):
+        async with FakeEngine(connection).begin() as db:
+            await enqueue_send_ready(cast(AsyncConnection, db), events, rearm=True)
+    assert (connection.commits, connection.rollbacks) == (0, 1)
+    assert len(connection.calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_reschedule_uses_runtime_approval_expiry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -692,12 +752,15 @@ async def test_reschedule_uses_runtime_approval_expiry(
                         "channel": "web",
                         "category": "notice",
                         "had_approval": True,
+                        "dept": "平台部",
+                        "total": 10,
                     }
                 ]
             ),
             FakeResult(),
             FakeResult(),
             FakeResult(),
+            FakeResult(scalar=2),
             FakeResult(),
             FakeResult(),
         ]
@@ -721,6 +784,8 @@ async def test_reschedule_uses_runtime_approval_expiry(
     assert "make_interval" in approval_sql
     assert "generation=generation+1" in approval_sql
     assert approval_params["expire_hours"] == 6  # type: ignore[index]
+    alert = next(params for sql, params in connection.calls if "INSERT INTO alert_log" in sql)
+    assert alert["dedup_key"] == "approval_pending:batch-1:2"  # type: ignore[index]
 
 
 @pytest.mark.asyncio
@@ -728,7 +793,7 @@ async def test_recovery_repository_selects_only_recoverable_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class RecoveryConnection(FakeConnection):
-        async def execute(self, statement, params=None):
+        async def execute(self, statement: object, params: object = None) -> FakeResult:
             sql = " ".join(str(statement).split())
             self.calls.append((str(statement), params))
             if "SELECT trim(batch_no) batch_no,category" in sql:
@@ -747,15 +812,14 @@ async def test_recovery_repository_selects_only_recoverable_work(
         lambda *_args, **_kwargs: engine,
     )
     settings = cast(Any, SimpleNamespace(database_url="postgresql+asyncpg://ignored"))
-    persisted = []
+    persisted: list[OutboxEventSpec] = []
 
-    async def capture(_connection, spec):
+    async def capture(_connection: AsyncConnection, spec: OutboxEventSpec) -> None:
         persisted.append(spec)
 
-    from app.tasks import send_repository
+    from app.services import outbox_repository
 
-    monkeypatch.setattr(reconcile_repository_module, "enqueue_outbox", capture)
-    monkeypatch.setattr(send_repository, "enqueue_outbox", capture)
+    monkeypatch.setattr(outbox_repository, "enqueue_outbox", capture)
     work = await SqlRecoveryRepository(settings).stalled()
     assert [spec.queue for spec in persisted] == ["realtime", "bulk"]
     assert [(item.kind, item.batch_no, item.chunk_id) for item in work] == [
@@ -778,6 +842,7 @@ async def test_recovery_repository_selects_only_recoverable_work(
     assert "b.updated_at" not in recovery_sql
     assert "5 minutes" in recovery_sql
     enqueue_sql = next(sql for sql, _ in connection.calls if "SELECT trim(b.batch_no)" in sql)
+    assert "FOR UPDATE OF c,b SKIP LOCKED" in enqueue_sql
     assert "c.status='pending'" in enqueue_sql
     assert "retrying" in enqueue_sql
     assert "failover_pending" in enqueue_sql
@@ -790,9 +855,10 @@ async def test_recovery_repository_selects_only_recoverable_work(
     rearmed = [
         (sql, params) for sql, params in connection.calls if "UPDATE outbox_event SET" in sql
     ]
-    assert [params["dedup_key"] for _, params in rearmed] == [
-        "batch.ready:batch-1",
-        "chunk.ready:8",
+    assert len(rearmed) == 2
+    assert [params["keys"] for _, params in rearmed if isinstance(params, dict)] == [
+        ["batch.ready:batch-1"],
+        ["chunk.ready:8"],
     ]
     assert all("state IN ('completed','dead')" in sql for sql, _ in rearmed)
     assert all("lease_id=NULL" in sql and "lease_expires_at=NULL" in sql for sql, _ in rearmed)
@@ -825,6 +891,7 @@ async def test_blacklist_repository_persists_hmac_rows_and_count_only_audit(
     assert (outcome.added, outcome.updated) == (1, 0)
     audit_params = connection.calls[-1][1]
     # 审计只允许数量/来源；禁止用短号段做子串检查，UUID/txid 可巧合含 "138"
+    assert isinstance(audit_params, dict)
     assert audit_params["after"] == '{"count": 1, "source": "import"}'
     assert audit_params["before"] is None
     for token in ("138****8000", "a" * 64, "cipher"):
@@ -1575,6 +1642,7 @@ async def test_batch_list_batch_no_filter_escapes_like_wildcards(
 
     for sql, params in connection.calls:
         assert "trim(b.batch_no) ILIKE :batch_no" in sql
+        assert isinstance(params, dict)
         assert params["batch_no"] == "%AB\\_100\\%%"
 
 
@@ -1589,12 +1657,12 @@ async def test_pipeline_read_repository_returns_config_filters_and_idempotency(
             FakeResult(scalar=500),
         ]
     )
-    bind_engine(monkeypatch, store, connection)
+    engine = bind_engine(monkeypatch, store, connection)
     assert await store.load_config("平台部") == {
         "verify_freq_per_minute": "2",
         "dept_daily_quota": "500",
     }
-    assert not store._engine().disposed
+    assert not engine.disposed
 
     response_row = {
         "batch_no": "batch-1 ",
@@ -1647,8 +1715,7 @@ async def test_pipeline_read_repository_returns_config_filters_and_idempotency(
     )
     assert await store.blacklisted({"a", "b"}) == {"a", "b"}
 
-    pipeline_repository_module.sensitive_word_index.loaded = False
-    pipeline_repository_module.sensitive_word_index.revision = None
+    monkeypatch.setattr(pipeline_repository_module, "sensitive_word_index", SensitiveWordIndex())
     connection = FakeConnection(
         [
             FakeResult(scalar=1),

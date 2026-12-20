@@ -5,10 +5,12 @@ import os
 import signal
 import sys
 import time
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Protocol, cast
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -16,26 +18,32 @@ import pytest_asyncio
 from redis.asyncio import Redis
 from sqlalchemy import event, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.core.auth.accounts import ApplicationPrincipal
 from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
 from app.core.runtime_resources import _set_audit_transaction_context
 from app.services.app_ratelimit import ControlPlaneUnavailable
-from app.services.idempotency import IdempotencyCoordinator, IdempotencyScope, parse_claim_payload
+from app.services.idempotency import (
+    IdempotencyCoordinator,
+    IdempotencyFingerprint,
+    IdempotencyRedis,
+    IdempotencyScope,
+    parse_claim_payload,
+)
 from app.services.pipeline import BatchCommand, StoredBatch
 from app.services.pipeline_repository import SqlPipelineStore
 from tests.business_ids import new_business_id
 from tests.integration.pipeline_postgres_fixtures import (
     BoundLedger,
-    ProjectionRedis,
     insert_app,
 )
 from tests.integration.pipeline_postgres_fixtures import (
     prepare_partitioned_db as _prepare_db,
 )
 from tests.support.crypto_fixtures import make_crypto
+from tests.support.usage_redis import ProjectionRedis
 
 pytestmark = pytest.mark.skipif(
     "OUTBOX_POSTGRES_DSN" not in os.environ or "AUTH_GUARD_REDIS_URL" not in os.environ,
@@ -45,6 +53,24 @@ pytestmark = pytest.mark.skipif(
 _BACKEND_ROOT = Path(__file__).resolve().parents[2]
 
 
+class ClaimRedis(IdempotencyRedis, Protocol):
+    """只描述隔离测试使用的异步、解码文本客户端，含测试所需的多键删除。"""
+
+    async def set(
+        self, key: str, value: str, *, nx: bool = False, ex: int | None = None
+    ) -> bool | None: ...
+
+    async def delete(self, key: str, *more: str) -> int: ...
+
+    async def aclose(self) -> None: ...
+
+
+def _claim_client() -> ClaimRedis:
+    # redis-py 的共用命令类型同时包含同步与异步返回值，此处只实例化 asyncio 客户端。
+    client = Redis.from_url(os.environ["AUTH_GUARD_REDIS_URL"], decode_responses=True)
+    return cast(ClaimRedis, client)
+
+
 class EngineBoundStore(SqlPipelineStore):
     """测试用本地 engine，避免跨用例复用 database_engine 事件循环。"""
 
@@ -52,9 +78,8 @@ class EngineBoundStore(SqlPipelineStore):
         super().__init__(settings=settings)
         self._bound_engine = engine
         sync_engine = engine.sync_engine
-        if not getattr(sync_engine, "_sms_claim_audit_begin", False):
+        if not event.contains(sync_engine, "begin", _set_audit_transaction_context):
             event.listen(sync_engine, "begin", _set_audit_transaction_context)
-            sync_engine._sms_claim_audit_begin = True
 
     def _engine(self) -> Any:
         return self._bound_engine
@@ -71,7 +96,7 @@ def child_hold_claim() -> None:
     """独立进程占用 Claim，供父进程 SIGKILL 后验证接管。"""
 
     async def _claim() -> str:
-        redis = Redis.from_url(os.environ["AUTH_GUARD_REDIS_URL"], decode_responses=True)
+        redis = _claim_client()
         database_url = make_url(os.environ["OUTBOX_POSTGRES_DSN"])
         engine = create_async_engine(database_url, hide_parameters=True)
         store = _store(engine, database_url)
@@ -192,28 +217,30 @@ async def _claim_row(engine: Any, scope: IdempotencyScope, biz_id: str) -> dict[
     return dict(row)
 
 
+ClaimEnv = tuple[AsyncEngine, EngineBoundStore, ClaimRedis, int]
+
+
 @pytest_asyncio.fixture
-async def claim_env() -> Any:
+async def claim_env() -> AsyncIterator[ClaimEnv]:
     database_url = make_url(os.environ["OUTBOX_POSTGRES_DSN"])
     engine = create_async_engine(database_url, hide_parameters=True)
     await _prepare_db(engine)
     nonce = uuid4().hex[:16]
     app_id = await insert_app(engine, nonce, name_prefix="claim")
     store = _store(engine, database_url)
-    redis = Redis.from_url(os.environ["AUTH_GUARD_REDIS_URL"], decode_responses=True)
+    redis = _claim_client()
     try:
         yield engine, store, redis, app_id
     finally:
-        if getattr(engine.sync_engine, "_sms_claim_audit_begin", False):
+        if event.contains(engine.sync_engine, "begin", _set_audit_transaction_context):
             event.remove(engine.sync_engine, "begin", _set_audit_transaction_context)
-            engine.sync_engine._sms_claim_audit_begin = False
         await redis.aclose()
         await engine.dispose()
 
 
 @pytest.mark.asyncio
 async def test_owner_completes_within_five_seconds(
-    claim_env: tuple[Any, SqlPipelineStore, Redis, int],
+    claim_env: ClaimEnv,
 ) -> None:
     engine, store, redis, app_id = claim_env
     scope = IdempotencyScope("app", str(app_id))
@@ -244,7 +271,7 @@ async def test_owner_completes_within_five_seconds(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["released", "completed", "new_owner"])
 async def test_wait_refreshes_pg_after_owner_changes_during_projection_rebuild(
-    claim_env: tuple[Any, SqlPipelineStore, Redis, int], outcome: str,
+    claim_env: ClaimEnv, outcome: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """固定读旧租约后释放的交错；残留 Redis 不能拖住拒绝请求或夺取新租约。"""
@@ -305,7 +332,7 @@ async def test_wait_refreshes_pg_after_owner_changes_during_projection_rebuild(
 
 @pytest.mark.asyncio
 async def test_legal_owner_completes_after_35_60_90_120_seconds(
-    claim_env: tuple[Any, SqlPipelineStore, Redis, int],
+    claim_env: ClaimEnv,
 ) -> None:
     engine, store, _redis, app_id = claim_env
     fingerprint = "b" * 64
@@ -313,7 +340,7 @@ async def test_legal_owner_completes_after_35_60_90_120_seconds(
     async def _hold(seconds: int) -> str:
         scope = IdempotencyScope("app", str(app_id))
         biz_id = f"c{seconds}-{new_business_id()[:10]}"
-        client = Redis.from_url(os.environ["AUTH_GUARD_REDIS_URL"], decode_responses=True)
+        client = _claim_client()
         coordinator = IdempotencyCoordinator(client, store, claim_ttl_s=30)
         token = await coordinator.claim(scope, biz_id, fingerprint=fingerprint)
         assert token is not None
@@ -350,7 +377,7 @@ async def test_legal_owner_completes_after_35_60_90_120_seconds(
 
 @pytest.mark.asyncio
 async def test_db_renew_and_redis_partial_failures(
-    claim_env: tuple[Any, SqlPipelineStore, Redis, int],
+    claim_env: ClaimEnv,
 ) -> None:
     _engine, store, redis, app_id = claim_env
     scope = IdempotencyScope("app", str(app_id))
@@ -393,7 +420,7 @@ async def test_db_renew_and_redis_partial_failures(
 
 @pytest.mark.asyncio
 async def test_db_claim_redis_initial_write_failure_keeps_owner(
-    claim_env: tuple[Any, SqlPipelineStore, Redis, int],
+    claim_env: ClaimEnv,
 ) -> None:
     _engine, store, _unused_redis, app_id = claim_env
     scope = IdempotencyScope("app", str(app_id))
@@ -423,7 +450,7 @@ async def test_db_claim_redis_initial_write_failure_keeps_owner(
 
 @pytest.mark.asyncio
 async def test_redis_flush_rebuilds_active_and_completed(
-    claim_env: tuple[Any, SqlPipelineStore, Redis, int],
+    claim_env: ClaimEnv,
 ) -> None:
     engine, store, redis, app_id = claim_env
     scope = IdempotencyScope("app", str(app_id))
@@ -458,7 +485,7 @@ async def test_redis_flush_rebuilds_active_and_completed(
 
 @pytest.mark.asyncio
 async def test_old_master_low_generation_cannot_overwrite_owner(
-    claim_env: tuple[Any, SqlPipelineStore, Redis, int],
+    claim_env: ClaimEnv,
 ) -> None:
     engine, store, redis, app_id = claim_env
     scope = IdempotencyScope("app", str(app_id))
@@ -495,7 +522,7 @@ async def test_old_master_low_generation_cannot_overwrite_owner(
 
 @pytest.mark.asyncio
 async def test_expired_lease_takeover_and_stale_owner_cannot_finish(
-    claim_env: tuple[Any, SqlPipelineStore, Redis, int],
+    claim_env: ClaimEnv,
 ) -> None:
     engine, store, redis, app_id = claim_env
     scope = IdempotencyScope("app", str(app_id))
@@ -552,7 +579,7 @@ async def test_expired_lease_takeover_and_stale_owner_cannot_finish(
 
 @pytest.mark.asyncio
 async def test_completed_claim_survives_commit_ack_loss_and_cannot_be_taken(
-    claim_env: tuple[Any, SqlPipelineStore, Redis, int],
+    claim_env: ClaimEnv,
 ) -> None:
     engine, store, redis, app_id = claim_env
     scope = IdempotencyScope("app", str(app_id))
@@ -595,7 +622,7 @@ async def test_completed_claim_survives_commit_ack_loss_and_cannot_be_taken(
 
 @pytest.mark.asyncio
 async def test_two_instances_same_biz_id_and_fingerprint_conflict(
-    claim_env: tuple[Any, SqlPipelineStore, Redis, int],
+    claim_env: ClaimEnv,
 ) -> None:
     _engine, store, redis, app_id = claim_env
     scope = IdempotencyScope("app", str(app_id))
@@ -616,7 +643,7 @@ async def test_two_instances_same_biz_id_and_fingerprint_conflict(
 
 @pytest.mark.asyncio
 async def test_owner_kill_then_new_instance_takeover(
-    claim_env: tuple[Any, SqlPipelineStore, Redis, int],
+    claim_env: ClaimEnv,
     tmp_path: Path,
 ) -> None:
     _engine, store, redis, app_id = claim_env
@@ -669,7 +696,7 @@ async def test_owner_kill_then_new_instance_takeover(
 
 @pytest.mark.asyncio
 async def test_mixed_old_api_set_nx_cannot_cover_new_generation(
-    claim_env: tuple[Any, SqlPipelineStore, Redis, int],
+    claim_env: ClaimEnv,
 ) -> None:
     _engine, store, redis, app_id = claim_env
     scope = IdempotencyScope("app", str(app_id))
@@ -695,7 +722,7 @@ async def test_mixed_old_api_set_nx_cannot_cover_new_generation(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["admission", "limit", "cancel"])
 async def test_pipeline_rejection_immediately_releases_authoritative_claim(
-    claim_env: Any, stage: str
+    claim_env: ClaimEnv, stage: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from app.core.apikey import ApiAppContext
     from app.services.app_ratelimit import ApplicationRateLimitExceeded
@@ -727,9 +754,9 @@ async def test_pipeline_rejection_immediately_releases_authoritative_claim(
         raise error
 
     if stage == "limit":
-        pipeline._consume_request_limit = reject
+        monkeypatch.setattr(pipeline, "_consume_request_limit", reject)
     else:
-        pipeline._authorize_new_send = reject
+        monkeypatch.setattr(pipeline, "_authorize_new_send", reject)
     biz = new_business_id()
     scope = IdempotencyScope("app", str(app_id))
     with pytest.raises(type(error)) as raised:
@@ -747,7 +774,7 @@ async def test_pipeline_rejection_immediately_releases_authoritative_claim(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("chunk_status", ["failed", "submitted", "unknown_terminal", "pending"])
 async def test_r8_completed_retirement_helper_proves_lifecycle_before_new_generation(
-    claim_env: tuple[Any, SqlPipelineStore, Redis, int], chunk_status: str,
+    claim_env: ClaimEnv, chunk_status: str,
 ) -> None:
     from app.services.idempotency_lifecycle import reclaim_completed_result
 
@@ -792,7 +819,7 @@ async def test_r8_completed_retirement_helper_proves_lifecycle_before_new_genera
 
 @pytest.mark.asyncio
 async def test_r8_projection_repair_cannot_overwrite_newer_redis_generation(
-    claim_env: tuple[Any, SqlPipelineStore, Redis, int],
+    claim_env: ClaimEnv,
 ) -> None:
     from app.services.idempotency import IdempotencyClaimView, claim_payload
 
@@ -805,6 +832,12 @@ async def test_r8_projection_repair_cannot_overwrite_newer_redis_generation(
     await redis.set(key, claim_payload(IdempotencyClaimView("c" * 32, "1" * 64, 1)))
 
     class InterleavedRedis:
+        async def get(self, key: str) -> str | None:
+            return await redis.get(key)
+
+        async def delete(self, key: str) -> int:
+            return await redis.delete(key)
+
         async def eval(self, *args: Any) -> Any:
             result = await redis.eval(*args)
             # 固定交错：Lua 已返回、Python 收到回复前，新代次完成投影。
@@ -822,7 +855,7 @@ async def test_r8_projection_repair_cannot_overwrite_newer_redis_generation(
 
 @pytest.mark.asyncio
 async def test_r8_stale_result_cache_does_not_delete_concurrent_new_result(
-    claim_env: tuple[Any, SqlPipelineStore, Redis, int],
+    claim_env: ClaimEnv,
 ) -> None:
     _, _, redis, app_id = claim_env
     scope = IdempotencyScope("app", str(app_id))
@@ -832,6 +865,11 @@ async def test_r8_stale_result_cache_does_not_delete_concurrent_new_result(
     await redis.set(key, old_result)
 
     class Authority:
+        async def find_request_fingerprint(
+            self, scope: IdempotencyScope, biz_id: str
+        ) -> IdempotencyFingerprint | None:
+            raise AssertionError("仅查询批次映射时不应读取指纹")
+
         async def exists(self, *args: Any) -> bool:
             assert args[-1] == old_result
             await redis.set(key, new_result)
@@ -847,7 +885,7 @@ async def test_r8_stale_result_cache_does_not_delete_concurrent_new_result(
 
 
 async def _r8_expired_result(
-    claim_env: tuple[Any, SqlPipelineStore, Redis, int], *,
+    claim_env: ClaimEnv, *,
     batch_status: str = "completed", chunk_status: str = "failed",
     callback_status: str | None = None, expired: bool = True,
 ) -> tuple[IdempotencyScope, str, str, int, IdempotencyCoordinator, str]:
@@ -923,12 +961,12 @@ async def _r8_cleanup_one(
                 yield ConnectionProxy(connection)
 
     repository = SqlHousekeepingRepository()
-    repository._engine = lambda: EngineProxy()
     try:
-        return await repository.cleanup_page(
-            "idempotency", LifecyclePolicy(90, 90, 30), cutoff=datetime.now(UTC),
-            cursor=(identity - 1,), limit=1,
-        )
+        with patch.object(repository, "_engine", return_value=EngineProxy()):
+            return await repository.cleanup_page(
+                "idempotency", LifecyclePolicy(90, 90, 30), cutoff=datetime.now(UTC),
+                cursor=(identity - 1,), limit=1,
+            )
     finally:
         await runtime.dispose()
 
@@ -956,7 +994,7 @@ async def _r8_cleanup_one(
     ("cancelled", "failed", None, True, False),
 ])
 async def test_r8_actual_cleanup_matches_all_lifecycle_readers(
-    claim_env: tuple[Any, SqlPipelineStore, Redis, int],
+    claim_env: ClaimEnv,
     batch: str, chunk: str, callback: str | None, expired: bool, protected: bool,
 ) -> None:
     engine, store, redis, _ = claim_env
@@ -974,9 +1012,49 @@ async def test_r8_actual_cleanup_matches_all_lifecycle_readers(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["lookup", "claim", "cleanup", "response"])
+async def test_postponement_preserves_seven_day_result_across_all_readers(
+    claim_env: ClaimEnv, path: str,
+) -> None:
+    """营销顺延后，原映射先到期也不得让已完成批次提前复用业务号。"""
+    from datetime import timedelta
+
+    engine, store, _, _ = claim_env
+    scope, biz, number, batch_id, coordinator, _ = await _r8_expired_result(claim_env)
+    async with engine.begin() as connection:
+        scheduled_at = await connection.scalar(
+            text("""
+                UPDATE sms_batch SET scheduled_at=now()-interval '1 day',
+                  deferred_reason='market_window',category='market'
+                WHERE id=:id RETURNING scheduled_at
+            """),
+            {"id": batch_id},
+        )
+    if path == "lookup":
+        assert await coordinator.lookup(scope, biz) == number
+        assert await store.find_request_fingerprint(scope, biz) is not None
+    elif path == "claim":
+        assert await coordinator.claim(scope, biz, fingerprint="5" * 64) is None
+    elif path == "cleanup":
+        assert (await _r8_cleanup_one(engine, batch_id)).affected == 0
+    else:
+        response = await store.response_for(number)
+        assert response.idempotency_expires_at == scheduled_at + timedelta(days=7)
+    assert await store.exists(scope, biz, number)
+    async with engine.begin() as connection:
+        await connection.execute(
+            text("UPDATE sms_batch SET scheduled_at=now()-interval '8 days' WHERE id=:id"),
+            {"id": batch_id},
+        )
+    assert await coordinator.lookup(scope, biz) is None
+    assert (await _r8_cleanup_one(engine, batch_id)).affected == 1
+    assert await coordinator.claim(scope, biz, fingerprint="5" * 64) is not None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("cleaned", [False, True])
 async def test_r8_real_coordinator_reuses_expired_key_once_and_fences_old_owner(
-    claim_env: tuple[Any, SqlPipelineStore, Redis, int], cleaned: bool,
+    claim_env: ClaimEnv, cleaned: bool,
 ) -> None:
     engine, store, redis, _ = claim_env
     scope, biz, _, batch_id, original, old_token = await _r8_expired_result(claim_env)
@@ -991,7 +1069,8 @@ async def test_r8_real_coordinator_reuses_expired_key_once_and_fences_old_owner(
     current = await first.inspect(scope, biz)
     assert current is not None and current.generation == 2
     await original.release(scope, biz, old_token)
-    assert (await second.inspect(scope, biz)).token == current.token
+    successor = await second.inspect(scope, biz)
+    assert successor is not None and successor.token == current.token
     assert not await store.renew_idempotency_claim(
         scope, biz, token=old_token, fingerprint="4" * 64, generation=1, ttl_s=30,
     )
@@ -999,7 +1078,7 @@ async def test_r8_real_coordinator_reuses_expired_key_once_and_fences_old_owner(
 
 @pytest.mark.asyncio
 async def test_r8_missing_historical_result_is_explicit_conflict_without_reclaim(
-    claim_env: tuple[Any, SqlPipelineStore, Redis, int],
+    claim_env: ClaimEnv,
 ) -> None:
     from app.services.idempotency import IdempotencyConflict
 
@@ -1248,7 +1327,7 @@ async def test_r8_actual_asgi_preflight_has_stable_conflict_or_unavailable(
 
 
 async def test_r8_callback_runtime_role_can_lock_and_retry_without_batch_write(
-    claim_env: Any,
+    claim_env: ClaimEnv, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.services.callback_repository import SqlCallbackRepository
     from tests.integration.audit_fixtures import _create_admin
@@ -1273,7 +1352,7 @@ async def test_r8_callback_runtime_role_can_lock_and_retry_without_batch_write(
 
     event.listen(runtime.sync_engine, "begin", _set_audit_transaction_context)
     repository = SqlCallbackRepository()
-    repository._engine = lambda: runtime
+    monkeypatch.setattr(repository, "_engine", lambda: runtime)
     try:
         principal = await _create_admin(engine, login="synthetic-admin-" + uuid4().hex[:8])
         with audit_principal_scope(principal), correlation_scope(uuid4()):
@@ -1310,7 +1389,7 @@ async def test_r8_missing_result_facts_are_conservatively_retained(
 
 @pytest.mark.asyncio
 async def test_compact_idempotency_claim_preserves_orphan_and_enforces_full_protection(
-    claim_env: tuple[Any, SqlPipelineStore, Redis, int],
+    claim_env: ClaimEnv, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from datetime import UTC, datetime, timedelta
 
@@ -1332,7 +1411,7 @@ async def test_compact_idempotency_claim_preserves_orphan_and_enforces_full_prot
         cursor.close()
 
     repo = SqlHousekeepingRepository()
-    repo._engine = lambda: runtime  # type: ignore[method-assign]
+    monkeypatch.setattr(repo, "_engine", lambda: runtime)
     try:
         # 1) 历史孤儿 completed Claim（result_expires_at IS NULL）绝不可被删除。
         orphan_scope, orphan_biz, _, orphan_batch_id, _, _ = await _r8_expired_result(claim_env)

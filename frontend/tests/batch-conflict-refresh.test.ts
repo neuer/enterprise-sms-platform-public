@@ -1,7 +1,7 @@
 import { flushPromises, mount } from "@vue/test-utils"
 import ElementPlus, { ElMessageBox } from "element-plus"
 import { createPinia, setActivePinia } from "pinia"
-import { afterEach, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
 import BatchView from "../src/views/BatchView.vue"
 import { useSessionStore } from "../src/stores/session"
@@ -38,9 +38,63 @@ const scheduled = {
   created_at: "2026-10-23T09:00:00+08:00",
 }
 
+beforeEach(() => {
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-23T09:00:00+08:00"))
+})
+
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+it("首次读详情失败时不沿用列表排期，重读成功后恢复操作，关闭改期框不写入", async () => {
+  let reads = 0
+  const posts: string[] = []
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const target = String(url)
+      if (init?.method === "POST") posts.push(target)
+      if (target.includes("/batches?")) return response({ total: 1, items: [scheduled], status_counts: {} })
+      if (target.endsWith("/batches/BATCH-SCHEDULED")) {
+        reads++
+        return reads === 1
+          ? response({ code: "INTERNAL_ERROR", message: "暂时不可用" }, 503)
+          : response({ ...scheduled, scheduled_at: "2026-10-25T16:00:17Z" })
+      }
+      return response({ total: 0, items: [] })
+    }),
+  )
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  useSessionStore().role = "operator"
+  const wrapper = mount(BatchView, { global: { plugins: [pinia, ElementPlus] } })
+  try {
+    await flushPromises()
+    await wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("查看详情"))!
+      .trigger("click")
+    await flushPromises()
+    expect(wrapper.find("[data-testid='reschedule-batch']").exists()).toBe(false)
+    expect(wrapper.find("[data-testid='cancel-batch']").exists()).toBe(false)
+    await wrapper.get("[data-testid='retry-batch-detail']").trigger("click")
+    await flushPromises()
+    expect(reads).toBe(2)
+    expect(wrapper.find("[data-testid='batch-status-unconfirmed']").exists()).toBe(false)
+    await wrapper.get("[data-testid='reschedule-batch']").trigger("click")
+    await flushPromises()
+    const picker = wrapper.get<HTMLInputElement>('input[aria-label="新的发送时间（上海时间）"]')
+    expect(picker.element.value).toBe("2026-10-26 00:00:17")
+    await picker.setValue("2026-10-27 00:00:21")
+    const dialog = wrapper.getComponent({ name: "ElDialog" })
+    dialog.vm.$emit("update:modelValue", false)
+    await flushPromises()
+    expect(dialog.props("modelValue")).toBe(false)
+    expect(posts).toEqual([])
+  } finally {
+    wrapper.unmount()
+  }
 })
 
 it("改期得到 409 后重读详情，完成态不再保留改期入口，且没有第二次写请求", async () => {
@@ -165,8 +219,8 @@ it.each(["2026-10-31T00:00:00Z", "2026-10-31T08:00:00+08:00"])(
       await flushPromises()
       await wrapper.get("[data-testid='reschedule-batch']").trigger("click")
       await flushPromises()
-      const picker = wrapper.findAllComponents({ name: "ElDatePicker" }).find((p) => p.props("type") === "datetime")!
-      expect(picker.find("input").element.value).toBe("2026-10-31 08:00:00")
+      const picker = wrapper.get<HTMLInputElement>('input[aria-label="新的发送时间（上海时间）"]')
+      expect(picker.element.value).toBe("2026-10-31 08:00:00")
       await wrapper
         .findAll("button")
         .find((b) => b.text() === "确认改期")!

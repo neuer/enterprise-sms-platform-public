@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from types import SimpleNamespace
 from typing import Any, cast
@@ -217,6 +218,20 @@ async def test_cross_lane_recovery_is_persisted_without_worker_broker_publicatio
         )
     monkeypatch.setattr(reconcile_repository, "database_engine", lambda *_a, **_kw: engine)
     repository = SqlRecoveryRepository(cast(Any, SimpleNamespace(database_url=engine.url)))
+
+    # 另一事务正在提交分片，恢复器不能按旧快照入队，也不能阻塞其他恢复工作。
+    async with engine.connect() as holder:
+        await holder.execute(
+            text("UPDATE sms_chunk SET status='submitted' WHERE id=:id"),
+            {"id": chunk_id},
+        )
+        async with asyncio.timeout(5):
+            assert all(item.chunk_id != chunk_id for item in await repository.stalled())
+        assert not await holder.scalar(
+            text("SELECT count(*) FROM outbox_event WHERE dedup_key=:key"),
+            {"key": f"chunk.ready:{chunk_id}"},
+        )
+        await holder.rollback()
 
     for _ in range(2):
         with correlation_scope(uuid4()):

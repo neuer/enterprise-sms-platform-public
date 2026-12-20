@@ -7,7 +7,7 @@ from sqlalchemy import text
 from app.core.runtime_resources import database_engine
 from app.services.category import queue_for_category
 from app.services.outbox import OutboxEventSpec
-from app.services.outbox_repository import enqueue_outbox
+from app.services.outbox_repository import enqueue_send_ready
 from app.services.reconcile import RecoveryWork
 from app.services.send_locks import lock_send_chunks
 from app.settings import Settings, get_settings
@@ -174,7 +174,7 @@ class SqlRecoveryRepository:
                     """
                         SELECT trim(batch_no) batch_no,category FROM sms_batch
                         WHERE status='queued' AND updated_at<now()-interval '5 minutes'
-                        ORDER BY updated_at LIMIT 100
+                        ORDER BY updated_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
                         """
                 )
             )
@@ -190,7 +190,8 @@ class SqlRecoveryRepository:
                           )
                         )
                           AND b.updated_at<now()-interval '5 minutes'
-                        ORDER BY b.updated_at,c.chunk_no LIMIT 500
+                        ORDER BY b.updated_at,b.id,c.chunk_no LIMIT 500
+                        FOR UPDATE OF c,b SKIP LOCKED
                         """
                 )
             )
@@ -208,29 +209,23 @@ class SqlRecoveryRepository:
             ]
             # 恢复器不能持有其他队列的投递能力；跨队列恢复在同一事实事务
             # 登记 Outbox，由独立 dispatcher 投递，消费时仍重验状态/CAS。
+            batch_events: list[OutboxEventSpec] = []
+            chunks_by_lane: dict[str, list[int]] = {}
             for item in work:
                 lane = queue_for_category(item.category)
                 if item.kind == "chunk" and item.chunk_id is not None:
-                    await SqlChunkStore._enqueue_chunk_ready(connection, [item.chunk_id], lane)
+                    chunks_by_lane.setdefault(lane, []).append(item.chunk_id)
                 elif item.kind == "batch":
-                    dedup_key = f"batch.ready:{item.batch_no}"
-                    await enqueue_outbox(
-                        connection,
+                    batch_events.append(
                         OutboxEventSpec(
                             event_type="batch.ready", aggregate_type="sms_batch",
                             aggregate_id=item.batch_no,
                             task_name="app.tasks.send.process_batch",
-                            queue=lane, args=(item.batch_no,), dedup_key=dedup_key,
-                        ),
+                            queue=lane, args=(item.batch_no,),
+                            dedup_key=f"batch.ready:{item.batch_no}",
+                        )
                     )
-                    await connection.execute(
-                        text("""
-                            UPDATE outbox_event SET state='pending',next_attempt_at=now(),
-                              attempts=0,failure_count=0,lease_id=NULL,lease_expires_at=NULL,
-                              last_error=NULL,completed_at=NULL,updated_at=now()
-                            WHERE dedup_key=:dedup_key AND event_type='batch.ready'
-                              AND state IN ('completed','dead')
-                            """),
-                        {"dedup_key": dedup_key},
-                    )
+            await enqueue_send_ready(connection, batch_events, rearm=True)
+            for chunk_lane, ids in chunks_by_lane.items():
+                await SqlChunkStore._enqueue_chunk_ready(connection, ids, chunk_lane)
             return work

@@ -95,9 +95,13 @@ async def record_pending_approval_alert(
     dept: str,
     category: str,
     total: int,
+    generation: int = 1,
 ) -> None:
     """以无 PII log-sink 记录待审批通知，空渠道环境绝不外呼。"""
 
+    dedup_key = f"approval_pending:{batch_no}"
+    if generation > 1:
+        dedup_key += f":{generation}"
     await connection.execute(
         text(
             """
@@ -116,12 +120,13 @@ async def record_pending_approval_alert(
                     "dept": dept,
                     "category": category,
                     "total": total,
+                    "generation": generation,
                 },
                 ensure_ascii=False,
                 sort_keys=True,
             ),
             "channels": "log-sink",
-            "dedup_key": f"approval_pending:{batch_no}",
+            "dedup_key": dedup_key,
         },
     )
 

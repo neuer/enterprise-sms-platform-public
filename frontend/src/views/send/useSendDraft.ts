@@ -27,7 +27,7 @@ import { errorText } from "../../lib/error"
 import { newIdempotencyKey } from "../../lib/idempotency"
 import { PHONE_RE } from "../../lib/phone"
 import { renderPreview, splitPreviewParts } from "../../lib/templatePreview"
-import { formatDateTime, toApiDateTime } from "../../lib/time"
+import { formatDateTime, shanghaiCivilToApi } from "../../lib/time"
 
 // 与服务端 web_messages.py 的 50_000 上限同口径；客户端只提前提示，服务端仍为权威裁决（规则 40 上界）。
 const MAX_RECIPIENTS_PER_BATCH = 50_000
@@ -169,14 +169,12 @@ export function useSendDraft() {
         : importState.value === "ready" && !importExpired.value),
   )
 
-  // 定时必须落在未来时刻；过期时间提交只会被服务端拒绝，提前禁用并提示。
-  const scheduleInPast = computed(
-    () =>
-      form.scheduleEnabled &&
-      !!form.scheduledAt &&
-      Number.isFinite(Date.parse(form.scheduledAt)) &&
-      Date.parse(form.scheduledAt) <= nowMs.value,
+  // 严格解析选择器的上海钟面值，禁止浏览器把无效日期滚动到下个月或按本地时区解释。
+  const scheduledAtValue = computed(() =>
+    form.scheduleEnabled ? (shanghaiCivilToApi(form.scheduledAt || "") ?? "") : "",
   )
+  const scheduleInvalid = computed(() => form.scheduleEnabled && !scheduledAtValue.value)
+  const scheduleInPast = computed(() => !!scheduledAtValue.value && Date.parse(scheduledAtValue.value) <= nowMs.value)
 
   const sendDisabled = computed(
     () =>
@@ -192,9 +190,8 @@ export function useSendDraft() {
           (form.source === "import" &&
             consumedImportId.value !== null &&
             imported.value?.import_id === consumedImportId.value) ||
-          (form.scheduleEnabled && (!form.scheduledAt || !Number.isFinite(Date.parse(form.scheduledAt)))))),
+          scheduleInvalid.value)),
   )
-  const scheduledAtValue = computed(() => (form.scheduleEnabled && form.scheduledAt ? form.scheduledAt : ""))
 
   const removedDuplicate = computed(() =>
     form.source === "import" ? (imported.value?.duplicate ?? 0) : duplicateCount.value,
@@ -452,7 +449,7 @@ export function useSendDraft() {
       biz_id: idempotencyKey.value,
       ...contentPayload(),
       sign_name: form.signName || undefined,
-      scheduled_at: scheduledAtValue.value ? toApiDateTime(new Date(scheduledAtValue.value)) : undefined,
+      scheduled_at: scheduledAtValue.value || undefined,
       is_test: form.isTest,
       consent_confirmed: form.consentConfirmed,
       remark: form.remark || undefined,
@@ -561,9 +558,7 @@ export function useSendDraft() {
     {
       intervalMs: 1000,
       immediate: true,
-      enabled: () =>
-        (form.scheduleEnabled && !!form.scheduledAt && Number.isFinite(Date.parse(form.scheduledAt))) ||
-        (importExpiry.value !== null && importExpiry.value > nowMs.value),
+      enabled: () => !!scheduledAtValue.value || (importExpiry.value !== null && importExpiry.value > nowMs.value),
     },
   )
   draftClock.start()
@@ -612,6 +607,7 @@ export function useSendDraft() {
     previewCount,
     testLimitExceeded,
     recipientLimitExceeded,
+    scheduleInvalid,
     scheduleInPast,
     sendDisabled,
     removedDuplicate,

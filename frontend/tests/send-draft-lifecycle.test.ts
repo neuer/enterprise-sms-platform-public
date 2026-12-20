@@ -106,7 +106,7 @@ describe("发送草稿生命周期", () => {
     draft.form.content = "通知"
     draft.form.mobilesText = "13800138000"
     draft.form.scheduleEnabled = true
-    draft.form.scheduledAt = "2026-10-25T10:00:02+08:00"
+    draft.form.scheduledAt = "2026-10-25 10:00:02"
     await nextTick()
     expect(draft.scheduleInPast.value).toBe(false)
 
@@ -185,7 +185,7 @@ describe("发送草稿生命周期", () => {
     expect(draft.submittedSummary.value).toContain("2026-10-26")
 
     draft.form.content = "内容B"
-    draft.form.scheduledAt = "2026-10-27T09:00:00+08:00"
+    draft.form.scheduledAt = "2026-10-27 09:00:00"
     await nextTick()
     expect(draft.imported.value).toBeNull()
     expect(draft.consumedImportNotice.value).toContain("重新上传")
