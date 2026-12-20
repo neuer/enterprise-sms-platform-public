@@ -25,12 +25,14 @@ const {
   imported,
   consumedImportNotice,
   importState,
+  importExpired,
   importFilename,
   importError,
   preview,
   previewLoading,
   previewError,
   previewStale,
+  retryPreview,
   busy,
   submissionPhase,
   submittedSummary,
@@ -240,7 +242,7 @@ onBeforeUnmount(() => {
             @click="chooseCategory('market')"
           >
             <b>营销短信<span class="cat-tag market">MARKET</span></b>
-            <small>批量通道 · 默认 08:00–21:00 · 强制退订语<br />审批以预检为准 · 频控按配置执行</small>
+            <small>批量通道 · 按配置的时间窗发送 · 强制退订语<br />审批以预检为准 · 频控按配置执行</small>
           </button>
           <!-- verify 仅 API 渠道（PRD FR-00），Web 人工发送不展示验证码类别卡 -->
         </div>
@@ -312,7 +314,7 @@ onBeforeUnmount(() => {
           >
             <!-- el-upload 不透传 aria-label；根节点 role=button 的可访问名取自下列可见文本 -->
             <strong>拖入 CSV / XLSX，或点击选择</strong>
-            <span>≤10MB · ≤5万行 · 24小时有效</span>
+            <span>平台上限 10 MB、5 万行，实际限制以当前配置为准</span>
           </el-upload>
           <div v-if="importState === 'parsing'" class="import-box" data-testid="import-parsing">
             <div class="import-processing">
@@ -346,16 +348,19 @@ onBeforeUnmount(() => {
                   v-if="imported.invalid_download_url"
                   data-testid="download-invalid"
                   type="button"
-                  :disabled="busy"
+                  :disabled="busy || importExpired"
                   @click="downloadInvalidFile"
                   >下载剔除清单</button
                 >
                 <button type="button" :disabled="busy" @click="resetImport">重新上传</button>
               </div>
             </div>
-            <p class="import-meta">
-              {{ importFilename || "导入文件" }} · 解析完成 · 导入包 24 小时内有效（至
-              {{ formatExpiry(imported.expires_at) }}）· 频控剔除在受理时判定
+            <p v-if="importExpired && submissionPhase === 'editing'" class="test-limit-hint" role="status">
+              导入包已过期，请重新上传后发送。
+            </p>
+            <p v-else class="import-meta">
+              {{ importFilename || "导入文件" }} · 解析完成 · 到期时间 {{ formatExpiry(imported.expires_at) }} ·
+              频控剔除在受理时判定
             </p>
           </div>
           <p v-if="consumedImportNotice" class="test-limit-hint" data-testid="consumed-import-notice" role="status">
@@ -503,11 +508,14 @@ onBeforeUnmount(() => {
       />
 
       <EmptyState
-        v-if="!preview && !previewLoading"
+        v-if="!preview && !previewLoading && !previewError && !previewStale && !importExpired"
         :title="form.category === 'market' && !form.consentConfirmed ? '勾选同意声明后自动预检' : '等待服务端预检'"
         description="填写号码与内容后，自动获取计费、配额和审批判断。"
       />
-      <p v-if="previewError" class="preview-error">{{ previewError }}</p>
+      <p v-if="previewError" class="preview-error" role="status">
+        {{ previewError }}
+        <button class="text-action" type="button" :disabled="busy" @click="retryPreview">重新预检</button>
+      </p>
 
       <label v-if="form.category === 'market'" class="consent-panel" data-testid="market-consent">
         <input v-model="form.consentConfirmed" type="checkbox" :disabled="busy" />
@@ -559,12 +567,13 @@ onBeforeUnmount(() => {
       <p v-else class="submit-foot">提交即生成批次并预扣配额 · 24h 幂等键防重复下发</p>
     </aside>
     <div v-if="isMobile && !sendResult && !railInView" class="send-jumpbar" data-testid="send-jumpbar">
-      <span
-        ><b>{{ formatNumber(recipientCount) }}</b> 个号码<template v-if="preview">
+      <span v-if="importExpired && submissionPhase === 'editing'">导入包已过期</span>
+      <span v-else
+        ><b>{{ formatNumber(previewCount) }}</b> 个号码<template v-if="preview">
           · <b>{{ formatNumber(preview.quota_cost) }}</b> 计费条</template
         ></span
       >
-      <el-button type="primary" @click="scrollToRail">确认并提交</el-button>
+      <el-button type="primary" @click="scrollToRail">查看发送确认</el-button>
     </div>
   </div>
 </template>

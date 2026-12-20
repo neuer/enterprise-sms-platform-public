@@ -67,14 +67,21 @@ def _base_sql(query: ReportingQuery) -> str:
         label = "s.dim_value"
         join = ""
         scope = "(CAST(:scope_dept AS varchar(128)) IS NULL OR s.dim_value=:scope_dept)"
+    # 日期、维度、类别与测试层由 stat_daily 主键唯一约束；日粒度不重复聚合。
+    daily = query.granularity == "day"
+    counts = ",".join(
+        f"s.{name}::bigint {name}" if daily else f"sum(s.{name})::bigint {name}"
+        for name in COUNTS
+    )
+    group = "" if daily else f"GROUP BY {bucket},s.dim_value,{label}"
     return f"""
         SELECT {bucket} period_start,s.dim_value,{label} dim_label,
-          {",".join(f"sum(s.{name})::bigint {name}" for name in COUNTS)}
+          {counts}
         FROM stat_daily s {join}
         WHERE s.dim_type=:dim_type AND s.category=:category
           AND s.test_scope=:test_scope
           AND s.stat_date BETWEEN :start AND :end AND {scope}
-        GROUP BY {bucket},s.dim_value,{label}
+        {group}
     """
 
 
@@ -121,21 +128,48 @@ class SqlReportingRepository(SqlRepositoryBase):
             "success_rate": success_rate_sql("delivered", "failed"),
         }[query.sort]
         sums = ",".join(f"sum({name})::bigint {name}" for name in COUNTS)
-        # 只合并展示维度；计数、摘要与趋势仍覆盖全部授权事实。
-        overview = text(f"""
-            WITH base AS ({base}), dimensions AS (
+        ordering = ", ".join(
+            f"{column} {direction}" for column in (sort, "dim_label", "dim_value", "period_start")
+        )
+        # 三部分共享一次筛选和聚合。全区间排行决定各期的前五与“其他”，
+        # 只在已截取的一页上生成序号，避免对全部明细执行窗口排序。
+        statement = text(f"""
+            WITH base AS MATERIALIZED ({base}), dimensions AS (
               SELECT dim_value,dim_label,{sums},count(*) detail_count
               FROM base GROUP BY dim_value,dim_label
-            ), ranked AS (
+            ), ranked AS MATERIALIZED (
               SELECT *,row_number() OVER (
                 ORDER BY {metric} DESC,dim_label,dim_value
               ) rank FROM dimensions
+            ), overview AS (
+              SELECT CASE WHEN rank<=5 THEN dim_value ELSE '' END dim_value,
+                CASE WHEN rank<=5 THEN dim_label ELSE '其他' END dim_label,
+                rank>5 is_other,{sums},sum(detail_count)::bigint detail_count,
+                count(*)::bigint dimension_count,min(rank) rank
+              FROM ranked GROUP BY 1,2,3
+            ), trend AS (
+              SELECT b.period_start,COALESCE(t.dim_value,'') dim_value,
+                t.dim_value IS NULL is_other,
+                sum(b.total)::bigint total,sum(b.total_segments)::bigint total_segments
+              FROM base b LEFT JOIN (SELECT dim_value FROM ranked WHERE rank<=5) t
+                ON t.dim_value=b.dim_value
+              GROUP BY 1,2,3
+            ), page AS (
+              SELECT * FROM base ORDER BY {ordering} LIMIT :size OFFSET :offset
             )
-            SELECT CASE WHEN rank<=5 THEN dim_value ELSE '' END dim_value,
-              CASE WHEN rank<=5 THEN dim_label ELSE '其他' END dim_label,
-              rank>5 is_other,{sums},sum(detail_count)::bigint detail_count,
-              count(*)::bigint dimension_count,min(rank) rank
-            FROM ranked GROUP BY 1,2,3 ORDER BY rank
+            SELECT 'overview' section,rank ordinal,NULL::date period_start,
+              dim_value,dim_label,is_other,total,total_segments,delivered,failed,unknown_cnt,
+              detail_count,dimension_count
+            FROM overview
+            UNION ALL
+            SELECT 'trend',NULL,period_start,dim_value,NULL,is_other,
+              total,total_segments,NULL,NULL,NULL,NULL,NULL
+            FROM trend
+            UNION ALL
+            SELECT 'page',row_number() OVER (ORDER BY {ordering}),period_start,
+              dim_value,dim_label,false,total,total_segments,delivered,failed,unknown_cnt,NULL,NULL
+            FROM page
+            ORDER BY section,ordinal
         """)
         params: dict[str, object] = {
             "start": query.start,
@@ -144,49 +178,18 @@ class SqlReportingRepository(SqlRepositoryBase):
             "scope_dept": query.scope_dept,
             "dim_type": query.group_by,
             "test_scope": query.test_scope,
+            "size": query.size,
+            "offset": (query.page - 1) * query.size,
         }
         engine = self._engine()
         async with engine.connect() as connection:
             connection = await connection.execution_options(isolation_level="REPEATABLE READ")
             async with connection.begin():
                 await self._ensure_filtered_scope_ready(connection, query)
-                dimensions = list((await connection.execute(overview, params)).mappings())
-                top_dims = [str(row["dim_value"]) for row in dimensions if not row["is_other"]]
-                trend_params = {**params, "top_dims": top_dims}
-                trend_rows = list(
-                    (
-                        await connection.execute(
-                            text(f"""
-                        WITH base AS ({base})
-                        SELECT period_start,
-                          CASE WHEN dim_value=ANY(CAST(:top_dims AS text[]))
-                            THEN dim_value ELSE '' END dim_value,
-                          NOT (dim_value=ANY(CAST(:top_dims AS text[]))) is_other,
-                          sum(total)::bigint total,sum(total_segments)::bigint total_segments
-                        FROM base GROUP BY 1,2,3 ORDER BY period_start
-                    """),
-                            trend_params,
-                        )
-                    ).mappings()
-                )
-                rows = list(
-                    (
-                        await connection.execute(
-                            text(f"""
-                        WITH base AS ({base})
-                        SELECT * FROM base
-                        ORDER BY {sort} {direction},dim_label {direction},
-                          dim_value {direction},period_start {direction}
-                        LIMIT :size OFFSET :offset
-                    """),
-                            {
-                                **params,
-                                "size": query.size,
-                                "offset": (query.page - 1) * query.size,
-                            },
-                        )
-                    ).mappings()
-                )
+                result = (await connection.execute(statement, params)).mappings().all()
+        dimensions = [row for row in result if row["section"] == "overview"]
+        trend_rows = [row for row in result if row["section"] == "trend"]
+        rows = [row for row in result if row["section"] == "page"]
         periods = tuple(sorted({row["period_start"] for row in trend_rows}))
         trend_values = {
             (row["period_start"], str(row["dim_value"]), bool(row["is_other"])): (

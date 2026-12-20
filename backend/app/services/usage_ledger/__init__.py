@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Callable
 from datetime import datetime
 from uuid import UUID, uuid4
@@ -36,6 +35,7 @@ from app.services.usage_ledger.projection import (
     _lock_projection_keys,
     _projection_rows,
     _ProjectionChange,
+    read_quota_values,
     reconcile_usage_facts,
 )
 from app.services.usage_ledger.release import (
@@ -236,63 +236,30 @@ class UsageLedgerService(UsageFrequencyMixin, UsageReleaseMixin):
                 or row["usage_date"] != usage_date
             ):
                 raise UsageReservationConflict("quota reservation contract changed")
-            existing_count = int(
-                await connection.scalar(
-                    text(
-                        """
-                        SELECT count(*) FROM usage_quota_entry
-                        WHERE reservation_id=:reservation_id
-                        """
-                    ),
-                    {"reservation_id": reservation_id},
-                )
-                or 0
+            keys = [key for _, _, key, _ in specs]
+            existing = await connection.execute(
+                text("SELECT projection_key FROM usage_quota_entry WHERE reservation_id=:id"),
+                {"id": reservation_id},
             )
-            if existing_count:
+            previous = list(existing.scalars())
+            if previous:
                 if (
-                    existing_count != 3
+                    len(previous) != len(keys)
+                    or set(previous) != set(keys)
                     or int(row["quota_cost"]) != cost
                     or int(row["app_limit"]) != app_limit
                     or int(row["dept_limit"]) != dept_limit
                 ):
                     raise UsageReservationConflict("quota reservation contract changed")
-                keys_result = await connection.execute(
-                    text(
-                        """
-                        SELECT projection_key FROM usage_quota_entry
-                        WHERE reservation_id=:reservation_id
-                        """
-                    ),
-                    {"reservation_id": reservation_id},
-                )
-                rows = await _projection_rows(
-                    connection,
-                    [str(value) for value in keys_result.scalars()],
-                )
-            else:
-                await _lock_projection_keys(
-                    connection,
-                    [key for _, _, key, _ in specs],
-                    namespace=47,
-                )
-                current_result = await connection.execute(
-                    text(
-                        """
-                        SELECT dimension_key,value FROM usage_projection
-                        WHERE dimension_key=ANY(CAST(:keys AS text[]))
-                        """
-                    ),
-                    {"keys": [key for _, _, key, _ in specs]},
-                )
-                current = {
-                    str(item["dimension_key"]): int(item["value"])
-                    for item in current_result.mappings()
-                }
-                app_key = specs[0][2]
-                dept_key = specs[1][2]
-                if (app_limit > 0 and current.get(app_key, 0) + cost > app_limit) or (
-                    dept_limit > 0 and current.get(dept_key, 0) + cost > dept_limit
+                rows = await _projection_rows(connection, keys)
+                if len(rows) != len(keys) or any(
+                    item.kind != "quota" or item.usage_date != usage_date for item in rows
                 ):
+                    raise UsageProjectionUnavailable("quota projection unavailable")
+            else:
+                await _lock_projection_keys(connection, keys, namespace=47)
+                current = await read_quota_values(connection, keys, usage_date=usage_date)
+                if any(limit > 0 and current[key] + cost > limit for _, _, key, limit in specs):
                     raise QuotaExceeded("日配额不足")
                 await connection.execute(
                     text(
@@ -310,17 +277,6 @@ class UsageLedgerService(UsageFrequencyMixin, UsageReleaseMixin):
                         "dept_limit": dept_limit,
                     },
                 )
-                entry_payload = json.dumps(
-                    [
-                        {
-                            "dimension_kind": kind,
-                            "dimension_value": dimension_value,
-                            "projection_key": key,
-                        }
-                        for kind, dimension_value, key, _ in specs
-                    ],
-                    separators=(",", ":"),
-                )
                 await connection.execute(
                     text(
                         """
@@ -328,14 +284,11 @@ class UsageLedgerService(UsageFrequencyMixin, UsageReleaseMixin):
                           reservation_id,dimension_kind,dimension_value,
                           usage_date,amount,projection_key,expires_at
                         )
-                        SELECT
-                          :reservation_id,entry.dimension_kind,
-                          entry.dimension_value,:usage_date,:amount,
-                          entry.projection_key,:expires_at
-                        FROM jsonb_to_recordset(CAST(:entries AS jsonb)) AS entry(
-                          dimension_kind text,dimension_value text,
-                          projection_key text
-                        )
+                        SELECT :reservation_id,entry.kind,entry.dimension,
+                          :usage_date,:amount,entry.projection_key,:expires_at
+                        FROM unnest(
+                          CAST(:kinds AS text[]),CAST(:dimensions AS text[]),CAST(:keys AS text[])
+                        ) AS entry(kind,dimension,projection_key)
                         """
                     ),
                     {
@@ -343,7 +296,9 @@ class UsageLedgerService(UsageFrequencyMixin, UsageReleaseMixin):
                         "usage_date": usage_date,
                         "amount": cost,
                         "expires_at": expires_at,
-                        "entries": entry_payload,
+                        "kinds": [kind for kind, _, _, _ in specs],
+                        "dimensions": [dimension for _, dimension, _, _ in specs],
+                        "keys": keys,
                     },
                 )
                 rows = await _change_projections(
@@ -368,6 +323,7 @@ class UsageLedgerService(UsageFrequencyMixin, UsageReleaseMixin):
         except asyncio.CancelledError:
             await self._shield_mark_uncertain(reservation_id, "CancelledError")
             raise
+
 
 __all__ = [
     "APPLY_PROJECTION_LUA",

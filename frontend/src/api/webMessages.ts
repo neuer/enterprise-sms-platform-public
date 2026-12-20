@@ -62,10 +62,34 @@ export function importFailureMessage(code: string | null | undefined): string {
   }
 }
 
+/** 轮询和剔除清单必须始终属于最初上传的号码包，异常响应不能进入发送草稿。 */
+function checkedImport(result: ImportResult | null, expectedId?: string): ImportResult {
+  if (
+    !result ||
+    typeof result.import_id !== "string" ||
+    !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(result.import_id) ||
+    (expectedId !== undefined && result.import_id !== expectedId) ||
+    !["pending", "processing", "ready", "failed"].includes(result.status) ||
+    (result.error !== null && (typeof result.error !== "string" || result.status === "ready")) ||
+    ![result.valid, result.invalid, result.duplicate, result.blacklisted].every(
+      (count) => Number.isSafeInteger(count) && count >= 0,
+    ) ||
+    typeof result.expires_at !== "string" ||
+    !/(Z|[+-]\d{2}:\d{2})$/.test(result.expires_at) ||
+    !Number.isFinite(Date.parse(result.expires_at)) ||
+    (result.invalid_download_url !== null &&
+      result.invalid_download_url !== `/api/v1/web/messages/import/${result.import_id}/invalid-file`)
+  ) {
+    throw new ApiRequestError(0, "IMPORT_RESPONSE_INVALID", "号码文件解析结果不完整或与上传任务不符，请重新上传。")
+  }
+  return result
+}
+
 export async function uploadPhones(file: File, signal?: AbortSignal): Promise<ImportResult> {
   const form = new FormData()
   form.append("file", file)
-  let result = await apiRequest<ImportResult>("/messages/import", { method: "POST", body: form, signal })
+  let result = checkedImport(await apiRequest<ImportResult>("/messages/import", { method: "POST", body: form, signal }))
+  const importId = result.import_id
   const deadline = Date.now() + 120_000
   let delay = 250
   while (result.status === "pending" || result.status === "processing") {
@@ -75,10 +99,10 @@ export async function uploadPhones(file: File, signal?: AbortSignal): Promise<Im
     signal?.throwIfAborted()
     await new Promise((resolve) => window.setTimeout(resolve, delay))
     signal?.throwIfAborted()
-    result = await apiRequest<ImportResult>(`/messages/import/${result.import_id}`, {
-      method: "GET",
-      signal,
-    })
+    result = checkedImport(
+      await apiRequest<ImportResult>(`/messages/import/${importId}`, { method: "GET", signal }),
+      importId,
+    )
     delay = Math.min(1_000, delay * 2)
   }
   if (result.status === "failed") {

@@ -73,6 +73,7 @@ from app.services.uncertain_resolution import (
 )
 from app.services.uncertain_source import verify_source_proof
 from app.services.usage_ledger import commit_usage_reservation, shanghai_day
+from app.services.usage_ledger.projection import read_quota_values
 from app.settings import Settings
 
 PIPELINE_CONFIG_KEYS = tuple(sorted(set(CONFIG_SPECS) | {"vendor_batch_size"}))
@@ -648,24 +649,16 @@ class SqlPipelineStore(SqlRepositoryBase):
             return config
 
     async def read_dept_quota_usage(self, dept: str, *, now: datetime | None = None) -> int:
-        """读取部门当日配额投影绝对值；usage_projection 与事实同事务一致，无行即零。
+        """按当日事实读取部门配额。累计值不可确认时由预检降级为无摘要。"""
 
-        只读路径，供发送预检展示配额摘要；发送入口的配额判定仍以
-        usage_ledger 串行事实为准，二者不得互相替代。
-        """
-
-        date_key, _, _ = shanghai_day(now or datetime.now(UTC))
+        observed = now or datetime.now(UTC)
+        date_key, usage_date, _ = shanghai_day(observed)
+        key = f"quota:dept:{dept}:{date_key}"
         async with self._engine().connect() as connection:
-            value = await connection.scalar(
-                text(
-                    """
-                    SELECT value FROM usage_projection
-                    WHERE dimension_key=:key AND expires_at>now()
-                    """
-                ),
-                {"key": f"quota:dept:{dept}:{date_key}"},
+            current = await read_quota_values(
+                connection, [key], usage_date=usage_date, as_of=observed
             )
-            return int(value or 0)
+            return current[key]
 
     async def response_for(self, batch_no: str) -> BatchResponse:
         async with self._engine().connect() as connection:

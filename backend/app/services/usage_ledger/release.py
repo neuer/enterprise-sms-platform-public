@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import text
@@ -19,26 +18,10 @@ from app.services.usage_ledger.projection import (
     ProjectionRow,
     UsageProjectionMixin,
     _change_projections,
-    _database_now,
     _lock_projection_keys,
     _projection_rows,
     _ProjectionChange,
 )
-
-
-def _release_change_should_apply(
-    change: _ProjectionChange,
-    *,
-    existing_keys: set[str],
-    observed: datetime,
-) -> bool:
-    """投影存在则扣减；过期频控且目标缺失则跳过，避免归并后打空。"""
-
-    if change.dimension_key in existing_keys:
-        return True
-    if change.kind == "frequency" and change.expires_at <= observed:
-        return False
-    raise UsageReservationConflict("projection batch update conflict")
 
 
 async def _collect_release_projection_changes(
@@ -98,7 +81,6 @@ async def _apply_release_projection_changes(
     重读后若键已被改写：目标存在则直接扣减，过期且缺失则跳过。
     """
 
-    observed = await _database_now(connection)
     initial = await _collect_release_projection_changes(connection, reservation_id)
     await _lock_projection_keys(
         connection,
@@ -112,23 +94,7 @@ async def _apply_release_projection_changes(
         namespace=47,
     )
     changes = await _collect_release_projection_changes(connection, reservation_id)
-    existing = {
-        row.dimension_key
-        for row in await _projection_rows(
-            connection,
-            [change.dimension_key for change in changes],
-        )
-    }
-    applicable = [
-        change
-        for change in changes
-        if _release_change_should_apply(
-            change,
-            existing_keys=existing,
-            observed=observed,
-        )
-    ]
-    return await _change_projections(connection, applicable)
+    return await _change_projections(connection, changes)
 
 
 async def _request_release(

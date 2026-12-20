@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -11,7 +11,7 @@ import pytest
 
 from app.services.usage_ledger import ProjectionRow, UsageLedgerService, UsageProjectionUnavailable
 from app.services.usage_ledger import projection as module
-from tests.test_usage_ledger import ProjectionRedis
+from tests.support.usage_redis import ProjectionRedis
 
 NOW = datetime(2026, 9, 7, 8, tzinfo=UTC)
 
@@ -60,6 +60,10 @@ class PageDatabase:
             self.locked = False
             return Result([])
         if "FROM usage_projection" in statement:
+            if params is not None and "keys" in params:
+                return Result(
+                    [asdict(row) for row in self.rows if row.dimension_key in params["keys"]]
+                )
             assert "ORDER BY dimension_key LIMIT :limit" in statement
             assert params is not None and params["limit"] <= module.PROJECTION_BATCH_ROWS
             cursor = params["cursor"]
@@ -180,6 +184,70 @@ async def test_rebuild_and_drift_bound_database_pages_and_redis_bytes(
     assert drift.mismatches == 0
     assert all(size <= 1500 for _, _, size in redis.commands)
     assert all(keys <= 14 for _, keys, _ in redis.commands)
+
+
+@pytest.mark.parametrize("corruption", ["missing", "malformed", "missing-version", "older-version"])
+async def test_drift_detects_an_unverifiable_zero_and_rebuilds_it(corruption: str) -> None:
+    row = ProjectionRow("quota:app:7:20260907", "quota", NOW.date(), 0, 7, NOW + timedelta(days=1))
+    redis = RecordingRedis()
+    service = service_for(PageDatabase([row]), redis)
+    assert await service.rebuild() == 1
+    key = row.dimension_key
+    version = module._version_key(key)
+    if corruption == "missing":
+        del redis.values[key]
+    elif corruption == "malformed":
+        redis.values[key] = "not-a-number"
+    elif corruption == "missing-version":
+        del redis.values[version]
+    else:
+        redis.values[version] = "6"
+    drift = await service.measure_drift()
+    assert drift.quota_mismatches == 1 and drift.quota_delta == 0
+    assert await service.rebuild() == 1
+    assert redis.values[key] == "0" and redis.values[version] == "7"
+    assert (await service.measure_drift()).mismatches == 0
+
+
+@pytest.mark.parametrize("committed", [True, False])
+async def test_newer_redis_read_is_checked_against_a_fresh_database_snapshot(
+    committed: bool,
+) -> None:
+    original = rows(1)[0]
+    newer = replace(original, value=9, version=original.version + 1)
+    database = PageDatabase([original])
+
+    class RacingRedis(RecordingRedis):
+        async def mget(self, keys: list[str]) -> list[str | None]:
+            if committed:
+                database.rows = [newer]
+            return await super().mget(keys)
+
+    redis = RacingRedis()
+    service = service_for(database, redis)
+    await service._apply_rows([newer])
+    drift = await service.measure_drift()
+    assert drift.quota_mismatches == (0 if committed else 1)
+    assert drift.quota_delta == (0 if committed else 8)
+
+
+async def test_drift_does_not_report_a_window_that_expired_during_the_scan() -> None:
+    row = replace(rows(1)[0], expires_at=NOW)
+    service = service_for(PageDatabase([row]), RecordingRedis())
+    assert (await service.measure_drift()).mismatches == 0
+
+
+@pytest.mark.parametrize(("raw", "expected"), [(str(2**63), 0), (str(2**63 - 1), 2**63 - 1)])
+async def test_drift_stays_recordable_for_out_of_range_counters(raw: str, expected: int) -> None:
+    """损坏计数不能让巡检写入 bigint 溢出并阻断后续重建。"""
+    redis = RecordingRedis()
+    entries = [replace(row, kind="quota", value=0) for row in rows(2)]
+    service = service_for(PageDatabase(entries), redis)
+    await service._apply_rows(entries)
+    for row in entries:
+        redis.values[row.dimension_key] = raw
+    drift = await service.measure_drift()
+    assert drift.quota_mismatches == 2 and drift.quota_delta == expected
 
 
 @pytest.mark.asyncio

@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 
+import pytest
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
@@ -330,6 +331,48 @@ def test_preview_uses_server_billing_and_requires_market_consent() -> None:
     assert "deferred_reason" in allowed.json()
 
 
+def test_preview_requires_the_configured_manual_suffix_even_for_test_send() -> None:
+    class ManualSuffix(FakeConfigStore):
+        async def load_config(self, dept: str) -> dict[str, str]:
+            return await super().load_config(dept) | {
+                "unsubscribe_auto_append": "false",
+                "unsubscribe_suffix": "退订回N",
+            }
+
+    client = make_client(store=ManualSuffix())
+    data = {"category": "market", "accepted_count": 2, "consent_confirmed": True, "is_test": True}
+    path = "/api/v1/web/billing/preview"
+    headers = {"Authorization": "Bearer jwt"}
+    missing = client.post(path, headers=headers, json={**data, "content": "退订回N，活动"})
+    assert missing.status_code == 400 and missing.json()["code"] == "INVALID_PARAM"
+    content = "活动" + "甲" * 65 + "退订回N"
+    accepted = client.post(path, headers=headers, json={**data, "content": content})
+    assert accepted.status_code == 200
+    assert accepted.json()["final_content"] == content
+    assert accepted.json()["unsubscribe_appended"] is False
+    assert accepted.json()["quota_cost"] == 4
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [{"is_test": "on"}, {"consent_confirmed": 1}, {"accepted_count": True}],
+)
+def test_preview_will_not_coerce_send_controls(invalid: dict[str, object]) -> None:
+    response = make_client().post(
+        "/api/v1/web/billing/preview",
+        headers={"Authorization": "Bearer jwt"},
+        json={
+            "category": "market",
+            "content": "活动",
+            "accepted_count": 1,
+            "consent_confirmed": True,
+            **invalid,
+        },
+    )
+    assert response.status_code == 400
+    assert response.json()["code"] == "INVALID_PARAM"
+
+
 def test_preview_quota_summary_degrades_without_blocking() -> None:
     client = make_client(store=FakeConfigStore(quota_fails=True))
     response = client.post(
@@ -382,7 +425,10 @@ def test_send_reserves_import_and_decrypts_only_for_pipeline(
     assert "13800138000" not in response.text
 
 
-def test_web_send_rejects_unknown_fields_with_422() -> None:
+@pytest.mark.parametrize(
+    "bad_control", [{"consent_typo": True}, {"consent_confirmed": 1}, {"is_test": "on"}]
+)
+def test_web_send_rejects_invalid_controls(bad_control: dict[str, object]) -> None:
     response = make_client().post(
         "/api/v1/web/messages/send",
         headers={"Authorization": "Bearer jwt"},
@@ -390,7 +436,8 @@ def test_web_send_rejects_unknown_fields_with_422() -> None:
             "category": "notice",
             "mobiles": ["13800138000"],
             "content": "维护通知",
-            "consent_typo": True,
+            "biz_id": "validate-controls",
+            **bad_control,
         },
     )
     assert response.status_code == 400

@@ -43,6 +43,7 @@ class FakeRepository:
             ConfigRow("reserved_realtime_qps", "2", "int", "实时预留", None, None),
             ConfigRow("report_poll_seconds", "60", "int", "报告轮询", None, None),
             ConfigRow("unsubscribe_auto_append", "true", "bool", "自动退订语", None, None),
+            ConfigRow("unsubscribe_suffix", "回T退订", "str", "退订语", None, None),
             ConfigRow(
                 "alert_wecom_webhook",
                 "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=current",
@@ -242,6 +243,8 @@ async def test_audit_query_exclude_action_length_is_bounded() -> None:
     ("key", "value"),
     (
         ("market_send_window", "21:00-08:00"),
+        ("unsubscribe_suffix", "   "),
+        pytest.param("unsubscribe_suffix", "字" * 501, id="suffix-over-content-limit"),
         ("callback_allow_cidrs", "not-a-network"),
         ("callback_allow_cidrs", "0.0.0.0/0"),
         ("callback_allow_cidrs", "100.64.0.0/10"),

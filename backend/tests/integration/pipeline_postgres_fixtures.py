@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import pytest_asyncio
 from sqlalchemy import event, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from app.core.runtime_resources import (
     _set_audit_transaction_context,
@@ -23,17 +25,12 @@ from app.services.send_inflight import (
     reserve_in_flight_chunks,
 )
 from app.services.usage_ledger import (
-    APPLY_PROJECTION_LUA,
     UsageLedgerService,
-)
-from app.services.usage_ledger.projection import (
-    APPLY_PROJECTIONS_LUA,
-    BEGIN_PROJECTION_REBUILD_LUA,
-    PUBLISH_PROJECTION_READY_LUA,
-    RENEW_PROJECTION_REBUILD_LUA,
+    shanghai_day,
 )
 from scripts_support.maintain_partitions import maintain
 from tests.support.crypto_fixtures import make_crypto
+from tests.support.usage_redis import ProjectionRedis
 
 if TYPE_CHECKING:
     from app.tasks.send import ChunkPayload
@@ -194,80 +191,17 @@ class BoundLedger(UsageLedgerService):
         return self._bound_engine
 
 
-class ProjectionRedis:
-    """模拟控制面 Redis 投影 Lua 协议与故障注入的内存替身。"""
-
-    def __init__(self) -> None:
-        self.values: dict[str, str] = {}
-        self.fail = False
-        self.fail_eval = False
-
-    async def get(self, name: str) -> str | None:
-        if self.fail:
-            raise ConnectionError("synthetic redis outage")
-        return self.values.get(name)
-
-    async def set(self, name: str, value: Any, **kwargs: Any) -> bool:
-        if self.fail:
-            raise ConnectionError("synthetic redis outage")
-        if kwargs.get("nx") and name in self.values:
-            return False
-        self.values[name] = str(value)
-        return True
-
-    async def mget(self, keys: Sequence[str]) -> list[str | None]:
-        if self.fail:
-            raise ConnectionError("synthetic redis outage")
-        return [self.values.get(key) for key in keys]
-
-    async def eval(self, script: str, numkeys: int, *args: Any) -> int:
-        if self.fail or self.fail_eval:
-            raise ConnectionError("synthetic redis outage")
-        if script == BEGIN_PROJECTION_REBUILD_LUA:
-            barrier, ready, token, _ttl = args
-            self.values[str(barrier)] = str(token)
-            self.values.pop(str(ready), None)
-            return 1
-        if script == RENEW_PROJECTION_REBUILD_LUA:
-            barrier, token, _ttl = args
-            return int(self.values.get(str(barrier)) == str(token))
-        if script == PUBLISH_PROJECTION_READY_LUA:
-            keys, arguments = args[:numkeys], args[numkeys:]
-            owner = self.values.get(str(keys[0]))
-            token = str(arguments[0])
-            if (not token and owner is not None) or (token and owner != token):
-                return 0
-            for key in keys[1:]:
-                self.values[str(key)] = "1"
-            if token:
-                self.values.pop(str(keys[0]), None)
-            return 1
-        if script == APPLY_PROJECTION_LUA:
-            assert numkeys == 2
-            key, version_key, value, version, _expires_at = args
-            rows = [(key, version_key, value, version)]
-        else:
-            assert script == APPLY_PROJECTIONS_LUA and numkeys % 2 == 0
-            keys = args[:numkeys]
-            values = args[numkeys:]
-            rows = [
-                (
-                    keys[index * 2],
-                    keys[index * 2 + 1],
-                    values[index * 3],
-                    values[index * 3 + 1],
-                )
-                for index in range(numkeys // 2)
-            ]
-        applied = 0
-        for key, version_key, value, version in rows:
-            current_version = int(self.values.get(str(version_key), "-1"))
-            if current_version > int(version):
-                continue
-            self.values[str(key)] = str(value)
-            self.values[str(version_key)] = str(version)
-            applied += 1
-        return applied
+def transaction_ledger(connection: AsyncConnection, now: datetime) -> BoundLedger:
+    """所有写入跟随测试的外层事务回滚，控制面使用独立的内存投影。"""
+    redis = ProjectionRedis()
+    day, _, _ = shanghai_day(now)
+    redis.values[f"usage:projection:ready:{day}"] = "1"
+    bound = SimpleNamespace(
+        begin=lambda: nullcontext(connection), connect=lambda: nullcontext(connection)
+    )
+    ledger = BoundLedger(redis, SimpleNamespace(), bound)
+    ledger.clock = lambda: now
+    return ledger
 
 
 async def _chunk_status(engine: Any, chunk_id: int) -> str:

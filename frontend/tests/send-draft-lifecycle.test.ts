@@ -65,11 +65,56 @@ describe("发送草稿生命周期", () => {
     scope.stop()
   })
 
+  it("时钟轮询暂停时，首次提交仍会按导入包的到期时刻拦截", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-10-26T07:59:59+08:00"))
+    const { scope, draft } = mountDraft()
+    draft.form.source = "import"
+    draft.form.content = "合成内容"
+    draft.imported.value = imported("imp-a")
+    draft.importState.value = "ready"
+    await nextTick()
+    expect(draft.sendDisabled.value).toBe(false)
+    vi.setSystemTime(new Date(draft.imported.value.expires_at))
+    await draft.submit()
+    expect(sendWebMessage).not.toHaveBeenCalled()
+    expect(draft.sendDisabled.value).toBe(true)
+    expect(draft.importExpired.value).toBe(true)
+    scope.stop()
+  })
+
+  it("导入包到期后仍可用原提交快照确认响应未知的批次", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-10-26T07:59:59+08:00"))
+    const { scope, draft } = mountDraft()
+    draft.form.source = "import"
+    draft.form.content = "合成内容"
+    draft.imported.value = imported("imp-a")
+    draft.importState.value = "ready"
+    sendWebMessage.mockRejectedValueOnce(new TypeError("offline")).mockResolvedValueOnce({
+      batch_no: "B1",
+      idempotent: true,
+      status: "queued",
+    })
+    await draft.submit()
+    expect(draft.submissionPhase.value).toBe("response-unknown")
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(draft.importExpired.value).toBe(true)
+    expect(draft.sendDisabled.value).toBe(false)
+    await draft.submit()
+    expect(sendWebMessage.mock.calls[1][0]).toEqual(sendWebMessage.mock.calls[0][0])
+    expect(draft.submittedSummary.value).toContain("历史批次")
+    scope.stop()
+  })
+
   it("已消费导入包在实质编辑后不能再作为新批次提交", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-10-25T10:00:00+08:00"))
     const { scope, draft } = mountDraft()
     draft.form.source = "import"
     draft.form.content = "内容A"
     draft.imported.value = imported("imp-a")
+    draft.importState.value = "ready"
     sendWebMessage.mockResolvedValue({
       batch_no: "B1",
       status: "scheduled",

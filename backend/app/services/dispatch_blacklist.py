@@ -177,6 +177,7 @@ async def decide_dispatch(
         return DispatchDecision((), 0, None, DispatchAction.FROZEN)
     pending = await _pending_messages(connection, int(row["batch_id"]), chunk.chunk_id)
     if not pending:
+        await _lock_batch_for_exclusion(connection, int(row["batch_id"]))
         await _fail_unchunked(connection, chunk.chunk_id, status)
         await _settle_batch(connection, int(row["batch_id"]))
         return DispatchDecision((), 0, None, DispatchAction.EMPTY)
@@ -198,28 +199,29 @@ async def decide_dispatch(
     generation = await _read_generation(connection)
     hits = await connection.execute(text(BLACKLIST_HITS_SQL), {"digests": digests})
     blocked = {str(value).strip() for value in hits.scalars()}
-    excluded = 0
-    released = False
     eligible: list[str] = []
+    denied: list[_Loaded] = []
     for item, indexes in candidates:
         if indexes.isdisjoint(blocked):
             eligible.append(item.phone)
-            continue
-        if await _exclude_one(connection, item, row, generation):
-            excluded += 1
-            released = (
-                await _release_one(
-                    connection,
-                    reservation_id=row["usage_reservation_id"],
-                    phone_hmac=item.hmac,
-                    segments=calculate_quota_cost(
-                        f"{chunk.sign_name}{chunk.content}",
-                        recipient_count=1,
-                    ),
-                )
-                or released
-            )
+        else:
+            denied.append(item)
+    if not denied:
+        return DispatchDecision(tuple(eligible), 0, generation, DispatchAction.SEND)
+    batch_id = int(row["batch_id"])
+    await _lock_batch_for_exclusion(connection, batch_id)
+    removed = await _exclude_pending(connection, denied, batch_id, chunk.chunk_id, generation)
+    excluded = len(removed)
     if excluded:
+        segments = calculate_quota_cost(
+            f"{chunk.sign_name}{chunk.content}", recipient_count=excluded
+        )
+        released = await _release_excluded(
+            connection,
+            reservation_id=row["usage_reservation_id"],
+            phone_hmacs=removed,
+            segments=segments,
+        )
         await _audit_exclusion(connection, str(row["batch_no"]), excluded)
         await connection.execute(
             text(
@@ -227,16 +229,16 @@ async def decide_dispatch(
                 UPDATE usage_chunk_allocation
                 SET recipient_count=GREATEST(recipient_count-:count,0),
                   segment_count=GREATEST(segment_count-:segments,0)
-                WHERE chunk_id=:chunk_id
+                WHERE chunk_id=:chunk_id AND batch_id=:batch_id
+                  AND reservation_id IS NOT DISTINCT FROM :reservation_id
                 """
             ),
             {
                 "chunk_id": chunk.chunk_id,
+                "batch_id": batch_id,
+                "reservation_id": row["usage_reservation_id"],
                 "count": excluded,
-                "segments": calculate_quota_cost(
-                    f"{chunk.sign_name}{chunk.content}",
-                    recipient_count=excluded,
-                ),
+                "segments": segments,
             },
         )
         if released and row["usage_reservation_id"] is not None:
@@ -255,10 +257,11 @@ async def decide_dispatch(
                     ),
                 ),
             )
-        await _settle_batch(connection, int(row["batch_id"]))
     if not eligible:
         await _fail_unchunked(connection, chunk.chunk_id, status)
-        await _settle_batch(connection, int(row["batch_id"]))
+    if excluded or not eligible:
+        await _settle_batch(connection, batch_id)
+    if not eligible:
         return DispatchDecision((), excluded, generation, DispatchAction.EMPTY)
     return DispatchDecision(tuple(eligible), excluded, generation, DispatchAction.SEND)
 
@@ -318,54 +321,65 @@ async def _generation(store: object) -> int:
         return await _read_generation(connection)
 
 
-async def _exclude_one(
-    connection: AsyncConnection, item: _Loaded, row: RowMapping, generation: int
-) -> bool:
-    inserted = await connection.execute(
+async def _lock_batch_for_exclusion(connection: AsyncConnection, batch_id: int) -> None:
+    """只在需要改动时串行化同一批次，等到前一个分片提交后再做汇总。"""
+
+    await connection.execute(
+        text("SELECT id FROM sms_batch WHERE id=:id FOR NO KEY UPDATE"), {"id": batch_id}
+    )
+
+
+async def _exclude_pending(
+    connection: AsyncConnection,
+    items: Sequence[_Loaded],
+    batch_id: int,
+    chunk_id: int,
+    generation: int,
+) -> list[str]:
+    """按消息完整主键批量落剔除事实，只回补首次成功更新的本批号码。"""
+
+    updated = await connection.execute(
         text(
             """
-            INSERT INTO sms_dispatch_exclusion(
-              message_id, message_created_at, batch_id, reason, decision_generation
-            ) VALUES (
-              :message_id, :created_at, :batch_id, :reason, :generation
+            WITH inserted AS (
+              INSERT INTO sms_dispatch_exclusion(
+                message_id, message_created_at, batch_id, reason, decision_generation
+              )
+              SELECT ref.id,ref.created_at,:batch_id,:reason,:generation
+              FROM unnest(CAST(:ids AS bigint[]),CAST(:times AS timestamptz[]))
+                AS ref(id,created_at)
+              ON CONFLICT DO NOTHING
+              RETURNING message_id,message_created_at
             )
-            ON CONFLICT DO NOTHING
-            RETURNING message_id
+            UPDATE sms_message m SET status='other'
+            FROM inserted i
+            WHERE m.batch_id=:batch_id AND m.chunk_id=:chunk_id AND m.status='pending'
+              AND m.id=i.message_id AND m.created_at=i.message_created_at
+            RETURNING trim(m.phone_hmac)
             """
         ),
         {
-            "message_id": item.message_id,
-            "created_at": item.created_at,
-            "batch_id": int(row["batch_id"]),
+            "ids": [item.message_id for item in items],
+            "times": [item.created_at for item in items],
+            "batch_id": batch_id,
+            "chunk_id": chunk_id,
             "reason": REASON,
             "generation": generation,
         },
     )
-    if inserted.scalar_one_or_none() is None:
-        return False
-    updated = await connection.execute(
-        text(
-            """
-            UPDATE sms_message SET status='other'
-            WHERE id=:message_id AND created_at=:created_at AND status='pending'
-            RETURNING id
-            """
-        ),
-        {"message_id": item.message_id, "created_at": item.created_at},
-    )
-    return updated.scalar_one_or_none() is not None
+    return [str(digest) for digest in updated.scalars()]
 
 
-async def _release_one(
+async def _release_excluded(
     connection: AsyncConnection,
     *,
     reservation_id: object,
-    phone_hmac: str,
+    phone_hmacs: list[str],
     segments: int,
 ) -> bool:
-    """只减少仍为 reserved/committed 的账本。不调用整批释放。"""
+    """每个分片只锁一次预留，按新增剔除的总计费条及原号码摘要部分回补。"""
 
-    if reservation_id is None or segments < 1:
+    if reservation_id is None or segments < 1 or not phone_hmacs:
         return False
     reservation = UUID(str(reservation_id))
     state = await connection.scalar(
@@ -378,40 +392,28 @@ async def _release_one(
     quota = await connection.execute(
         text(
             """
-            SELECT projection_key, usage_date, expires_at, amount
-            FROM usage_quota_entry
-            WHERE reservation_id=:reservation_id
-            FOR UPDATE
+            WITH before_update AS MATERIALIZED (
+              SELECT dimension_kind, LEAST(amount, CAST(:segments AS integer)) AS applied
+              FROM usage_quota_entry
+              WHERE reservation_id=:reservation_id AND amount>0
+              FOR UPDATE
+            )
+            UPDATE usage_quota_entry e SET amount=e.amount-b.applied
+            FROM before_update b
+            WHERE e.reservation_id=:reservation_id AND e.dimension_kind=b.dimension_kind
+            RETURNING e.projection_key,e.usage_date,e.expires_at,b.applied
             """
         ),
-        {"reservation_id": reservation},
+        {"reservation_id": reservation, "segments": segments},
     )
     for entry in quota.mappings():
-        current = int(entry["amount"])
-        applied = min(segments, current)
-        if applied <= 0:
-            continue
-        await connection.execute(
-            text(
-                """
-                UPDATE usage_quota_entry
-                SET amount=amount-:applied
-                WHERE reservation_id=:reservation_id AND projection_key=:projection_key
-                """
-            ),
-            {
-                "applied": applied,
-                "reservation_id": reservation,
-                "projection_key": entry["projection_key"],
-            },
-        )
         changes.append(
             _ProjectionChange(
                 dimension_key=str(entry["projection_key"]),
                 kind="quota",
                 usage_date=entry["usage_date"],
                 window_key=entry["usage_date"].strftime("%Y%m%d"),
-                delta=-applied,
+                delta=-int(entry["applied"]),
                 expires_at=entry["expires_at"],
                 reset_on_window_change=False,
             )
@@ -423,11 +425,11 @@ async def _release_one(
             SET counted=false
             FROM usage_frequency_alias a
             WHERE e.reservation_id=:reservation_id AND e.counted
-              AND a.subject_id=e.subject_id AND a.phone_hmac=:phone_hmac
+              AND a.subject_id=e.subject_id AND a.phone_hmac=ANY(CAST(:digests AS char(64)[]))
             RETURNING e.projection_key, e.usage_date, e.window_key, e.expires_at
             """
         ),
-        {"reservation_id": reservation, "phone_hmac": phone_hmac},
+        {"reservation_id": reservation, "digests": phone_hmacs},
     )
     for entry in frequency.mappings():
         changes.append(
@@ -448,6 +450,7 @@ async def _release_one(
         connection,
         [change.dimension_key for change in merged if change.kind == "frequency"],
         namespace=43,
+        complete_set=True,
     )
     await _lock_projection_keys(
         connection,

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
 from uuid import UUID, uuid4
 
@@ -64,37 +63,25 @@ async def _load_frequency_subject_rows(
 
 async def _bind_frequency_aliases_many(
     connection: AsyncConnection,
-    bindings: Sequence[tuple[UUID, Mapping[int, str]]],
+    bindings: Sequence[tuple[UUID, int, str]],
 ) -> None:
+    """只补缺失的摘要，竞争时由写后整组复核裁定是否可用。"""
+
     if not bindings:
         return
-    alias_payload = json.dumps(
-        [
-            {
-                "subject_id": str(subject_id),
-                "key_version": version,
-                "phone_hmac": digest,
-            }
-            for subject_id, hmac_aliases in bindings
-            for version, digest in sorted(hmac_aliases.items())
-        ],
-        separators=(",", ":"),
-    )
+    subject_ids, versions, digests = zip(*bindings, strict=True)
     await connection.execute(
         text(
             """
-            INSERT INTO usage_frequency_alias(
-              subject_id,key_version,phone_hmac
-            )
-            SELECT
-              alias.subject_id,alias.key_version,alias.phone_hmac
-            FROM jsonb_to_recordset(CAST(:aliases AS jsonb)) AS alias(
-              subject_id uuid,key_version smallint,phone_hmac char(64)
+            INSERT INTO usage_frequency_alias(subject_id,key_version,phone_hmac)
+            SELECT * FROM unnest(
+              CAST(:subject_ids AS uuid[]), CAST(:versions AS smallint[]),
+              CAST(:digests AS char(64)[])
             )
             ON CONFLICT(phone_hmac) DO NOTHING
             """
         ),
-        {"aliases": alias_payload},
+        {"subject_ids": subject_ids, "versions": versions, "digests": digests},
     )
 
 
@@ -148,39 +135,12 @@ async def _bind_frequency_aliases(
     subject_id: UUID,
     hmac_aliases: Mapping[int, str],
 ) -> None:
-    alias_payload = json.dumps(
-        [
-            {"key_version": version, "phone_hmac": digest}
-            for version, digest in sorted(hmac_aliases.items())
-        ],
-        separators=(",", ":"),
+    await _bind_frequency_aliases_many(
+        connection,
+        [(subject_id, version, digest) for version, digest in sorted(hmac_aliases.items())],
     )
-    await connection.execute(
-        text(
-            """
-            INSERT INTO usage_frequency_alias(
-              subject_id,key_version,phone_hmac
-            )
-            SELECT
-              :subject_id,alias.key_version,alias.phone_hmac
-            FROM jsonb_to_recordset(CAST(:aliases AS jsonb)) AS alias(
-              key_version smallint,phone_hmac char(64)
-            )
-            ON CONFLICT(phone_hmac) DO NOTHING
-            """
-        ),
-        {"subject_id": subject_id, "aliases": alias_payload},
-    )
-    alias_check = await connection.execute(
-        text(
-            """
-            SELECT count(DISTINCT subject_id) FROM usage_frequency_alias
-            WHERE phone_hmac=ANY(CAST(:digests AS char(64)[]))
-            """
-        ),
-        {"digests": list(hmac_aliases.values())},
-    )
-    if int(alias_check.scalar_one()) != 1:
+    aliases = await _load_frequency_alias_map(connection, list(hmac_aliases.values()))
+    if any(aliases.get(digest) != subject_id for digest in hmac_aliases.values()):
         raise UsageReservationConflict("frequency alias write conflict")
 
 
@@ -242,30 +202,24 @@ async def _ensure_frequency_subjects_many(
             text(
                 """
                 INSERT INTO usage_frequency_subject(id,projection_hmac)
-                SELECT item.id,item.projection_hmac
-                FROM jsonb_to_recordset(CAST(:subjects AS jsonb)) AS item(
-                  id uuid,projection_hmac char(64)
-                )
+                SELECT * FROM unnest(CAST(:ids AS uuid[]),CAST(:digests AS char(64)[]))
                 """
             ),
             {
-                "subjects": json.dumps(
-                    [
-                        {
-                            "id": str(subject_id),
-                            "projection_hmac": projection_hmac,
-                        }
-                        for _index, _item, subject_id, projection_hmac in create_rows
-                    ],
-                    separators=(",", ":"),
-                )
+                "ids": [row[2] for row in create_rows],
+                "digests": [row[3] for row in create_rows],
             },
         )
         bind_rows.extend(create_rows)
 
     await _bind_frequency_aliases_many(
         connection,
-        [(subject_id, item.hmac_aliases) for _index, item, subject_id, _hmac in bind_rows],
+        [
+            (subject_id, version, digest)
+            for _index, item, subject_id, _hmac in bind_rows
+            for version, digest in sorted(item.hmac_aliases.items())
+            if digest not in alias_map
+        ],
     )
     if bind_rows:
         verify_digests = [
@@ -275,8 +229,8 @@ async def _ensure_frequency_subjects_many(
         ]
         verify_map = await _load_frequency_alias_map(connection, verify_digests)
         for index, item, intended_id, projection_hmac in bind_rows:
-            found = _item_subject_ids(item, verify_map)
-            if found != [intended_id]:
+            # 不能仅凭剩余摘要都指向同一主体，推断轮换后的新摘要也已经绑定。
+            if any(verify_map.get(digest) != intended_id for digest in item.hmac_aliases.values()):
                 raise UsageReservationConflict("frequency alias write conflict")
             resolved[index] = ResolvedFrequencySubject(
                 item.phone_hmac,

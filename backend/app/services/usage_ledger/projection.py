@@ -27,44 +27,64 @@ from app.services.usage_ledger.common import (
     shanghai_day,
 )
 
-APPLY_PROJECTION_LUA = """
-local current_version = tonumber(redis.call('GET', KEYS[2]) or '-1')
-local incoming_version = tonumber(ARGV[2])
-if current_version > incoming_version then
+# PostgreSQL 序列是正 bigint。Lua 的双精度数字不能区分 2^53 以上相邻的版本。
+_VERSION_FENCE_LUA = """
+local function newer(i, incoming_version, repair)
+  local current_version = redis.call('GET', KEYS[i+1])
+  if current_version and current_version:match('^[1-9]%d*$') and
+    (#current_version < 19 or
+      (#current_version == 19 and current_version <= '9223372036854775807')) then
+    if #current_version ~= #incoming_version then
+      return #current_version > #incoming_version
+    end
+    return current_version > incoming_version
+  end
+  if repair or (not current_version and not redis.call('GET', KEYS[i])) then return false end
+  error('invalid projection version')
+end
+"""
+
+
+APPLY_PROJECTION_LUA = (
+    _VERSION_FENCE_LUA
+    + """
+if newer(1, ARGV[2], false) then
   return 0
 end
 redis.call('SET', KEYS[1], ARGV[1], 'PXAT', ARGV[3])
 redis.call('SET', KEYS[2], ARGV[2], 'PXAT', ARGV[3])
 return 1
 """
+)
 
 
-APPLY_PROJECTIONS_LUA = """
-local applied = 0
-for key_index = 1, #KEYS, 2 do
-  local row_index = ((key_index - 1) / 2) * 3
-  local current_version = tonumber(redis.call('GET', KEYS[key_index + 1]) or '-1')
-  local incoming_version = tonumber(ARGV[row_index + 2])
-  if current_version <= incoming_version then
-    redis.call(
-      'SET', KEYS[key_index], ARGV[row_index + 1],
-      'PXAT', ARGV[row_index + 3]
-    )
-    redis.call(
-      'SET', KEYS[key_index + 1], ARGV[row_index + 2],
-      'PXAT', ARGV[row_index + 3]
-    )
-    applied = applied + 1
-  end
+# Lua 运行时错误不会回滚之前的 SET，先核验整块版本再写入。
+APPLY_PROJECTIONS_LUA = (
+    _VERSION_FENCE_LUA
+    + """
+local pending = {}
+local repair = #KEYS % 2 == 1
+if repair and redis.call('GET', KEYS[#KEYS]) ~= ARGV[#ARGV] then return -1 end
+for i = 1, #KEYS - 1, 2 do
+  local j = ((i - 1) / 2) * 3
+  if not newer(i, ARGV[j+2], repair) then pending[#pending+1] = i end
 end
-return applied
+for _, i in ipairs(pending) do
+  local j = ((i - 1) / 2) * 3
+  redis.call('SET', KEYS[i], ARGV[j+1], 'PXAT', ARGV[j+3])
+  redis.call('SET', KEYS[i+1], ARGV[j+2], 'PXAT', ARGV[j+3])
+end
+return #pending
 """
+)
 
 
 PROJECTION_BATCH_ROWS = 500
 
 
 PROJECTION_COMMAND_BYTES = 256 * 1024
+
+_BIGINT_MAX = 2**63 - 1
 
 
 PROJECTION_REBUILD_KEY = "usage:projection:rebuilding"
@@ -161,7 +181,14 @@ def _projection_batches(rows: Sequence[ProjectionRow]) -> Iterator[list[Projecti
     """以行数和最坏 EVAL 编码字节双界分块，不扩大完整输入副本。"""
 
     batch: list[ProjectionRow] = []
-    overhead = _redis_command_bytes("EVAL", APPLY_PROJECTIONS_LUA, PROJECTION_BATCH_ROWS * 2)
+    # 按重建命令的最坏情况计算，最后一个键和 UUID 参数用于原子核验重建所有权。
+    overhead = _redis_command_bytes(
+        "EVAL",
+        APPLY_PROJECTIONS_LUA,
+        PROJECTION_BATCH_ROWS * 2 + 1,
+        PROJECTION_REBUILD_KEY,
+        "0" * 36,
+    )
     size = overhead
     for row in rows:
         # 每行五个 bulk 参数；预留数组长度位数增长的余量。
@@ -225,6 +252,50 @@ def _ready_key(date_key: str) -> str:
     return f"usage:projection:ready:{date_key}"
 
 
+async def read_quota_values(
+    connection: AsyncConnection,
+    keys: Sequence[str],
+    *,
+    usage_date: date,
+    as_of: datetime | None = None,
+) -> dict[str, int]:
+    """预检与受理共用。只有当天没有任何明细的维度允许从零开始。"""
+
+    # 投影命中时不扫描配额历史。缺行才按日、维度走明细索引确认是否首笔。
+    result = await connection.execute(
+        text(
+            """
+            SELECT k.dimension_key,
+              CASE
+                WHEN p.kind='quota' AND p.usage_date=:day AND p.window_key=:date_key
+                  AND (CAST(:as_of AS timestamptz) IS NULL OR p.expires_at>:as_of)
+                  THEN p.value
+                WHEN p.dimension_key IS NULL AND NOT EXISTS (
+                  SELECT 1 FROM usage_quota_entry e
+                  WHERE e.projection_key=k.dimension_key AND e.usage_date=:day
+                ) THEN 0
+              END AS value
+            FROM unnest(CAST(:keys AS text[])) AS k(dimension_key)
+            LEFT JOIN usage_projection p ON p.dimension_key=k.dimension_key
+            """
+        ),
+        {
+            "keys": list(keys),
+            "day": usage_date,
+            "date_key": usage_date.strftime("%Y%m%d"),
+            "as_of": as_of,
+        },
+    )
+    current = {
+        str(row["dimension_key"]): int(row["value"])
+        for row in result.mappings()
+        if row["value"] is not None
+    }
+    if len(current) != len(keys):
+        raise UsageProjectionUnavailable("quota projection unavailable")
+    return current
+
+
 async def _projection_rows(
     connection: AsyncConnection,
     keys: Sequence[str],
@@ -273,9 +344,7 @@ async def _lock_projection_keys(
     namespace: int,
     complete_set: bool = False,
 ) -> None:
-    await lock_transaction_keys(
-        connection, keys, namespace=namespace, complete_set=complete_set
-    )
+    await lock_transaction_keys(connection, keys, namespace=namespace, complete_set=complete_set)
 
 
 def _latest_projection_rows(rows: Sequence[ProjectionRow]) -> tuple[ProjectionRow, ...]:
@@ -294,6 +363,21 @@ async def _database_now(connection: AsyncConnection) -> datetime:
     return value
 
 
+def _release_change_should_apply(
+    change: _ProjectionChange,
+    *,
+    existing_keys: set[str],
+    observed: datetime,
+) -> bool:
+    """投影存在则扣减；过期频控且目标缺失则跳过，避免归并后打空。"""
+
+    if change.dimension_key in existing_keys:
+        return True
+    if change.kind == "frequency" and change.expires_at <= observed:
+        return False
+    raise UsageReservationConflict("projection batch update conflict")
+
+
 async def _change_projections(
     connection: AsyncConnection,
     changes: Sequence[_ProjectionChange],
@@ -305,29 +389,24 @@ async def _change_projections(
     if len({change.dimension_key for change in changes}) != len(changes):
         raise ValueError("projection changes must have unique dimensions")
     await _lock_projection_writer(connection)
-    payload = json.dumps(
-        [
-            {
-                "dimension_key": change.dimension_key,
-                "kind": change.kind,
-                "usage_date": change.usage_date.isoformat(),
-                "window_key": change.window_key,
-                "delta": change.delta,
-                "expires_at": change.expires_at.isoformat(),
-                "reset_on_window_change": change.reset_on_window_change,
-            }
-            for change in changes
-        ],
-        separators=(",", ":"),
-    )
+    # 同一组事实按列绑定 PostgreSQL 原生数组，保留原始日期和时区，避免大批量
+    # 释放时重复拼接字段名、格式化时间，再让数据库逐行解析 JSON。
+    payload = {
+        "dimensions": [change.dimension_key for change in changes],
+        "kinds": [change.kind for change in changes],
+        "dates": [change.usage_date for change in changes],
+        "windows": [change.window_key for change in changes],
+        "deltas": [change.delta for change in changes],
+        "expiries": [change.expires_at for change in changes],
+    }
     incoming_sql = """
-        SELECT *
-        FROM jsonb_to_recordset(CAST(:changes AS jsonb)) AS incoming(
-          dimension_key text,kind text,usage_date date,window_key text,
-          delta bigint,expires_at timestamptz,reset_on_window_change boolean
-        )
+        SELECT * FROM unnest(
+          CAST(:dimensions AS text[]),CAST(:kinds AS text[]),CAST(:dates AS date[]),
+          CAST(:windows AS text[]),CAST(:deltas AS bigint[]),CAST(:expiries AS timestamptz[])
+        ) AS incoming(dimension_key,kind,usage_date,window_key,delta,expires_at)
     """
-    if all(change.delta >= 0 and change.reset_on_window_change for change in changes):
+    increment = all(change.delta >= 0 and change.reset_on_window_change for change in changes)
+    if increment:
         result = await connection.execute(
             text(
                 f"""
@@ -357,10 +436,13 @@ async def _change_projections(
                     ELSE EXCLUDED.expires_at
                   END,
                   updated_at=now()
+                WHERE usage_projection.kind <> 'frequency'
+                   OR (usage_projection.usage_date, CAST(usage_projection.window_key AS numeric))
+                      <= (EXCLUDED.usage_date, CAST(EXCLUDED.window_key AS numeric))
                 RETURNING dimension_key,kind,usage_date,value,version,expires_at
                 """
             ),
-            {"changes": payload},
+            payload,
         )
     elif all(change.delta <= 0 and not change.reset_on_window_change for change in changes):
         result = await connection.execute(
@@ -387,13 +469,33 @@ async def _change_projections(
                   projection.expires_at
                 """
             ),
-            {"changes": payload},
+            payload,
         )
     else:
         raise ValueError("projection batch changes must share one direction")
     rows = list(result.mappings())
-    if len(rows) != len(changes):
+    if increment and len(rows) != len(changes):
+        # 旧频控窗口的事实仍写账本，但迟到事务不能重置新窗。ON CONFLICT 的
+        # WHERE 未命中时该行仍被锁定，重新读取整组当前值供 Redis 按版本发布。
+        if all(change.kind == "frequency" for change in changes):
+            current = await _projection_rows(
+                connection, [change.dimension_key for change in changes]
+            )
+            if len(current) == len(changes):
+                return current
         raise UsageReservationConflict("projection batch update conflict")
+    if not increment and len(rows) != len(changes):
+        # 整批释放和下发前部分回补共用 UPDATE 的实际命中集。仅缺行时查数据库时间，
+        # 允许已过期且已清理的频控维度缺席，仍有效的频控或任何配额缺行必须回滚。
+        updated = {str(row["dimension_key"]) for row in rows}
+        observed = await _database_now(connection)
+        expected = {
+            change.dimension_key
+            for change in changes
+            if _release_change_should_apply(change, existing_keys=updated, observed=observed)
+        }
+        if updated != expected:
+            raise UsageReservationConflict("projection batch update conflict")
     return tuple(
         ProjectionRow(
             str(row["dimension_key"]),
@@ -500,7 +602,7 @@ class UsageProjectionMixin(SqlRepositoryBase):
             raise
         except Exception as exc:
             raise UsageProjectionUnavailable("usage projection redis unavailable") from exc
-        if marker is not None:
+        if marker == "1":
             return
         if await self._has_projection_facts(usage_date):
             task = asyncio.create_task(self.rebuild(actor=RECONCILE_REBUILD_ACTOR))
@@ -529,22 +631,27 @@ class UsageProjectionMixin(SqlRepositoryBase):
             )
             if rebuilding is not None:
                 await self.rebuild(actor=RECONCILE_REBUILD_ACTOR)
-            elif marker is None:
+            elif marker != "1":
                 await self.ensure_ready()
 
-    async def _apply_rows(self, rows: Sequence[ProjectionRow]) -> int:
-        """分块应用版本化绝对值；普通写入不得把未完成的重建标为 ready。"""
+    async def _apply_rows(
+        self, rows: Sequence[ProjectionRow], *, rebuild_token: str | None = None
+    ) -> int:
+        """分块应用绝对值。仅持锁重建可以恢复版本缺失或损坏的存量值。"""
 
         applied = 0
         try:
             for batch in _projection_batches(rows):
                 keys: list[str] = []
                 arguments: list[str] = []
-                for row in sorted(batch, key=lambda item: item.dimension_key):
+                for row in _latest_projection_rows(batch):
                     key, version_key, value, version, expires = _projection_arguments(row)
                     keys.extend((key, version_key))
                     arguments.extend((value, version, expires))
-                applied += int(
+                if rebuild_token is not None:
+                    keys.append(PROJECTION_REBUILD_KEY)
+                    arguments.append(rebuild_token)
+                written = int(
                     await self.redis.eval(
                         APPLY_PROJECTIONS_LUA,
                         len(keys),
@@ -552,6 +659,11 @@ class UsageProjectionMixin(SqlRepositoryBase):
                         *arguments,
                     )
                 )
+                if written < 0:
+                    raise UsageProjectionUnavailable("usage projection rebuild owner lost")
+                applied += written
+        except UsageProjectionUnavailable:
+            raise
         except Exception as exc:
             raise UsageProjectionUnavailable("usage projection write unavailable") from exc
         return applied
@@ -617,7 +729,7 @@ class UsageProjectionMixin(SqlRepositoryBase):
             try:
                 async for rows in self._projection_pages(owner):
                     await self._renew_rebuild(token)
-                    await self._apply_rows(rows)
+                    await self._apply_rows(rows, rebuild_token=token)
                     dimension_count += len(rows)
                     for row in rows:
                         counts[row.kind] += 1
@@ -672,15 +784,39 @@ class UsageProjectionMixin(SqlRepositoryBase):
             async for rows in self._projection_pages(connection):
                 for batch in _projection_batches(rows):
                     # 不可读仍是 UNKNOWN；不得写入伪造的零漂移快照。
-                    raw_values = await self.redis.mget([row.dimension_key for row in batch])
-                    for row, raw in zip(batch, raw_values, strict=True):
-                        try:
-                            actual = int(raw) if raw is not None else 0
-                        except (TypeError, ValueError):
-                            actual = 0
-                        if actual != row.value:
-                            aggregates[row.kind][0] += 1
-                            aggregates[row.kind][1] += abs(row.value - actual)
+                    keys = [row.dimension_key for row in batch]
+                    pairs = await self.redis.mget([*keys, *(_version_key(key) for key in keys)])
+                    raw_values, versions = pairs[: len(batch)], pairs[len(batch) :]
+                    # PG 分页与 Redis 读之间可能刚好发生一次正常扣减或回补。
+                    # 只对 Redis 版本领先的键复读事实，避免将刚落地的新值误报成漂移。
+                    ahead = [
+                        row.dimension_key
+                        for row, version in zip(batch, versions, strict=True)
+                        if version
+                        and re.fullmatch(r"[1-9][0-9]{0,18}", version)
+                        and int(version) > row.version
+                    ]
+                    latest = {
+                        row.dimension_key: row for row in await _projection_rows(connection, ahead)
+                    }
+                    observed = self.clock()
+                    for row, raw, version in zip(batch, raw_values, versions, strict=True):
+                        current = latest.get(row.dimension_key, row)
+                        if current.expires_at <= observed:
+                            continue
+                        if raw == str(current.value) and version == str(current.version):
+                            continue
+                        # 绝对值为零也要有完整的版本保护。缺失、损坏只记维度不一致，
+                        # 无法量化的值不能假定成零来计算差额。
+                        aggregates[current.kind][0] += 1
+                        if raw is not None and re.fullmatch(r"[0-9]{1,19}", raw):
+                            value = int(raw)
+                            if value <= _BIGINT_MAX:
+                                # 单个损坏值或汇总溢出不能阻断告警与后续重建。
+                                aggregates[current.kind][1] = min(
+                                    _BIGINT_MAX,
+                                    aggregates[current.kind][1] + abs(current.value - value),
+                                )
         drift = UsageDrift(
             aggregates["quota"][0],
             aggregates["quota"][1],

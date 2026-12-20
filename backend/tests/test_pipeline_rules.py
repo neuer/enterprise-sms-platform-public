@@ -4,7 +4,7 @@ import pytest
 
 from app.services.category import CategoryNotAllowed, policy_for_category
 from app.services.masking import mask_phone_text, mask_verify_otp
-from app.services.pipeline import ConsentRequired, prepare_content
+from app.services.pipeline import ConsentRequired, InvalidContent, prepare_content
 
 
 def test_category_policy_is_the_only_queue_and_blacklist_matrix() -> None:
@@ -45,6 +45,39 @@ def test_market_suffix_is_appended_before_billing_and_not_duplicated() -> None:
         verify_otp_mask=True,
     )
     assert existing.send_content.count("回T退订") == 1
+
+
+@pytest.mark.parametrize("auto_append", [True, False])
+def test_legacy_empty_suffix_rejects_only_marketing(auto_append: bool) -> None:
+    def render(category: str) -> str:
+        return prepare_content(
+            category=category,
+            channel="api",
+            rendered_content="通知",
+            sign_name=None,
+            unsubscribe_suffix="   ",
+            unsubscribe_auto_append=auto_append,
+            consent_confirmed=False,
+            verify_otp_mask=True,
+        ).send_content
+
+    with pytest.raises(InvalidContent, match="退订语"):
+        render("market")
+    assert render("notice") == render("verify") == "通知"
+
+
+def test_market_rejects_empty_body_before_automatic_suffix() -> None:
+    with pytest.raises(InvalidContent, match="正文"):
+        prepare_content(
+            category="market",
+            channel="web",
+            rendered_content="　 ",
+            sign_name="【活动】",
+            unsubscribe_suffix="回T退订",
+            unsubscribe_auto_append=True,
+            consent_confirmed=True,
+            verify_otp_mask=True,
+        )
 
 
 def test_web_market_requires_consent_but_api_market_does_not() -> None:

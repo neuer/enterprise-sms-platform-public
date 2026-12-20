@@ -178,6 +178,91 @@ async def test_real_projection_lua_owner_ttl_and_absolute_version_fencing(
     await service.ensure_ready()
 
 
+@pytest.mark.parametrize(
+    "script", [module.APPLY_PROJECTION_LUA, module.APPLY_PROJECTIONS_LUA], ids=["single", "batch"]
+)
+async def test_projection_fence_uses_exact_bigint_order(
+    projection_runtime: ProjectionRuntime, script: str
+) -> None:
+    """Redis Lua 不能用双精度浮点比较 PostgreSQL bigint 版本号。"""
+    runtime = projection_runtime
+    _, day, expiry = module.shanghai_day(runtime.clock[0])
+    row = ProjectionRow("quota:app:1:day", "quota", day, 7, 2**53 + 1, expiry)
+    for version, applied in [(9, 1), (10, 1), (9, 0)]:
+        arguments = module._projection_arguments(replace(row, version=version))
+        assert await runtime.redis.eval(script, 2, *arguments) == applied
+    assert await runtime.redis.eval(script, 2, *module._projection_arguments(row)) == 1
+    stale = replace(row, value=3, version=row.version - 1)
+    assert await runtime.redis.eval(script, 2, *module._projection_arguments(stale)) == 0
+    assert await runtime.redis.get(row.dimension_key) == "7"
+    assert await runtime.redis.get(module._version_key(row.dimension_key)) == str(row.version)
+    newest = replace(row, value=4, version=2**63 - 1)
+    assert await runtime.redis.eval(script, 2, *module._projection_arguments(newest)) == 1
+    assert await runtime.redis.eval(script, 2, *module._projection_arguments(row)) == 0
+    assert await runtime.redis.get(row.dimension_key) == "4"
+
+
+@pytest.mark.parametrize("damaged", [None, "broken", "0", "01", str(2**63)])
+async def test_only_current_rebuild_owner_can_restore_unverifiable_version(
+    projection_runtime: ProjectionRuntime,
+    damaged: str | None,
+) -> None:
+    """版本缺失或损坏的存量值拒绝迟到的普通写入，持锁重建可以恢复。"""
+    runtime = projection_runtime
+    service, redis = runtime.service, runtime.redis
+    row = (await seed_projections(runtime))[0]
+    version = module._version_key(row.dimension_key)
+    await redis.set(row.dimension_key, "31")
+    if damaged is not None:
+        await redis.set(version, damaged)
+    with pytest.raises(UsageProjectionUnavailable):
+        await service._apply_rows([replace(row, version=row.version - 1)])
+    with pytest.raises(UsageProjectionUnavailable, match="owner lost"):
+        await service._apply_rows([row], rebuild_token="former-owner")
+    assert await redis.get(row.dimension_key) == "31"
+    assert await redis.get(version) == damaged
+    assert await service.rebuild() == 2
+    assert await redis.get(row.dimension_key) == str(row.value)
+    assert await redis.get(version) == str(row.version)
+
+
+async def test_invalid_version_at_batch_end_prevents_partial_application(
+    projection_runtime: ProjectionRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """单次 Lua 最后一个版本损坏，不能先覆盖前面已验证的计数。"""
+    monkeypatch.setattr(module, "PROJECTION_BATCH_ROWS", 2)
+    runtime = projection_runtime
+    first, last = await seed_projections(runtime)
+    await runtime.redis.set(module._version_key(last.dimension_key), "broken")
+    with pytest.raises(UsageProjectionUnavailable, match="write unavailable"):
+        await runtime.service._apply_rows([first, last])
+    assert await runtime.redis.get(first.dimension_key) is None
+    assert await runtime.redis.get(module._version_key(first.dimension_key)) is None
+    assert await runtime.redis.get(module._version_key(last.dimension_key)) == "broken"
+    # 同一个键在块内多次出现时，后面的旧版本也不能覆盖前面的新版本。
+    assert await runtime.service._apply_rows([first, replace(first, value=0, version=1)]) == 1
+    assert await runtime.redis.get(first.dimension_key) == str(first.value)
+    assert await runtime.service.rebuild() == 2
+    assert await runtime.redis.get(first.dimension_key) == str(first.value)
+    assert await runtime.redis.get(last.dimension_key) == str(last.value)
+
+
+@pytest.mark.parametrize("entry", ["ensure_ready", "recover_ready_barrier"])
+async def test_invalid_ready_marker_requires_verified_rebuild(
+    projection_runtime: ProjectionRuntime,
+    entry: str,
+) -> None:
+    """有当日事实时，受理和巡检都不能把非预期标记视作已就绪。"""
+    runtime = projection_runtime
+    first, _ = await seed_projections(runtime)
+    ready = module._ready_key(first.usage_date.strftime("%Y%m%d"))
+    await runtime.redis.set(ready, "0")
+    await getattr(runtime.service, entry)()
+    assert await runtime.redis.get(ready) == "1"
+    assert await runtime.redis.get(first.dimension_key) == str(first.value)
+    assert await runtime.redis.get(module._version_key(first.dimension_key)) == str(first.version)
+
+
 @pytest.mark.asyncio
 async def test_real_rebuild_clock_crosses_midnight_without_early_ready(
     projection_runtime: ProjectionRuntime,

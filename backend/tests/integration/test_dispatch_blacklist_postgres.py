@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import os
+from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -17,7 +19,15 @@ from app.services.dispatch_blacklist import (
     decide_dispatch,
     lock_blacklist_subjects,
 )
+from app.services.freq import FrequencyLimits
+from app.services.usage_ledger import (
+    FrequencyDecisionItem,
+    UsageReservationConflict,
+    commit_usage_reservation,
+    shanghai_day,
+)
 from app.tasks.send import ChunkPayload
+from tests.integration.pipeline_postgres_fixtures import BoundLedger, transaction_ledger
 from tests.integration.pipeline_postgres_fixtures import (
     insert_dispatch_app as _insert_app,
 )
@@ -291,6 +301,297 @@ async def test_market_recheck_releases_only_the_unsent_number_once(match: str) -
         assert second.excluded_count == 0
         assert second.eligible_phones == ("13800138000",)
         assert amount_again == 1
+    finally:
+        await _cleanup(engine, app_id=app_id, batch_ids=batch_ids, hmacs=hmacs)
+        await engine.dispose()
+
+
+async def _market_with_usage(
+    connection: Any, phones: list[str], blocked: int
+) -> tuple[ChunkPayload, UUID, BoundLedger]:
+    """构造同一事务内可回滚的真实配额、频控、分片分摊及轮换后的黑名单。"""
+    app_id = await _insert_app(connection, uuid4().hex, blacklist_check=True)
+    batch, chunk, _ = await _seed(
+        connection,
+        app_id=app_id,
+        category="market",
+        status="pending",
+        phones=phones,
+        reservation=False,
+    )
+    crypto = make_crypto(b"k")
+    for phone in phones[:blocked]:
+        await _blacklist(connection, phone, rotated=True)
+    now = datetime.now(UTC)
+    day, _, expires = shanghai_day(now)
+    ledger = transaction_ledger(connection, now)
+    reservation = await ledger.start_reservation(
+        request_key=f"acceptance:{uuid4()}", app_id=app_id, dept="平台部", category="market"
+    )
+    rid = reservation.reservation_id
+    accepted = await ledger.allow_frequency_many(
+        rid,
+        "market",
+        app_id=app_id,
+        items=[
+            FrequencyDecisionItem(crypto.phone_hmac(p), crypto.hmac_candidates(p)) for p in phones
+        ],
+        limits=FrequencyLimits(1, 10, 1),
+    )
+    assert all(accepted) and len(accepted) == len(phones)
+    await ledger.reserve_quota(
+        rid,
+        app_id=app_id,
+        dept="平台部",
+        category="market",
+        date_key=day,
+        cost=2 * len(phones),
+        app_limit=0,
+        dept_limit=0,
+        expires_at=expires,
+    )
+    await connection.execute(
+        text("UPDATE sms_batch SET usage_reservation_id=:id,segments=2 WHERE id=:batch"),
+        {"id": rid, "batch": batch},
+    )
+    await commit_usage_reservation(connection, reservation_id=rid, batch_id=batch)
+    await connection.execute(
+        text(
+            "INSERT INTO usage_chunk_allocation "
+            "(chunk_id,batch_id,reservation_id,recipient_count,segment_count) "
+            "VALUES (:chunk,:batch,:id,:total,:cost)"
+        ),
+        {"chunk": chunk, "batch": batch, "id": rid, "total": len(phones), "cost": 2 * len(phones)},
+    )
+    payload = replace(
+        _chunk(chunk, category="market"), batch_id=batch, content="活动" * 34, sign_name="【平台】"
+    )
+    return payload, rid, ledger
+
+
+@pytest.mark.parametrize("blocked", [1, 31, 32])
+async def test_dispatch_releases_bulk_recipients_once_in_bounded_sql(blocked: int) -> None:
+    engine = create_async_engine(make_url(os.environ["OUTBOX_POSTGRES_DSN"]))
+    try:
+        await _prepare(engine)
+        async with engine.connect() as connection:
+            phones = [f"16{i:09d}" for i in range(32)]
+            chunk, rid, ledger = await _market_with_usage(connection, phones, blocked)
+            crypto = make_rotated_crypto(b"k", b"n")
+            queries: list[str] = []
+
+            def record(_conn: Any, _cursor: Any, sql: str, *_args: Any) -> None:
+                queries.append(sql)
+
+            event.listen(connection.sync_connection, "before_cursor_execute", record)
+            try:
+                result = await decide_dispatch(connection, crypto, chunk)
+            finally:
+                event.remove(connection.sync_connection, "before_cursor_execute", record)
+            remaining = len(phones) - blocked
+            assert result.eligible_phones == tuple(phones[blocked:])
+            assert result.excluded_count == blocked
+            assert result.action == (DispatchAction.SEND if remaining else DispatchAction.EMPTY)
+            again = await decide_dispatch(connection, crypto, chunk)
+            assert again.excluded_count == 0
+            await ledger.publish_projection(rid)
+            quota = await connection.execute(
+                text(
+                    "SELECT projection_key,amount FROM usage_quota_entry WHERE reservation_id=:id"
+                ),
+                {"id": rid},
+            )
+            amounts = quota.all()
+            assert len(amounts) == 3
+            for key, amount in amounts:
+                assert amount == int(await ledger.redis.get(key)) == 2 * remaining
+            counts = await connection.execute(
+                text(
+                    "SELECT projection_key,counted FROM usage_frequency_entry "
+                    "WHERE reservation_id=:id"
+                ),
+                {"id": rid},
+            )
+            entries = counts.all()
+            assert len(entries) == len(phones)
+            assert sum(counted for _, counted in entries) == remaining
+            for key, counted in entries:
+                assert int(await ledger.redis.get(key)) == int(counted)
+            allocation = await connection.execute(
+                text(
+                    "SELECT recipient_count,segment_count FROM usage_chunk_allocation "
+                    "WHERE chunk_id=:id"
+                ),
+                {"id": chunk.chunk_id},
+            )
+            assert allocation.one() == (remaining, 2 * remaining)
+            assert (
+                await connection.scalar(
+                    text(
+                        "SELECT count(*) FROM outbox_event WHERE aggregate_id=:id "
+                        "AND event_type='usage.projection'"
+                    ),
+                    {"id": str(rid)},
+                )
+                == 1
+            )
+            assert len(queries) <= 28
+    finally:
+        await engine.dispose()
+
+
+async def test_missing_projection_rolls_back_entire_dispatch_exclusion() -> None:
+    """频控投影缺失时，整批复核不得留下部分剔除、退款或投递事件。"""
+    engine = create_async_engine(make_url(os.environ["OUTBOX_POSTGRES_DSN"]), hide_parameters=True)
+    try:
+        await _prepare(engine)
+        async with engine.connect() as connection:
+            phones = [f"16{i:09d}" for i in range(5)]
+            chunk, rid, _ = await _market_with_usage(connection, phones, len(phones))
+            await connection.execute(
+                text(
+                    "DELETE FROM usage_projection WHERE dimension_key=("
+                    "SELECT projection_key FROM usage_frequency_entry "
+                    "WHERE reservation_id=:id LIMIT 1)"
+                ),
+                {"id": rid},
+            )
+            with pytest.raises(UsageReservationConflict, match="projection batch"):
+                async with connection.begin_nested():
+                    await decide_dispatch(connection, make_rotated_crypto(b"k", b"n"), chunk)
+            result = await connection.execute(
+                text(
+                    """
+                    SELECT
+                      (SELECT count(*) FROM sms_message WHERE batch_id=:b AND status='pending'),
+                      (SELECT count(*) FROM sms_dispatch_exclusion WHERE batch_id=:b),
+                      (SELECT count(*) FROM usage_frequency_entry
+                       WHERE reservation_id=:r AND counted),
+                      (SELECT sum(amount) FROM usage_quota_entry WHERE reservation_id=:r),
+                      (SELECT segment_count FROM usage_chunk_allocation WHERE chunk_id=:c),
+                      (SELECT count(*) FROM outbox_event WHERE aggregate_id=:key)
+                    """
+                ),
+                {"b": chunk.batch_id, "r": rid, "c": chunk.chunk_id, "key": str(rid)},
+            )
+            assert result.one() == (5, 0, 5, 30, 10, 0)
+    finally:
+        await engine.dispose()
+
+
+async def test_partial_release_skips_only_missing_expired_frequency() -> None:
+    """跨日定时批次回补与整批释放同口径，不复活已清理的旧频控投影。"""
+    engine = create_async_engine(make_url(os.environ["OUTBOX_POSTGRES_DSN"]), hide_parameters=True)
+    try:
+        await _prepare(engine)
+        async with engine.connect() as connection:
+            phones = [f"16{i:09d}" for i in range(3)]
+            chunk, rid, _ = await _market_with_usage(connection, phones, 2)
+            removed_key = await connection.scalar(
+                text(
+                    """
+                    WITH expired AS (
+                      UPDATE usage_frequency_entry e SET expires_at=now()-interval '1 day'
+                      FROM usage_frequency_alias a
+                      WHERE e.reservation_id=:r AND e.subject_id=a.subject_id
+                        AND a.phone_hmac=:digest
+                      RETURNING e.projection_key
+                    )
+                    DELETE FROM usage_projection USING expired
+                    WHERE dimension_key=expired.projection_key RETURNING dimension_key
+                    """
+                ),
+                {"r": rid, "digest": make_crypto(b"k").phone_hmac(phones[0])},
+            )
+            assert removed_key
+            decision = await decide_dispatch(connection, make_rotated_crypto(b"k", b"n"), chunk)
+            assert decision.excluded_count == 2
+            assert decision.eligible_phones == (phones[2],)
+            summary = await connection.execute(
+                text(
+                    """
+                    SELECT
+                      (SELECT count(*) FROM usage_projection WHERE dimension_key=:key),
+                      (SELECT count(*) FROM usage_frequency_entry
+                       WHERE reservation_id=:r AND counted),
+                      (SELECT sum(amount) FROM usage_quota_entry WHERE reservation_id=:r)
+                    """
+                ),
+                {"key": removed_key, "r": rid},
+            )
+            assert summary.one() == (0, 1, 6)
+    finally:
+        await engine.dispose()
+
+
+async def test_two_chunks_excluding_concurrently_settle_the_same_batch() -> None:
+    """让第二个分片等在批次行锁上，验证它会看到第一个分片刚提交的剔除。"""
+    engine = create_async_engine(make_url(os.environ["OUTBOX_POSTGRES_DSN"]), hide_parameters=True)
+    crypto = make_crypto(b"k")
+    app_id = None
+    batch_ids: list[int] = []
+    hmacs: list[str] = []
+    try:
+        await _prepare(engine)
+        async with engine.begin() as connection:
+            app_id = await _insert_app(connection, uuid4().hex, blacklist_check=True)
+            phones = [f"17{i:09d}" for i in range(4)]
+            batch, first, _ = await _seed(
+                connection,
+                app_id=app_id,
+                category="market",
+                status="pending",
+                phones=phones,
+                reservation=False,
+            )
+            batch_ids.append(batch)
+            for phone in phones[::2]:
+                hmacs.append(await _blacklist(connection, phone))
+            second = int(
+                await connection.scalar(
+                    text(
+                        "INSERT INTO sms_chunk(batch_id,chunk_no,custom_id,phone_count,status) "
+                        "VALUES(:b,2,:key,2,'pending') RETURNING id"
+                    ),
+                    {"b": batch, "key": uuid4().hex},
+                )
+            )
+            await connection.execute(
+                text("UPDATE sms_chunk SET phone_count=2 WHERE id=:c"), {"c": first}
+            )
+            await connection.execute(
+                text(
+                    "UPDATE sms_message SET chunk_id=:c WHERE batch_id=:b "
+                    "AND phone_hmac=ANY(:digests)"
+                ),
+                {"b": batch, "c": second, "digests": [crypto.phone_hmac(p) for p in phones[2:]]},
+            )
+
+        async with engine.begin() as waiter:
+            pid = await waiter.scalar(text("SELECT pg_backend_pid()"))
+            async with asyncio.TaskGroup() as group, engine.begin() as holder:
+                one = await decide_dispatch(holder, crypto, _chunk(first, category="market"))
+                assert one.eligible_phones == (phones[1],)
+                two = group.create_task(
+                    decide_dispatch(waiter, crypto, _chunk(second, category="market"))
+                )
+                async with asyncio.timeout(5):
+                    while not await holder.scalar(
+                        text("SELECT pg_backend_pid()=ANY(pg_blocking_pids(:pid))"),
+                        {"pid": pid},
+                    ):
+                        assert not two.done()
+                        await asyncio.sleep(0.01)
+            assert two.result().eligible_phones == (phones[3],)
+            summary = await waiter.execute(
+                text(
+                    "SELECT active_message_count, "
+                    "(SELECT count(*) FROM sms_message WHERE batch_id=:b AND status='pending') "
+                    "FROM sms_batch WHERE id=:b"
+                ),
+                {"b": batch},
+            )
+            assert summary.one() == (2, 2)
     finally:
         await _cleanup(engine, app_id=app_id, batch_ids=batch_ids, hmacs=hmacs)
         await engine.dispose()
