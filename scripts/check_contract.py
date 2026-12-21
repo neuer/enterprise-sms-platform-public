@@ -73,7 +73,7 @@ def normalize(value: Any, document: dict[str, Any]) -> Any:
 def operations(document: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
     result: dict[tuple[str, str], dict[str, Any]] = {}
     for path, path_item in document.get("paths", {}).items():
-        if not path.startswith("/api/v1"):
+        if not path.startswith(("/api/v1/", "/api/v2/")):
             continue
         for method, operation in path_item.items():
             if method.lower() in HTTP_METHODS:

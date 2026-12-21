@@ -517,11 +517,6 @@ check_vendor_event_invariants()
 
 
 if APP.exists():
-    allowed_httpx = {
-        Path("backend/app/vendor/zhihui.py"),
-        Path("backend/app/services/callback.py"),
-        Path("backend/app/services/alert.py"),
-    }
     beat_modules = {
         "poll_report.py",
         "poll_reply.py",
@@ -544,11 +539,8 @@ if APP.exists():
             r"\bdatetime\.now\s*\(\s*\)", text
         ):
             fail(path, "禁止 naive datetime；必须显式时区")
-        if (
-            re.search(r"(^|\n)\s*(?:import\s+httpx|from\s+httpx\s+import)", text)
-            and rel not in allowed_httpx
-        ):
-            fail(path, "厂商/回调之外的业务代码禁止直接使用 httpx")
+        if _domains.invalid_http_import(rel, text):
+            fail(path, "未授权业务代码禁止直接使用 httpx 或通道 HTTP 库")
         for line_no, line in enumerate(text.splitlines(), start=1):
             lowered = line.lower()
             if (
@@ -602,21 +594,8 @@ if frontend.exists():
 
 schema_path = ROOT / "schema.sql"
 schema = schema_path.read_text(encoding="utf-8")
-for match in re.finditer(r"CREATE TABLE\s+(\w+)\s*\((.*?)\n\);", schema, flags=re.DOTALL):
-    table, body = match.groups()
-    body_without_comments = re.sub(r"--[^\n]*", "", body)
-    body_without_literals = re.sub(r"'(?:''|[^'])*'", "''", body_without_comments)
-    phone_tokens = {
-        token
-        for token in ("phone_enc", "phone_hmac", "phone_mask", "key_version")
-        if re.search(rf"\b{token}\b", body_without_literals)
-    }
-    if table == "usage_frequency_alias":
-        if phone_tokens != {"phone_hmac", "key_version"}:
-            fail(schema_path, "频控 HMAC alias 只能保存不可逆索引与版本")
-        continue
-    if phone_tokens and phone_tokens != {"phone_enc", "phone_hmac", "phone_mask", "key_version"}:
-        fail(schema_path, f"表 {table} 的手机号四列不完整: {sorted(phone_tokens)}")
+for violation in _domains.phone_table_errors(schema):
+    fail(schema_path, violation)
 
 if re.search(r"raw_vendor_log\s*\([^;]*\bpayload\s+JSONB", schema, flags=re.DOTALL):
     fail(schema_path, "raw_vendor_log 禁止明文 JSONB payload")

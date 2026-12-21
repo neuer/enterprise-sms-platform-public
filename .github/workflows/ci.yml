@@ -86,6 +86,7 @@ jobs:
           DEBUG: "1"
           AUTH_MOCK: "1"
           VENDOR_MOCK: "1"
+          CHANNEL_MOCK: "1"
         run: |
           bash scripts/local_test.sh prepare
           cd backend
@@ -138,10 +139,12 @@ jobs:
           ENVIRONMENT: "test"
           DEBUG: "1"
           VENDOR_MOCK: "1"
+          CHANNEL_MOCK: "1"
           AUTH_MOCK: "1"
         run: |
           cd backend
           uv run --locked python scripts_support/check_migration.py
+          uv run --locked python ../scripts/qingluan_baseline.py
           uv run --locked python ../scripts/check_contract.py ../openapi.yaml
 
   backend-unit:

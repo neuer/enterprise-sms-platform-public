@@ -82,10 +82,16 @@ def _run_helper(
     *,
     fail_mode: str = "",
     concurrency_barrier: bool = False,
+    image_prefix: str = "",
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
     fake_bin, log = _fake_docker(tmp_path)
     cache = tmp_path / "cache"
     environment = os.environ.copy()
+    for role in ("api", "web", "postgres", "redis"):
+        key = f"SMS_{role.upper()}_IMAGE"
+        environment.pop(key, None)
+        if image_prefix:
+            environment[key] = f"{image_prefix}-{role}:local"
     environment.update(
         {
             "PATH": f"{fake_bin}:{environment['PATH']}",
@@ -194,3 +200,13 @@ def test_failed_export_never_replaces_previous_cache(tmp_path: Path) -> None:
     assert (cache / "api" / "index.json").read_text(encoding="utf-8") == "old-cache\n"
     assert not (cache / "api.next").exists()
     assert log.read_text(encoding="utf-8").splitlines()[-1].startswith("buildx rm ")
+
+
+def test_disposable_builds_only_use_the_four_explicit_image_names(tmp_path: Path) -> None:
+    result, _cache, log = _run_helper(tmp_path, image_prefix="isolated-test")
+    assert result.returncode == 0, result.stderr
+    calls = _build_calls(log)
+    assert len(calls) == 4
+    assert all("sms-platform-" not in call for call in calls)
+    for role in ("api", "web", "postgres", "redis"):
+        assert sum(f"--tag isolated-test-{role}:local" in call for call in calls) == 1

@@ -189,24 +189,24 @@ stage_2(){
 }
 
 stage_3(){
-( cd backend && ENVIRONMENT=test DEBUG=1 VENDOR_MOCK=1 AUTH_MOCK=1 \
+( cd backend && ENVIRONMENT=test DEBUG=1 VENDOR_MOCK=1 CHANNEL_MOCK=1 AUTH_MOCK=1 \
     uv run --locked python scripts_support/check_migration.py )
 }
 
 stage_4(){
-( cd backend && ENVIRONMENT=test DEBUG=1 VENDOR_MOCK=1 AUTH_MOCK=1 \
+( cd backend && ENVIRONMENT=test DEBUG=1 VENDOR_MOCK=1 CHANNEL_MOCK=1 AUTH_MOCK=1 \
     uv run --locked python ../scripts/check_contract.py ../openapi.yaml )
 }
 
 stage_5(){
-compose down -v
+if [[ -z "${G2_DISPOSABLE_RUN:-}" ]]; then compose down -v; fi
 if [ -n "${G2_DOCKER_CACHE_DIR:-}" ]; then
   bash scripts/build_g2_images.sh
   compose up -d
 else
   compose up -d --build
 fi
-bash scripts/verify_redis_domains.sh
+REDIS_IMAGE="${SMS_REDIS_IMAGE:-sms-platform-redis:local}" bash scripts/verify_redis_domains.sh
 wait_api_ready
 metrics_gate
 compose exec -T api test ! -e /run/secrets/db_owner_password
@@ -236,8 +236,8 @@ frontend_gate
 
 stage_9(){
 # Data image role/AOF persistence smoke does not replace the Trivy release gate.
-POSTGRES_IMAGE=sms-platform-postgres:local \
-REDIS_IMAGE=sms-platform-redis:local \
+POSTGRES_IMAGE="${SMS_POSTGRES_IMAGE:-sms-platform-postgres:local}" \
+REDIS_IMAGE="${SMS_REDIS_IMAGE:-sms-platform-redis:local}" \
   bash scripts/verify_data_images.sh
 }
 
@@ -249,7 +249,16 @@ run_stage 3 "迁移一致性" stage_3
 run_stage 4 "完整契约一致性" stage_4
 fi
 
-cleanup(){ compose down -v; }
+# 新建专用项目时拒绝复用任何已有对象，退出前重新验证归属。
+if [[ -n "${G2_DISPOSABLE_RUN:-}" ]]; then
+  python3 scripts/g2_scope.py before
+fi
+cleanup(){
+  if [[ -n "${G2_DISPOSABLE_RUN:-}" ]]; then
+    python3 scripts/g2_scope.py after || return 1
+  fi
+  compose down -v
+}
 trap cleanup EXIT
 run_stage 5 "干净整栈拉起" stage_5
 run_stage 6 "运行态安全验收" stage_6

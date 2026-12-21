@@ -95,7 +95,7 @@ def test_g2_migration_check_uses_explicit_test_settings() -> None:
     normalized_stage = stage_three.replace("\\\n", " ")
 
     assert (
-        "DEBUG=1 VENDOR_MOCK=1 AUTH_MOCK=1 "
+        "DEBUG=1 VENDOR_MOCK=1 CHANNEL_MOCK=1 AUTH_MOCK=1 "
         "uv run --locked python scripts_support/check_migration.py"
     ) in " ".join(normalized_stage.split())
 
@@ -106,7 +106,7 @@ def test_g2_contract_check_uses_explicit_test_settings() -> None:
     normalized_stage = stage_four.replace("\\\n", " ")
 
     assert (
-        "DEBUG=1 VENDOR_MOCK=1 AUTH_MOCK=1 "
+        "DEBUG=1 VENDOR_MOCK=1 CHANNEL_MOCK=1 AUTH_MOCK=1 "
         "uv run --locked python ../scripts/check_contract.py ../openapi.yaml"
     ) in " ".join(normalized_stage.split())
 
@@ -671,8 +671,8 @@ def test_g2_runs_data_image_smoke_as_a_non_substitute_control_plane_check() -> N
 
     assert "verify_data_images.sh" in stage_nine
     assert "does not replace the Trivy release gate" in stage_nine
-    assert "POSTGRES_IMAGE=sms-platform-postgres:local" in stage_nine
-    assert "REDIS_IMAGE=sms-platform-redis:local" in stage_nine
+    assert 'POSTGRES_IMAGE="${SMS_POSTGRES_IMAGE:-sms-platform-postgres:local}"' in stage_nine
+    assert 'REDIS_IMAGE="${SMS_REDIS_IMAGE:-sms-platform-redis:local}"' in stage_nine
 
 
 def _write_fake_gate_tools(tmp_path: Path) -> Path:

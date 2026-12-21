@@ -1,0 +1,2 @@
+user channel_ctrl reset on ><channel_ctrl_secret> -@all +ping +time (~ch_rl:* +evalsha +zadd +zremrangebyscore +zcard +zrange +pexpire +pttl) (~ch_tok:* +get +set +del +pexpire +pttl) (~ch_script:v1 +get)
+user channel_loader reset on ><channel_loader_secret> -@all +ping +script|load (~ch_script:v1 +set +get)
