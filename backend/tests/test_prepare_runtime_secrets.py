@@ -207,6 +207,9 @@ def test_prepare_creates_service_specific_0400_copies(
         "redis_broker_callback_password",
         "redis_broker_beat_password",
         "redis_broker_dispatcher_password",
+        "redis_broker_channel_password",
+        "redis_control_channel_ctrl_password",
+        "redis_control_channel_loader_password",
         "redis_auth_password",
         "redis_control_password",
     }
@@ -229,6 +232,10 @@ def test_prepare_creates_service_specific_0400_copies(
     }
     assert {path.name for path in (current / "redis").iterdir()} == {
         "redis_broker_users.acl",
+        "redis_control_channel.acl",
+        "redis_auth_reload.acl",
+        "redis_control_reload.acl",
+        "redis_broker_reload.acl",
         "redis_broker_password",
         "redis_auth_password",
         "redis_control_password",
@@ -1041,7 +1048,7 @@ def test_broker_material_is_domain_separated_and_has_no_plaintext_in_acl(
     seed = b"synthetic-broker-seed-not-a-real-credential-0001"
     values = module.broker_runtime_material(seed)
     passwords = [values[f"redis_broker_{role}_password"] for role in module.BROKER_ROLES]
-    assert len(set(passwords)) == 6
+    assert len(set(passwords)) == 7
     assert all(len(value) == 64 for value in passwords)
     assert module.broker_runtime_material(seed + b"\r\n") == values
     assert module.broker_runtime_material(seed + b"2") != values

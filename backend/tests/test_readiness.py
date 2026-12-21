@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 import app.core.health as health
 from app.main import StartupConfigGate, create_app
+from app.notify import release
 from app.services.runtime_policy import DEFAULTS
 from app.settings import Settings
 from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
@@ -20,10 +21,11 @@ from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
 def _readiness_connection(*, now: datetime, partitions: set[str]) -> FakeConnection:
     return FakeConnection(
         [
+            FakeResult(row={"cnt": 1, "rev": release.OLD}),
             FakeResult(rows=[{"key": key, "value": value} for key, value in DEFAULTS.items()]),
             FakeResult(rows=[{"relname": name} for name in sorted(partitions)]),
         ],
-        scalar_values=("0033_correlation_audit_chain", now),
+        scalar_values=(now,),
     )
 
 
@@ -44,12 +46,15 @@ async def test_database_readiness_requires_migration_config_and_future_partition
         SimpleNamespace(
             database_url="postgresql+asyncpg://unused",
             readiness_future_months=3,
+            notify_flags=release.disabled_flags(),
+            notify_approved_flags=frozenset(),
+            is_production=False,
         ),
     )
 
     await health.DatabaseReadinessCheck(
         settings,
-        migration_head="0033_correlation_audit_chain",
+        migration_head=release.NEW,
     )()
 
 
@@ -72,13 +77,16 @@ async def test_database_readiness_fails_when_future_partition_is_missing(
         SimpleNamespace(
             database_url="postgresql+asyncpg://unused",
             readiness_future_months=3,
+            notify_flags=release.disabled_flags(),
+            notify_approved_flags=frozenset(),
+            is_production=False,
         ),
     )
 
     with pytest.raises(RuntimeError, match="partitions"):
         await health.DatabaseReadinessCheck(
             settings,
-            migration_head="0033_correlation_audit_chain",
+            migration_head=release.NEW,
         )()
 
 

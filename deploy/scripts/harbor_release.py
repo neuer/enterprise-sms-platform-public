@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import http.client
 import json
 import os
@@ -15,17 +16,20 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+from compatible_rolling import DockerRuntime, Instance, Pair, Rolling
 from harbor_registry import fetch, sha, verify_pair
 from release_contract import (
     DIGEST,
     HASH,
     REVISION,
     ROLES,
+    ROLLING,
     ReleaseError,
     check_image,
     control_digest,
     harbor_project,
     private_file,
+    require_rolling_pair,
     unique_keys,
 )
 from release_manager import (
@@ -129,6 +133,7 @@ class HarborRelease:
         self.etc = manager.environment_file.parent
         self.pending = self.root / "pending.json"
         self.wrapper = str(manager.platform_root / "deploy/sms-compose")
+        self.upstream = Path("/usr/local/share/sms-platform/runtime-upstreams")
 
     @property
     def project(self) -> str:
@@ -139,7 +144,7 @@ class HarborRelease:
             raise ReleaseError("invalid release digest")
         return self.root / "cache" / digest[7:]
 
-    def _load(self, digest: str) -> Document:
+    def _load(self, digest: str, *, legacy_control: str | None = None) -> Document:
         cache = self._cache(digest)
         result = verify_pair(
             self.project,
@@ -147,7 +152,7 @@ class HarborRelease:
             private_file(cache / "descriptor.json"),
             private_file(cache / "manifest.json"),
         )
-        if result["control_sha256"] != control_digest(self.m.platform_root):
+        if result["control_sha256"] != (legacy_control or control_digest(self.m.platform_root)):
             raise ReleaseError("host control files differ from release")
         return result
 
@@ -221,7 +226,7 @@ class HarborRelease:
             self._approval(
                 digest,
                 base["digest"] if base else None,
-                ("upgrade", "maintenance") if base else ("bootstrap",),
+                ("upgrade", "maintenance", ROLLING) if base else ("bootstrap",),
             )
             project = self.project
             descriptor, data = fetch(project, digest)
@@ -286,12 +291,58 @@ class HarborRelease:
             if lines != [f"{key}={doc['images'][role]}"]:
                 raise ReleaseError("active environment image reference mismatch")
 
+    def _windows(self, base: Document | None, doc: Document, approval: Document) -> Document | None:
+        """仅热切可承认独立 W/R 变更。批准摘要绑定旧控制面、目标及两份验收。"""
+        if approval["operation"] != ROLLING or not base:
+            return base
+        if base.get("windows", {}).get("digest") == doc["digest"]:
+            return base
+        if (
+            all(base["images"][role] == doc["images"][role] for role in ("web", "redis"))
+            and base["control_sha256"] == doc["control_sha256"]
+        ):
+            return base
+        raw = private_file(self.etc / "release-windows.json")
+        if hashlib.sha256(raw).hexdigest() != approval["evidence_sha256"]:
+            raise ReleaseError("W/R evidence digest mismatch")
+        windows = json.loads(raw, object_pairs_hook=unique_keys)
+        if not isinstance(windows, dict) or windows.get("digest") != doc["digest"]:
+            raise ReleaseError("unexpected W/R target")
+        return {**base, "windows": windows}
+
     def _known(self, state: Document) -> Document:
-        doc = self._load(state["digest"])
+        windows = state.get("windows")
+        prior = state.get("control_sha256") if windows else None
+        doc = self._load(state["digest"], legacy_control=prior)
         if any(doc[k] != state.get(k) for k in ("release_id", "images", "git_sha")):
             raise ReleaseError("release state does not match cached artifact")
         self._check_images(doc)
-        return doc
+        if not windows:
+            return doc
+        target = self._load(windows["digest"])
+        self._check_images(target)
+        expected = {
+            "from_digest": doc["digest"],
+            "digest": target["digest"],
+            "previous_control": doc["control_sha256"],
+            "control_sha256": target["control_sha256"],
+            "web_image_id": target["image_ids"]["web"],
+            "redis_image_id": target["image_ids"]["redis"],
+            "upstream": "api",
+            "sockets": "0600",
+            "aof": "verified",
+            "W": windows.get("W"),
+            "R": windows.get("R"),
+        }
+        if windows != expected or not all(
+            isinstance(windows.get(k), str) and HASH.fullmatch(windows[k]) for k in ("W", "R")
+        ):
+            raise ReleaseError("unverified W/R evidence")
+        # 不改写任何一个原始清单。随后仍逐个证明实际运行的容器和环境引用。
+        composite = dict(doc)
+        for key in ("images", "image_ids"):
+            composite[key] = {**doc[key], "web": target[key]["web"], "redis": target[key]["redis"]}
+        return composite
 
     def _baseline(self, base: Document | None) -> Document:
         binding: Document = {
@@ -332,6 +383,8 @@ class HarborRelease:
         if rev != doc["schema_revision"]:
             raise ReleaseError("current database does not match last success")
         binding.update(from_digest=doc["digest"], revision=rev, containers=self._running(doc))
+        if base.get("windows"):
+            binding["windows"] = base["windows"]
         return binding
 
     def _state(self, doc: Document, state: str, **extra: Any) -> Document:
@@ -367,18 +420,19 @@ class HarborRelease:
         prior = self.m._read_json(previous / "state.json")
         if prior and (prior.get("digest") != digest or prior.get("state") != "prepared"):
             raise ReleaseError("release ID is already in use")
-        binding = self._baseline(base)
         approval = self._approval(
             digest,
-            binding["from_digest"],
-            ("bootstrap",) if bootstrap else ("upgrade", "maintenance"),
+            base["digest"] if base else None,
+            ("bootstrap",) if bootstrap else ("upgrade", "maintenance", ROLLING),
         )
-        self._policy(doc, base, approval)
+        base = self._windows(base, doc, approval)
+        binding = self._baseline(base)
+        self._policy(doc, self._known(base) if base and base.get("windows") else base, approval)
         self._check_images(doc)
         if base:
             self._backup(base, approval)
         _atomic_write_json(previous / "manifest.json", doc)
-        return self._state(doc, "prepared", binding=binding)
+        return self._state(doc, "prepared", binding=binding, operation=approval["operation"])
 
     def _backup(self, base: Document, approval: Document) -> str:
         # 复用已持锁的只读状态入口，禁止在锁内等待另一个备份服务。
@@ -399,6 +453,9 @@ class HarborRelease:
 
     @staticmethod
     def _policy(doc: Document, base: Document | None, approval: Document) -> bool:
+        if approval.get("operation") == ROLLING:
+            require_rolling_pair(base, doc, approval)
+            return False
         if not base:
             return True
         if base["schema_revision"] not in doc["migration_revisions"]:
@@ -430,6 +487,8 @@ class HarborRelease:
         verify_entry(private_file(self.etc / "release-entry").decode("ascii").strip())
 
     def _apply(self, doc: Document, record: Document, *, migrate: bool) -> None:
+        if record.get("operation") == ROLLING:
+            raise ReleaseError("rolling cannot enter the stop-and-replace path")
         self._journal(record, "stopping_applications")
         if record["from_digest"]:
             self.m._compose("db-lifecycle", "release-stop")
@@ -447,6 +506,55 @@ class HarborRelease:
         self.m._compose("up", "-d", "--no-deps", *APP_SERVICES)
         self._journal(record, "verifying")
         self._verify(doc, record["unchanged_data"])
+
+    def _rolling(self, doc: Document, base: Document, record: Document) -> Document:
+        """兼容路径单独收敛。旧端回切或中断时不得进入停服式兜底。"""
+        prior = self._known(base)
+        require_rolling_pair(prior, doc, {"rollback_compatible": record["rollback_compatible"]})
+        if (
+            record["from_digest"] != prior["digest"]
+            or record["digest"] != doc["digest"]
+            or self._revision() != prior["schema_revision"]
+        ):
+            raise ReleaseError("rolling baseline changed")
+        ids = record["unchanged_data"]
+        pair = Pair(
+            doc["digest"],
+            Instance(ids["api"], prior["image_ids"]["api"]),
+            doc["image_ids"]["api"],
+            Instance(ids["web"], prior["image_ids"]["web"]),
+        )
+        refs = {item["image_ids"]["api"]: item["images"]["api"] for item in (prior, doc)}
+        runtime = DockerRuntime(
+            "sms-platform",
+            _run,
+            lambda: self.m._compose("rolling-api-next", refs[pair.target], pair.operation),
+            lambda image: self.m._roll_primary(refs[image]),
+        )
+
+        def save(state: dict[str, str]) -> None:
+            record["rolling"] = state
+            self._journal(record, "unit_a_" + state["stage"])
+
+        state = dict(record.get("rolling", {}))
+        unit = Rolling(self.upstream, runtime, pair, state, save)
+        try:
+            unit.run()
+        except ReleaseError:
+            if state.get("stage") == "rolled_back":
+                self.m._update_env_images(prior["images"])
+                self._verify(prior, ids)
+                self._state(doc, "rolled_back", snapshot_id=record.get("snapshot_id"))
+                self._clear()
+            raise
+        # 同版本发布的其余消费者顺序交接，不替换数据容器及 Web。
+        for service in APP_SERVICES:
+            if service not in ("api", "web"):
+                self._journal(record, "handoff_" + service)
+                self.m._compose("up", "-d", "--no-deps", service)
+        self._journal(record, "rolling_verify")
+        self._verify(doc, ids)
+        return self._finish(doc, base, record)
 
     def _finish(self, doc: Document, base: Document | None, record: Document) -> Document:
         self._journal(record, "committing")
@@ -472,12 +580,18 @@ class HarborRelease:
         base = self._current()
         if (action == "bootstrap") != (base is None) or (base and base["digest"] == doc["digest"]):
             raise ReleaseError("invalid current release for this operation")
+        actions = ("upgrade", "maintenance", ROLLING) if action == "upgrade" else (action,)
+        approval = self._approval(doc["digest"], base["digest"] if base else None, actions)
+        base = self._windows(base, doc, approval)
         binding = self._baseline(base)
         if action != "rollback" and binding != target["binding"]:
             raise ReleaseError("active baseline drifted after preparation")
-        actions = ("upgrade", "maintenance") if action == "upgrade" else (action,)
-        approval = self._approval(doc["digest"], binding["from_digest"], actions)
-        maintenance = self._policy(doc, base, approval)
+        if action != "rollback" and (
+            (target.get("operation") == ROLLING) != (approval["operation"] == ROLLING)
+        ):
+            raise ReleaseError("rolling approval changed since preparation")
+        effective = self._known(base) if base and base.get("windows") else base
+        maintenance = self._policy(doc, effective, approval)
         if action == "rollback" and not approval["rollback_compatible"]:
             raise ReleaseError("rollback compatibility is unconfirmed")
         snapshot = self._backup(base, approval) if base else None
@@ -486,6 +600,7 @@ class HarborRelease:
             "digest": doc["digest"],
             "release_id": release_id,
             "operation": approval["operation"],
+            "rollback_compatible": approval["rollback_compatible"],
             "evidence_sha256": approval["evidence_sha256"],
             "snapshot_id": snapshot,
             "unchanged_data": {} if maintenance else binding["containers"],
@@ -496,9 +611,15 @@ class HarborRelease:
             raise ReleaseError("approval changed during preflight")
         if sha(private_file(self.m.environment_file)) != binding["env_sha256"]:
             raise ReleaseError("active settings changed during preflight")
+        if base and base.get("windows") and approval["operation"] == ROLLING:
+            _atomic_write_json(self.m.current_path, base)
         self._journal(record, "starting")
         if action != "rollback":
             self._state(doc, "activating")
+        if record["operation"] == ROLLING:
+            if not base:
+                raise ReleaseError("previous release required")
+            return self._rolling(doc, base, record)
         prior = private_file(self.m.environment_file)
         try:
             self._apply(doc, record, migrate=maintenance)
@@ -555,6 +676,14 @@ class HarborRelease:
         ):
             raise ReleaseError("incompatible recovery requires a separate data recovery decision")
         pending["evidence_sha256"] = approval["evidence_sha256"]
+        if pending["operation"] == ROLLING:
+            if not base or doc["digest"] != pending["digest"]:
+                raise ReleaseError("resume the exact rolling candidate")
+            if base["digest"] == doc["digest"] and pending["phase"] == "committing":
+                self._verify(doc, pending["unchanged_data"])
+                self._clear()
+                return base
+            return self._rolling(doc, base, pending)
         # 只恢复应用。数据服务尚未就绪时留在维护状态，不自动替换数据引擎。
         self._apply(doc, pending, migrate=False)
         if doc["digest"] == pending["from_digest"] and pending["operation"] != "rollback":

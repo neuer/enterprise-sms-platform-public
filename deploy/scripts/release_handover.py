@@ -588,12 +588,18 @@ class Handover:
 
     @contextmanager
     def guard_start(self) -> Iterator[None]:
-        """探针或登记失败时尽力停应用，保留数据服务和中断记录。"""
+        """本入口独占旧版交接。在线滚动中断禁止经此路径停应用。"""
+        require(
+            not (legacy.STORE / "pending.json").exists()
+            and not (legacy.STORE / "pending.json").is_symlink(),
+            "rolling_or_release_pending",
+        )
         try:
             yield
         except Exception:
             _verify_held_lock(legacy.RUNTIME, self.fd)
             require(control_digest(legacy.ROOT) == self.doc["control_sha256"], "untrusted_checkout")
+            absent(legacy.STORE / "pending.json")
             self.manager._compose("db-lifecycle", "release-stop")
             raise
 

@@ -113,6 +113,7 @@ services:
     cpus: 1
     secrets:
       - { source: redis_broker_server_password, target: redis_broker_password }
+      - { source: redis_broker_reload_acl, target: redis_reload.acl }
       - { source: redis_broker_users_acl, target: redis_broker_users.acl }
     volumes: [redisdata:/data]
     tmpfs:
@@ -139,6 +140,7 @@ services:
     cpus: 0.5
     secrets:
       - { source: redis_auth_server_password, target: redis_auth_password }
+      - { source: redis_auth_reload_acl, target: redis_reload.acl }
     volumes: [redisauthdata:/data]
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=16m,uid=999,gid=1000,mode=0700
@@ -164,6 +166,8 @@ services:
     cpus: 0.5
     secrets:
       - { source: redis_control_server_password, target: redis_control_password }
+      - { source: redis_control_reload_acl, target: redis_reload.acl }
+      - { source: redis_control_channel_acl, target: redis_control_channel.acl }
     volumes: [rediscontroldata:/data]
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=16m,uid=999,gid=1000,mode=0700
@@ -445,11 +449,12 @@ services:
     cpus: 1
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=32m,uid=101,gid=101,mode=0700
-      # 与 Nginx API 并发预算对齐：16*1MiB < 64MiB。
+      # 与 Nginx API 并发预算对齐：16*1MiB + 16*64KiB < 64MiB。
       - /tmp/client_temp:rw,noexec,nosuid,nodev,size=64m,uid=101,gid=101,mode=0700
     volumes:
       # 受信 TLS 终结器部署合同由 sms-compose 在 up 前渲染；禁止运行时再人工覆盖。
       - ${SMS_TRUSTED_PROXY_CONF:-/usr/local/share/sms-platform/trusted-proxies.conf}:/etc/nginx/trusted-proxies.conf:ro
+      - ${SMS_UPSTREAM_DIR:-/usr/local/share/sms-platform/runtime-upstreams}:/etc/nginx/runtime-upstreams:ro
     ports: ["${WEB_BIND_IP:-127.0.0.1}:${WEB_PORT:-18080}:8080"] # 明文 HTTP 上游；生产只允许本机或显式批准的 TLS 终结器访问
     depends_on:
       api: { condition: service_healthy }
@@ -462,7 +467,7 @@ services:
       retries: 12
       start_period: 10s
     restart: unless-stopped
-    # nginx.conf 约定：/ → 青鸾单一前端；/api/ → http://api:8000
+    # nginx.conf 约定：/ → 青鸾单一前端，健康检查及接口 → sms_active
 
 volumes:
   pgdata:
@@ -555,6 +560,14 @@ secrets:
     file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/redis/redis_auth_password
   redis_control_server_password:
     file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/redis/redis_control_password
+  redis_broker_reload_acl:
+    file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/redis/redis_broker_reload.acl
+  redis_control_reload_acl:
+    file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/redis/redis_control_reload.acl
+  redis_auth_reload_acl:
+    file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/redis/redis_auth_reload.acl
+  redis_control_channel_acl:
+    file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/redis/redis_control_channel.acl
   redis_broker_users_acl:
     file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/redis/redis_broker_users.acl
   redis_broker_realtime_client_password:

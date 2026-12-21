@@ -146,6 +146,11 @@ def _https_request(
 def _gateway(project: str) -> str:
     """读取 web 容器默认路由网关（宿主→容器发布端口的实际源地址）。"""
 
+    if os.environ.get("G2_DISPOSABLE_RUN"):
+        from g2_loopback import ingress_address
+
+        return ingress_address(project)
+
     output = subprocess.check_output(
         ["docker", "exec", f"{project}-web-1", "cat", "/proc/net/route"],
         text=True,

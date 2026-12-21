@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
 import re
 import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 
 def check_environment(env: Mapping[str, str]) -> tuple[str, str]:
@@ -73,5 +75,114 @@ def verify(phase: str, env: Mapping[str, str]) -> None:
             raise ValueError(f"unowned {kind}")
 
 
+def validate_topology(conf: dict[str, Any], project: str, run: str, env: Mapping[str, str]) -> None:
+    """只在内存核对 Compose 展开结果。不能将渲染后的配置输出到测试日志。"""
+    root = Path(env["SMS_RUNTIME_ROOT"]).resolve()
+    public = Path(__file__).resolve().parents[1] / "deploy"
+    allowed_bind = {
+        public / x for x in ("auth-policy", "initdb/01-create-app-role.sh", "provision-db-roles.sh")
+    }
+    if conf.get("name") != project or set(conf["networks"]) != {"ingress", "default"}:
+        raise ValueError("unexpected Compose topology")
+    for section in ("volumes", "networks", "services"):
+        for name, item in conf[section].items():
+            if item.get("external") or item.get("labels", {}).get("org.sms.g2.run") != run:
+                raise ValueError("external or unowned Compose resource")
+            if section != "services" and item.get("name") != project + "_" + name:
+                raise ValueError("unscoped volume or network")
+            if section == "networks" and item.get("internal") is not True:
+                raise ValueError("external network route")
+    images = {f"{project}-{k}:local" for k in ("api", "web", "postgres", "redis")}
+    ports = []
+    for service in conf["services"].values():
+        if service["image"] not in images or service.get("network_mode"):
+            raise ValueError("unexpected service image or host network")
+        for port in service.get("ports", []):
+            if port.get("host_ip") != "127.0.0.1":
+                raise ValueError("nonlocal listener")
+            ports.append(str(port["published"]))
+        for mount in service.get("volumes", []):
+            source = mount["source"]
+            if mount["type"] == "volume" and source in conf["volumes"]:
+                continue
+            location = Path(source).resolve()
+            if mount["type"] != "bind" or not (
+                (location in allowed_bind and mount.get("read_only") is True)
+                or (run in location.parts and location.is_relative_to(root.parent))
+            ):
+                raise ValueError("unowned mount")
+    if sorted(ports) != sorted(env[k] for k in ("API_PORT", "WEB_PORT", "MOCK_VENDOR_PORT")):
+        raise ValueError("unexpected port mapping")
+    for secret in conf["secrets"].values():
+        if secret.get("external") or not Path(secret["file"]).resolve().is_relative_to(root):
+            raise ValueError("unowned secret path")
+    required = {
+        "ENVIRONMENT": "development",
+        "VENDOR_MOCK": "1",
+        "AUTH_MOCK": "1",
+        "DEBUG": "1",
+        "VENDOR_BASE_URL": "http://mock-vendor:9028",
+    }
+    environment = conf["services"]["api"]["environment"]
+    if (
+        any(environment.get(k) != v for k, v in required.items())
+        or environment.get("CHANNEL_MOCK", "1") != "1"
+    ):
+        raise ValueError("unexpected runtime mode")
+
+
+def preflight(env: Mapping[str, str]) -> None:
+    """禁止无标签同名旧资源和旧镜像，执行前检查真实渲染结果。"""
+    project, run = check_environment(env)
+    root = Path(__file__).resolve().parents[1]
+    for kind in ("network", "volume", "container"):
+        extra = ["--all"] if kind == "container" else []
+        pattern = "{{.Names}}" if kind == "container" else "{{.Name}}"
+        names = subprocess.check_output(
+            ["docker", kind, "ls", *extra, "--format", pattern], text=True
+        )
+        if any(n.startswith((project + "_", project + "-")) for n in names.splitlines()):
+            raise ValueError("preexisting named resource")
+    for role in ("api", "web", "postgres", "redis"):
+        tag = env["SMS_" + role.upper() + "_IMAGE"]
+        if subprocess.check_output(["docker", "image", "ls", "-q", tag], text=True).strip():
+            owner = subprocess.check_output(
+                [
+                    "docker",
+                    "image",
+                    "inspect",
+                    "--format",
+                    '{{index .Config.Labels "org.sms.g2.run"}}',
+                    tag,
+                ],
+                text=True,
+            ).strip()
+            if owner != run:
+                raise ValueError("unowned image")
+    result = subprocess.check_output(
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(root / ".env"),
+            "-f",
+            str(root / "deploy/docker-compose.yml"),
+            "-f",
+            str(root / "deploy/docker-compose.development-api.yml"),
+            "config",
+            "--format",
+            "json",
+        ],
+        env={
+            **env,
+            "COMPOSE_PROFILES": "dev",
+            "SMS_RUNTIME_SECRETS_DIR": str(Path(env["SMS_RUNTIME_ROOT"]) / "current"),
+        },
+    )
+    validate_topology(json.loads(result), project, run, env)
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "before":
+        preflight(os.environ)
     verify(sys.argv[1], os.environ)

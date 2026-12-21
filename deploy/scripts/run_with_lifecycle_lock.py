@@ -156,6 +156,7 @@ def _parse_run_args() -> argparse.Namespace:
             "release",
             "host-lifecycle",
             "db-lifecycle",
+            "rolling-api-next",
             "probe-workers",
             "probe-web-readyz",
         ),

@@ -12,9 +12,12 @@ from pathlib import Path
 from typing import Literal, Self
 from urllib.parse import quote, urlsplit
 
-from pydantic import model_validator
+from pydantic import Field, StrictBool, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
+
+from app.notify.release import NEW, access_mode, disabled_flags
+from app.request_credentials import connection_credentials
 
 # 与 raw_spill.capture_reservation_bytes 对齐：固定 64KiB 内部帧合同。
 # 不得 import raw_spill（raw_spill → crypto → settings 会成环）。
@@ -85,12 +88,17 @@ def read_secret_file(path: str | Path) -> str:
     """读取单个 secret，仅移除文件末尾的换行符且不泄露内容。"""
 
     secret_path = Path(path)
+    values = connection_credentials(secret_path)
+    if values is not None and secret_path in values:
+        return values[secret_path]
     try:
         value = secret_path.read_text(encoding="utf-8").rstrip("\r\n")
     except (OSError, UnicodeError) as exc:
         raise RuntimeError(f"secret file unavailable: {secret_path}") from exc
     if not value:
         raise RuntimeError(f"secret file is empty: {secret_path}")
+    if values is not None:
+        values[secret_path] = value
     return value
 
 
@@ -158,6 +166,8 @@ class Settings(BaseSettings):
     db_beat_statement_timeout_ms: int = 10_000
     db_metrics_statement_timeout_ms: int = 2_000
     db_background_statement_timeout_ms: int = 30_000
+    notify_flags: dict[str, StrictBool] = Field(default_factory=disabled_flags)
+    notify_approved_flags: frozenset[str] = frozenset()
     readiness_timeout_seconds: float = 2.0
     readiness_queue_timeout_seconds: float = 0.1
     readiness_max_concurrency: int = 2
@@ -246,6 +256,7 @@ class Settings(BaseSettings):
         """按固定顺序校验运行边界；任一领域不合法即拒绝启动。"""
 
         self._validate_runtime_mode()
+        access_mode(NEW, self.notify_flags, self.notify_approved_flags, self.is_production)
         self._validate_mounted_files()
         self._validate_vendor_origins()
         self._validate_redis_endpoints()
@@ -824,6 +835,7 @@ def reject_unknown_runtime_environment(environ: Mapping[str, str]) -> None:
         "DB_",
         "REDIS_",
         "READINESS_",
+        "NOTIFY_",
         "METRICS_",
         "IMPORT_",
         "EXPORT_",

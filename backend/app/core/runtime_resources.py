@@ -29,6 +29,7 @@ from app.core.audit_context import (
 from app.core.auth.principal_context import current_audit_principal
 from app.core.correlation import current_correlation_id
 from app.core.redis_eval import RedisArg, RedisEval
+from app.request_connections import borrow
 
 if TYPE_CHECKING:
     from app.settings import Settings
@@ -133,14 +134,20 @@ class ManagedAsyncEngine:
     def pool(self) -> Pool:
         return self._engine.pool
 
-    def connect(self) -> _MeasuredConnectionContext:
-        return _MeasuredConnectionContext(
-            self._engine.connect(),
-            self.component,
-        )
+    @property
+    def accept_role(self)->bool:
+        return self._engine.url.username=="sms_accept"
 
-    def begin(self) -> _MeasuredConnectionContext:
-        return _MeasuredConnectionContext(self._engine.begin(), self.component)
+    def checkout(self,write:bool)->_MeasuredConnectionContext:
+        """每次实际新借连接均使用既有预检、资源预算和获取计量。"""
+        return _MeasuredConnectionContext(
+            self._engine.begin() if write else self._engine.connect(), self.component)
+
+    def connect(self)->AbstractAsyncContextManager[AsyncConnection]:
+        return borrow(self,False)
+
+    def begin(self)->AbstractAsyncContextManager[AsyncConnection]:
+        return borrow(self,True)
 
     async def close(self) -> None:
         await self._engine.dispose()

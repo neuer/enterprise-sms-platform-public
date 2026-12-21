@@ -127,9 +127,9 @@ sudo /usr/local/sbin/sms-compose config --quiet
 ## Broker 职责凭据（第二批安全加固）
 
 canonical inventory 保持 26 件；`redis_broker_password` 仅作为宿主/Redis 服务端派生根种子，
-不再进入 backend。`prepare_runtime_secrets.py` 每次准备/轮换生成六件独立运行密码：
+不再进入 backend。`prepare_runtime_secrets.py` 每次准备/轮换生成七件独立运行密码：
 `redis_broker_realtime_password`、`redis_broker_report_password`、`redis_broker_bulk_password`、
-`redis_broker_callback_password`、`redis_broker_beat_password`、`redis_broker_dispatcher_password`。
+`redis_broker_callback_password`、`redis_broker_beat_password`、`redis_broker_dispatcher_password`、`redis_broker_channel_password`。
 各容器只挂载其职责对应的一件，容器内兼容 target 仍为 `/run/secrets/redis_broker_password`。
 不得将根种子、派生值或 ACL 密码哈希打印到日志、工单或 API。
 
@@ -145,3 +145,12 @@ canonical inventory 保持 26 件；`redis_broker_password` 仅作为宿主/Redi
 数据加密和 HMAC 密钥。一次性签名私钥只供旧端封包。新端仅在
 `catalog-enroll` 和 `catalog-import` 一次性容器中只读挂载验签公钥、临时包密钥、批次、摘要及密文。
 源库运行密钥、业务 Key 和厂商凭据均不进入迁移包。禁止把临时目录加入运行凭据、备份、日志或交付材料。
+
+### D132 Redis 增量
+
+原 26 个基础槽位不改名。`redis_control_channel_loader_password` 与
+`redis_control_channel_ctrl_password` 由宿主组合 Broker 和 Control 文件分域派生，
+以 UID 10001、0400 单独交付给一次性预载作业及通道消费者。Redis 只接收
+`redis_control_channel.acl` 和各域的 `redis_<domain>_reload.acl` 验证摘要。
+`maintenance/redis_<domain>_reload_key` 只交给宿主受控入口，禁止挂载。
+更换任一域根密码应整体重核三域的热载激活凭据，按 [Redis 维护流程](redis-ha.md) 执行。

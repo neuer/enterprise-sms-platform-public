@@ -8,11 +8,12 @@ from typing import Literal
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 API_JSON_BODY_LIMIT = 1 * 1024 * 1024
+NOTIFY_BODY_LIMIT = 65536
 HEALTH_BODY_LIMIT = 1024
 HEALTH_PATHS = frozenset({"/livez", "/readyz", "/healthz"})
 NO_BODY_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
-BodyPolicy = Literal["no_body", "json_1mib"]
+BodyPolicy = Literal["no_body", "json_1mib", "notify_64kib"]
 
 def body_policy_for(path: str, method: str) -> BodyPolicy:
     """未声明的读路由默认禁止 body，其余写入共用 1 MiB 上限。"""
@@ -20,6 +21,8 @@ def body_policy_for(path: str, method: str) -> BodyPolicy:
     selected = method.upper()
     if path in HEALTH_PATHS or selected in NO_BODY_METHODS or selected == "DELETE":
         return "no_body"
+    if path == "/mcp" or path.startswith("/api/v2/"):
+        return "notify_64kib"
     return "json_1mib"
 
 
@@ -29,6 +32,8 @@ def body_limit_for(path: str, method: str) -> int:
     policy = body_policy_for(path, method)
     if policy == "no_body":
         return 0
+    if policy == "notify_64kib":
+        return NOTIFY_BODY_LIMIT
     return API_JSON_BODY_LIMIT
 
 
@@ -83,6 +88,21 @@ async def _send_payload_too_large(send: Send, method: str = "POST") -> None:
         message="请求体超过上限",
         method=method,
     )
+
+
+async def read_notify_body(receive: Receive) -> bytes | None:
+    """按实际字节累计，超限在进入 ASGI 应用前返回，避免内部处理器先写入 500。"""
+    data = bytearray()
+    while True:
+        message = await receive()
+        if message["type"] != "http.request":
+            return None
+        chunk = message.get("body", b"")
+        if len(data) + len(chunk) > NOTIFY_BODY_LIMIT:
+            raise RequestBodyTooLarge
+        data.extend(chunk)
+        if not message.get("more_body", False):
+            return bytes(data)
 
 
 class RequestBodyLimitMiddleware:
@@ -182,6 +202,40 @@ class RequestBodyLimitMiddleware:
             if length > limit:
                 await _send_payload_too_large(send, method)
                 return
+
+        if limit == NOTIFY_BODY_LIMIT:
+            if declared is not None and (
+                transfer or not declared.isascii() or not declared.isdecimal()
+                or len(declared) > 20
+                or sum(k.lower() == b"content-length" for k, _ in scope["headers"]) != 1
+            ):
+                await _send_error(
+                    send, status=400, code="INVALID_PARAM", message="请求长度无效", method=method,
+                )
+                return
+            try:
+                body = await read_notify_body(receive)
+            except RequestBodyTooLarge:
+                await _send_payload_too_large(send, method)
+                return
+            if body is None:
+                return
+            if declared is not None and len(body) != int(declared):
+                await _send_error(
+                    send, status=400, code="INVALID_PARAM", message="请求长度不符", method=method,
+                )
+                return
+            pending = True
+
+            async def buffered_receive() -> Message:
+                nonlocal pending
+                if pending:
+                    pending = False
+                    return {"type": "http.request", "body": body, "more_body": False}
+                return await receive()
+
+            await self.app(scope, buffered_receive, send)
+            return
 
         received = 0
         started = False

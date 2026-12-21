@@ -71,6 +71,9 @@ build_image(){
     --build-arg "SCHEMA_REVISION=$schema_revision"
     --cache-to "type=local,dest=$next,mode=max"
   )
+  if [[ -n "${G2_DISPOSABLE_RUN:-}" ]]; then
+    common+=(--label "org.sms.g2.run=$G2_DISPOSABLE_RUN")
+  fi
   if [ "${G2_COLD_BUILD:-0}" = 1 ]; then
     common+=(--no-cache --pull)
   fi

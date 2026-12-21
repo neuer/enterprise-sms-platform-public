@@ -420,8 +420,16 @@ def test_nginx_serves_spa_and_proxies_api() -> None:
     assert "proxy_read_timeout 3s;" in health_block
     assert "location /api/" in config
     assert "/api/v1/web/messages/import" not in config
-    assert config.count("proxy_pass http://api:8000;") == 2
-    assert "proxy_pass http://api:8000/;" not in config
+    loopback, public = config.split("listen 8080;", 1)
+    assert "listen 127.0.0.1:18081;" in loopback
+    assert "X-Sms-Route $upstream_addr;" in loopback
+    assert "X-Sms-Route" not in public
+    assert loopback.count("proxy_pass http://sms_active;") == 1
+    assert public.count("proxy_pass http://sms_active;") == 4
+    assert "proxy_pass http://sms_active/;" not in config
+    assert "proxy_pass http://sms_active;" in health_block
+    assert read_repo_text("deploy/runtime-upstreams/active-api.conf") == "server api:8000;\n"
+    assert "proxy_pass http://api:8000" not in config
 
 
 def test_nginx_bounds_pre_authentication_body_storage() -> None:

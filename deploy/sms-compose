@@ -41,7 +41,7 @@ SOURCE_SECRETS_OVERRIDE_WAS_SET=0
 [[ ${SMS_SOURCE_SECRETS_ROOT+x} ]] && SOURCE_SECRETS_OVERRIDE_WAS_SET=1
 PATH_OVERRIDE_WAS_SET=0
 # 旧版目录覆盖项仍须拒绝，避免透传给旧发布或恢复工具。
-for NAME in SMS_AUTH_POLICY_DIR SMS_SECURITY_REPORT_CONTROL_DIR SMS_SECURITY_REPORT_CONFIG_DIR SMS_SECURITY_REPORT_NGINX_DIR; do
+for NAME in SMS_UPSTREAM_DIR SMS_AUTH_POLICY_DIR SMS_SECURITY_REPORT_CONTROL_DIR SMS_SECURITY_REPORT_CONFIG_DIR SMS_SECURITY_REPORT_NGINX_DIR; do
   [[ ${!NAME+x} ]] && PATH_OVERRIDE_WAS_SET=1
 done
 RELEASE_INTERNAL_ACTIVE=0
@@ -198,7 +198,7 @@ configure_compose_topology() {
   [[ "$(file_metadata "$env_file")" == "$expected_meta" ]] || { echo "sms-compose: production platform environment must be mode 0600" >&2; return 1; }
 
   while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "$line" =~ ^[[:space:]]*(COMPOSE_FILE|COMPOSE_PROJECT_NAME|SMS_AUTH_POLICY_DIR|SMS_SECURITY_REPORT_CONTROL_DIR|SMS_SECURITY_REPORT_CONFIG_DIR|SMS_SECURITY_REPORT_NGINX_DIR)[[:space:]]*= ]]; then
+    if [[ "$line" =~ ^[[:space:]]*(COMPOSE_FILE|COMPOSE_PROJECT_NAME|SMS_UPSTREAM_DIR|SMS_AUTH_POLICY_DIR|SMS_SECURITY_REPORT_CONTROL_DIR|SMS_SECURITY_REPORT_CONFIG_DIR|SMS_SECURITY_REPORT_NGINX_DIR)[[:space:]]*= ]]; then
       echo "sms-compose: production Compose topology overrides are forbidden" >&2
       return 1
     fi
@@ -476,6 +476,12 @@ start_stack() {
   fi
   "${CONTROL_PYTHON[@]}" "$ROOT/deploy/scripts/render_trusted_proxy_conf.py" \
     --mode "$tls_mode" --cidrs "$proxy_cidrs" --output "$proxy_conf"
+  if [[ "$SECRETS_MODE" == production && "$PRODUCTION_SMOKE" != 1 ]]; then
+    export SMS_UPSTREAM_DIR=/usr/local/share/sms-platform/runtime-upstreams
+  else
+    export SMS_UPSTREAM_DIR="${SMS_UPSTREAM_DIR:-$(dirname -- "$proxy_conf")/runtime-upstreams}"
+  fi
+  "${CONTROL_PYTHON[@]}" "$ROOT/deploy/scripts/api_upstream.py" "$SMS_UPSTREAM_DIR"
   "${COMPOSE[@]}" config --quiet
   if harbor_production && [[ "$RELEASE_INTERNAL_ACTIVE" != 1 ]]; then
     start_verified_stack "$@"
@@ -806,6 +812,11 @@ run_locked_operation() {
         "${CONTROL_PYTHON[@]}" "$HOST_PYTHON_PREFLIGHT" lifecycle >&2 || return $?
       fi
       SMS_LIFECYCLE_LOCKED=1 SMS_LIFECYCLE_LOCK_FD="$lock_fd" "${CONTROL_PYTHON[@]}" "$LIFECYCLE_MANAGER" --root "$ROOT" "$1" ;;
+    rolling-api-next)
+      [[ "$SECRETS_MODE" == production && "$RELEASE_INTERNAL_ACTIVE" == 1 && $# -eq 2 ]] || return 2
+      validate_production_launch release || return 1
+      current_runtime_target >/dev/null || return 1
+      "${CONTROL_PYTHON[@]}" "$ROOT/deploy/scripts/rolling_service.py" "$@" "${COMPOSE[@]}" ;;
     db-lifecycle) run_db_lifecycle_op "$@" ;;
     probe-workers) [[ $# -eq 0 ]] || return 2; run_worker_probes ;;
     probe-web-readyz) [[ $# -eq 0 ]] || return 2; run_web_readyz_probe ;;
@@ -872,6 +883,9 @@ case "$ACTION" in
   host-lifecycle)
     [[ "$SECRETS_MODE" == production && $# -eq 1 && "$1" =~ ^(backup|drill|restore-drill|status|backup-status)$ ]] || { usage; exit 2; }
     run_with_lifecycle_lock host-lifecycle "$1" ;;
+  rolling-api-next)
+    [[ "$RELEASE_INTERNAL_ACTIVE" == 1 && "$SECRETS_MODE" == production && $# -eq 2 ]] || exit 2
+    run_with_lifecycle_lock rolling-api-next "$@" ;;
   db-lifecycle)
     [[ "$SECRETS_MODE" != production || ( "${SMS_LIFECYCLE_LOCKED:-}" == 1 && "${SMS_LIFECYCLE_LOCK_FD:-}" =~ ^[0-9]+$ ) ]] || { usage; exit 2; }
     run_with_lifecycle_lock db-lifecycle "$@" ;;

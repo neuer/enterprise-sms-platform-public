@@ -713,7 +713,10 @@ def test_shell_prepare_with_real_lock_and_offline_activation(tmp_path: Path) -> 
     from tests.test_sms_compose_script import _run, _setup_sandbox_root, _write_exec
 
     project, env, log = _setup_sandbox_root(tmp_path, prod=True)
-    for leaf in ("harbor_registry.py", "harbor_release.py", "release_contract.py"):
+    for leaf in (
+        "harbor_registry.py", "harbor_release.py", "release_contract.py",
+        "compatible_rolling.py", "rolling_service.py",
+    ):
         shutil.copy2(ROOT / "deploy/scripts" / leaf, project / "deploy/scripts" / leaf)
     for leaf in ("deploy/provision-db-roles.sh", "deploy/initdb/01-create-app-role.sh"):
         (project / leaf).parent.mkdir(exist_ok=True)
@@ -987,3 +990,127 @@ def test_promotion_fails_before_registry_access_on_failed_attestation(
         )
     assert "docker" not in calls and "oras" not in calls
     assert not (tmp_path / "evidence/manifest.json").exists()
+
+def test_rolling_is_disjoint_from_ordinary_stop_path(machine: Machine) -> None:
+    before = machine.env.read_bytes()
+    with pytest.raises(ReleaseError, match="stop-and-replace"):
+        machine.host._apply({}, {"operation": "compatible_rolling"}, migrate=False)
+    assert machine.env.read_bytes() == before
+    p = {"images": dict(api="one", web="web", postgres="pg", redis="redis"),
+         "schema_revision": contract.PRE_NOTIFY}
+    target = {
+        **p, "images": {**p["images"], "api": "two"},
+        "migration_revisions": [contract.PRE_NOTIFY],
+    }
+    approval = {"operation": contract.ROLLING, "rollback_compatible": True}
+    assert machine.host._policy(target, p, approval) is False
+    with pytest.raises(ReleaseError):
+        machine.host._policy(target, p, {**approval, "rollback_compatible": False})
+
+
+@pytest.mark.parametrize("fault", ("none","503","reentry","mismatch"))
+def test_approved_rolling_activation_binds_windows_and_runtime(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch, fault: str,
+) -> None:
+    """经过 Harbor 预拉取、授权、离线切换、回退和持久化恢复的同一入口。"""
+    import hashlib
+    from collections.abc import Callable
+
+    from api_upstream import bootstrap, read_slot
+
+    machine.revision = contract.PRE_NOTIFY
+    old = release(1, rev=machine.revision)
+    new = release(2, rev=machine.revision)
+    before = machine.add(old)
+    machine.approve(before, "bootstrap")
+    machine.call("prefetch", digest=before)
+    machine.call("bootstrap", digest=before, confirm_empty_host=True)
+    machine.calls.clear()
+    goal = machine.add(new)
+    evidence = json.dumps({
+        "from_digest": before, "digest": goal, "previous_control":CONTROL,
+        "control_sha256":CONTROL, "web_image_id":new["images"]["web"]["image_id"],
+        "redis_image_id":new["images"]["redis"]["image_id"],
+        "upstream":"api", "sockets":"0600", "aof":"verified", "W":"a"*64,"R":"b"*64,
+    })
+    store(machine.env.parent/"release-windows.json",evidence)
+    machine.approve(goal,contract.ROLLING,evidence_sha256=hashlib.sha256(evidence.encode()).hexdigest())
+    machine.call("prefetch", digest=goal)
+    machine.m._update_env_images({"web":new["images"]["web"]["ref"]})
+    machine.host.upstream=machine.root/"proxy"
+    bootstrap(machine.host.upstream)
+    prepared=machine.call("prepare",digest=goal)
+    if fault=="mismatch":
+        store(machine.env.parent/"release-windows.json",evidence+" ")
+        with pytest.raises(ReleaseError,match="evidence"):
+            machine.call("activate",release_id=prepared["release_id"])
+        assert not machine.host.pending.exists()
+        return
+    actions: list[str]=[]
+    slots={
+        "api":host.Instance(sha(b"api")[7:],old["images"]["api"]["image_id"]),
+        "web":host.Instance(sha(b"web")[7:],new["images"]["web"]["image_id"]),
+    }
+
+    class Live:
+        def __init__(self, project: str, call: object, start: Callable[[],None],
+                     primary: Callable[[str],None]) -> None:
+            self.boot,self.recreate = start, primary
+
+        def current(self,slot: str) -> host.Instance | None:
+            return slots.get(slot)
+
+        def ready(self,slot: str, *, warmup: bool=False) -> None:
+            if slot=="api-next" and fault=="503":
+                raise ReleaseError("503")
+
+        def start(self) -> None:
+            self.boot()
+            slots["api-next"]=host.Instance("c"*64,new["images"]["api"]["image_id"],goal)
+
+        def primary(self,image_id: str) -> None:
+            self.recreate(image_id)
+            slots["api"]=host.Instance("d"*64,image_id)
+
+        def validate(self, slot: str) -> None:
+            assert read_slot(machine.host.upstream) == slot
+            actions.append("test")
+
+        def reload(self) -> str:
+            if not actions.count("reload") and fault=="reentry":
+                actions.append("reload")
+                raise KeyboardInterrupt
+            actions.append("reload")
+            return "17"
+
+        def drain(self,workers: str) -> None:
+            actions.append("drain")
+
+        def routed(self,slot: str) -> None:
+            assert read_slot(machine.host.upstream)==slot
+            actions.append("200:"+slot)
+
+        def remove(self,cid: str) -> None:
+            assert slots.pop("api-next").cid==cid
+            actions.append("removed")
+
+    monkeypatch.setattr(host,"DockerRuntime", Live)
+    rid = prepared["release_id"]
+    if fault=="reentry":
+        with pytest.raises(KeyboardInterrupt):
+            machine.call("activate",release_id=rid)
+        pending=machine.call("recover")
+        assert pending["pending"]["rolling"]["stage"]=="reloading"
+        machine.approve(goal,"recover")
+        machine.call("recover",release_id=rid)
+    elif fault=="503":
+        with pytest.raises(ReleaseError,match="previous release restored"):
+            machine.call("activate",release_id=rid)
+        assert "200:api-next" not in actions
+    else:
+        machine.call("activate",release_id=rid)
+    assert not any("release-stop" in cmd or "migrate" in cmd for cmd in machine.calls)
+    assert not machine.host.pending.exists()
+    assert actions[-1]=="removed"
+    assert machine.call("status")["runtime_verified"]
+    assert machine.call("status")["current"]["digest"]==(before if fault=="503" else goal)

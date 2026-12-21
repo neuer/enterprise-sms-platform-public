@@ -10,7 +10,22 @@ cd "$ROOT"
 image="${REDIS_IMAGE:-sms-platform-redis:local}"
 docker image inspect "$image" >/dev/null
 
-suffix="$(date +%s)-$$"
+suffix="$(python3 -c 'import secrets; print(secrets.token_hex(12))')"
+umask 077
+scratch="$(mktemp -d)"
+owner="org.sms.redis.probe=$suffix"
+
+owns() {
+  docker "$1" inspect "$2" --format "$3" 2>/dev/null | grep -qxF "$suffix"
+}
+
+owns_container() {
+  owns container "$1" '{{index .Config.Labels "org.sms.redis.probe"}}'
+}
+
+owns_volume() {
+  owns volume "$1" '{{index .Labels "org.sms.redis.probe"}}'
+}
 domains=(broker auth control)
 containers=()
 volumes=()
@@ -19,24 +34,28 @@ cleanup() {
   local status=$?
   trap - EXIT
   set +e
-  if [[ "$status" -ne 0 ]]; then
-    local container
-    for container in "${containers[@]}"; do
-      docker logs "$container" >&2 2>/dev/null || true
-    done
-  fi
-  if [[ "${#containers[@]}" -gt 0 ]]; then
-    docker rm -f "${containers[@]}" >/dev/null 2>&1 || true
-  fi
-  if [[ "${#volumes[@]}" -gt 0 ]]; then
-    docker volume rm -f "${volumes[@]}" >/dev/null 2>&1 || true
-  fi
+  local resource
+  for resource in "${containers[@]}"; do
+    if owns_container "$resource"; then
+      docker rm -f "$resource" >/dev/null || status=1
+    else
+      status=1
+    fi
+  done
+  for resource in "${volumes[@]}"; do
+    if owns_volume "$resource"; then
+      docker volume rm "$resource" >/dev/null || status=1
+    else
+      status=1
+    fi
+  done
+  rm -rf "$scratch"
   exit "$status"
 }
 trap cleanup EXIT
 
 password_for() {
-  printf 'redis-domain-probe-%s-%s-0123456789' "$1" "$suffix"
+  cat "$scratch/redis_${1}_password"
 }
 
 client_password_for() {
@@ -80,47 +99,44 @@ forbidden_key_for() {
   esac
 }
 
+python3 -B scripts/verify_channel_redis.py prepare "$scratch" "$suffix"
 for domain in "${domains[@]}"; do
   container="$(container_for "$domain")"
   secret_volume="${container}-secrets"
   data_volume="${container}-data"
-  containers+=("$container")
-  volumes+=("$secret_volume" "$data_volume")
-  docker volume create "$secret_volume" >/dev/null
-  docker volume create "$data_volume" >/dev/null
-  password="$(password_for "$domain")"
-  printf '%s\n' "$password" | docker run --rm -i \
-    --user 0:0 \
-    --entrypoint sh \
-    --mount "type=volume,source=${secret_volume},target=/run/secrets" \
-    "$image" -ec "
-      umask 077
-      cat > /run/secrets/redis_${domain}_password
-      chown 999:1000 /run/secrets/redis_${domain}_password
-      chmod 0400 /run/secrets/redis_${domain}_password
-    "
+  ! docker container inspect "$container" >/dev/null 2>&1 || exit 1
+  for volume in "$secret_volume" "$data_volume"; do
+    ! docker volume inspect "$volume" >/dev/null 2>&1 || exit 1
+    docker volume create --label "$owner" "$volume" >/dev/null
+    owns_volume "$volume"
+    volumes+=("$volume")
+  done
+  names=("redis_${domain}_password" "redis_${domain}_reload.acl")
   if [[ "$domain" == broker ]]; then
-    password_for broker | python3 -c '
-import sys
-sys.path.insert(0, sys.argv[1])
-from prepare_runtime_secrets import broker_runtime_material, BROKER_ACL_NAME
-sys.stdout.buffer.write(broker_runtime_material(sys.stdin.buffer.read())[BROKER_ACL_NAME])
-' "$ROOT/deploy/scripts" | docker run --rm -i \
-      --user 0:0 --entrypoint sh \
+    names+=(redis_broker_users.acl)
+  elif [[ "$domain" == control ]]; then
+    names+=(redis_control_channel.acl)
+  fi
+  for name in "${names[@]}"; do
+    target="$name"
+    if [[ "$name" == *_reload.acl ]]; then target=redis_reload.acl; fi
+    docker run --pull=never --rm -i --network none --label "$owner" --user 0:0 --entrypoint sh \
       --mount "type=volume,source=${secret_volume},target=/run/secrets" \
       "$image" -ec '
         umask 077
-        cat > /run/secrets/redis_broker_users.acl
-        chown 999:1000 /run/secrets/redis_broker_users.acl
-        chmod 0400 /run/secrets/redis_broker_users.acl
-      '
-  fi
-  docker run -d \
+        cat > "/run/secrets/$1"
+        chown 999:1000 "/run/secrets/$1"
+        chmod 0400 "/run/secrets/$1"
+      ' -- "$target" <"$scratch/$name"
+  done
+  docker run --pull=never --network none --label "$owner" -d \
     --name "$container" \
     --mount "type=volume,source=${secret_volume},target=/run/secrets,readonly" \
     --mount "type=volume,source=${data_volume},target=/data" \
     --tmpfs /run/redis:rw,noexec,nosuid,nodev,size=1m,uid=999,gid=1000,mode=0700 \
     "$image" "$domain" >/dev/null
+  owns_container "$container"
+  containers+=("$container")
 done
 
 for domain in "${domains[@]}"; do
@@ -216,12 +232,14 @@ for domain in "${domains[@]}"; do
   fi
 done
 
+python3 -B scripts/verify_channel_redis.py before "$scratch" "$suffix"
 for domain in "${domains[@]}"; do
   container="$(container_for "$domain")"
   password="$(client_password_for "$domain")"
   username="$(username_for "$domain")"
   allowed_key="$(allowed_key_for "$domain")"
   marker="isolated-${domain}"
+  owns_container "$container"
   docker restart "$container" >/dev/null
   for _ in $(seq 1 30); do
     if docker exec "$container" redis-domain-healthcheck "$domain"; then
@@ -262,6 +280,7 @@ for domain in "${domains[@]}"; do
   done
 done
 
+python3 -B scripts/verify_channel_redis.py after "$scratch" "$suffix"
 for source_domain in "${domains[@]}"; do
   password="$(client_password_for "$source_domain")"
   for target_domain in "${domains[@]}"; do

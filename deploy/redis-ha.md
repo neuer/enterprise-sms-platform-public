@@ -135,7 +135,7 @@ Celery 事件广播；数据库业务心跳不受影响。没有 `realtime*` 这
 投递；不得给 realtime 追加 bulk 写权限来兼容旧恢复路径。
 
 `redis_broker_password` 为高熵 canonical 根种子，只供宿主准备器和 Redis 服务端。准备器按
-`HMAC-SHA256(seed, "sms-platform:broker-acl:v1:<role>")` 派生六个客户端密码，分别进入独立
+`HMAC-SHA256(seed, "sms-platform:broker-acl:v1:<role>")` 派生七个客户端密码，分别进入独立
 只读挂载；backend 不再生成根种子副本。服务端 `redis_broker_users.acl` 只包含密码哈希。
 原用户名 `sms_broker` 仅保留受限 PING/LLEN/EVAL 队列长度监测，旧应用不能用它消费或投递。
 **首次启用前必须轮换 canonical 根种子**，不能从可能已经暴露的旧共享密码派生新角色。
@@ -281,3 +281,25 @@ routing key；探测前后继续核验容器身份、镜像和健康状态。未
 探测不读取或修改业务数据库，不调用厂商，不使用 Celery 结果订阅；响应仅包含固定运行
 元数据及随机挑战，使用本职责 `result:<role>:` 命名空间，30 秒过期，并在客户端退出时
 清理。它是发布时的消费可用性验证，不替代日常任务心跳和外部监控。
+
+## D132 三域维护与恢复
+
+首次启用管理 Socket 需要独立维护窗 R。三个实例各有独立的只在容器内可见的
+`/run/redis/admin.sock`（0600）。仅宿主准备器组合三域高熵文件生成按域隔离的
+激活凭据，存放在 `current/maintenance` 下，禁止作为 Compose secret 或环境变量传入常驻容器。
+Redis 只挂载该域的验证摘要。受锁的维护进程经标准输入将激活凭据交给
+`redis-acl-apply active` 或 `redis-acl-apply rollback`，仅向本机 Socket 认证。
+激活用户只可执行 ACL LOAD。工具备份生效文件，建立单次维护身份，原子替换
+`/run/redis/users.acl` 并热载，再验证临时身份已失效。校验失败时恢复原件并复载。
+若发现遗留 `.acl-lock` 或无法证实恢复，应保持通道关闭，复核实际 ACL、文件与在役代次，
+不能凭上次退出码继续。维护账号不得用于常驻健康检查。
+
+仅 dispatcher 可写 channel 队列与 binding。消费者只读队列与 binding，只能管理自己的未确认和
+结果键。beat 仍仅有旧四队列的生产权。回切时实例启动模式与活动 ACL 均要设为
+`rollback`，保持禁止登录的 default 回放权限，直至归档与安全重写已核准完成。
+任何新增键已落 AOF 后不得退回缺少回放规则的旧 Redis 镜像。托管 Redis 由获批管理面提供同等隔离。
+
+控制域重启后即便 `ch_script:v1` 正确，脚本缓存仍可能为空。worker 遇到 NOSCRIPT、标记失配、
+响应异常或整个控制步骤超 200ms 均停止新增外呼。由专职 loader 先设置重建标记并加载固定脚本，
+控制身份根据 PostgreSQL 最近 60 秒的尝试重建滑窗，仅重建成功后发布并复核脚本标识。
+三个域使用 `scripts/verify_redis_domains.sh` 在无外网的一次性实例复核热载、拒绝矩阵与 AOF。

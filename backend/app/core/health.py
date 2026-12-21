@@ -27,6 +27,7 @@ from app.core.auth.session_policy_sync import (
 )
 from app.core.bounded_executor import run_bounded
 from app.core.runtime_resources import database_engine, redis_client
+from app.notify import release
 from app.services.crypto import CryptoService
 from app.services.runtime_policy import DEFAULTS, RuntimePolicy
 from app.services.sensitive_config import AlertCredentialCipher
@@ -92,11 +93,21 @@ class DatabaseReadinessCheck:
     async def __call__(self) -> None:
         engine = database_engine(self.settings.database_url, component="api")
         async with engine.connect() as connection:
-            actual_head = await connection.scalar(
-                text("SELECT version_num FROM alembic_version")
-            )
-            if actual_head != self.migration_head:
-                raise RuntimeError("database migration is not ready")
+            row = (await connection.execute(text(release.HEAD_QUERY))).mappings().one()
+            revision = release.unique_revision(row["cnt"], row["rev"])
+            if self.migration_head not in (release.OLD, release.NEW):
+                raise RuntimeError("application migration head is invalid")
+            try:
+                release.access_mode(
+                    revision,
+                    self.settings.notify_flags,
+                    self.settings.notify_approved_flags,
+                    self.settings.is_production,
+                )
+            except ValueError as exc:
+                raise RuntimeError("notification release is not ready") from exc
+            if revision == release.NEW:
+                await release.verify_foundation(connection)
 
             config_result = await connection.execute(
                 text("SELECT key,value FROM sys_config")

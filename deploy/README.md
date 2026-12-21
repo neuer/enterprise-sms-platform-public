@@ -340,6 +340,8 @@ SMS_SECRETS_MODE=development SMS_DOCKER_ACCESS=authenticated \
 2. 比对运行容器与 `image_ids`，检查 Web 就绪和四组队列。记录环境差异、候选身份、验收人、时间，以及迁移兼容、浏览器、账本、恢复和回退等适用结果。列明未覆盖项及原因，必要证据缺失时暂停发布。
 3. 宿主或存储专项演练仍须满足对应环境要求。生产快照恢复仅在[一次性空白隔离恢复机](backup-restore.md)执行。这些要求与是否配置应用预生产机无关。
 
+D132 的 `compatible_rolling` 分支另见[兼容发布和恢复](../docs/d132/compatible-rollout.md)。
+
 生产使用 `/etc/sms-platform/platform.env`。同目录由宿主管理方安装三个 root 拥有的 0600 普通文件，不放进仓库。`harbor-project` 由主机独立限定仓库和项目。`release-entry` 仅一行受信任 HTTPS 业务域名的完整 `/readyz` URL。`release-approval.json` 由批准的变更单生成，示例中的占位符须替换为实际值。
 
 ```json

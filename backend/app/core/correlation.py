@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Generator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from uuid import UUID, uuid4
 
-from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.datastructures import MutableHeaders
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.auth.principal_context import audit_principal_scope
+from app.request_credentials import request_credentials
 
 REQUEST_ID_HEADER = "X-Request-ID"
 TASK_HEADER = "correlation_id"
@@ -74,17 +75,28 @@ def correlation_headers() -> dict[str, str]:
     return {TASK_HEADER: str(correlation_id)}
 
 
-class CorrelationIdMiddleware(BaseHTTPMiddleware):
-    """为每个 HTTP 请求建立关联上下文，并在响应头回传同一 ID。"""
+class CorrelationIdMiddleware:
+    """在原 ASGI 任务内建立审计上下文，流式响应不复制消息或开子任务。"""
 
-    async def dispatch(
-        self,
-        request: Request,
-        call_next: Callable[[Request], Awaitable[Response]],
-    ) -> Response:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope)
         requested = parse_correlation_id(request.headers.get(REQUEST_ID_HEADER))
-        with audit_principal_scope(), correlation_scope(requested) as correlation_id:
+        with (
+            audit_principal_scope(),
+            correlation_scope(requested) as correlation_id,
+            request_credentials(),
+        ):
             request.state.correlation_id = correlation_id
-            response = await call_next(request)
-            response.headers[REQUEST_ID_HEADER] = str(correlation_id)
-            return response
+
+            async def respond(message: Message) -> None:
+                if message["type"] == "http.response.start":
+                    MutableHeaders(scope=message)[REQUEST_ID_HEADER] = str(correlation_id)
+                await send(message)
+
+            await self.app(scope, receive, respond)

@@ -262,6 +262,15 @@ class ReleaseManager:
         _atomic_write(self.environment_file, ("\n".join(out) + "\n").encode("utf-8"))
         return prev
 
+    def _roll_primary(self, ref: str) -> None:
+        """只替换已从 Nginx 排空的 API。失败保留当前候选，交发布日志恢复。"""
+        if self.mode != "production" or not re.fullmatch(
+            r"[a-z0-9._:/-]+@sha256:[a-f0-9]{64}", ref
+        ):
+            raise ReleaseError("invalid rolling image")
+        self._update_env_images({"api": ref})
+        self._compose("up", "-d", "--no-deps", "api")
+
     def _compose(self, *args: str) -> None:
         self.compose_runner([str(self.platform_root / "deploy" / "sms-compose"), *args])
 

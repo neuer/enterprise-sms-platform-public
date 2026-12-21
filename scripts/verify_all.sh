@@ -206,6 +206,15 @@ if [ -n "${G2_DOCKER_CACHE_DIR:-}" ]; then
 else
   compose up -d --build
 fi
+if [[ -n "${G2_DISPOSABLE_RUN:-}" ]]; then
+  : > "$link_dir/start"
+  for _ in $(seq 1 120); do
+    [[ ! -e "$link_dir/ready" ]] || break
+    kill -0 "$link_pid" || return 1
+    sleep 1
+  done
+  [[ -e "$link_dir/ready" ]] || return 1
+fi
 REDIS_IMAGE="${SMS_REDIS_IMAGE:-sms-platform-redis:local}" bash scripts/verify_redis_domains.sh
 wait_api_ready
 metrics_gate
@@ -252,12 +261,21 @@ fi
 # 新建专用项目时拒绝复用任何已有对象，退出前重新验证归属。
 if [[ -n "${G2_DISPOSABLE_RUN:-}" ]]; then
   python3 scripts/g2_scope.py before
+  link_dir="$(mktemp -d "${TMPDIR:-/tmp}/g2-link.XXXXXXXX")"
+  python3 -B scripts/g2_loopback.py host "$link_dir" &
+  link_pid=$!
 fi
 cleanup(){
+  local link_status=0
   if [[ -n "${G2_DISPOSABLE_RUN:-}" ]]; then
+    : > "$link_dir/stop"
+    wait "$link_pid" || link_status=$?
+    rm -f -- "$link_dir/start" "$link_dir/stop" "$link_dir/ready"
+    rmdir "$link_dir"
     python3 scripts/g2_scope.py after || return 1
   fi
   compose down -v
+  return "$link_status"
 }
 trap cleanup EXIT
 run_stage 5 "干净整栈拉起" stage_5

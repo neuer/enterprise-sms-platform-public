@@ -128,10 +128,7 @@ def build_acceptance_events(rps: int, seconds: int) -> list[LoadEvent]:
 def build_mixed_events(seconds: int) -> list[LoadEvent]:
     if seconds < 1:
         raise ValueError("mixed duration must be positive")
-    return [
-        LoadEvent(s * 4 + k, s + k * 0.25, "verify" if k == 0 else "notice")
-        for s in range(seconds) for k in range(4)
-    ]
+    return [LoadEvent(i, i / 4, "notice" if i % 4 else "verify") for i in range(seconds * 4)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -313,13 +310,17 @@ class PerformanceSuite:
             raise PerformanceFailure(f"PERF-01 API acceptance returned HTTP {resp.status}")
         return _obj(resp.data, "PERF-01"), self.clock() - t0
 
+    @staticmethod
+    def scheduled_app(event: LoadEvent) -> str:
+        """默认沿用 seed-dev 两个应用，扩展采集器可指定其它等限额主体。"""
+        return "app-iam" if event.kind == "verify" else "app-oa"
+
     def _phase_one(self) -> tuple[int, float]:
         sched = (datetime.now(UTC) + timedelta(days=2)).isoformat()
-        apps = {"verify": "app-iam", "notice": "app-oa"}
         texts = {"verify": "验证码123456", "notice": "性能通知"}
 
         def accept(ev: LoadEvent) -> float:
-            app, phone = apps[ev.kind], self._phone(1, ev.index)
+            app, phone = self.scheduled_app(ev), self._phone(1, ev.index)
             data, elapsed = self._send(app, ev.kind, phone, texts[ev.kind], ev.index, sched)
             bno = data.get("batch_no")
             if data.get("status") != "scheduled" or not isinstance(bno, str) or not bno:

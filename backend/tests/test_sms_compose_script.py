@@ -25,6 +25,7 @@ def _setup_sandbox_root(tmp_path: Path, *, prod: bool = False) -> tuple[Path, di
     proj = tmp_path / "platform"
     (proj / "deploy" / "scripts").mkdir(parents=True)
     (proj / "scripts").mkdir(parents=True)
+    shutil.copy2(ROOT / "deploy/scripts/api_upstream.py", proj / "deploy/scripts")
     shutil.copy2(WRAPPER, proj / "deploy" / "sms-compose")
     shutil.copy2(LOCK_RUNNER, proj / "deploy" / "scripts" / "run_with_lifecycle_lock.py")
     shutil.copy2(

@@ -106,7 +106,10 @@ async def enqueue_outbox(
             ON CONFLICT(dedup_key) DO UPDATE
               SET dedup_key=outbox_event.dedup_key
             RETURNING id,event_type,aggregate_type,aggregate_id,
-              task_name,queue,args,max_attempts,correlation_id
+              task_name,queue,args,max_attempts,correlation_id,
+              CASE WHEN event_type IN ('batch.ready','chunk.ready')
+                         AND next_attempt_at <= now()
+                   THEN pg_catalog.pg_notify('sms_outbox_ready','') END AS wake_hint
             """
         ),
         {
@@ -173,18 +176,20 @@ async def enqueue_send_ready(
             records = []
             for spec in group:
                 validate_spec(spec)
-                records.append({
-                    "id": str(uuid4()),
-                    "correlation_id": str(spec.correlation_id or current_correlation_id()),
-                    "dedup_key": spec.dedup_key,
-                    "event_type": spec.event_type,
-                    "aggregate_type": spec.aggregate_type,
-                    "aggregate_id": spec.aggregate_id,
-                    "task_name": spec.task_name,
-                    "queue": spec.queue,
-                    "args": spec.args,
-                    "max_attempts": spec.max_attempts,
-                })
+                records.append(
+                    {
+                        "id": str(uuid4()),
+                        "correlation_id": str(spec.correlation_id or current_correlation_id()),
+                        "dedup_key": spec.dedup_key,
+                        "event_type": spec.event_type,
+                        "aggregate_type": spec.aggregate_type,
+                        "aggregate_id": spec.aggregate_id,
+                        "task_name": spec.task_name,
+                        "queue": spec.queue,
+                        "args": spec.args,
+                        "max_attempts": spec.max_attempts,
+                    }
+                )
             result = await connection.execute(
                 text("""
                     INSERT INTO outbox_event (

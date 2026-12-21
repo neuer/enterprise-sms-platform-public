@@ -77,7 +77,22 @@ BROKER_ROLES: Final[tuple[str, ...]] = (
     "callback",
     "beat",
     "dispatcher",
+    "channel",
 )
+# 旧的 26 个权威槽位与键环格式保持不变。D132 有独立的增量与派生清单。
+NOTIFY_SOURCE_SLOTS: Final[frozenset[str]] = frozenset({
+    "db_channel_password", "host_intent_verify_pubkeys", "api_host_ingress_private_key",
+    "channel_endpoint_public_key", "channel_endpoint_private_key",
+    "notify_credential_pepper", "notify_plan_binding_key", "notify_cursor_key",
+    "channel_wecom_credentials", "channel_smtp_credentials",
+})
+CONTROL_ACL_NAME: Final = "redis_control_channel.acl"
+CONTROL_DERIVED_SLOTS: Final = frozenset({
+    "redis_control_channel_ctrl_password", "redis_control_channel_loader_password",
+})
+REDIS_DOMAINS: Final = ("auth", "control", "broker")
+RELOAD_HASH_FILES: Final = frozenset(f"redis_{name}_reload.acl" for name in REDIS_DOMAINS)
+RELOAD_HOST_FILES: Final = frozenset(f"redis_{name}_reload_key" for name in REDIS_DOMAINS)
 BROKER_DERIVED_SLOTS: Final[frozenset[str]] = frozenset(
     f"redis_broker_{role}_password" for role in BROKER_ROLES
 )

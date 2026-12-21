@@ -60,7 +60,8 @@ PRODUCTION_SECRETS = (
 )
 COMPOSE_DIRECT_REDIS_SECRETS = {"redis_tls_server_key"}
 COMPOSE_INTERNAL_SECRET_ALIASES = (
-    {"migrate_audit_context_key", "redis_broker_users_acl"}
+    {"migrate_audit_context_key", "redis_broker_users_acl", "redis_control_channel_acl"}
+    | {f"redis_{domain}_reload_acl" for domain in ("broker", "auth", "control")}
     | {f"migrate_audit_system_{scope}_context_key" for scope in _AUDIT_SYSTEM_SCOPES}
     | {f"postgres_db_{role}_password" for role in _DB_ROLES}
     | {f"redis_{domain}_server_password" for domain in ("broker", "auth", "control")}
@@ -168,7 +169,8 @@ def test_compose_and_secret_runbook_cover_exact_production_secrets() -> None:
     assert {Path(item["file"]).name for item in compose_secrets.values()} == (
         PRODUCTION_SECRETS
         | {f"redis_broker_{role}_password" for role in _BROKER_ROLES}
-        | {"redis_broker_users.acl"}
+        | {"redis_broker_users.acl", "redis_control_channel.acl"}
+        | {f"redis_{domain}_reload.acl" for domain in ("broker", "auth", "control")}
     )
 
     secrets_doc = (DEPLOY / "secrets.md").read_text(encoding="utf-8")

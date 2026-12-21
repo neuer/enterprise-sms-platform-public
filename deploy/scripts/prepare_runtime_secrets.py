@@ -44,6 +44,8 @@ from secret_primitives import (  # noqa: E402
     BROKER_ROLES,
     BROKER_ROOT_SLOT,
     CANONICAL_SLOTS,
+    CONTROL_ACL_NAME,
+    CONTROL_DERIVED_SLOTS,
     DB_ROLE_SLOTS,
     DEV_ONLY_SLOTS,
     GENERATION_NAME_PATTERN,
@@ -51,7 +53,10 @@ from secret_primitives import (  # noqa: E402
     PKCS8_PEM_BEGIN,
     PKCS8_PEM_END,
     REDIS_ACL_SLOTS,
+    REDIS_DOMAINS,
     REDIS_PEM_SLOT,
+    RELOAD_HASH_FILES,
+    RELOAD_HOST_FILES,
     SERVICE_PASSWORD_PATTERN,
     VENDOR_REVOCATION_TOMBSTONE,
     VENDOR_SLOTS,
@@ -75,7 +80,9 @@ VENDOR_SECRET_NAMES = frozenset(item for item in VENDOR_SLOTS)
 DATABASE_PASSWORD_NAMES = tuple(item for item in DB_ROLE_SLOTS)
 REDIS_PASSWORD_NAMES = tuple(item for item in REDIS_ACL_SLOTS)
 BROKER_DERIVED_SECRET_NAMES = frozenset(item for item in BROKER_DERIVED_SLOTS)
-BACKEND_SECRET_NAMES = (CANONICAL_SECRET_NAMES | BROKER_DERIVED_SECRET_NAMES) - {
+BACKEND_SECRET_NAMES = (
+    CANONICAL_SECRET_NAMES | BROKER_DERIVED_SECRET_NAMES | CONTROL_DERIVED_SLOTS
+) - {
     "db_owner_password",
     REDIS_PEM_SLOT,
     BROKER_ROOT_SLOT,
@@ -85,6 +92,8 @@ MIGRATE_SECRET_NAMES = frozenset({"db_owner_password", *AUDIT_SLOTS})
 REDIS_SECRET_NAMES = frozenset(
     {
         BROKER_ACL_NAME,
+        CONTROL_ACL_NAME,
+        *RELOAD_HASH_FILES,
         *REDIS_PASSWORD_NAMES,
         REDIS_PEM_SLOT,
     }
@@ -97,6 +106,7 @@ _SERVICE_SECRET_NAMES = {
     "postgres": POSTGRES_SECRET_NAMES,
     "migrate": MIGRATE_SECRET_NAMES,
     "redis": REDIS_SECRET_NAMES,
+    "maintenance": RELOAD_HOST_FILES,
 }
 
 __all__ = [
@@ -552,7 +562,17 @@ def broker_runtime_material(seed: bytes) -> dict[str, bytes]:
             + " resetkeys resetchannels -@all "
             + common
         )
-        if role in queues:
+        if role == "channel":
+            # 消费者不能回写队列。恢复由 PG Outbox 的 dispatcher 重新投递。
+            lines.append(
+                prefix + " (~channel +brpop +rpop +lpop +llen +exists) "
+                "(~_kombu.binding.channel +smembers +exists) "
+                "(~unacked:channel ~unacked_index:channel ~unacked_mutex:channel "
+                "~result:channel:* &result:channel:* +hset +hget +hdel +hgetall +hkeys "
+                "+zadd +zrem +zrange +zrevrangebyscore +get +set +exists +del +pexpire "
+                "+expire +watch +unwatch +setex +publish +subscribe +unsubscribe)"
+            )
+        elif role in queues:
             queue = queues[role]
             key_rules = (
                 f"~{queue} ~_kombu.binding.{queue} "
@@ -562,8 +582,11 @@ def broker_runtime_material(seed: bytes) -> dict[str, bytes]:
             lines.append(prefix + " " + key_rules + " " + consumer_commands)
         else:
             # 调度器和 Outbox 只写队列，不读取消息、结果或任何消费者的 unacked。
-            enqueue = " ".join("~" + name for name in queue_names)
-            bindings = " ".join("~_kombu.binding." + name for name in queue_names)
+            if role not in {"beat", "dispatcher"}:
+                raise RuntimeSecretsError("unregistered broker producer")
+            targets = (*queue_names, "channel") if role == "dispatcher" else queue_names
+            enqueue = " ".join("~" + name for name in targets)
+            bindings = " ".join("~_kombu.binding." + name for name in targets)
             lines.append(
                 prefix
                 + f" ({enqueue} +lpush +llen +exists) "
@@ -582,6 +605,48 @@ def broker_runtime_material(seed: bytes) -> dict[str, bytes]:
     return values
 
 
+def control_runtime_material(broker: bytes, control: bytes) -> dict[str, bytes]:
+    """隔离派生预载和执行凭据。仅持任一域根文件均不足以生成身份。"""
+    broker, control = (item.rstrip(b"\r\n") for item in (broker, control))
+    if any(SERVICE_PASSWORD_PATTERN.fullmatch(value) is None for value in (broker, control)):
+        raise RuntimeSecretsError("control seed has invalid format")
+    result: dict[str, bytes] = {}
+
+    def derive(role: str) -> str:
+        message = b"sms-platform:control-acl:v1:" + role.encode() + b":" + control
+        key = hmac.digest(broker, message, "sha256").hex().encode()
+        result[f"redis_control_{role}_password"] = key
+        return hashlib.sha256(key).hexdigest()  # codeql[py/weak-sensitive-data-hashing]
+
+    ctrl, loader = derive("channel_ctrl"), derive("channel_loader")
+    result[CONTROL_ACL_NAME] = (
+        f"user channel_ctrl reset on #{ctrl} -@all +ping +time "
+        "(~ch_rl:* +evalsha +zadd +zremrangebyscore +zcard +zrange +pexpire +pttl) "
+        "(~ch_tok:* +get +set +del +pexpire +pttl) (~ch_script:v1 +get)\n"
+        f"user channel_loader reset on #{loader} -@all +ping +script|load "
+        "(~ch_script:v1 +set +get)\n"
+    ).encode("ascii")
+    return result
+
+
+def maintenance_material(values: dict[str, bytes]) -> dict[str, bytes]:
+    """仅在宿主组合三域根，原凭据重制副本时在役实例仍可热载。"""
+    seeds = [values[f"redis_{d}_password"].rstrip(b"\r\n") for d in REDIS_DOMAINS]
+    if any(SERVICE_PASSWORD_PATTERN.fullmatch(item) is None for item in seeds):
+        raise RuntimeSecretsError("invalid maintenance seed")
+    secret = hmac.digest(seeds[0], b"\0".join(seeds[1:]), "sha256")
+    result: dict[str, bytes] = {}
+    for domain in REDIS_DOMAINS:
+        message = f"sms-platform:acl-activate:v1:{domain}".encode("ascii")
+        key = hmac.digest(secret, message, "sha256").hex().encode("ascii")
+        digest = hashlib.sha256(key).hexdigest()  # codeql[py/weak-sensitive-data-hashing]
+        result[f"redis_{domain}_reload_key"] = key
+        result[f"redis_{domain}_reload.acl"] = (
+            f"user sms_acl_bootstrap reset on #{digest} -@all +acl|load\n".encode("ascii")
+        )
+    return result
+
+
 def _materialize_generation(
     *,
     runtime_root: Path,
@@ -591,7 +656,13 @@ def _materialize_generation(
     redis_tls_public_metadata: bytes | None = None,
     redis_tls_public_metadata_owner: tuple[int, int] = (0, 0),
 ) -> None:
-    values = {**values, **broker_runtime_material(values[BROKER_ROOT_SLOT])}
+    values = {
+        **values,
+        **broker_runtime_material(values[BROKER_ROOT_SLOT]),
+        **control_runtime_material(values[BROKER_ROOT_SLOT], values["redis_control_password"]),
+        **maintenance_material(values),
+    }
+    owners = {**owners, "maintenance": (os.geteuid(), os.getegid())}
     generations_root = runtime_root / "generations"
     _ensure_directory(generations_root, 0o700, "generation root")
     old_target = relative_current_target(runtime_root)

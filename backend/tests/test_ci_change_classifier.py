@@ -274,6 +274,12 @@ def test_dependency_image_and_release_changes_select_security_gate(path: str) ->
         "deploy/scripts/release_manager.py",
         "deploy/scripts/legacy_handover.py",
         "deploy/scripts/release_handover.py",
+        "deploy/scripts/api_upstream.py",
+        "deploy/scripts/compatible_rolling.py",
+        "deploy/scripts/rolling_service.py",
+        "deploy/redis-domain-entrypoint.sh",
+        "deploy/redis-domain-healthcheck.sh",
+        "deploy/redis-acl-apply.sh",
         "scripts/verify_data_images.sh",
     ],
 )
