@@ -33,6 +33,16 @@ SECRET_NAMES = {
     "db_export_password",
     "db_scheduler_password",
     "db_metrics_password",
+    "db_channel_password",
+    "host_intent_verify_pubkeys",
+    "api_host_ingress_private_key",
+    "channel_endpoint_private_key",
+    "channel_endpoint_public_key",
+    "notify_credential_pepper",
+    "notify_plan_binding_key",
+    "notify_cursor_key",
+    "channel_wecom_credentials",
+    "channel_smtp_credentials",
     "redis_broker_password",
     "redis_auth_password",
     "redis_control_password",
@@ -154,7 +164,7 @@ def test_invalid_command_is_rejected() -> None:
 def test_dev_environment_validation_rejects_non_mock_values(tmp_path: Path) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text(
-        "ENVIRONMENT=development\nDEBUG=1\nAUTH_MOCK=1\nVENDOR_MOCK=0\n"
+        "ENVIRONMENT=development\nDEBUG=1\nAUTH_MOCK=1\nVENDOR_MOCK=0\nCHANNEL_MOCK=0\n"
         "VENDOR_BASE_URL=http://mock-vendor:9028\n",
         encoding="utf-8",
     )
@@ -168,7 +178,7 @@ def test_dev_environment_validation_rejects_non_mock_values(tmp_path: Path) -> N
 def test_dev_environment_validation_accepts_only_local_mock(tmp_path: Path) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text(
-        "ENVIRONMENT=development\nDEBUG=1 # dev\nAUTH_MOCK=1\nVENDOR_MOCK=1\n"
+        "ENVIRONMENT=development\nDEBUG=1 # dev\nAUTH_MOCK=1\nVENDOR_MOCK=1\nCHANNEL_MOCK=1\n"
         "VENDOR_BASE_URL=http://mock-vendor:9028\n",
         encoding="utf-8",
     )

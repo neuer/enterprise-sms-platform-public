@@ -79,7 +79,7 @@ def test_environment() -> dict[str, str]:
     for name in ("UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV", "PYTHONHOME"):
         env.pop(name, None)
     env.update(UV_LOCKED="1", UV_PYTHON=backend_python(),
-               ENVIRONMENT="test", DEBUG="1", AUTH_MOCK="1", VENDOR_MOCK="1")
+               ENVIRONMENT="test", DEBUG="1", AUTH_MOCK="1", VENDOR_MOCK="1", CHANNEL_MOCK="1")
     return env
 
 

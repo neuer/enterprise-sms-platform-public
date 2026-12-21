@@ -520,6 +520,12 @@ class SendWorker(_SendErrorAndFailoverMixin):
             # 厂商拒绝时也只能拆分本次实际获准下发的号码。
             if decision.eligible_phones != chunk.phones:
                 chunk = replace(chunk, phones=decision.eligible_phones)
+            if not await self.store.final_invoke_allowed(
+                chunk.chunk_id, vendor_id, attempt_id, generation
+            ):
+                return await self._abort_before_http(
+                    chunk, vendor_id, generation, attempt_id, lease_epoch, SubmitOutcome.REJECTED
+                )
             vendor_invoked = True
             task_id = await gateway.send(
                 chunk.phones,

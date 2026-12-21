@@ -9,6 +9,7 @@ from sqlalchemy import text
 
 from app.core.auth.accounts import ActorPrincipal
 from app.core.sql_repository import SqlRepositoryBase
+from app.notify.source import native_only
 from app.services.batch_query import BatchAccessScope, BatchNotFound
 from app.services.category import is_retired_send
 from app.services.crypto import CryptoService, EncryptionContext
@@ -67,6 +68,7 @@ class SqlResendRepository(SqlRepositoryBase):
         predicate, params = scope.sql()
         engine = self._engine()
         async with engine.connect() as connection:
+            predicate += await native_only(connection)
             result = await connection.execute(
                 text(f"""
                     SELECT trim(child.batch_no) batch_no,child.total,child.status
@@ -99,6 +101,7 @@ class SqlResendRepository(SqlRepositoryBase):
         predicate, scope_params = scope.sql()
         engine = self._engine()
         async with engine.connect() as connection:
+            predicate += await native_only(connection)
             batch_result = await connection.execute(
                 text(
                     f"""

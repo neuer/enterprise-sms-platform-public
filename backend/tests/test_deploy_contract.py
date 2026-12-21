@@ -210,7 +210,16 @@ def test_root_build_context_excludes_credentials_and_local_artifacts() -> None:
 def test_runtime_services_never_mount_owner_password() -> None:
     compose = load_compose()
     services = compose["services"]
-    runtime_roles = ("auth", "accept", "send", "callback", "export", "scheduler", "metrics")
+    runtime_roles = (
+        "auth",
+        "accept",
+        "send",
+        "callback",
+        "export",
+        "scheduler",
+        "metrics",
+        "channel",
+    )
 
     assert services["postgres"]["secrets"] == [
         {"source": "postgres_db_owner_password", "target": "db_owner_password"}
@@ -243,6 +252,7 @@ def test_runtime_services_never_mount_owner_password() -> None:
         "worker-report": "send",
         "worker-bulk": "send",
         "worker-callback": "callback",
+        "worker-channel": "channel",
         "outbox-dispatcher": "scheduler",
         "beat": "scheduler",
     }
@@ -291,7 +301,15 @@ def test_backend_services_mount_only_role_required_secrets() -> None:
         return {item["target"] for item in services[service_name]["secrets"]}
 
     assert "secrets" not in compose["x-backend"]
+    assert targets("channel-loader") == {"redis_control_password"}
+    assert targets("worker-channel") == {
+        "db_channel_password","redis_control_password","redis_broker_password",
+        "channel_endpoint_private_key","channel_smtp_credentials","channel_wecom_credentials",
+    }
     assert targets("api") == {
+        "host_intent_verify_pubkeys","api_host_ingress_private_key",
+        "channel_endpoint_public_key","notify_credential_pepper","notify_plan_binding_key",
+        "notify_cursor_key",
         "data_aes_key",
         "data_hmac_key",
         "api_key_pepper_key",
@@ -628,6 +646,8 @@ def test_production_restart_overlay_disables_daemon_restart_for_every_runtime_se
         "worker-report",
         "worker-bulk",
         "worker-callback",
+        "worker-channel",
+        "channel-loader",
         "outbox-dispatcher",
         "beat",
         "web",

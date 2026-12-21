@@ -10,6 +10,7 @@ from sqlalchemy import RowMapping, text
 
 from app.core.query_bounds import ensure_bigint_id, ensure_page_offset
 from app.core.sql_repository import SqlRepositoryBase
+from app.notify.source import native_only
 from app.services.content_protection import decrypt_batch_display_content
 from app.services.crypto import CryptoService
 from app.services.message_display import (
@@ -63,6 +64,7 @@ class BatchQueryService(SqlRepositoryBase):
 
     def _batch(self, row: RowMapping) -> dict[str, object]:
         values = dict(row)
+        values.pop("_facets", None)
         batch_no = str(values["batch_no"])
         values["content"] = decrypt_batch_display_content(
             self.crypto,
@@ -148,23 +150,32 @@ class BatchQueryService(SqlRepositoryBase):
         base_where = "\n AND ".join(base_clauses)
         engine = self._engine()
         async with engine.connect() as connection:
-            counts_result = await connection.execute(
-                text(
-                    "SELECT b.status AS status,count(*) AS n"
-                    " FROM sms_batch b WHERE " + base_where + " GROUP BY b.status"
-                ),
-                base_params,
+            exclusion = await native_only(connection)
+            where += exclusion
+            base_where += exclusion
+            counts_sql = (
+                "SELECT b.status AS status,count(*) AS n"
+                " FROM sms_batch b WHERE " + base_where + " GROUP BY b.status"
             )
-            status_counts = {
-                str(row["status"]): int(row["n"]) for row in counts_result.mappings()
-            }
-            # 分面已覆盖同一权限和非状态筛选；复用它计算选中状态的总数。
-            selected_statuses = set(statuses) if statuses else set(status_counts)
-            total = sum(status_counts.get(status, 0) for status in selected_statuses)
+            # 0003 沿用原 SQL。0004 已用一次查询核验迁移头，分面与当前页共享
+            # 下一个快照。无匹配或越过末页时，单行分面仍能返回授权范围内的总数。
+            facets_cte = facets_select = ""
+            page_source = "batch_page b"
+            status_counts: dict[str, int] = {}
+            if exclusion:
+                facets_cte = (
+                    "facets AS MATERIALIZED (SELECT jsonb_object_agg(s.status, s.n)"
+                    f" AS counts FROM ({counts_sql}) s),"
+                )
+                facets_select = "facets.counts AS _facets,"
+                page_source = "facets LEFT JOIN batch_page b ON TRUE"
+            else:
+                counts = await connection.execute(text(counts_sql), base_params)
+                status_counts = {str(row["status"]): int(row["n"]) for row in counts.mappings()}
             rows_result = await connection.execute(
                 text(
                     f"""
-                        WITH batch_page AS MATERIALIZED (
+                        WITH {facets_cte} batch_page AS MATERIALIZED (
                           SELECT b.id,b.batch_no,b.category,b.channel,b.app_id,b.creator,
                             b.dept,b.display_content_enc,b.status,b.deferred_reason,b.resend_of,
                             b.is_test,b.segments,b.quota_cost,b.total,b.removed_freq,
@@ -172,7 +183,7 @@ class BatchQueryService(SqlRepositoryBase):
                           FROM sms_batch b WHERE {where}
                           ORDER BY b.created_at DESC,b.id DESC LIMIT :limit OFFSET :offset
                         )
-                        SELECT trim(b.batch_no) AS batch_no,b.category,b.channel,
+                        SELECT {facets_select} trim(b.batch_no) AS batch_no,b.category,b.channel,
                           a.name AS app_name,b.creator,b.dept,b.display_content_enc,b.status,
                           b.deferred_reason,trim(original.batch_no) AS resend_of,
                           b.is_test,b.segments,b.quota_cost,b.total,
@@ -182,7 +193,7 @@ class BatchQueryService(SqlRepositoryBase):
                           message_counts.cancelled,message_counts.rejected,
                           message_counts.expired,message_counts.needs_review,
                           b.scheduled_at,b.created_at
-                        FROM batch_page b LEFT JOIN app a ON a.id=b.app_id
+                        FROM {page_source} LEFT JOIN app a ON a.id=b.app_id
                         LEFT JOIN sms_batch original ON original.id=b.resend_of
                         {self._message_status_counts_join()}
                         ORDER BY b.created_at DESC,b.id DESC
@@ -190,10 +201,15 @@ class BatchQueryService(SqlRepositoryBase):
                 ),
                 params,
             )
+            rows = rows_result.mappings().all()
+            if exclusion:
+                status_counts = rows[0]["_facets"] or {}
+            selected_statuses = set(statuses) if statuses else set(status_counts)
+            total = sum(status_counts.get(status, 0) for status in selected_statuses)
             return {
                 "total": total,
                 "status_counts": status_counts,
-                "items": [self._batch(row) for row in rows_result.mappings()],
+                "items": [self._batch(row) for row in rows if row["batch_no"] is not None],
             }
 
     async def get_batch(
@@ -204,6 +220,7 @@ class BatchQueryService(SqlRepositoryBase):
         predicate, scope_params = scope.sql()
         engine = self._engine()
         async with engine.connect() as connection:
+            predicate += await native_only(connection)
             result = await connection.execute(
                 text(
                     f"""
@@ -272,6 +289,7 @@ class BatchQueryService(SqlRepositoryBase):
         """
         engine = self._engine()
         async with engine.connect() as connection:
+            source += await native_only(connection)
             count = await connection.scalar(text(f"SELECT count(*) {source}"), params)
             result = await connection.execute(
                 text(

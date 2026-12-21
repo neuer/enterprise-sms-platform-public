@@ -67,6 +67,7 @@ validate_dev_env() {
   [[ "$(env_value DEBUG)" == "1" ]] || fail "本地测试要求 DEBUG=1"
   [[ "$(env_value AUTH_MOCK)" == "1" ]] || fail "本地测试要求 AUTH_MOCK=1"
   [[ "$(env_value VENDOR_MOCK)" == "1" ]] || fail "本地测试要求 VENDOR_MOCK=1"
+  [[ "$(env_value CHANNEL_MOCK)" == "1" ]] || fail "本地测试要求 CHANNEL_MOCK=1"
   [[ "$(env_value VENDOR_BASE_URL)" == "http://mock-vendor:9028" ]] || \
     fail "本地测试要求 VENDOR_BASE_URL=http://mock-vendor:9028"
 }
@@ -110,8 +111,10 @@ ensure_random_login_secret() {
 }
 
 ensure_alert_credential_keypair() {
-  local public_target="$SECRETS_DIR/alert_credential_public_key"
-  local private_target="$SECRETS_DIR/alert_credential_private_key"
+  local prefix="${1:-alert_credential}"
+  local public_target="$SECRETS_DIR/${prefix}_public_key"
+  local private_target="$SECRETS_DIR/${prefix}_private_key"
+  if [[ ( -f "$public_target" && ! -f "$private_target" ) || ( ! -f "$public_target" && -f "$private_target" ) ]]; then fail "密钥对残缺，请检查本地 Mock 配置"; fi
   if [[ -f "$public_target" && -f "$private_target" ]]; then
     chmod 0600 "$public_target" "$private_target"
     return
@@ -161,10 +164,19 @@ ensure_dev_secrets() {
   create_random_secret db_export_password 32
   create_random_secret db_scheduler_password 32
   create_random_secret db_metrics_password 32
+  create_random_secret db_channel_password 32
+  create_random_secret api_host_ingress_private_key 32
+  ensure_alert_credential_keypair channel_endpoint
+  create_text_secret host_intent_verify_pubkeys '{}'
+  create_random_secret notify_credential_pepper 32
+  create_random_secret notify_plan_binding_key 32
+  create_random_secret notify_cursor_key 32
+  create_text_secret channel_wecom_credentials '{"mock":true}'
+  create_text_secret channel_smtp_credentials '{"mock":true}'
   create_random_secret redis_broker_password 32
   create_random_secret redis_auth_password 32
   create_random_secret redis_control_password 32
-  # 开发栈不启用 Redis TLS；仍生成有界占位值以保持 26 件 canonical inventory 一致。
+  # 开发栈不启用 Redis TLS；仍生成有界占位值以保持 26 个原有槽位和 10 个通知槽位齐全。
   create_random_secret redis_tls_server_key 32
 }
 

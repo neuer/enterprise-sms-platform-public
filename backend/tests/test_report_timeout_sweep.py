@@ -328,6 +328,19 @@ async def timeout_env(
             connect_args={"ssl": False, "timeout": 5},
         )
         async with engine.begin() as connection:
+            # 独占的旧版最小库提供真实版本表，已有头绝不覆盖或补写。
+            if (
+                await connection.scalar(text("SELECT to_regclass('public.alembic_version')"))
+                is None
+            ):
+                await connection.execute(
+                    text("CREATE TABLE public.alembic_version(version_num varchar(64) PRIMARY KEY)")
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO alembic_version VALUES ('0003_retire_import_test_market')"
+                    )
+                )
             for statement in (item.strip() for item in MINIMAL_SCHEMA.split(";")):
                 if statement:
                     await connection.execute(text(statement))
@@ -423,17 +436,11 @@ async def _cleanup_timeout_rows(engine: Any, nonce: str) -> None:
             {"p": f"{nonce}%"},
         )
         await connection.execute(
-            text(
-                "DELETE FROM send_inflight_reservation "
-                f"WHERE batch_id IN ({owned})"
-            ),
+            text(f"DELETE FROM send_inflight_reservation WHERE batch_id IN ({owned})"),
             {"p": f"{nonce}%"},
         )
         await connection.execute(
-            text(
-                "DELETE FROM report_event_projection "
-                f"WHERE batch_id IN ({owned})"
-            ),
+            text(f"DELETE FROM report_event_projection WHERE batch_id IN ({owned})"),
             {"p": f"{nonce}%"},
         )
         await connection.execute(
@@ -479,9 +486,7 @@ async def _add_batch(
             ).scalar_one()
         )
         if hours_offset is None:
-            submitted_sql = (
-                "now() - interval '100 hours'" if due else "now() - interval '1 hour'"
-            )
+            submitted_sql = "now() - interval '100 hours'" if due else "now() - interval '1 hour'"
         else:
             submitted_sql = f"now() - make_interval(hours=>48) {hours_offset}"
         chunk_id = int(
@@ -548,11 +553,15 @@ async def _statuses(engine: Any, batch_id: int) -> list[str]:
 async def _batch_row(engine: Any, batch_id: int) -> dict[str, Any]:
     async with engine.connect() as connection:
         row = (
-            await connection.execute(
-                text("SELECT status,unknown_cnt FROM sms_batch WHERE id=:id"),
-                {"id": batch_id},
+            (
+                await connection.execute(
+                    text("SELECT status,unknown_cnt FROM sms_batch WHERE id=:id"),
+                    {"id": batch_id},
+                )
             )
-        ).mappings().one()
+            .mappings()
+            .one()
+        )
         reservation = (
             await connection.execute(
                 text("SELECT state FROM send_inflight_reservation WHERE batch_id=:id"),
@@ -624,7 +633,9 @@ def test_timeout_pg_lease_restarts_when_container_is_gone(
 
 
 def test_timeout_pg_lease_ignores_dead_env_dsn(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("REPORT_TIMEOUT_POSTGRES_DSN", "postgresql+asyncpg://sms@127.0.0.1:32770/sms")
+    monkeypatch.setenv(
+        "REPORT_TIMEOUT_POSTGRES_DSN", "postgresql+asyncpg://sms@127.0.0.1:32770/sms"
+    )
     monkeypatch.setattr(
         "tests.test_report_timeout_sweep._start_ephemeral_postgres",
         lambda: ("sms-timeout-new", "postgresql+asyncpg://sms@127.0.0.1:1/sms"),
@@ -744,17 +755,21 @@ async def test_late_report_after_timeout_preserves_existing_evidence_rules(
     await service.expire_due_reports(**_bounds())
     async with engine.connect() as connection:
         message = (
-            await connection.execute(
-                text(
-                    """
+            (
+                await connection.execute(
+                    text(
+                        """
                     SELECT m.id,m.created_at,m.phone_hmac,c.custom_id
                     FROM sms_message m JOIN sms_chunk c ON c.id=m.chunk_id
                     WHERE m.batch_id=:id
                     """
-                ),
-                {"id": batch_id},
+                    ),
+                    {"id": batch_id},
+                )
             )
-        ).mappings().one()
+            .mappings()
+            .one()
+        )
     phone = _protected_phone()
     report = ProtectedReport(
         event_key="a" * 64,
@@ -919,9 +934,7 @@ async def test_large_batch_is_processed_in_message_slices(
 ) -> None:
     engine, _repository, service, nonce = timeout_env
     batch_id = await _add_batch(engine, nonce=nonce, index=50, statuses=["sent"] * 8)
-    first = await service.expire_due_reports(
-        **_bounds(batch_limit=1, message_limit_per_batch=3)
-    )
+    first = await service.expire_due_reports(**_bounds(batch_limit=1, message_limit_per_batch=3))
     assert first.messages_changed == 3
     assert first.more_remaining is True
     assert (await _statuses(engine, batch_id)).count("unknown") == 3
@@ -1002,8 +1015,9 @@ async def test_poison_prefix_yields_across_fresh_tasks_even_when_backoff_expires
     timeout_env: tuple[Any, EngineBoundRepository, ReportTimeoutService, str],
 ) -> None:
     engine, _, _, nonce = timeout_env
-    ids = [await _add_batch(engine, nonce=nonce, index=180+i, statuses=["sent"])
-           for i in range(5)]
+    ids = [
+        await _add_batch(engine, nonce=nonce, index=180 + i, statuses=["sent"]) for i in range(5)
+    ]
 
     async def poison(_connection: Any, batch_id: int) -> None:
         if batch_id in ids[:3]:
@@ -1016,10 +1030,13 @@ async def test_poison_prefix_yields_across_fresh_tasks_even_when_backoff_expires
         if tick == 0:
             assert result.failed == 2
         async with engine.begin() as connection:
-            await connection.execute(text("""
+            await connection.execute(
+                text("""
                 UPDATE sms_batch SET report_timeout_next_attempt_at=now()-interval '1 second'
                 WHERE id=ANY(:ids) AND report_timeout_next_attempt_at IS NOT NULL
-            """), {"ids": ids})
+            """),
+                {"ids": ids},
+            )
     for batch_id in ids[3:]:
         assert await _statuses(engine, batch_id) == ["unknown"]
     for batch_id in ids[:3]:
@@ -1037,10 +1054,15 @@ async def test_stale_timeout_failure_cannot_override_newer_success(
         engine, batch_id=batch_id, generation=1, statement_timeout_ms=1000, lock_timeout_ms=500
     )
     async with engine.connect() as connection:
-        row = (await connection.execute(text("""
+        row = (
+            await connection.execute(
+                text("""
             SELECT report_timeout_failures,report_timeout_next_attempt_at
             FROM sms_batch WHERE id=:id
-        """), {"id": batch_id})).one()
+        """),
+                {"id": batch_id},
+            )
+        ).one()
     assert row == (0, None)
 
 
@@ -1053,10 +1075,13 @@ async def test_untrusted_report_prefix_does_not_starve_timeout_tail(
     engine, _, _, nonce = timeout_env
     batch_id = await _add_batch(engine, nonce=nonce, index=195, statuses=["sent", "sent"])
     async with engine.begin() as connection:
-        await connection.execute(text("""
+        await connection.execute(
+            text("""
             UPDATE sms_message SET report_status=1,report_event_key=:event_key
             WHERE id=(SELECT min(id) FROM sms_message WHERE batch_id=:id)
-        """), {"id": batch_id, "event_key": event_key})
+        """),
+            {"id": batch_id, "event_key": event_key},
+        )
     repository = EngineBoundRepository(engine)
     result = await repository.expire_due_reports(**_bounds(message_limit_per_batch=1))
     assert await _statuses(engine, batch_id) == ["sent", "unknown"]
@@ -1071,17 +1096,21 @@ async def test_parallel_sweep_and_report_apply_preserve_final_status(
     batch_id = await _add_batch(engine, nonce=nonce, index=90, statuses=["sent"])
     async with engine.connect() as connection:
         message = (
-            await connection.execute(
-                text(
-                    """
+            (
+                await connection.execute(
+                    text(
+                        """
                     SELECT m.id,m.created_at,m.phone_hmac,c.custom_id
                     FROM sms_message m JOIN sms_chunk c ON c.id=m.chunk_id
                     WHERE m.batch_id=:id
                     """
-                ),
-                {"id": batch_id},
+                    ),
+                    {"id": batch_id},
+                )
             )
-        ).mappings().one()
+            .mappings()
+            .one()
+        )
     phone = _protected_phone()
     report = ProtectedReport(
         event_key="d" * 64,
@@ -1290,7 +1319,8 @@ async def test_report_state_deltas_match_facts_without_per_message_aggregation(
                 {"id": batch_id},
             )
         late = replace(
-            corrected, event_key=uuid4().hex + uuid4().hex,
+            corrected,
+            event_key=uuid4().hex + uuid4().hex,
             report_time=CREATED_AT.replace(day=16),
         )
         assert (await repository.apply_report(1, late)).changed
@@ -1303,7 +1333,8 @@ async def test_report_state_deltas_match_facts_without_per_message_aggregation(
                 {"id": rows[0]["id"], "at": rows[0]["created_at"]},
             )
         newer = replace(
-            late, event_key=uuid4().hex + uuid4().hex,
+            late,
+            event_key=uuid4().hex + uuid4().hex,
             report_time=CREATED_AT.replace(day=17),
         )
         rejected_new = replace(stale, event_key=uuid4().hex + uuid4().hex)

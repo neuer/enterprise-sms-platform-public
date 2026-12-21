@@ -97,6 +97,9 @@ def migration_graph(root: Path) -> tuple[str, list[str]]:
             parent_map[revision] = ()
     if parents - revisions:
         raise ReleaseMetadataError("migration graph references an unknown parent")
+    current = "0004_qingluan_v2_foundation"
+    if current in parent_map and parent_map[current] != ("0003_retire_import_test_market",):
+        raise ReleaseMetadataError("D132 migration requires the complete retirement chain")
     heads = revisions - parents
     if len(heads) != 1:
         raise ReleaseMetadataError("migration graph must have exactly one head")

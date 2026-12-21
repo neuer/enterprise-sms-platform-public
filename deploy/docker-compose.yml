@@ -93,6 +93,7 @@ services:
       - { source: postgres_db_export_password, target: db_export_password }
       - { source: postgres_db_scheduler_password, target: db_scheduler_password }
       - { source: postgres_db_metrics_password, target: db_metrics_password }
+      - { source: postgres_db_channel_password, target: db_channel_password }
     volumes:
       - ./provision-db-roles.sh:/provision-db-roles.sh:ro
     depends_on:
@@ -219,6 +220,12 @@ services:
       AUDIT_PRODUCER_DOMAIN: api
       METRICS_ALLOWED_CIDRS: ${METRICS_ALLOWED_CIDRS:-127.0.0.1/32,172.16.0.0/12}
     secrets:
+      - { source: host_intent_verify_pubkeys, target: host_intent_verify_pubkeys }
+      - { source: api_host_ingress_private_key, target: api_host_ingress_private_key }
+      - { source: channel_endpoint_public_key, target: channel_endpoint_public_key }
+      - { source: notify_credential_pepper, target: notify_credential_pepper }
+      - { source: notify_plan_binding_key, target: notify_plan_binding_key }
+      - { source: notify_cursor_key, target: notify_cursor_key }
       - { source: data_aes_key, target: data_aes_key }
       - { source: data_hmac_key, target: data_hmac_key }
       - { source: api_key_pepper_key, target: api_key_pepper_key }
@@ -401,6 +408,48 @@ services:
     command: python -m app.outbox_dispatcher
     deploy:
       replicas: 1
+
+  worker-channel:
+    <<: *backend
+    environment:
+      <<: *backend-environment
+      SMS_COMPONENT: channel
+      DB_RUNTIME_ROLE: channel
+      REDIS_BROKER_ROLE: channel
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      redis-control: { condition: service_healthy }
+    secrets:
+      - { source: db_channel_password, target: db_channel_password }
+      - { source: channel_endpoint_private_key, target: channel_endpoint_private_key }
+      - { source: channel_wecom_credentials, target: channel_wecom_credentials }
+      - { source: channel_smtp_credentials, target: channel_smtp_credentials }
+      - { source: redis_broker_channel_client_password, target: redis_broker_password }
+      - { source: redis_control_channel_ctrl_password, target: redis_control_password }
+    command: python -m app.channels.worker
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.core.worker_probe", "--channel"]
+      interval: 30s
+      # 探针含独立解释器与受信 Settings 冷启动。Redis 连接及读取各限 2 秒。
+      timeout: 25s
+      retries: 3
+      start_period: 30s
+    deploy:
+      replicas: 1
+
+  channel-loader:
+    <<: *backend
+    profiles: ["channel-maintenance"]
+    environment:
+      <<: *backend-environment
+      SMS_COMPONENT: channel-loader
+    depends_on:
+      redis-control: { condition: service_healthy }
+    secrets:
+      - { source: redis_control_channel_loader_password, target: redis_control_password }
+    command: python -m app.channels.loader
+    restart: "no"
 
   mock-vendor:
     <<: *runtime-security
@@ -586,3 +635,31 @@ secrets:
     file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/backend/redis_auth_password
   redis_control_client_password:
     file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/backend/redis_control_password
+  host_intent_verify_pubkeys:
+    file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/backend/host_intent_verify_pubkeys
+  api_host_ingress_private_key:
+    file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/backend/api_host_ingress_private_key
+  channel_endpoint_public_key:
+    file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/backend/channel_endpoint_public_key
+  notify_credential_pepper:
+    file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/backend/notify_credential_pepper
+  notify_plan_binding_key:
+    file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/backend/notify_plan_binding_key
+  notify_cursor_key:
+    file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/backend/notify_cursor_key
+  db_channel_password:
+    file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/backend/db_channel_password
+  channel_endpoint_private_key:
+    file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/backend/channel_endpoint_private_key
+  channel_wecom_credentials:
+    file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/backend/channel_wecom_credentials
+  channel_smtp_credentials:
+    file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/backend/channel_smtp_credentials
+  redis_broker_channel_client_password:
+    file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/backend/redis_broker_channel_password
+  redis_control_channel_ctrl_password:
+    file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/backend/redis_control_channel_ctrl_password
+  redis_control_channel_loader_password:
+    file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/backend/redis_control_channel_loader_password
+  postgres_db_channel_password:
+    file: ${SMS_RUNTIME_SECRETS_DIR:-/run/sms-platform/secrets/current}/postgres/db_channel_password

@@ -6,8 +6,8 @@
 凭据。当前基线将历史 `sms_app` 设为 `NOLOGIN`，且
 没有 schema、table 或 sequence 权限；回滚不会恢复它。
 
-七个运行角色均为 `LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE
-NOREPLICATION`：
+八个运行角色均为 `LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE
+NOREPLICATION NOBYPASSRLS`。
 
 | 角色 | 调用方 | 允许范围 |
 |---|---|---|
@@ -18,6 +18,11 @@ NOREPLICATION`：
 | `sms_export` | 导出 API 与 bulk export worker | 固化范围内的消息/回执读取和导出任务租约 |
 | `sms_scheduler` | beat 与 Outbox dispatcher | job 追踪、Outbox 投递和调度告警 |
 | `sms_metrics` | `/metrics` 聚合 | 列级只读 `SELECT`（以 `schema.sql` GRANT 段为权威；metrics 列级授权在 0037/0038，不是 0035；0104 补 `sms_uncertain_resolution.source_channel/effect_error` 与 `sms_uncertain_child.recovered`；0117 补人工处置完成时间和 Outbox 延期判定所需的事件类型、受控错误码及下次执行时间），无批次号、自定义 ID、手机号、正文或任何写权限 |
+| `sms_channel` | worker-channel | 无业务表及审计表权限，仅可执行通道的 claim、renew、begin 和 finish 四个函数 |
+
+`sms_channel_definer`、`sms_channel_auth_verifier`、`sms_notify_writer` 是受限函数的三个 NOLOGIN 属主。不得赋给登录角色、嵌套成员、继承权限、创建对象、绕过行级安全或持有数据库管理权限。通道租约回收只授予 `sms_scheduler`。执行受限函数时用真实登录身份核实 `session_user`。用管理员切换角色只能作为权限拒绝补测。
+
+首次建库先创建无登录身份。补建和启用由 db-role-provision 在同一事务中完成，发现提权属性或成员关系即中断。撤销 PUBLIC 的连接和临时表权限，八个运行身份只获显式 CONNECT。新增关系不得继承默认授权。
 
 运行角色授权以 `schema.sql` 末尾 GRANT 段为权威。当前由冻结基线 `0001_schema_v16` 及后续增量迁移执行，本文其余历史编号仅记录权限演进来源。`sms_owner` 的
 default privileges 明确不向运行角色授权，因此新增表或序列必须在同一迁移中更新
@@ -27,7 +32,7 @@ default privileges 明确不向运行角色授权，因此新增表或序列必�
 不得更新 `public_id/decrypted/filters/scope_dept/scope_resolved` 或创建者稳定主体字段。
 下载入口仍必须把授权 task id 与密文文件名/AAD 绑定，数据库角色收窄不是文件身份校验的替代。
 
-D131 后七个运行角色均无 `import_task`、`import_phone`、对应序列及 `retired_send_config_archive` 的访问权。
+D131 后八个运行角色均无 `import_task`、`import_phone`、对应序列及 `retired_send_config_archive` 的访问权。
 `sms_send` 也不能读取 `app.allow_market_api_bulk`。旧号码保护和消费绑定只由受控迁移保留。
 
 `sms_send` 对生命周期清理补充
@@ -41,13 +46,13 @@ D131 后七个运行角色均无 `import_task`、`import_phone`、对应序列�
 Bind Outbox 事件只自动尝试一次：超时或 worker 丢失时进入 dead-letter，必须先在厂商侧核对是否已受理，
 再由受控运维流程决定是否重试，避免网络结果未知时自动创建重复签名或模板。
 
-除纯只读 `sms_metrics` 外，需要写审计的六个角色只拥有 `audit_log INSERT`；
+除纯只读 `sms_metrics` 和无直接审计权的 `sms_channel` 外，需要写审计的六个角色只拥有 `audit_log INSERT`；
 所有运行角色在 `audit_log` 上都没有 `UPDATE`、`DELETE` 或 `TRUNCATE`。callback 角色没有账号、
 Provider、应用 Key 或 `sys_config` 写权限。
 
 `0002_retire_security_daily` 移除原 `security_daily_audit_evidence` 视图。
 `security_daily_report`、`security_daily_delivery_request`、`security_daily_recipient` 和
-`security_daily_config_archive` 及其序列仅供所有者保管。七个运行角色均不得读写。
+`security_daily_config_archive` 及其序列仅供所有者保管。八个运行角色均不得读写。
 `sys_config` 的行级策略禁止运行角色查看或恢复 `security_daily_` 前缀的配置。审计主表载荷仍不对运行 worker 开放。
 
 历史人工重发核验复用视图 `uncertain_resend_creation_evidence`（迁移 0110），仅向
@@ -108,7 +113,7 @@ PostgreSQL 16 中验证：
 使用固定 `pg_catalog` 搜索路径与限定表名取得同一批次锁。两函数均撤销 PUBLIC 执行权，
 仅前者向 `sms_callback` 开放 EXECUTE；函数不更新业务字段、不读出批次数据。
 
-`role_mapping_invalidation` 是每个 Provider 一行的事务去重事实，七个运行角色均无直接权限。固定 search_path 的 owner 触发函数仅使用实际 OLD/NEW Provider 与数据库事务编号，在映射发生实质变更时使关联账号会话失效；不得用客户端参数或可写配置跳过该失效。
+`role_mapping_invalidation` 是每个 Provider 一行的事务去重事实，八个运行角色均无直接权限。固定 search_path 的 owner 触发函数仅使用实际 OLD/NEW Provider 与数据库事务编号，在映射发生实质变更时使关联账号会话失效；不得用客户端参数或可写配置跳过该失效。
 
 ### 发送数据库失败观测
 
@@ -118,7 +123,7 @@ PostgreSQL 16 中验证：
 `send_db_observation_unavailable` 日志标记缺口，不能用该计数证明没有失败。
 结果落库耗尽重试或其他失败使用 `send_db_failure` 告警；详情不含 SQL、参数或厂商响应。
 
-过期的 `worker_lease_event` 明细由受限函数按保留期批量删除。七个运行角色仍无明细 UPDATE/DELETE/TRUNCATE 权限；
+过期的 `worker_lease_event` 明细由受限函数按保留期批量删除。八个运行角色仍无明细 UPDATE/DELETE/TRUNCATE 权限；
 仅 `sms_send` 能调用 `compact_runtime_events(text,timestamptz,integer)`，由固定
 `search_path=pg_catalog`、限定 public 表名的 owner 函数执行有界删除。
 PUBLIC 没有 EXECUTE，`sms_metrics` 仅获得 `worker_lease_event(task_kind,event_type)` 列 SELECT。

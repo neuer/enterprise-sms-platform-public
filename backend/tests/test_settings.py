@@ -67,6 +67,7 @@ def test_environment_is_required_and_modes_reject_unsafe_combinations(
             debug=True,
             auth_mock=False,
             vendor_mock=False,
+            channel_mock=False,
         )
     with pytest.raises(ValueError, match="VENDOR_MOCK"):
         module.Settings(
@@ -75,6 +76,7 @@ def test_environment_is_required_and_modes_reject_unsafe_combinations(
             debug=True,
             auth_mock=True,
             vendor_mock=False,
+            channel_mock=False,
             vendor_base_url="https://vendor.example.invalid",
         )
 
@@ -216,6 +218,7 @@ def test_production_vendor_endpoint_requires_https(tmp_path: Path) -> None:
             debug=False,
             auth_mock=False,
             vendor_mock=False,
+            channel_mock=False,
             redis_ha_mode="managed",
             ldap_ca_certs_file=ca_file,
             vendor_base_url="http://vendor.example.test",
@@ -228,6 +231,7 @@ def test_production_vendor_endpoint_requires_https(tmp_path: Path) -> None:
         debug=False,
         auth_mock=False,
         vendor_mock=False,
+        channel_mock=False,
         redis_ha_mode="managed",
         redis_broker_host="broker.redis.internal",
         redis_auth_host="auth.redis.internal",
@@ -262,6 +266,7 @@ def test_vendor_endpoint_rejects_non_origin_components(
             debug=False,
             auth_mock=False,
             vendor_mock=False,
+            channel_mock=False,
             redis_ha_mode="managed",
             ldap_ca_certs_file=ca_file,
             vendor_base_url=vendor_base_url,
@@ -280,6 +285,7 @@ def test_non_production_requires_vendor_mock(environment: str) -> None:
             debug=True,
             auth_mock=True,
             vendor_mock=False,
+            channel_mock=False,
             vendor_base_url="https://vendor.example.invalid",
         )
 
@@ -338,6 +344,7 @@ def test_production_ldap_requires_readable_ca_while_debug_mock_does_not(
             debug=False,
             auth_mock=False,
             vendor_mock=False,
+            channel_mock=False,
             redis_ha_mode="managed",
             ldap_ca_certs_file=missing,
         )
@@ -422,6 +429,7 @@ def test_callback_deployment_egress_boundary_is_private_and_fail_closed(
         debug=False,
         auth_mock=False,
         vendor_mock=False,
+        channel_mock=False,
         redis_ha_mode="managed",
         redis_broker_host="broker.redis.internal",
         redis_auth_host="auth.redis.internal",
@@ -511,6 +519,7 @@ def test_production_redis_domains_require_verified_tls(
         debug=False,
         auth_mock=False,
         vendor_mock=False,
+        channel_mock=False,
         redis_ha_mode=redis_ha_mode,
         redis_broker_host=("broker.redis.example" if redis_ha_mode == "managed" else "redis"),
         redis_auth_host=("auth.redis.example" if redis_ha_mode == "managed" else "redis-auth"),
@@ -569,6 +578,7 @@ def test_production_managed_rejects_local_compose_service_names(tmp_path: Path) 
             debug=False,
             auth_mock=False,
             vendor_mock=False,
+            channel_mock=False,
             redis_ha_mode="managed",
             ldap_ca_certs_file=ca_file,
             vendor_base_url="https://vendor.example.test",
@@ -592,6 +602,7 @@ def test_production_rejects_missing_redis_ca(
             debug=False,
             auth_mock=False,
             vendor_mock=False,
+            channel_mock=False,
             redis_ha_mode=redis_ha_mode,
             redis_ca_certs_file=tmp_path / "missing-redis-ca.pem",
             ldap_ca_certs_file=ldap_ca_file,
@@ -664,6 +675,7 @@ def test_production_rejects_ambiguous_standalone_mode(tmp_path: Path) -> None:
             debug=False,
             auth_mock=False,
             vendor_mock=False,
+            channel_mock=False,
             ldap_ca_certs_file=ca_file,
             vendor_base_url="https://vendor.example.test",
         )
@@ -684,6 +696,7 @@ def test_production_isolated_standalone_fails_closed_without_secret(
         debug=False,
         auth_mock=False,
         vendor_mock=False,
+        channel_mock=False,
         redis_ha_mode="isolated-standalone",
         redis_broker_password_file=tmp_path / "missing-broker-password",
         ldap_ca_certs_file=ca_file,
@@ -762,7 +775,14 @@ def test_each_database_role_uses_fixed_user_and_its_own_secret(tmp_path: Path) -
     )
 
     for role, username in module.DATABASE_ROLE_USERS.items():
-        url = settings.database_url_for(role)
+        component = settings
+        if role == "channel":
+            component = module.Settings(
+                environment="test", debug=True, auth_mock=True, vendor_mock=True,
+                channel_mock=True, sms_component="channel", redis_broker_role="channel",
+                db_runtime_role="channel", **password_fields,
+            )
+        url = component.database_url_for(role)
         assert url.username == username
         assert url.password == f"{role}-secret"
     assert settings.database_owner_url.username == "sms_owner"
@@ -847,6 +867,7 @@ def test_production_rejects_legacy_jwt_and_wildcard_trusted_hosts(tmp_path: Path
             debug=False,
             auth_mock=False,
             vendor_mock=False,
+            channel_mock=False,
             redis_ha_mode="managed",
             ldap_ca_certs_file=ca_file,
             vendor_base_url="https://vendor.example.test",
@@ -860,6 +881,7 @@ def test_production_rejects_legacy_jwt_and_wildcard_trusted_hosts(tmp_path: Path
             debug=False,
             auth_mock=False,
             vendor_mock=False,
+            channel_mock=False,
             redis_ha_mode="managed",
             ldap_ca_certs_file=ca_file,
             vendor_base_url="https://vendor.example.test",

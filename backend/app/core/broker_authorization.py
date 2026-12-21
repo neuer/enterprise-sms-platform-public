@@ -7,6 +7,8 @@ from collections.abc import Mapping, Sequence
 from celery import Task
 from celery.exceptions import Reject
 
+from app.channels.reference import CHANNEL_TASK, QUEUE, Reference
+
 WORKER_QUEUES = {
     "realtime": "realtime",
     "report": "realtime-report",
@@ -14,6 +16,10 @@ WORKER_QUEUES = {
     "callback": "callback",
 }
 PRODUCER_ROLES = frozenset({"beat", "dispatcher"})
+PRODUCER_QUEUES = {
+    "beat": frozenset(WORKER_QUEUES.values()),
+    "dispatcher": frozenset((*WORKER_QUEUES.values(), QUEUE)),
+}
 TASK_ROLES: dict[str, frozenset[str]] = {
     **dict.fromkeys(
         (
@@ -68,6 +74,16 @@ class TaskBoundaryError(ValueError):
     """仅输出固定错误，不回显队列载荷、任务参数或凭据。"""
 
 
+def check_producer(role: str, queue: str, task: str) -> None:
+    """旧队列依旧按原有职责发布，只有独立派发器能投递通道引用。"""
+    if queue not in PRODUCER_QUEUES.get(role, frozenset()) or (
+        (queue == QUEUE) != (task == CHANNEL_TASK)
+    ):
+        raise TaskBoundaryError("producer capability denied")
+    if queue != QUEUE and not any(WORKER_QUEUES.get(r) == queue for r in TASK_ROLES.get(task, ())):
+        raise TaskBoundaryError("producer task mismatch")
+
+
 def check_task_boundary(
     role: str,
     task_name: str,
@@ -78,6 +94,14 @@ def check_task_boundary(
 ) -> None:
     """主体来自部署配置；消息自报队列或嵌套任务不能扩张执行能力。"""
 
+    if role == QUEUE:
+        if task_name != CHANNEL_TASK or routing_key != QUEUE or args:
+            raise TaskBoundaryError("channel task not permitted")
+        try:
+            Reference.parse(kwargs)
+        except (TypeError, ValueError):
+            raise TaskBoundaryError("channel task malformed") from None
+        return
     if (
         role not in WORKER_QUEUES
         or role not in TASK_ROLES.get(task_name, frozenset())
@@ -97,7 +121,7 @@ def check_task_boundary(
 def broker_transport_options(role: str) -> dict[str, object]:
     """各消费者确认/可见性恢复记录独立，避免低权限记录被其他消费者恢复。"""
 
-    if role and role not in {*WORKER_QUEUES, *PRODUCER_ROLES}:
+    if role and role not in {*WORKER_QUEUES, *PRODUCER_ROLES, QUEUE}:
         raise ValueError("invalid broker capability")
     namespace = role or "unconfigured"
     return {
@@ -124,10 +148,19 @@ class BrokerTask(Task):  # type: ignore[misc]
         if (
             self.request.is_eager
             and settings.environment in {"development", "test"}
-            and settings.sms_component != "worker"
+            and settings.sms_component not in {"worker", "channel"}
+            and self.name != CHANNEL_TASK
         ):
             return
-        if settings.sms_component != "worker":
+        if settings.sms_component == "channel":
+            if (
+                settings.redis_broker_role != QUEUE
+                or self.name != CHANNEL_TASK
+                or self.request.is_eager
+                or task_id != kwargs.get("id")
+            ):
+                raise Reject("channel task rejected", requeue=False)
+        elif settings.sms_component != "worker" or settings.redis_broker_role == QUEUE:
             raise Reject("task execution requires a worker capability", requeue=False)
         try:
             check_task_boundary(

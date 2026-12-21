@@ -15,6 +15,7 @@ from app.core.audit import AuditEvent, audited, insert_audit
 from app.core.auth.admin_authorization import AdminAuthorization, hold_admin_authorization
 from app.core.auth.jwt import JwtClaims
 from app.first_app_cli import CONSOLE_IP
+from app.notify import release
 from app.services.admin_step_up import AdminIntent, admin_intent
 from app.services.app_management import AppManagementService, AppUpdate
 from app.services.catalog_source import CONFIG_KEY, SOURCE_ACCESS_SQL, SOURCE_NOTE
@@ -201,8 +202,10 @@ async def restore_catalog(
         await db.execute(text("SET LOCAL lock_timeout='5s'"))
         await db.execute(text("SET LOCAL statement_timeout='30s'"))
         head = (await db.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-        if head != "0003_retire_import_test_market":
+        if head not in (release.OLD, release.NEW):
             raise ValueError("unexpected target")
+        if head == release.NEW:
+            await release.verify_foundation(db)
         await db.execute(text(
             "SELECT pg_advisory_xact_lock(hashtext('sms-platform:first-api-app'))"
         ))

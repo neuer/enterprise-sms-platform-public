@@ -1197,3 +1197,81 @@ def test_pairwise_password_keypair_owner_and_cli_policy_guards(
                 expected_redis_owner=r_owner,
                 require_root=req_root,
             )
+
+
+def _add_notification_slots(source: Path) -> None:
+    """构造独立合成材料，保持原始 26 槽的测试覆盖。"""
+    private = X25519PrivateKey.generate()
+    keys = {
+        "api_host_ingress_private_key": base64.b64encode(os.urandom(32)),
+        "channel_endpoint_private_key": base64.b64encode(private.private_bytes_raw()),
+        "channel_endpoint_public_key": base64.b64encode(private.public_key().public_bytes_raw()),
+        "db_channel_password": base64.b64encode(os.urandom(32)),
+        "notify_plan_binding_key": base64.b64encode(os.urandom(32)),
+        "notify_cursor_key": base64.b64encode(os.urandom(32)),
+        "notify_credential_pepper": base64.b64encode(os.urandom(32)),
+        "channel_wecom_credentials": b'{"mock":true}',
+        "channel_smtp_credentials": b'{"mock":true}',
+        "host_intent_verify_pubkeys": b"{}",
+    }
+    for name, value in keys.items():
+        (source / name).write_bytes(value + b"\n")
+        (source / name).chmod(0o600)
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "incomplete",
+        "real-channel",
+        "duplicate",
+        "bad-pair",
+        "reused",
+        "db-alias",
+        "bad-pubkey",
+        "symlink",
+        "hardlink",
+        "world-readable",
+    ],
+)
+def test_notification_source_corruption_rejected(
+    module: ModuleType, tmp_path: Path, defect: str
+) -> None:
+    source, old = make_source(tmp_path)
+    _add_notification_slots(source)
+    runtime = tmp_path / "runtime"
+    revoke_portably(module, source, runtime)
+    active = (runtime / "current").resolve(strict=True)
+    for key in module.NOTIFY_SOURCE_SLOTS:
+        target = active / "backend" / key
+        assert target.stat().st_mode & 0o777 == 0o400
+    assert (active / "postgres/db_channel_password").read_bytes() == (
+        source / "db_channel_password"
+    ).read_bytes()
+    path = source / "notify_cursor_key"
+    if defect == "incomplete":
+        path.unlink()
+    elif defect == "real-channel":
+        (source / "channel_smtp_credentials").write_bytes(b'{"mock":false}')
+    elif defect == "duplicate":
+        (source / "channel_wecom_credentials").write_bytes(b'{"mock":false,"mock":true}')
+    elif defect == "bad-pair":
+        (source / "channel_endpoint_private_key").write_bytes(base64.b64encode(os.urandom(32)))
+    elif defect == "reused":
+        path.write_bytes(old["audit_context_key"] + b"\n")
+    elif defect == "db-alias":
+        (source / "db_channel_password").write_bytes(old["db_accept_password"] + b"\n")
+    elif defect == "bad-pubkey":
+        (source / "host_intent_verify_pubkeys").write_bytes(b'{"key":"invalid"}')
+    elif defect in ("symlink", "hardlink"):
+        alt = tmp_path / "alternate"
+        path.rename(alt)
+        if defect == "symlink":
+            path.symlink_to(alt)
+        else:
+            path.hardlink_to(alt)
+    else:
+        path.chmod(0o644)
+    with pytest.raises(module.RuntimeSecretsError):
+        revoke_portably(module, source, runtime)
+    assert (runtime / "current").resolve(strict=True) == active

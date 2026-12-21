@@ -232,7 +232,9 @@ def require_rolling_pair(
     if (
         revision not in {PRE_NOTIFY, NOTIFY}
         or revision not in candidate["migration_revisions"]
-        or candidate["schema_revision"] != revision
+        or candidate["schema_revision"] not in candidate["migration_revisions"]
+        or (candidate["schema_revision"] != revision
+            and (revision, candidate["schema_revision"]) != (PRE_NOTIFY, NOTIFY))
         or any(
             previous["images"][role] != candidate["images"][role]
             for role in ("redis", "postgres", "web")

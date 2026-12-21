@@ -175,6 +175,11 @@ class FakeStore:
         )
         return FinalizeReport(FinalizeKind.APPLIED, result)
 
+    async def final_invoke_allowed(
+        self, chunk_id: int, vendor_id: str, attempt_id: int | None, generation: int
+    ) -> bool:
+        return True
+
     async def begin_vendor_invoke(
         self,
         chunk_id: int,
@@ -623,9 +628,14 @@ async def test_1006_unsplittable_or_reloaded_child_is_terminal(is_child: bool) -
     """单号码无法再折半；子片从 Outbox 重载也不能重新获得拆分次数。"""
     store = FakeStore()
     original = ChunkPayload(
-        3, 2, "a" * 32,
+        3,
+        2,
+        "a" * 32,
         ("13800138000", "13900139000") if is_child else ("13800138000",),
-        "通知", "", "", parent_chunk_id=1 if is_child else None,
+        "通知",
+        "",
+        "",
+        parent_chunk_id=1 if is_child else None,
     )
     gateway = FakeGateway([VendorApiError(1006, "too many"), "should-not-run"])
     outcome = await SendWorker(gateway, store, FakeBucket()).submit(original, lane="realtime")
@@ -648,9 +658,7 @@ async def test_1006_after_last_minute_exclusion_does_not_split_a_single_recipien
 
     store = FilteredStore()
     gateway = SingleGateway([VendorApiError(1006, "too many")])
-    original = ChunkPayload(
-        3, 2, "a" * 32, tuple(f"17{n:09d}" for n in range(2)), "通知", "", ""
-    )
+    original = ChunkPayload(3, 2, "a" * 32, tuple(f"17{n:09d}" for n in range(2)), "通知", "", "")
     outcome = await SendWorker(gateway, store, FakeBucket()).submit(original, lane="realtime")
     assert outcome is SubmitOutcome.FAILED
     assert gateway.calls == 1
@@ -956,9 +964,7 @@ async def test_paused_history_retries_same_vendor_after_resume() -> None:
 
 @pytest.mark.asyncio
 async def test_retry_task_loads_history_and_allocates_new_generation() -> None:
-    store = HistoryStore(
-        [VendorAttempt(PRIMARY_VENDOR_ID, 1, "retry_scheduled", False, 5002)]
-    )
+    store = HistoryStore([VendorAttempt(PRIMARY_VENDOR_ID, 1, "retry_scheduled", False, 5002)])
     gateway = FakeGateway(["task-ok"])
     await SendWorker(gateway, store, FakeBucket()).submit(chunk(), lane="realtime")
     assert store.begun == [(PRIMARY_VENDOR_ID, 2)]
@@ -970,9 +976,7 @@ async def test_retry_task_loads_history_and_allocates_new_generation() -> None:
 async def test_invoking_history_does_not_call_vendor() -> None:
     store = HistoryStore([VendorAttempt(PRIMARY_VENDOR_ID, 1, "invoking", False)])
     gateway = FakeGateway(["must-not-send"])
-    outcome = await SendWorker(gateway, store, FakeBucket()).submit(
-        chunk(), lane="realtime"
-    )
+    outcome = await SendWorker(gateway, store, FakeBucket()).submit(chunk(), lane="realtime")
     assert outcome.value == "uncertain"
     assert gateway.calls == 0
 

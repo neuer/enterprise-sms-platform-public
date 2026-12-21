@@ -276,6 +276,7 @@ def release_exclusive_lock(descriptor: int) -> None:
 def read_pinned_regular_file(
     path: Path,
     *,
+    require_single_link: bool = False,
     label: str,
     expected_mode: int,
     maximum_bytes: int,
@@ -300,6 +301,7 @@ def read_pinned_regular_file(
         opened = os.fstat(descriptor)
         if (
             not stat.S_ISREG(opened.st_mode)
+            or (require_single_link and (opened.st_nlink != 1 or metadata.st_nlink != 1))
             or (opened.st_dev, opened.st_ino) != (metadata.st_dev, metadata.st_ino)
             or stat_mode(opened) != expected_mode
             or (expected_owner is not None and (opened.st_uid, opened.st_gid) != expected_owner)
@@ -315,6 +317,8 @@ def read_pinned_regular_file(
             raise RuntimeSecretsError(f"{label} violates non-empty policy")
         if len(value) > maximum_bytes:
             raise RuntimeSecretsError(f"{label} violates bounded-size policy")
+        if require_single_link and os.fstat(descriptor).st_nlink != 1:
+            raise RuntimeSecretsError(f"{label} changed during read")
         return bytes(value)
     except OSError as exc:
         raise RuntimeSecretsError(f"{label} could not be validated") from exc
@@ -342,6 +346,10 @@ def validate_canonical_source_inventory(
     except OSError as exc:
         raise RuntimeSecretsError("source directory inventory cannot be read") from exc
     allowed = set(CANONICAL_SLOTS)
+    if names & NOTIFY_SOURCE_SLOTS:
+        if not names >= NOTIFY_SOURCE_SLOTS:
+            raise RuntimeSecretsError("incomplete notification credential inventory")
+        allowed |= NOTIFY_SOURCE_SLOTS
     if mode != "production":
         allowed |= DEV_ONLY_SLOTS
     if not CANONICAL_SLOTS.issubset(names) or not names.issubset(allowed):

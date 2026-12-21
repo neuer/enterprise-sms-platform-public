@@ -53,6 +53,8 @@ class FakeLifecycleRunner(rd.CommandRunner):
                     "status": "performed",
                 }
             )
+        if "SELECT version_num FROM public.alembic_version;" in joined:
+            return "0032_head\n"
         if "alembic_version" in joined:
             return "0032_head\n1\n5\n2\nf\n"
         return ""

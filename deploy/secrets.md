@@ -1,7 +1,7 @@
 # 生产运行 secrets 手册
 
 > **V1 固定 OS 权威路径（优先于本文后续 checkout 相对路径）：**
-> 生产 26 件权威 secret 的根目录是 `/etc/sms-platform/secrets`，必须由独立
+> 生产 26 件基础凭据和 10 件通知凭据 的根目录是 `/etc/sms-platform/secrets`，必须由独立
 > OS 变更预建为 `root:root 0700`，规范清单中的每个普通单链接文件为
 > `root:root 0600`；非密钥平台环境文件固定为
 > `/etc/sms-platform/platform.env` (`root:root 0600`)。生产包装器优先使用上述环境文件和权威凭据目录，其中任一缺失时回退到 checkout 的对应位置。
@@ -9,9 +9,9 @@
 
 ## 硬性边界
 
-下表所列运行凭据的生产权威源为 `/etc/sms-platform/secrets/<name>`。生产目录必须是非符号链接目录、mode 精确为 `0700`，并且恰好包含下表 26 个必选非空普通文件、mode 精确为 `0600`。不得出现 `dev-apikeys.txt`、其它额外文件或符号链接。不得把值写入 `.env`、数据库、Compose environment、镜像、日志、API、前端、工单或聊天。
+下表所列运行凭据的生产权威源为 `/etc/sms-platform/secrets/<name>`。生产目录必须是非符号链接目录、mode 精确为 `0700`，并且恰好包含下表 26 个基础文件和本页末尾 10 个通知文件，均为非空普通文件、mode 精确为 `0600`。不得出现 `dev-apikeys.txt`、其它额外文件或符号链接。不得把值写入 `.env`、数据库、Compose environment、镜像、日志、API、前端、工单或聊天。
 
-生产平台环境文件 `/etc/sms-platform/platform.env` 必须显式且唯一设置 `ENVIRONMENT=production`、`DEBUG=0`、`AUTH_MOCK=0`、`VENDOR_MOCK=0`，不得通过 shell 或 `.env` 激活任何 `COMPOSE_PROFILES`/`dev` profile。production 的启动与轮换会 fail-closed 校验这些明确的非密钥键。唯一生产 Compose 入口是 `sudo /usr/local/sbin/sms-compose ...`；动作必须是第一个参数，包装器拒绝 `--profile`、额外 `--env-file` 等全局参数作为首参，显式注入所选平台环境文件与 Compose 文件，禁止绕过包装器直接运行 Compose。production `up` 只允许文档化的安全选项和固定生产服务，拒绝 `mock-vendor`、未知服务、`--scale`、构建、拉取及其他参数；development Mock 路径不受此生产参数白名单限制。
+生产平台环境文件 `/etc/sms-platform/platform.env` 必须显式且唯一设置 `ENVIRONMENT=production`、`DEBUG=0`、`AUTH_MOCK=0`、`VENDOR_MOCK=0`、`CHANNEL_MOCK=0`，不得通过 shell 或 `.env` 激活任何 `COMPOSE_PROFILES`/`dev` profile。production 的启动与轮换会 fail-closed 校验这些明确的非密钥键。唯一生产 Compose 入口是 `sudo /usr/local/sbin/sms-compose ...`；动作必须是第一个参数，包装器拒绝 `--profile`、额外 `--env-file` 等全局参数作为首参，显式注入所选平台环境文件与 Compose 文件，禁止绕过包装器直接运行 Compose。production `up` 只允许文档化的安全选项和固定生产服务，拒绝 `mock-vendor`、未知服务、`--scale`、构建、拉取及其他参数；development Mock 路径不受此生产参数白名单限制。
 
 所有 `up/down/run --rm migrate/rotate backend` 通过 `run_with_lifecycle_lock.py` 使用同一个非阻塞 Python `fcntl.flock`。helper 通过 `Popen(..., pass_fds=...)` 让固定私有动作继承锁 FD；wrapper 在任何预处理器/Docker 动作前调用 `verify-held`，先以只读 `fstat` 核对 mode、euid、常规文件与 dev/ino，再以独立 `O_NOFOLLOW` probe 确认 inode 已有锁，最后对传入 FD 本身执行幂等 `LOCK_EX|LOCK_NB`。只有继承的同一 open-file-description 能成功；另一个 holder 持锁时，同 inode 未锁 FD 会失败。单独伪造 marker、无锁 FD 或错误 inode 均无法 dispatch。helper 收到 TERM/INT/HUP 时转发给子进程并继续 wait；遭 SIGKILL 时，继承锁 FD 仍由阻塞中的子进程/后代持有，到最后一个持有者退出才由内核释放。锁覆盖 prepare、启动/停止、残留确认、cleanup 或轮换恢复。`SMS_RUNTIME_ROOT` 必须是无 `..` 的绝对路径，词法规范化去除尾斜杠后派生 `${SMS_RUNTIME_ROOT}.lifecycle.lock`。首次启动/reboot 即使最终锁父目录缺失也会以当前 euid、安全创建为 `0700` 非符号链接目录；锁文件为 `0600` 常规文件并使用 `O_NOFOLLOW`。运行密钥 cleanup 不删除该锁 inode，`config`、`ps`、`logs`、`exec` 入口不取得该锁。
 
@@ -23,8 +23,8 @@
 
 | 运行目录 | 文件 owner | 精确内容 | Compose 消费者 |
 |---|---:|---|---|
-| `current/backend/` | UID 10001 | 厂商两项、AES/HMAC、API Key pepper、主体与 API/realtime/bulk 四个审计 HMAC、企微公私钥对、JWT、LDAP、metrics 抓取 token、七个 `db_<role>_password`、auth/control 密码与六件 broker 职责派生密码 | 由 Compose 按职责最小挂载；企微私钥只挂 callback，自治审计 key 只挂对应生产者域 |
-| `current/postgres/` | UID 70 | `db_owner_password`、七个 `db_<role>_password` | postgres 只消费 owner；db-role-provision 消费全部 DB 密码 |
+| `current/backend/` | UID 10001 | 厂商两项、AES/HMAC、API Key pepper、主体与 API/realtime/bulk 四个审计 HMAC、企微公私钥对、JWT、LDAP、metrics 抓取 token、八个 `db_<role>_password`、auth/control 密码与七件 Broker 职责派生密码及本页末尾的通知凭据 | 由 Compose 按职责最小挂载；企微私钥只挂 callback，自治审计 key 只挂对应生产者域 |
+| `current/postgres/` | UID 70 | `db_owner_password`、八个 `db_<role>_password` | postgres 只消费 owner；db-role-provision 消费全部 DB 密码 |
 | `current/migrate/` | UID 10001 | `db_owner_password`、`audit_context_key`、三个 `audit_system_<domain>_context_key` | migrate 将四个审计 key 写入 owner-only 验证表 |
 | `current/redis/` | UID 999/GID 1000 | 三个域根凭据、broker 职责 ACL 哈希文件、Redis TLS 服务端私钥 | redis broker、redis-auth、redis-control；TLS 私钥绝不复制到 backend |
 
@@ -74,7 +74,7 @@ Compose 后端服务按职责最小挂载，精确矩阵如下；公共 anchor �
 | beat | `db_scheduler_password`、`redis_broker_password`、`redis_control_password` |
 
 所有运行态后端仍不得挂载 `db_owner_password`；`mock-vendor` 不挂载任何生产 secret。
-数据库身份固定为迁移/恢复使用的 `sms_owner` 与七个职责角色；不得共享密码或恢复旧 `sms_app`。
+数据库身份固定为迁移/恢复使用的 `sms_owner` 与八个职责角色；不得共享密码或恢复旧 `sms_app`。
 
 ## 安全落盘
 
@@ -84,7 +84,7 @@ Compose 后端服务按职责最小挂载，精确矩阵如下；公共 anchor �
 
 ## 恢复密码学代次与备份口令
 
-备份口令不属于 26 件运行 secrets，固定存放在
+备份口令不属于运行凭据，固定存放在
 `/etc/sms-platform/backup-secrets/sms-backup-passphrase`（父目录 `root:root 0700`、文件
 `root:root 0600`）。另有两个**不含 secret 值**、但同样按 `root:root 0600` 防篡改的单行 ID：
 
@@ -126,7 +126,7 @@ sudo /usr/local/sbin/sms-compose config --quiet
 
 ## Broker 职责凭据（第二批安全加固）
 
-canonical inventory 保持 26 件；`redis_broker_password` 仅作为宿主/Redis 服务端派生根种子，
+基础 canonical inventory 保持 26 件；`redis_broker_password` 仅作为宿主/Redis 服务端派生根种子，
 不再进入 backend。`prepare_runtime_secrets.py` 每次准备/轮换生成七件独立运行密码：
 `redis_broker_realtime_password`、`redis_broker_report_password`、`redis_broker_bulk_password`、
 `redis_broker_callback_password`、`redis_broker_beat_password`、`redis_broker_dispatcher_password`、`redis_broker_channel_password`。
@@ -141,7 +141,7 @@ canonical inventory 保持 26 件；`redis_broker_password` 仅作为宿主/Redi
 ## 一次性目录迁移
 
 [同机迁移工具](../docs/runbooks/catalog-transfer.md)使用独立临时目录，
-不改变常驻服务的 26 件权威凭据。旧端清点只需要业务数据库密码，预演和封包按需额外挂载
+不改变常驻服务的权威凭据。旧端清点只需要业务数据库密码，预演和封包按需额外挂载
 数据加密和 HMAC 密钥。一次性签名私钥只供旧端封包。新端仅在
 `catalog-enroll` 和 `catalog-import` 一次性容器中只读挂载验签公钥、临时包密钥、批次、摘要及密文。
 源库运行密钥、业务 Key 和厂商凭据均不进入迁移包。禁止把临时目录加入运行凭据、备份、日志或交付材料。
@@ -154,3 +154,22 @@ canonical inventory 保持 26 件；`redis_broker_password` 仅作为宿主/Redi
 `redis_control_channel.acl` 和各域的 `redis_<domain>_reload.acl` 验证摘要。
 `maintenance/redis_<domain>_reload_key` 只交给宿主受控入口，禁止挂载。
 更换任一域根密码应整体重核三域的热载激活凭据，按 [Redis 维护流程](redis-ha.md) 执行。
+
+## 通知网关的十个独立源文件
+
+旧版本仍可用原 26 件执行离线兼容检查。新包装器启动、迁移或轮换时要求 36 件齐全。宿主文件保持 0600、单链接，运行副本为 0400。一次性预载作业只拿派生的控制域 loader 密码。Web、dispatcher 和 beat 不持下表任意原件。
+
+| 源文件 | 运行目标 | 格式与用途 |
+|---|---|---|
+| `db_channel_password` | worker-channel、db-role-provision | 独立于所有现行数据库和 Redis 密码。制备副本分别归 UID 10001 和 UID 70 |
+| `api_host_ingress_private_key` | API | 32 字节的 Base64 编码，仅用于第一段收件 |
+| `host_intent_verify_pubkeys` | API | JSON 对象，以 kid 索引 32 字节 Base64 公钥。空集不能验收签发方 |
+| `channel_endpoint_public_key` | API | 第二段收件公钥，与通道私钥配对 |
+| `channel_endpoint_private_key` | worker-channel | 32 字节的 Base64 编码，API 不持此文件 |
+| `notify_credential_pepper` | API | 独立的通知凭据摘要密钥 |
+| `notify_plan_binding_key` | API | 独立的计划绑定密钥 |
+| `notify_cursor_key` | API | 独立的游标完整性密钥 |
+| `channel_wecom_credentials` | worker-channel | 只供企微通道，非生产严格限定单字段 Mock 标识 |
+| `channel_smtp_credentials` | worker-channel | 只供邮件通道，非生产严格限定单字段 Mock 标识 |
+
+控制入口经 `channel_boundary.py` 检查展开后的真实来源、目标文件名、能力和服务。加载失败时保留原运行代。禁止向其它服务改名挂入私钥或用环境变量覆盖凭据。生产凭据只能按独立变更受控制备。开发命令只生成临时 Mock 文件，不能用于生产。生产环境的十项通知开关均关闭。

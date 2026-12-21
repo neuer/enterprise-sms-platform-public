@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.auth.accounts import ActorPrincipal
 from app.core.sql_repository import SqlRepositoryBase
+from app.notify.source import native_only
 from app.services.batch_query import BatchAccessScope, BatchNotFound
 from app.services.category import is_retired_send
 from app.services.crypto import CryptoService, EncryptionContext
@@ -65,9 +66,7 @@ class ResendSupplementService(SqlRepositoryBase):
     ) -> SupplementSubmit:
         engine = self._engine()
         async with engine.begin() as connection:
-            prepared = await self._prepare_confirm(
-                connection, batch_no, intent_id, scope, actor
-            )
+            prepared = await self._prepare_confirm(connection, batch_no, intent_id, scope, actor)
         if isinstance(prepared, SupplementSubmit):
             return prepared
         if isinstance(prepared, ResendBlocked):
@@ -87,6 +86,7 @@ class ResendSupplementService(SqlRepositoryBase):
         scope: BatchAccessScope,
     ) -> SupplementPreview:
         predicate, params = scope.sql()
+        predicate += await native_only(connection)
         locked = await connection.execute(
             text(
                 f"""
@@ -218,6 +218,7 @@ class ResendSupplementService(SqlRepositoryBase):
         actor: ActorPrincipal | None,
     ) -> SendRequest | SupplementSubmit | ResendBlocked:
         predicate, params = scope.sql()
+        predicate += await native_only(connection)
         locked_batch = await connection.execute(
             text(
                 f"""

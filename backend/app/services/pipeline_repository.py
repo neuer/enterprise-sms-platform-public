@@ -15,6 +15,7 @@ import app.services.uncertain_resolution as uncertain_resolution_module
 from app.core.auth.accounts import ActorPrincipal, SecurityPrincipal, UncertainEffectPrincipal
 from app.core.runtime_resources import bind_connection_system_audit, redis_client
 from app.core.sql_repository import SqlRepositoryBase
+from app.notify.source import is_bridged, native_only
 from app.services.approval_repository import record_pending_approval_alert
 from app.services.blacklist import RedisBlacklistCache
 from app.services.blacklist_repository import SqlBlacklistRepository
@@ -100,6 +101,7 @@ async def _verify_failed_resend_source(
     )
     if (
         source is None
+        or await is_bridged(connection, int(source["id"]))
         or not command.failed_sources
         or source["channel"] != command.channel
         or source["dept"] != command.dept
@@ -1104,12 +1106,13 @@ class SqlPipelineStore(SqlRepositoryBase):
         async with self._engine().connect() as connection:
             result = await connection.execute(
                 text(
-                    """
+                    f"""
                     SELECT trim(child.batch_no)
                     FROM sms_resend_action action
-                    JOIN sms_batch source ON source.id=action.source_batch_id
+                    JOIN sms_batch b ON b.id=action.source_batch_id
                     JOIN sms_batch child ON child.id=action.child_batch_id
-                    WHERE source.batch_no=CAST(:source_batch_no AS char(32))
+                    WHERE b.batch_no=CAST(:source_batch_no AS char(32))
+                    {await native_only(connection)}
                     """
                 ),
                 {"source_batch_no": source_batch_no},

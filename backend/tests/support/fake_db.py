@@ -6,6 +6,8 @@ from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Se
 from inspect import isawaitable
 from types import TracebackType
 
+from app.notify.source import ORIGIN_HEAD
+
 _UNSET = object()
 
 
@@ -216,9 +218,7 @@ class FakeConnection:
             self.results = list(results)
         else:
             self.results = []
-        self.scalar_values: list[object] = (
-            list(scalar_values) if scalar_values is not None else []
-        )
+        self.scalar_values: list[object] = list(scalar_values) if scalar_values is not None else []
         self.handler = handler
         self.failure = failure
         self.calls: list[tuple[str, object]] = []
@@ -249,7 +249,17 @@ class FakeConnection:
     def begin_nested(self) -> FakeContext:
         return FakeContext(self, transactional=False)
 
+    async def origin_head(self, statement: str) -> FakeResult:
+        """旧版 SQL 用例固定使用唯一旧头，独立路径不消耗业务行脚本。"""
+        from app.notify.release import HEAD_QUERY, OLD
+
+        if statement != HEAD_QUERY:
+            raise AssertionError("unexpected driver SQL")
+        return FakeResult(row={"cnt": 1, "rev": OLD})
+
     async def execute(self, statement: object, params: object = None) -> FakeResult:
+        if statement is ORIGIN_HEAD:
+            return await self.origin_head(str(statement))
         sql = str(statement)
         self.calls.append((sql, params))
         if self.failure is not None:

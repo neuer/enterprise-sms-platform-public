@@ -19,7 +19,7 @@ fi
 mkdir -p "$evidence"
 evidence="$(cd "$evidence" && pwd -P)"
 export UV_LOCKED=1
-export ENVIRONMENT=test DEBUG=1 VENDOR_MOCK=1 AUTH_MOCK=1
+export ENVIRONMENT=test DEBUG=1 VENDOR_MOCK=1 CHANNEL_MOCK=1 AUTH_MOCK=1
 export SMS_GATE_SHA="${SMS_GATE_SHA:-$(git -C "$ROOT" rev-parse HEAD)}"
 cd "$ROOT/backend"
 export SMS_COVERAGE_CONFIG="$evidence/coverage.ini"

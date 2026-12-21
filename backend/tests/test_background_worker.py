@@ -49,6 +49,7 @@ def test_production_celery_redis_transport_requires_verified_tls(
             "DEBUG": "0",
             "AUTH_MOCK": "0",
             "VENDOR_MOCK": "0",
+            "CHANNEL_MOCK": "0",
             "VENDOR_BASE_URL": "https://vendor.example.test",
                 "REDIS_HA_MODE": "managed",
                 "REDIS_BROKER_HOST": "broker.redis.example",

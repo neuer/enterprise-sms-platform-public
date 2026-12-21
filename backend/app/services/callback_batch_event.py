@@ -14,6 +14,7 @@ from app.core.audit import AuditEvent, insert_audit
 from app.core.auth.accounts import SecurityPrincipal
 from app.core.correlation import current_correlation_id
 from app.core.sql_repository import SqlRepositoryBase
+from app.notify.source import is_bridged
 from app.services.callback import BatchFinishedData
 from app.services.outbox import OutboxEventSpec
 from app.services.outbox_repository import enqueue_outbox
@@ -160,6 +161,8 @@ async def enqueue_batch_finished(
 ) -> None:
     """与批次状态更新同一事务写入终态任务和冻结汇总。"""
 
+    if await is_bridged(connection, batch_id):
+        return
     correlation_id = current_correlation_id()
     assert correlation_id is not None
     inserted = await connection.execute(
@@ -326,6 +329,8 @@ class FinishedRecoveryService(SqlRepositoryBase):
             raise FinishedRecoveryRejected("回调任务不存在", "not_found", missing=True)
         if task["event"] != "batch.finished" or task["batch_id"] is None:
             raise FinishedRecoveryRejected("只有批次终态可以补发汇总", "not_legacy")
+        if int(task["batch_id"]) != batch_id or await is_bridged(connection, batch_id):
+            raise FinishedRecoveryRejected("回调任务不存在", "not_found", missing=True)
         if task["last_error"] == "CallbackConfigRevoked":
             raise FinishedRecoveryRejected(
                 "旧回调已因配置变更永久撤销，不能由它补发新事件",

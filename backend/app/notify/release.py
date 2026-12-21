@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Mapping
@@ -15,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 OLD = "0003_retire_import_test_market"
 NEW = "0004_qingluan_v2_foundation"
+MANIFEST_SHA = "5924cba6073b57436776d4f887ae9c28d84cfd14dc1ca9af91cb4304c2a79c9b"
 HEAD_QUERY = "SELECT count(*) AS cnt, max(version_num) AS rev FROM public.alembic_version"
 FLAGS = (
     "rest_v2",
@@ -85,7 +87,10 @@ class Manifest:
 def load_manifest() -> Manifest:
     """只读镜像中随迁移发布的独立基准，不从被检查的数据库学习。"""
     try:
-        raw = json.loads(Path(__file__).with_name("foundation.json").read_text(encoding="utf-8"))
+        data = Path(__file__).with_name("foundation.json").read_bytes()
+        if hashlib.sha256(data).hexdigest() != MANIFEST_SHA:
+            raise ValueError("foundation signature")
+        raw = json.loads(data)
         entries = tuple((n, s, h) for n, s, h in raw["steps"])
         catalog = raw["catalog"]
         if (
@@ -108,16 +113,36 @@ def load_manifest() -> Manifest:
 CATALOG_SQL = """
 WITH objects AS (
     SELECT * FROM pg_catalog.pg_class
-    WHERE relnamespace='public'::regnamespace AND relkind IN ('r','v','p','S')
+    WHERE relnamespace='public'::regnamespace AND relkind IN ('r','v','p','S','m','f')
     AND (relname LIKE 'notify!_%' ESCAPE '!' OR relname='v_bridged_sms_batches')
+), legacy AS (
+    SELECT oid,relname,relacl FROM pg_catalog.pg_class
+    WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p','v','S')
+    AND oid NOT IN (SELECT oid FROM objects)
+), old_grants AS (
+    SELECT l.relname,NULL::name AS col,x.* FROM legacy l, LATERAL aclexplode(l.relacl) x
+    UNION ALL
+    SELECT l.relname,a.attname,x.* FROM legacy l JOIN pg_catalog.pg_attribute a ON a.attrelid=l.oid,
+        LATERAL aclexplode(a.attacl) x WHERE a.attnum>0 AND NOT a.attisdropped
 ), components(value) AS (
+    SELECT jsonb_build_array('old-grant',g.relname,g.col,pg_get_userbyid(g.grantor),
+        r.rolname,g.privilege_type,g.is_grantable) FROM old_grants g
+        JOIN pg_catalog.pg_roles r ON r.oid=g.grantee
+        WHERE r.rolname IN ('sms_notify_writer','sms_channel','sms_channel_definer',
+                            'sms_channel_auth_verifier')
+           OR (g.relname='alembic_version' AND r.rolname IN
+                ('sms_send','sms_callback','sms_export','sms_scheduler'))
+    UNION ALL
     SELECT jsonb_build_array('rel',o.relname,o.relkind,pg_get_userbyid(o.relowner),
-        o.relrowsecurity,o.relforcerowsecurity,o.reloptions,o.relacl::text,
+        o.relrowsecurity,o.relforcerowsecurity,o.reloptions,
+        ARRAY(SELECT acl::text FROM unnest(o.relacl) acl ORDER BY acl::text COLLATE "C"),
         CASE WHEN o.relkind='v' THEN pg_get_viewdef(o.oid) END)
     FROM objects o
     UNION ALL
     SELECT jsonb_build_array('att',o.relname,a.attnum,a.attname,format_type(a.atttypid,a.atttypmod),
-        a.attnotnull,a.attidentity,a.attgenerated,a.attacl::text,pg_get_expr(d.adbin,d.adrelid))
+        a.attnotnull,a.attidentity,a.attgenerated,
+        ARRAY(SELECT acl::text FROM unnest(a.attacl) acl ORDER BY acl::text COLLATE "C"),
+        pg_get_expr(d.adbin,d.adrelid))
     FROM objects o JOIN pg_catalog.pg_attribute a ON a.attrelid=o.oid
     LEFT JOIN pg_catalog.pg_attrdef d ON (d.adrelid,d.adnum)=(o.oid,a.attnum)
     WHERE a.attnum>0 AND NOT a.attisdropped
@@ -135,13 +160,18 @@ WITH objects AS (
     FROM objects o JOIN pg_catalog.pg_trigger t ON t.tgrelid=o.oid
     WHERE NOT t.tgisinternal
     UNION ALL
+    SELECT jsonb_build_array('trigger','app',t.tgenabled,pg_get_triggerdef(t.oid))
+    FROM pg_catalog.pg_trigger t WHERE t.tgrelid='public.app'::regclass
+       AND t.tgname='notify_invalidate_app' AND NOT t.tgisinternal
+    UNION ALL
     SELECT jsonb_build_array('policy',o.relname,x.polname,x.polcmd,x.polpermissive,
         ARRAY(SELECT CASE WHEN id=0 THEN 'PUBLIC' ELSE pg_get_userbyid(id) END
               FROM unnest(x.polroles) id ORDER BY 1),
         pg_get_expr(x.polqual,x.polrelid),pg_get_expr(x.polwithcheck,x.polrelid))
     FROM objects o JOIN pg_catalog.pg_policy x ON x.polrelid=o.oid
     UNION ALL
-    SELECT jsonb_build_array('func',p.proname,pg_get_userbyid(p.proowner),p.proacl::text,
+    SELECT jsonb_build_array('func',p.proname,pg_get_userbyid(p.proowner),
+        ARRAY(SELECT acl::text FROM unnest(p.proacl) acl ORDER BY acl::text COLLATE "C"),
         p.prosecdef,p.proconfig,pg_get_functiondef(p.oid))
     FROM pg_catalog.pg_proc p WHERE p.pronamespace='public'::regnamespace
     AND p.prokind='f' AND (p.proname LIKE 'notify!_%' ESCAPE '!' OR p.proname IN

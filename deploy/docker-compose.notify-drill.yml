@@ -1,0 +1,11 @@
+# 只供 db-lifecycle drill-notify 的一次性探针使用，不加入入口网络、不占用在线 IP。
+services:
+  api:
+    networks: !override
+      default: {}
+    ports: !reset []
+    logging:
+      driver: none
+  worker-channel:
+    logging:
+      driver: none

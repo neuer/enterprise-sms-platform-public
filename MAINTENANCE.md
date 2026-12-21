@@ -94,6 +94,8 @@ Alembic 的在线执行和离线 SQL 都在迁移事务开始时设置 `lock_tim
 存量环境升级前须按[下线手册](docs/runbooks/security-daily-retirement.md)确认旧采集器与独立邮件进程已停用。
 `0003_retire_import_test_market` 收回号码文件导入权限并停止试发和营销发送。
 升级前按[发送功能下线手册](docs/runbooks/send-retirement.md)核实旧号码包已清理、旧批次已终结且没有未决重发。保留旧卷，禁止跳过检查或混跑新旧写者。
+`0004_qingluan_v2_foundation` 必须先补齐八个运行身份和三个不可登录的函数属主，保持兼容双头 API 和十项开关全关。
+先执行独立受检子步，再由 Alembic 终检。新建库通过同一入口串联。断点、四路建库对照与禁止降级见[底座说明](docs/d132/foundation.md)。
 构建时 `scripts/release_metadata.py` 检查迁移图，记录唯一 head 和全部可达 revision。生产按实际数据库版本、上一成功清单及目标迁移图交叉核对。迁移兼容性须独立演练，缺失路径或分叉旧库单独接管，禁止直接 stamp。
 
 ## 按需测试部署

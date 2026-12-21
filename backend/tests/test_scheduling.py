@@ -7,9 +7,11 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app.core import sql_repository as sql_repository_module
+from app.notify.source import ORIGIN_HEAD
 from app.services.batch_query import BatchAccessScope
 from app.services.scheduling import ScheduledBatch, SchedulingService, StateConflict
 from app.services.scheduling_repository import SqlSchedulingRepository
+from tests.support.fake_db import FakeConnection
 
 
 def test_scheduling_repository_always_uses_process_shared_pool(
@@ -118,12 +120,14 @@ class _Result:
         return 2
 
 
-class _Connection:
+class _Connection(FakeConnection):
     def __init__(self, row: dict[str, object] | None) -> None:
         self.calls: list[tuple[str, Any]] = []
         self.row = row
 
-    async def execute(self, statement: object, params: Any = None) -> _Result:
+    async def execute(self, statement: object, params: Any = None) -> Any:
+        if statement is ORIGIN_HEAD:
+            return await self.origin_head(str(statement))
         sql = str(statement)
         self.calls.append((sql, params))
         if "batch_reschedule" in sql:
@@ -162,8 +166,12 @@ async def test_reschedule_audit_uses_shanghai_text_and_keeps_aware_column(
     scheduled_at = datetime(2026, 7, 12, 0, 30, tzinfo=UTC)
     connection = _Connection(
         {
-            "id": 9, "channel": "web", "category": "notice", "had_approval": True,
-            "dept": "业务部", "total": 15,
+            "id": 9,
+            "channel": "web",
+            "category": "notice",
+            "had_approval": True,
+            "dept": "业务部",
+            "total": 15,
         },
     )
     repository = SqlSchedulingRepository()
@@ -180,9 +188,7 @@ async def test_reschedule_audit_uses_shanghai_text_and_keeps_aware_column(
     update = next(params for sql, params in connection.calls if "UPDATE sms_batch" in sql)
     assert update["scheduled_at"] == scheduled_at
     assert update["status"] == "pending_approval"
-    idem = next(
-        params for sql, params in connection.calls if "idempotency_record" in sql
-    )
+    idem = next(params for sql, params in connection.calls if "idempotency_record" in sql)
     assert idem["scheduled_at"] == scheduled_at
     assert "CAST(:scheduled_at AS timestamptz)" in connection.calls[2][0]
     approval = next(sql for sql, _params in connection.calls if "UPDATE approval" in sql)
@@ -192,9 +198,10 @@ async def test_reschedule_audit_uses_shanghai_text_and_keeps_aware_column(
     assert "generation=generation+1" in approval
     audit_sql = connection.calls[-1][0]
     assert "CAST(:scheduled_at AS text)" in audit_sql
-    assert connection.calls[-1][1]["scheduled_at"] == scheduled_at.astimezone(
-        ZoneInfo("Asia/Shanghai")
-    ).isoformat()
+    assert (
+        connection.calls[-1][1]["scheduled_at"]
+        == scheduled_at.astimezone(ZoneInfo("Asia/Shanghai")).isoformat()
+    )
     assert connection.calls[-1][1]["scheduled_at"].endswith("+08:00")
     assert connection.calls[-1][1]["generation"] == 2
     assert isinstance(update["scheduled_at"], datetime)

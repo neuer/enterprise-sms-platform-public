@@ -31,6 +31,12 @@ services:
   worker-callback:
     restart: "no"
     pull_policy: never
+  worker-channel:
+    restart: "no"
+    pull_policy: never
+  channel-loader:
+    restart: "no"
+    pull_policy: never
   outbox-dispatcher:
     restart: "no"
     pull_policy: never

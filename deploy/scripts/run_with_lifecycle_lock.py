@@ -154,6 +154,7 @@ def _parse_run_args() -> argparse.Namespace:
             "catalog-enroll",
             "catalog-import",
             "release",
+            "release-unit-b",
             "host-lifecycle",
             "db-lifecycle",
             "rolling-api-next",

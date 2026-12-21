@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.core.audit import AuditEvent, insert_audit
 from app.core.auth.accounts import SecurityPrincipal
 from app.core.runtime_resources import ManagedAsyncEngine, bind_connection_audit_subject
+from app.notify.source import is_bridged
 from app.services.category import is_retired_send
 from app.services.outbox import OutboxEventSpec
 from app.services.outbox_repository import enqueue_outbox
@@ -23,9 +24,7 @@ from app.services.uncertain_resolution import (
 from app.services.usage_subject import require_source_dept
 
 
-async def _bind_resolution_actor(
-    connection: AsyncConnection, principal: SecurityPrincipal
-) -> None:
+async def _bind_resolution_actor(connection: AsyncConnection, principal: SecurityPrincipal) -> None:
     """把已验证人类主体绑定到当前业务事务，失败时与处置一起回滚。"""
 
     await bind_connection_audit_subject(
@@ -93,28 +92,35 @@ async def propose_resolution(
             provider_code=provider_code,
         )
         chunk = (
-            await connection.execute(
-                text(
-                    """
+            (
+                await connection.execute(
+                    text(
+                        """
                         SELECT c.id,c.batch_id,b.category,b.is_test
                         FROM sms_chunk c JOIN sms_batch b ON b.id=c.batch_id
                         WHERE c.id=:chunk_id AND c.status='unknown_terminal'
                         FOR UPDATE OF c
                         """
-                ),
-                {"chunk_id": chunk_id},
+                    ),
+                    {"chunk_id": chunk_id},
+                )
             )
-        ).mappings().one_or_none()
+            .mappings()
+            .one_or_none()
+        )
         if chunk is None:
             raise UncertainResolutionNotFound
+        if action == "resend_new_batch" and await is_bridged(connection, int(chunk["batch_id"])):
+            raise UncertainResolutionConflict("该来源仅允许核实结果")
         if action == "resend_new_batch" and is_retired_send(
             str(chunk["category"]), bool(chunk["is_test"])
         ):
             raise UncertainResolutionConflict("历史营销和试发批次不可重发")
         inserted = (
-            await connection.execute(
-                text(
-                    """
+            (
+                await connection.execute(
+                    text(
+                        """
                         INSERT INTO sms_uncertain_resolution(
                           chunk_id,batch_id,action,proposer_account_id
                         ) VALUES (:chunk_id,:batch_id,:action,:account_id)
@@ -123,15 +129,18 @@ async def propose_resolution(
                           proposer_account_id,confirmer_account_id,
                           child_batch_id,effect_generation,effect_error
                         """
-                ),
-                {
-                    "chunk_id": chunk_id,
-                    "batch_id": int(chunk["batch_id"]),
-                    "action": action,
-                    "account_id": principal.account_id,
-                },
+                    ),
+                    {
+                        "chunk_id": chunk_id,
+                        "batch_id": int(chunk["batch_id"]),
+                        "action": action,
+                        "account_id": principal.account_id,
+                    },
+                )
             )
-        ).mappings().one_or_none()
+            .mappings()
+            .one_or_none()
+        )
         if inserted is None:
             raise UncertainResolutionConflict("该分片已有处置单")
         resolution = _row(inserted)
@@ -184,9 +193,10 @@ async def confirm_resolution(
         )
         await _lock_resolution_source(connection, resolution_id)
         current = (
-            await connection.execute(
-                text(
-                    """
+            (
+                await connection.execute(
+                    text(
+                        """
                         SELECT r.id,r.chunk_id,r.batch_id,r.action,r.state,
                           r.proposer_account_id,r.confirmer_account_id,
                           r.child_batch_id,r.effect_generation,r.effect_error,
@@ -195,12 +205,19 @@ async def confirm_resolution(
                         JOIN sms_batch b ON b.id=r.batch_id
                         WHERE r.id=:id
                         """
-                ),
-                {"id": resolution_id},
+                    ),
+                    {"id": resolution_id},
+                )
             )
-        ).mappings().one_or_none()
+            .mappings()
+            .one_or_none()
+        )
         if current is None:
             raise UncertainResolutionNotFound
+        if current["action"] == "resend_new_batch" and await is_bridged(
+            connection, int(current["batch_id"])
+        ):
+            raise UncertainResolutionConflict("该来源仅允许核实结果")
         if current["action"] == "resend_new_batch" and is_retired_send(
             str(current["category"]), bool(current["is_test"])
         ):
@@ -214,9 +231,10 @@ async def confirm_resolution(
         except ValueError as exc:
             raise UncertainResolutionConflict(str(exc)) from exc
         updated = (
-            await connection.execute(
-                text(
-                    """
+            (
+                await connection.execute(
+                    text(
+                        """
                         UPDATE sms_uncertain_resolution
                         SET state='effect_pending',
                             confirmer_account_id=:account_id,
@@ -233,17 +251,20 @@ async def confirm_resolution(
                           source_app_id,source_channel,source_category,
                           source_dept
                         """
-                ),
-                {
-                    "id": resolution_id,
-                    "account_id": principal.account_id,
-                    "app_id": current["app_id"],
-                    "channel": current["channel"],
-                    "category": current["category"],
-                    "dept": source_dept,
-                },
+                    ),
+                    {
+                        "id": resolution_id,
+                        "account_id": principal.account_id,
+                        "app_id": current["app_id"],
+                        "channel": current["channel"],
+                        "category": current["category"],
+                        "dept": source_dept,
+                    },
+                )
             )
-        ).mappings().one_or_none()
+            .mappings()
+            .one_or_none()
+        )
         if updated is None:
             raise UncertainResolutionConflict("处置单已确认")
         generation = int(updated["effect_generation"])

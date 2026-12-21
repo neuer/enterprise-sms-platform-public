@@ -15,6 +15,7 @@ from app.core.auth.accounts import SecurityPrincipal
 from app.core.correlation import current_correlation_id
 from app.core.query_bounds import ensure_page_offset
 from app.core.sql_repository import SqlRepositoryBase
+from app.notify.source import is_bridged, native_only
 from app.services import callback_batch_event as batch_events
 from app.services.callback import (
     CallbackMaterial,
@@ -39,7 +40,6 @@ def _escape_like(value: str) -> str:
     """转义 LIKE 通配符（PostgreSQL 默认反斜杠转义）。"""
 
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
 
 
 def report_event_key(
@@ -102,6 +102,8 @@ async def enqueue_message_report(
 ) -> None:
     """同一 app×batch×分钟最多向单任务追加 500 个消息复合引用。"""
 
+    if await is_bridged(connection, batch_id):
+        return
     params = {
         "batch_id": batch_id,
         "message_id": message_id,
@@ -223,9 +225,9 @@ class SqlCallbackRepository(SqlRepositoryBase):
         async with engine.connect() as connection:
             result = await connection.execute(
                 text(
-                    """
+                    f"""
                         SELECT id FROM callback_task
-                        WHERE status='pending'
+                        WHERE (status='pending'
                            OR (
                              status='retrying' AND lease_id IS NULL
                              AND next_retry_at<=now()
@@ -234,6 +236,7 @@ class SqlCallbackRepository(SqlRepositoryBase):
                              status='retrying' AND lease_id IS NOT NULL
                              AND lease_expires_at<=now()
                            )
+                        ){await native_only(connection, "callback_task.batch_id")}
                         ORDER BY COALESCE(
                           lease_expires_at,next_retry_at,created_at
                         ),id
@@ -257,7 +260,7 @@ class SqlCallbackRepository(SqlRepositoryBase):
         async with engine.begin() as connection:
             result = await connection.execute(
                 text(
-                    """
+                    f"""
                         WITH candidate AS (
                           SELECT id,(lease_id IS NOT NULL) takeover
                           FROM callback_task
@@ -271,7 +274,7 @@ class SqlCallbackRepository(SqlRepositoryBase):
                               status='retrying' AND lease_id IS NOT NULL
                               AND lease_expires_at<=now()
                             )
-                          )
+                          ){await native_only(connection, "callback_task.batch_id")}
                           FOR UPDATE
                         ), claimed AS (
                           UPDATE callback_task task SET
@@ -623,6 +626,7 @@ class SqlCallbackRepository(SqlRepositoryBase):
         )
         engine = self._engine()
         async with engine.connect() as connection:
+            where += await native_only(connection, "t.batch_id")
             total_result = await connection.execute(
                 text("SELECT count(*)" + source + "WHERE " + where),
                 params,
@@ -651,7 +655,10 @@ class SqlCallbackRepository(SqlRepositoryBase):
                 params,
             )
             dead_result = await connection.execute(
-                text("SELECT count(*) FROM callback_task WHERE status='dead'"),
+                text(
+                    "SELECT count(*) FROM callback_task WHERE status='dead'"
+                    + await native_only(connection, "callback_task.batch_id")
+                ),
             )
             return {
                 "total": int(total_result.scalar_one()),
@@ -679,12 +686,13 @@ class SqlCallbackRepository(SqlRepositoryBase):
 
             result = await connection.execute(
                 text(
-                    """
+                    f"""
                         UPDATE callback_task t SET status='pending',retry_count=0,
                           next_retry_at=NULL,last_http_code=NULL,last_error=NULL,
                           lease_id=NULL,lease_expires_at=NULL,finished_at=NULL
                         FROM app a
-                        WHERE t.id=:task_id AND t.status='dead'
+                        WHERE t.id=:task_id{await native_only(connection, "t.batch_id")}
+                          AND t.status='dead'
                           AND t.last_error IS DISTINCT FROM 'CallbackConfigRevoked'
                           AND a.id=t.app_id AND a.status=1
                           AND a.callback_url=t.url
@@ -703,7 +711,10 @@ class SqlCallbackRepository(SqlRepositoryBase):
                 {"task_id": task_id},
             )
             if result.scalar_one_or_none() is None:
-                queried = await connection.execute(text(diagnosis_sql()), {"task_id": task_id})
+                queried = await connection.execute(
+                    text(diagnosis_sql() + await native_only(connection, "t.batch_id")),
+                    {"task_id": task_id},
+                )
                 row = queried.mappings().one_or_none()
                 if row is None:
                     raise CallbackTaskNotFound("回调任务不存在")
@@ -747,13 +758,14 @@ class SqlCallbackRepository(SqlRepositoryBase):
         async with engine.connect() as connection:
             task_result = await connection.execute(
                 text(
-                    """
+                    f"""
                         SELECT t.id,t.event_id,t.correlation_id,t.app_id,a.name app_name,
                           t.event,t.url,t.batch_id,
                           t.message_ids,t.message_times,t.event_keys,t.callback_secret_enc,
                           t.callback_secret_key_version,t.signature_version
                         FROM callback_task t JOIN app a ON a.id=t.app_id
-                        WHERE t.id=:task_id AND t.status='retrying'
+                        WHERE t.id=:task_id{await native_only(connection, "t.batch_id")}
+                          AND t.status='retrying'
                           AND t.lease_id=:lease_id AND t.lease_expires_at>now()
                           AND a.status=1 AND a.callback_url=t.url
                           AND a.callback_secret_enc=t.callback_secret_enc
@@ -857,9 +869,9 @@ class SqlCallbackRepository(SqlRepositoryBase):
         async with engine.begin() as connection:
             app_result = await connection.execute(
                 text(
-                    """
+                    f"""
                         SELECT t.app_id FROM callback_task t
-                        WHERE t.id=:task_id
+                        WHERE t.id=:task_id{await native_only(connection, "t.batch_id")}
                         """
                 ),
                 {"task_id": task_id},
@@ -877,13 +889,14 @@ class SqlCallbackRepository(SqlRepositoryBase):
             )
             inserted = await connection.execute(
                 text(
-                    """
+                    f"""
                         INSERT INTO callback_authority_lease(
                           app_id,task_id,lease_id,expires_at
                         )
                         SELECT t.app_id,t.id,:lease_id,now()+interval '30 seconds'
                         FROM callback_task t JOIN app a ON a.id=t.app_id
-                        WHERE t.id=:task_id AND t.status='retrying'
+                        WHERE t.id=:task_id{await native_only(connection, "t.batch_id")}
+                          AND t.status='retrying'
                           AND t.lease_id=:lease_id AND t.lease_expires_at>now()
                           AND a.status=1 AND a.callback_url=t.url
                           AND a.callback_secret_enc=t.callback_secret_enc
@@ -923,7 +936,10 @@ class SqlCallbackRepository(SqlRepositoryBase):
         engine = self._engine()
         async with engine.begin() as connection:
             current = await connection.execute(
-                text("SELECT app_id FROM callback_task WHERE id=:task_id"),
+                text(
+                    "SELECT app_id FROM callback_task WHERE id=:task_id"
+                    + await native_only(connection, "callback_task.batch_id")
+                ),
                 {"task_id": task_id},
             )
             app_id = current.scalar_one_or_none()
@@ -932,9 +948,10 @@ class SqlCallbackRepository(SqlRepositoryBase):
             await lock_callback_authority(connection, int(app_id))
             current = await connection.execute(
                 text(
-                    """
+                    f"""
                         SELECT a.id FROM callback_task t JOIN app a ON a.id=t.app_id
-                        WHERE t.id=:task_id AND t.status='retrying'
+                        WHERE t.id=:task_id{await native_only(connection, "t.batch_id")}
+                          AND t.status='retrying'
                           AND t.lease_id=:lease_id AND t.lease_expires_at>now()
                           AND a.status=1 AND a.callback_url=t.url
                           AND a.callback_secret_enc=t.callback_secret_enc

@@ -16,11 +16,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
-from compatible_rolling import DockerRuntime, Instance, Pair, Rolling
+from compatible_rolling import DockerRuntime, Instance, Pair, Rolling, complete_foundation
 from harbor_registry import fetch, sha, verify_pair
 from release_contract import (
     DIGEST,
     HASH,
+    NOTIFY,
+    PRE_NOTIFY,
     REVISION,
     ROLES,
     ROLLING,
@@ -38,6 +40,7 @@ from release_manager import (
     _atomic_write,
     _atomic_write_json,
     _sanitized_child_env,
+    services_for,
 )
 from run_with_lifecycle_lock import _verify_held_lock
 
@@ -47,6 +50,10 @@ if TYPE_CHECKING:
 DATA_SERVICES = ("postgres", "redis", "redis-auth", "redis-control")
 APP_SERVICES = tuple(s for s in MANAGED_SERVICES if s not in DATA_SERVICES)
 Document = dict[str, Any]
+
+
+def app_services(doc: Document) -> tuple[str, ...]:
+    return tuple(s for s in services_for(doc["schema_revision"]) if s not in DATA_SERVICES)
 
 
 def _run(*cmd: str, timeout: int = 60) -> str:
@@ -267,10 +274,13 @@ class HarborRelease:
             "{{.Id}} {{.Image}} {{.State.Running}}",
             *ids,
         )
+        expected = services_for(doc["schema_revision"])
         running: dict[str, str] = {}
         for line in rows.splitlines():
             name, container, image, active = line.split()
-            if name not in MANAGED_SERVICES:
+            if name == "worker-channel" and name not in expected:
+                raise ReleaseError("channel worker on pre-notify database")
+            if name not in expected:
                 continue
             if (
                 name in running
@@ -280,7 +290,7 @@ class HarborRelease:
             ):
                 raise ReleaseError("running service image or replica mismatch")
             running[name] = container
-        if set(running) != set(MANAGED_SERVICES):
+        if set(running) != set(expected):
             raise ReleaseError("missing managed service")
         return running
 
@@ -458,6 +468,10 @@ class HarborRelease:
             return False
         if not base:
             return True
+        if base["schema_revision"] == NOTIFY and doc["schema_revision"] != NOTIFY:
+            raise ReleaseError("the notification foundation cannot be downgraded")
+        if base["schema_revision"] == PRE_NOTIFY and doc["schema_revision"] == NOTIFY:
+            raise ReleaseError("first notification upgrade requires compatible rolling")
         if base["schema_revision"] not in doc["migration_revisions"]:
             raise ReleaseError("live database revision is outside the candidate migration graph")
         maintenance = doc["schema_revision"] != base["schema_revision"] or any(
@@ -503,7 +517,7 @@ class HarborRelease:
             self._journal(record, "starting_data")
             self.m._compose("up", "-d", "--no-deps", *DATA_SERVICES)
         self._journal(record, "starting_applications")
-        self.m._compose("up", "-d", "--no-deps", *APP_SERVICES)
+        self.m._compose("up", "-d", "--no-deps", *app_services(doc))
         self._journal(record, "verifying")
         self._verify(doc, record["unchanged_data"])
 
@@ -511,10 +525,15 @@ class HarborRelease:
         """兼容路径单独收敛。旧端回切或中断时不得进入停服式兜底。"""
         prior = self._known(base)
         require_rolling_pair(prior, doc, {"rollback_compatible": record["rollback_compatible"]})
+        advancing = (prior["schema_revision"], doc["schema_revision"]) == (PRE_NOTIFY, NOTIFY)
+        state = dict(record.get("rolling", {}))
         if (
             record["from_digest"] != prior["digest"]
             or record["digest"] != doc["digest"]
-            or self._revision() != prior["schema_revision"]
+            or self._revision() not in (
+                {PRE_NOTIFY, NOTIFY} if advancing and state.get("stage") == "complete"
+                else {prior["schema_revision"]}
+            )
         ):
             raise ReleaseError("rolling baseline changed")
         ids = record["unchanged_data"]
@@ -536,8 +555,14 @@ class HarborRelease:
             record["rolling"] = state
             self._journal(record, "unit_a_" + state["stage"])
 
-        state = dict(record.get("rolling", {}))
         unit = Rolling(self.upstream, runtime, pair, state, save)
+        if advancing and self._revision() == NOTIFY and (
+                state.get("stage") != "complete"
+                or state.get("rollback") == "yes"
+                or runtime.current("api-next") is not None
+                or runtime.current("api") != Instance(state.get("primary", ""), pair.target)
+        ):
+            raise ReleaseError("cannot reinstate pre-notify API on migrated database")
         try:
             unit.run()
         except ReleaseError:
@@ -547,11 +572,26 @@ class HarborRelease:
                 self._state(doc, "rolled_back", snapshot_id=record.get("snapshot_id"))
                 self._clear()
             raise
-        # 同版本发布的其余消费者顺序交接，不替换数据容器及 Web。
-        for service in APP_SERVICES:
-            if service not in ("api", "web"):
-                self._journal(record, "handoff_" + service)
-                self.m._compose("up", "-d", "--no-deps", service)
+        if advancing:
+            def checkpoint(step: dict[str, str]) -> None:
+                record["unit_b"] = step
+                phase = step.get("inflight") or step["last"] + "_ok"
+                self._journal(record, "unit_b_" + phase)
+
+            complete_foundation(
+                dict(record.get("unit_b", {})),
+                revision=self._revision,
+                invoke=lambda step: self.m._compose("release-unit-b", step),
+                save=checkpoint,
+            )
+        else:
+            for service in app_services(doc):
+                if service not in ("api", "web"):
+                    self._journal(record, "handoff_" + service)
+                    if doc["schema_revision"] == NOTIFY:
+                        self.m._compose("release-unit-b", service)
+                    else:
+                        self.m._compose("up", "-d", "--no-deps", service)
         self._journal(record, "rolling_verify")
         self._verify(doc, ids)
         return self._finish(doc, base, record)
@@ -637,7 +677,7 @@ class HarborRelease:
             self._journal(record, "restoring_previous")
             self.m._compose("db-lifecycle", "release-stop")
             _atomic_write(self.m.environment_file, prior)
-            self.m._compose("up", "-d", "--no-deps", *APP_SERVICES)
+            self.m._compose("up", "-d", "--no-deps", *app_services(old))
             self._verify(old, record["unchanged_data"])
             if action != "rollback":
                 self._state(doc, "rolled_back", snapshot_id=snapshot)
@@ -668,8 +708,13 @@ class HarborRelease:
             raise ReleaseError("recovery target is not part of interrupted operation")
         doc = self._known(state)
         approval = self._approval(doc["digest"], base["digest"] if base else None, ("recover",))
+        pending_upgrade = (
+            pending["operation"] == ROLLING and base is not None
+            and base["schema_revision"] == rev == PRE_NOTIFY
+            and doc["schema_revision"] == NOTIFY and doc["digest"] == pending["digest"]
+        )
         if (
-            rev != doc["schema_revision"]
+            (rev != doc["schema_revision"] and not pending_upgrade)
             or not approval["rollback_compatible"]
             or pending["operation"] in {"maintenance", "bootstrap"}
             and doc["digest"] != pending["digest"]

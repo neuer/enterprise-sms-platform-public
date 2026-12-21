@@ -139,6 +139,7 @@ async def test_partial_installation_or_drift_never_routes(monkeypatch) -> None:
 
 
 def test_manifest_missing_corrupt_or_wrong_revision_is_rejected(tmp_path, monkeypatch) -> None:
+    import hashlib
     import json
 
     monkeypatch.setattr(release, "__file__", str(tmp_path / "release.py"))
@@ -155,9 +156,15 @@ def test_manifest_missing_corrupt_or_wrong_revision_is_rejected(tmp_path, monkey
             release.load_manifest.cache_clear()
             if blob is not None:
                 path.write_text(blob)
+                monkeypatch.setattr(
+                    release, "MANIFEST_SHA", hashlib.sha256(path.read_bytes()).hexdigest()
+                )
             with pytest.raises(RuntimeError, match="manifest"):
                 release.load_manifest()
         path.write_text(json.dumps(expected))
+        with pytest.raises(RuntimeError, match="manifest"):
+            release.load_manifest()
+        monkeypatch.setattr(release, "MANIFEST_SHA", hashlib.sha256(path.read_bytes()).hexdigest())
         assert release.load_manifest() == release.Manifest(STEPS, DIGEST)
     finally:
         release.load_manifest.cache_clear()

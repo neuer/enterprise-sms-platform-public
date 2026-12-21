@@ -46,7 +46,7 @@
 11. **配额/频控事实账本**：PostgreSQL `usage_reservation` 与明细表是唯一事实源，状态至少覆盖 reserved/committed/release_requested/released/uncertain，稳定请求、释放事件和投影版本受唯一约束。Redis 只存带版本的绝对值投影，可从事实重建；marker 缺失、重建中或 Redis 不可确认时发送入口 503 失败关闭，禁止把缺失计数当零。驳回/过期/取消/全量剔除/入库失败/幂等复用统一经事务性 Outbox 请求释放，重复消费不得二次回补；号码频控仅计 counted=true 的已接受号码，HMAC 轮换经不可逆 alias 归并（[恢复手册](docs/runbooks/usage-ledger-recovery.md)）
 12. 审批回避：接口层校验 approver != applicant（403），DB CHECK 兜底
 13. 回调安全：URL 保存与出站前双重校验内网 CIDR 白名单；签名 `X-Sms-Signature = hex(HMAC-SHA256(callback_secret, f"{timestamp}.{raw_body}"))` + `X-Sms-Timestamp`；超时由 callback_timeout_seconds 控制（默认 5s）；投递失败（含 4xx）按 callback_retry_schedule 重试 5 次（默认 60/300/900/3600/3600s），耗尽后置 dead 并告警
-14. 写操作全部埋审计（`@audited`），审计不得吞异常。七个运行角色均无 audit_log UPDATE/DELETE/TRUNCATE 权限且不得是 owner/超级用户，只读 metrics 也无 INSERT（[数据库角色](deploy/database-roles.md)）；迁移只由 sms_owner/migrate 执行；应用代码对 audit_log 的 UPDATE/DELETE 即缺陷（静态门禁）
+14. 写操作全部埋审计（`@audited`），审计不得吞异常。八个运行角色均无 audit_log UPDATE/DELETE/TRUNCATE 权限且不得是 owner/超级用户，只读 metrics 和通道角色也无 INSERT（[数据库角色](deploy/database-roles.md)）；迁移只由 sms_owner/migrate 执行；应用代码对 audit_log 的 UPDATE/DELETE 即缺陷（静态门禁）
 15. 时间一律 TIMESTAMPTZ / ISO8601 +08:00；禁 naive datetime（静态门禁）
 16. API 错误统一 `{code, message, detail}`；禁止裸 500
 17. 库表变更只走 Alembic；手机号相关表新增列必须遵守规则 2 的四列规范
@@ -70,7 +70,7 @@
 35. **迁移基准**：首个迁移以 `schema.sql` 为唯一输入；此后**手写** Alembic 迁移并同步回写 `schema.sql`，`models/` 不承载声明式 SQLAlchemy metadata，禁止以 autogenerate 为权威；`scripts_support/check_migration.py` 与迁移基线测试比对两种建法，差异即失败；运行角色不得具备 DDL 权限，未来表不得默认授权
 36. **前端资源自包含**：字体经 npm 包或系统栈回退，构建产物不得引用运行时外部 CDN（静态门禁）
 37. **敏感中间产物**：callback_task 只存消息引用与无 PII 元数据；历史导入数据仍须加密，运行角色无权访问 import_task 和 import_phone；decrypted 导出文件仍须 AES-GCM 密文落盘、下载时流式解密
-38. **真实联调已下线（D128）**：`/configs`「真实联调」页、`POST /api/v1/messages/uat-send`、测试号码与每日预算等全部移除；development/test 必须 `VENDOR_MOCK=1`，真实厂商只在 production 配置下可达。不得恢复非生产直连真实厂商的开关、入口、挂载或契约（静态门禁）
+38. **真实联调已下线（D128）**：`/configs`「真实联调」页、`POST /api/v1/messages/uat-send`、测试号码与每日预算等全部移除；development/test 必须 `VENDOR_MOCK=1`、`CHANNEL_MOCK=1`，真实厂商只在 production 配置下可达。不得恢复非生产直连真实厂商的开关、入口、挂载或契约（静态门禁）
 39. **开发与测试部署解耦**：完成功能与定向测试后推送短生命周期分支；测试服务器只跑 Mock、不保存正式厂商凭据；只在需要共享验收时，按 [MAINTENANCE 按需测试部署](MAINTENANCE.md#按需测试部署) 对合并后的精确 `origin/main` 铲掉重建，以 `state=rebuilt` 与表面验收为成功判据；生产发布不走该入口
 40. **显式运行时与认证边界**：必须设置 `ENVIRONMENT=development|test|production`，与 DEBUG/Mock 组合不一致时启动失败；生产关闭 Swagger、ReDoc 与 OpenAPI。API client 与 Web user 路由分别显式声明 API Key/Bearer dependency，禁止按路径或 Header 猜测；遗漏 dependency 由契约测试阻断。QPS、号码数量、超时与锁定时间必须有上界及跨字段约束
 41. **Redis 故障域与 ACL**（完整合同见 [deploy/redis-ha.md](deploy/redis-ha.md)）：broker、auth、control 使用不同 endpoint、独立 ACL 密码、进程/容器、AOF 与数据目录；部署模式（managed / 经批准的单 VM 隔离形态）按链接文档选择，单 VM 不能声称高可用。API 不得获得 broker secret，worker-callback 不得获得 auth secret；auth 故障 fail closed，broker 失败由 PostgreSQL Outbox 保留事实，control 只从 PostgreSQL 重建

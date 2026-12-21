@@ -4160,3 +4160,2586 @@ REVOKE ALL ON FUNCTION compact_runtime_events(text,timestamptz,integer) FROM PUB
 GRANT EXECUTE ON FUNCTION compact_runtime_events(text,timestamptz,integer) TO sms_send;
 REVOKE ALL ON FUNCTION compact_lifecycle_ledgers(text,timestamptz,integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION compact_lifecycle_ledgers(text,timestamptz,integer) TO sms_send;
+
+-- D132 · 0004_qingluan_v2_foundation
+CREATE TABLE public.notify_outbox (
+    id                UUID PRIMARY KEY,
+    kind              VARCHAR(24)  NOT NULL CHECK (kind::text IN ('channel_attempt', 'notify_callback')),
+    resource_id       UUID         NOT NULL,
+    generation        INT          NOT NULL CHECK (generation > 0),
+    task_seq          SMALLINT     NOT NULL DEFAULT 1 CHECK (task_seq >= 1),
+    priority_weight   SMALLINT     NOT NULL CHECK (priority_weight IN (1, 4)),
+    not_before        TIMESTAMPTZ  NOT NULL,
+    expires_at        TIMESTAMPTZ  NOT NULL,
+    status            VARCHAR(16)  NOT NULL
+                      CHECK (status::text IN ('ready', 'leased', 'published', 'done', 'expired')),
+    lease_id          UUID,
+    lease_epoch       BIGINT       NOT NULL DEFAULT 0 CHECK (lease_epoch >= 0),
+    publish_attempts  INT          NOT NULL DEFAULT 0 CHECK (publish_attempts >= 0),
+    next_check_at     TIMESTAMPTZ  NOT NULL,
+    created_at        TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    CONSTRAINT uq_notify_outbox_work_unit UNIQUE (kind, resource_id, generation, task_seq),
+    CONSTRAINT ck_notify_outbox_leased_identity CHECK (status <> 'leased' OR lease_id IS NOT NULL),
+    CONSTRAINT ck_notify_outbox_window CHECK (expires_at > created_at),
+    CHECK (not_before < expires_at OR status::text IN ('done', 'expired'))
+);
+CREATE INDEX idx_notify_outbox_poll
+    ON public.notify_outbox (status, next_check_at, priority_weight DESC, not_before)
+    WHERE status::text IN ('ready', 'leased', 'published');
+
+CREATE TABLE public.notify_principal (
+    app_id                 BIGINT       NOT NULL,
+    principal_id           UUID         NOT NULL,
+    kind                   VARCHAR(24)  NOT NULL CHECK (kind::text IN ('standard_service', 'ai_agent')),
+    name                   VARCHAR(64)  NOT NULL,
+    owner_account_id       BIGINT       NOT NULL,
+    owner_auth_generation  BIGINT       NOT NULL DEFAULT 1 CHECK (owner_auth_generation > 0),
+    active_policy_id       UUID         NOT NULL,
+    host_issuer            VARCHAR(64)  CHECK (host_issuer ~ '^[A-Za-z0-9_.-]{1,64}$' AND host_issuer <> 'service_direct'),
+    require_initiator      BOOLEAN      NOT NULL DEFAULT FALSE,
+    next_owner             BIGINT,
+    proposed_by            BIGINT,
+    proposal_until         TIMESTAMPTZ,
+    CHECK ((kind <> 'ai_agent' AND NOT require_initiator) OR host_issuer IS NOT NULL),
+    CHECK (num_nonnulls(next_owner, proposed_by, proposal_until) IN (0,3)),
+    CHECK (next_owner <> owner_account_id AND proposed_by NOT IN (owner_account_id, next_owner)),
+    is_active              BOOLEAN      NOT NULL DEFAULT TRUE,
+    created_at             TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    updated_at             TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    PRIMARY KEY (app_id, principal_id),
+    UNIQUE (principal_id),
+    UNIQUE (app_id, principal_id, kind),
+    UNIQUE (app_id, principal_id, kind, active_policy_id)
+);
+
+-- 策略族按 (app_id, policy_id, version) 主键只追加，触发器禁止 UPDATE/DELETE
+CREATE TABLE public.notify_credential_policy (
+    app_id                             BIGINT       NOT NULL,
+    policy_id                          UUID         NOT NULL,
+    version                            BIGINT       NOT NULL CHECK (version > 0),
+    allowed_channels                   TEXT[]       NOT NULL,
+    allowed_categories                 TEXT[]       NOT NULL,
+    allowed_lanes                      TEXT[]       NOT NULL,
+    allowed_email_domains              TEXT[]       NOT NULL DEFAULT '{}',
+    allowed_link_domains               TEXT[]       NOT NULL DEFAULT '{}',
+    allow_service_auto_sms             BOOLEAN      NOT NULL DEFAULT FALSE,
+    auto_approval_free_limit           INT          NOT NULL CHECK (auto_approval_free_limit >= 0),
+    max_recipients_per_order           INT          NOT NULL CHECK (max_recipients_per_order >= 1),
+    principal_auto_sms_daily_segments  INT          NOT NULL DEFAULT 0 CHECK (principal_auto_sms_daily_segments >= 0),
+    allow_inline_map                   JSONB        NOT NULL DEFAULT '{}'::jsonb
+                                                    CHECK (jsonb_typeof(allow_inline_map) = 'object'),
+    created_by                         BIGINT       NOT NULL,
+    created_at                         TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    PRIMARY KEY (app_id, policy_id, version),
+    CONSTRAINT ck_notify_policy_nonempty CHECK (
+        cardinality(allowed_channels) > 0
+        AND cardinality(allowed_categories) > 0
+        AND cardinality(allowed_lanes) > 0
+        AND auto_approval_free_limit <= max_recipients_per_order
+    ),
+    CHECK (allowed_channels <@ ARRAY['sms','wecom_app','wecom_bot','email','webhook']::text[]
+           AND allowed_categories <@ ARRAY['verify','notice']::text[]
+           AND allowed_lanes <@ ARRAY['bulk','realtime']::text[])
+);
+
+CREATE TABLE public.notify_policy_active (
+    app_id          BIGINT      NOT NULL,
+    policy_id       UUID        NOT NULL,
+    active_version  BIGINT      NOT NULL,
+    updated_by      BIGINT      NOT NULL,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (app_id, policy_id),
+    FOREIGN KEY (app_id, policy_id, active_version)
+        REFERENCES public.notify_credential_policy(app_id, policy_id, version) ON DELETE RESTRICT
+);
+
+ALTER TABLE public.notify_principal
+    ADD CONSTRAINT fk_notify_principal_active_policy
+    FOREIGN KEY (app_id, active_policy_id)
+    REFERENCES public.notify_policy_active(app_id, policy_id) ON DELETE RESTRICT;
+
+CREATE TABLE public.notify_credential (
+    credential_id              UUID         PRIMARY KEY,
+    app_id                     BIGINT       NOT NULL,
+    principal_id               UUID         NOT NULL,
+    kind                       VARCHAR(24)  NOT NULL CHECK (kind::text IN ('standard_service', 'ai_agent')),
+    policy_id                  UUID         NOT NULL,
+    key_prefix                 CHAR(12)     NOT NULL,
+    key_hash                   CHAR(64)     NOT NULL UNIQUE,
+    cred_hash_version          SMALLINT     NOT NULL CHECK (cred_hash_version BETWEEN 1 AND 32767),
+    key_hash_algorithm         VARCHAR(32)  NOT NULL CHECK (key_hash_algorithm = 'hmac-sha256-v2'),
+    prev_key_prefix            CHAR(12),
+    prev_key_hash              CHAR(64)     UNIQUE,
+    prev_cred_hash_version     SMALLINT     CHECK (prev_cred_hash_version IS NULL OR prev_cred_hash_version BETWEEN 1 AND 32767),
+    prev_key_expires_at        TIMESTAMPTZ,
+    scopes                     TEXT[]       NOT NULL CHECK (cardinality(scopes) > 0),
+    credential_daily_sms_cap   INT          CHECK (credential_daily_sms_cap IS NULL OR credential_daily_sms_cap >= 0),
+    expires_at                 TIMESTAMPTZ  NOT NULL,
+    revoked_at                 TIMESTAMPTZ,
+    revoked_reason             VARCHAR(128),
+    created_by                 BIGINT       NOT NULL,
+    created_at                 TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    CONSTRAINT fk_notify_cred_principal_kind
+        FOREIGN KEY (app_id, principal_id, kind)
+        REFERENCES public.notify_principal(app_id, principal_id, kind) ON DELETE RESTRICT,
+    CONSTRAINT fk_notify_cred_policy_family
+        FOREIGN KEY (app_id, policy_id)
+        REFERENCES public.notify_policy_active(app_id, policy_id) ON DELETE RESTRICT,
+    CONSTRAINT ck_notify_cred_prev_pair CHECK (
+        num_nonnulls(prev_key_hash, prev_key_prefix, prev_cred_hash_version, prev_key_expires_at) IN (0, 4)
+    ),
+    UNIQUE (app_id, principal_id, credential_id, policy_id),
+    FOREIGN KEY (app_id, principal_id, kind, policy_id)
+        REFERENCES public.notify_principal(app_id, principal_id, kind, active_policy_id),
+    CHECK (key_hash ~ '^[0-9a-f]{64}$' AND (prev_key_hash IS NULL OR prev_key_hash ~ '^[0-9a-f]{64}$')),
+    CHECK (array_position(scopes, NULL) IS NULL AND scopes <@ ARRAY['send','query','preview','discover','templates','capabilities:health']::text[])
+);
+
+CREATE TABLE public.notify_order (
+    order_id               UUID         PRIMARY KEY,
+    order_no               VARCHAR(32)  NOT NULL UNIQUE,
+    app_id                 BIGINT       NOT NULL,
+    principal_id           UUID         NOT NULL,
+    credential_id          UUID         NOT NULL REFERENCES public.notify_credential(credential_id) ON DELETE RESTRICT,
+    owner_auth_generation  BIGINT       NOT NULL CHECK (owner_auth_generation > 0),
+    policy_id              UUID         NOT NULL,
+    policy_version         BIGINT       NOT NULL CHECK (policy_version > 0),
+    category               VARCHAR(16)  NOT NULL CHECK (category::text IN ('verify', 'notice')),
+    lane                   VARCHAR(16)  NOT NULL CHECK (lane::text IN ('realtime', 'bulk')),
+    strategy_mode          VARCHAR(16)  NOT NULL CHECK (strategy_mode::text IN ('single', 'fallback', 'parallel')),
+    overall_status         VARCHAR(24)  NOT NULL
+                           CHECK (overall_status::text IN (
+                               'pending_approval', 'queued', 'dispatching', 'delivered',
+                               'accepted_by_provider', 'partial_delivered', 'failed',
+                               'rejected', 'cancelled', 'expired', 'completed_unknown'
+                           )),
+    failure_code           VARCHAR(48)
+                           CHECK (failure_code IS NULL OR failure_code::text IN (
+                               'FILTERED', 'BLACKLISTED', 'FREQUENCY_LIMIT', 'QUOTA_EXCEEDED',
+                               'POLICY_DENIED', 'POST_CHECK_FAILED', 'DELIVERY_FAILED',
+                               'RESULT_UNKNOWN', 'CANCELLED', 'EXPIRED', 'APPROVAL_REJECTED',
+                               'PROVIDER_NOT_ACCEPTED', 'LOCAL_STALL'
+                           )),
+    plan_digest            CHAR(64)     NOT NULL,
+    request_fingerprint    CHAR(64)     NOT NULL,
+    intent_id              VARCHAR(64)  NOT NULL,
+    issuer                 VARCHAR(64)  NOT NULL,
+    copilot                BOOLEAN      NOT NULL DEFAULT FALSE,
+    initiator_id           BIGINT,
+    payload_bytes          INT          NOT NULL CHECK (payload_bytes BETWEEN 1 AND 1048576),
+    recipient_cost         INT          NOT NULL CHECK (recipient_cost BETWEEN 1 AND 100),
+    state_version          BIGINT       NOT NULL DEFAULT 1 CHECK (state_version >= 1),
+    result_version         INT          NOT NULL DEFAULT 0 CHECK (result_version >= 0),
+    result_digest          CHAR(64),
+    allow_sms              BOOLEAN      NOT NULL DEFAULT FALSE,
+    max_sms_segments       INT          NOT NULL DEFAULT 0 CHECK (max_sms_segments BETWEEN 0 AND 100),
+    quota_cost_expected    INT          NOT NULL DEFAULT 0 CHECK (quota_cost_expected >= 0),
+    incident_key           CHAR(64),
+    merge_count            BIGINT       NOT NULL DEFAULT 1 CHECK (merge_count > 0),
+    otp_expires_at         TIMESTAMPTZ,
+    auth_expires_at        TIMESTAMPTZ  NOT NULL,
+    expires_at             TIMESTAMPTZ  NOT NULL,
+    reconcile_until        TIMESTAMPTZ  NOT NULL,
+    payload_expires_at     TIMESTAMPTZ  NOT NULL,
+    terminal_at            TIMESTAMPTZ,
+    CHECK (terminal_at IS NULL OR (overall_status::text NOT IN ('pending_approval','queued','dispatching')
+            AND payload_expires_at = CASE WHEN category='verify' THEN otp_expires_at
+                                          ELSE terminal_at + interval '168 hours' END)),
+    retention_until        TIMESTAMPTZ  NOT NULL,
+    legal_hold_until       TIMESTAMPTZ,
+    payload_erased_at      TIMESTAMPTZ,
+    payload_erase_reason   VARCHAR(48),
+    erase_policy_version   BIGINT,
+    created_at             TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    updated_at             TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    CHECK (copilot = (initiator_id IS NOT NULL)),
+    CHECK ((payload_erased_at IS NULL) = (payload_erase_reason IS NULL AND erase_policy_version IS NULL)),
+    UNIQUE (order_id, app_id),
+    UNIQUE (order_id, app_id, principal_id),
+    UNIQUE (order_id, app_id, plan_digest, issuer),
+    UNIQUE (app_id, principal_id, intent_id),
+    UNIQUE (order_id, app_id, principal_id, intent_id),
+    UNIQUE (order_id, app_id, principal_id, request_fingerprint),
+    FOREIGN KEY (app_id, principal_id)
+        REFERENCES public.notify_principal(app_id, principal_id) ON DELETE RESTRICT,
+    FOREIGN KEY (app_id, principal_id, credential_id, policy_id)
+        REFERENCES public.notify_credential(app_id, principal_id, credential_id, policy_id),
+    FOREIGN KEY (app_id, policy_id, policy_version)
+        REFERENCES public.notify_credential_policy(app_id, policy_id, version),
+    CHECK ((category = 'verify') = (otp_expires_at IS NOT NULL)),
+    CHECK (category <> 'verify' OR (strategy_mode = 'single' AND allow_sms AND otp_expires_at > created_at)),
+    CHECK (quota_cost_expected <= max_sms_segments AND (allow_sms OR max_sms_segments = 0)),
+    CHECK (auth_expires_at <= expires_at AND expires_at <= reconcile_until),
+    CHECK ((result_version = 0) = (result_digest IS NULL))
+);
+
+CREATE TABLE public.notify_leg (
+    leg_id                 UUID         PRIMARY KEY,
+    order_id               UUID         NOT NULL REFERENCES public.notify_order(order_id) ON DELETE RESTRICT,
+    leg_ordinal            SMALLINT     NOT NULL CHECK (leg_ordinal >= 1),
+    channel                VARCHAR(16)  NOT NULL CHECK (channel::text IN ('sms', 'wecom_app', 'wecom_bot', 'email', 'webhook')),
+    provider_bucket_id     VARCHAR(64)  NOT NULL,
+    recipient_ref          VARCHAR(64)  NOT NULL,
+    template_id            BIGINT,
+    template_kind          VARCHAR(16),
+    template_version       INT,
+    template_digest        CHAR(64),
+    queued_bytes           INT          NOT NULL DEFAULT 0 CHECK (queued_bytes >= 0),
+    fallback_from          UUID,
+    activation_generation  INT          NOT NULL DEFAULT 1 CHECK (activation_generation > 0),
+    status                 VARCHAR(24)  NOT NULL
+                           CHECK (status::text IN (
+                               'blocked_approval', 'blocked_dependency', 'blocked_quota',
+                               'ready', 'executing', 'bridging', 'dispatched_sms',
+                               'awaiting_report', 'balance_blocked', 'bridge_commit_unknown',
+                               'accepted_by_provider', 'delivered', 'rejected_safe',
+                               'rejected_policy', 'failed', 'expired', 'cancelled',
+                               'unknown_pending', 'unknown_terminal'
+                           )),
+    lease_id               UUID,
+    lease_epoch            BIGINT       NOT NULL DEFAULT 0 CHECK (lease_epoch >= 0),
+    lease_until            TIMESTAMPTZ,
+    hard_expires_at        TIMESTAMPTZ  NOT NULL,
+    reconcile_until        TIMESTAMPTZ  NOT NULL,
+    bridged_at             TIMESTAMPTZ,
+    payload_erased_at      TIMESTAMPTZ,
+    payload_erase_reason   VARCHAR(48),
+    erase_policy_version   BIGINT,
+    created_at             TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    updated_at             TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    UNIQUE (order_id, leg_ordinal),
+    UNIQUE (order_id, leg_id),
+    UNIQUE (leg_id, recipient_ref),
+    FOREIGN KEY (order_id, fallback_from) REFERENCES public.notify_leg(order_id, leg_id),
+    CHECK ((channel = 'sms' AND template_kind = 'sms_v1' AND template_id IS NOT NULL) OR channel <> 'sms'),
+    CHECK (num_nonnulls(template_id, template_kind, template_version, template_digest) IN (0, 4)),
+    CHECK (status::text NOT IN ('executing', 'bridging') OR (lease_id IS NOT NULL AND lease_until IS NOT NULL AND lease_epoch > 0)),
+    CHECK ((payload_erased_at IS NULL) = (payload_erase_reason IS NULL AND erase_policy_version IS NULL))
+);
+
+CREATE TABLE public.notify_idempotency (
+    app_id               BIGINT       NOT NULL,
+    biz_id               VARCHAR(64)  NOT NULL,
+    principal_id         UUID         NOT NULL,
+    order_id             UUID         NOT NULL,
+    request_fingerprint  CHAR(64)     NOT NULL,
+    -- 合并的应用告警保留本次请求指纹，同时要求外键仍指向原单的唯一指纹。
+    merged_into_fingerprint CHAR(64) CHECK (merged_into_fingerprint ~ '^[0-9a-f]{64}$'),
+    bound_fingerprint CHAR(64) GENERATED ALWAYS AS
+        (COALESCE(merged_into_fingerprint, request_fingerprint)) STORED,
+    expires_at           TIMESTAMPTZ  NOT NULL,
+    created_at           TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    PRIMARY KEY (app_id, biz_id),
+    CONSTRAINT fk_idem_order
+        FOREIGN KEY (order_id, app_id, principal_id, bound_fingerprint)
+        REFERENCES public.notify_order(order_id, app_id, principal_id, request_fingerprint)
+        DEFERRABLE INITIALLY DEFERRED
+);
+
+CREATE TABLE public.notify_order_jti (
+    issuer       VARCHAR(64) NOT NULL,
+    aud          VARCHAR(32) NOT NULL CHECK (aud = 'qingluan-v2'),
+    app_id       BIGINT      NOT NULL,
+    jti          VARCHAR(64) NOT NULL,
+    order_id     UUID        NOT NULL,
+    plan_digest  CHAR(64)    NOT NULL,
+    iat          BIGINT      NOT NULL,
+    exp          BIGINT      NOT NULL,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (issuer, aud, app_id, jti),
+    CHECK (exp > iat AND exp - iat <= 900),
+    CONSTRAINT fk_jti_order
+        FOREIGN KEY (order_id, app_id, plan_digest, issuer)
+        REFERENCES public.notify_order(order_id, app_id, plan_digest, issuer)
+        DEFERRABLE INITIALLY DEFERRED
+);
+
+CREATE TABLE public.notify_app_budget_policy (
+    app_id                 BIGINT      NOT NULL,
+    version                BIGINT      NOT NULL CHECK (version > 0),
+    daily_auto_sms_limit   INT         NOT NULL CHECK (daily_auto_sms_limit >= 0),
+    created_by             BIGINT      NOT NULL,
+    created_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (app_id, version)
+);
+
+CREATE TABLE public.notify_app_budget_active (
+    app_id          BIGINT      PRIMARY KEY,
+    active_version  BIGINT      NOT NULL,
+    updated_by      BIGINT      NOT NULL,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    FOREIGN KEY (app_id, active_version)
+        REFERENCES public.notify_app_budget_policy(app_id, version) ON DELETE RESTRICT
+);
+
+CREATE TABLE public.notify_auto_app_day (
+    app_id         BIGINT NOT NULL,
+    shanghai_date  DATE   NOT NULL,
+    held           INT    NOT NULL DEFAULT 0 CHECK (held >= 0),
+    committed      INT    NOT NULL DEFAULT 0 CHECK (committed >= 0),
+    PRIMARY KEY (app_id, shanghai_date)
+);
+
+CREATE TABLE public.notify_auto_principal_day (
+    app_id         BIGINT NOT NULL,
+    principal_id   UUID   NOT NULL,
+    shanghai_date  DATE   NOT NULL,
+    held           INT    NOT NULL DEFAULT 0 CHECK (held >= 0),
+    committed      INT    NOT NULL DEFAULT 0 CHECK (committed >= 0),
+    PRIMARY KEY (app_id, principal_id, shanghai_date),
+    FOREIGN KEY (app_id, principal_id)
+        REFERENCES public.notify_principal(app_id, principal_id) ON DELETE RESTRICT
+);
+
+CREATE TABLE public.notify_auto_hold (
+    hold_id                  UUID        PRIMARY KEY,
+    order_id                 UUID        NOT NULL REFERENCES public.notify_order(order_id) ON DELETE RESTRICT,
+    leg_id                   UUID        NOT NULL REFERENCES public.notify_leg(leg_id) ON DELETE RESTRICT,
+    activation_generation    INT         NOT NULL CHECK (activation_generation > 0),
+    app_id                   BIGINT      NOT NULL,
+    principal_id             UUID        NOT NULL,
+    shanghai_date            DATE        NOT NULL,
+    cost_segments            INT         NOT NULL CHECK (cost_segments > 0 AND cost_segments <= 1000000),
+    state                    VARCHAR(24) NOT NULL
+                             CHECK (state::text IN ('held', 'committed', 'committed_unknown', 'released')),
+    migration_seq            INT         NOT NULL DEFAULT 0 CHECK (migration_seq >= 0),
+    app_budget_version       BIGINT      NOT NULL,
+    policy_version           BIGINT      NOT NULL,
+    release_reason           VARCHAR(32),
+    bridge_biz_id            VARCHAR(32) GENERATED ALWAYS AS
+                             (translate(replace(hold_id::text,'-',''),'0123456789abcdef','abcdefghijklmnop')) STORED UNIQUE,
+    bridge_request_hash      CHAR(64),
+    bridge_hash_key_version  SMALLINT,
+    bridge_usage_key         TEXT UNIQUE CHECK (bridge_usage_key IS NULL OR bridge_usage_key ~ '^acceptance:v2:[a-f0-9]{64}:[0-9]{8}$'),
+    guard_xid                XID8,
+    updated_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (leg_id, activation_generation),
+    CHECK (bridge_request_hash IS NULL OR (bridge_request_hash ~ '^[a-f0-9]{64}$' AND bridge_hash_key_version > 0)),
+    CHECK (num_nonnulls(bridge_request_hash, bridge_hash_key_version) IN (0, 2)),
+    FOREIGN KEY (order_id, leg_id) REFERENCES public.notify_leg(order_id, leg_id),
+    FOREIGN KEY (order_id, app_id, principal_id) REFERENCES public.notify_order(order_id, app_id, principal_id),
+    FOREIGN KEY (app_id, app_budget_version) REFERENCES public.notify_app_budget_policy(app_id, version)
+);
+
+CREATE TABLE public.notify_auto_hold_day_shift (
+    hold_id        UUID        NOT NULL REFERENCES public.notify_auto_hold(hold_id) ON DELETE RESTRICT,
+    from_date      DATE        NOT NULL,
+    to_date        DATE        NOT NULL,
+    migration_seq  INT         NOT NULL CHECK (migration_seq > 0),
+    shifted_at     TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (hold_id, to_date),
+    UNIQUE (hold_id, migration_seq),
+    CHECK (to_date > from_date)
+);
+
+CREATE TABLE public.notify_leg_attempt (
+    attempt_id          UUID         PRIMARY KEY,
+    leg_id              UUID         NOT NULL REFERENCES public.notify_leg(leg_id) ON DELETE RESTRICT,
+    lease_epoch         BIGINT       NOT NULL CHECK (lease_epoch > 0),
+    provider_bucket_id  VARCHAR(64)  NOT NULL,
+    outbox_id           UUID         NOT NULL REFERENCES public.notify_outbox(id),
+    generation          INT          NOT NULL CHECK (generation > 0),
+    task_seq            SMALLINT     NOT NULL CHECK (task_seq >= 1),
+    worker_id           VARCHAR(64)  NOT NULL,
+    lease_id            UUID         NOT NULL,
+    renew_count         SMALLINT     NOT NULL DEFAULT 0 CHECK (renew_count BETWEEN 0 AND 2),
+    invoke_started_at   TIMESTAMPTZ,
+    finished_at         TIMESTAMPTZ,
+    current_phase       VARCHAR(24)  NOT NULL
+                        CHECK (current_phase::text IN ('claimed', 'invoke_started', 'finished', 'late_reported')),
+    outcome             VARCHAR(32)
+                        CHECK (outcome IS NULL OR outcome::text IN (
+                            'delivered', 'accepted_by_provider', 'rejected_safe',
+                            'rejected_policy', 'aborted_pre_socket_stall',
+                            'deferred_before_invoke', 'aborted_lease_expired',
+                            'unknown_after_invoke'
+                        )),
+    reason_code         VARCHAR(48),
+    provider_ref        VARCHAR(128),
+    cooldown_until      TIMESTAMPTZ,
+    version             INT          NOT NULL DEFAULT 1 CHECK (version >= 1),
+    created_at          TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    UNIQUE (leg_id, lease_epoch),
+    CHECK ((finished_at IS NULL) = (outcome IS NULL)),
+    CHECK (reason_code IS DISTINCT FROM 'POST_CHECK_FAILED' OR
+           (outcome IS NOT DISTINCT FROM 'rejected_policy' AND current_phase = 'finished'
+            AND invoke_started_at IS NOT NULL AND provider_ref IS NULL)),
+    CHECK (current_phase <> 'invoke_started' OR invoke_started_at IS NOT NULL)
+);
+
+CREATE TABLE public.notify_channel_attempt_evidence (
+    attempt_id      UUID         NOT NULL REFERENCES public.notify_leg_attempt(attempt_id) ON DELETE RESTRICT,
+    seq             SMALLINT     NOT NULL CHECK (seq >= 1),
+    phase           VARCHAR(24)  NOT NULL,
+    reason_code     VARCHAR(48),
+    detail_digest   CHAR(64),
+    executor_role   NAME         NOT NULL,
+    correlation_id  VARCHAR(64)  NOT NULL,
+    recorded_at     TIMESTAMPTZ  NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (attempt_id, seq)
+);
+
+CREATE TABLE public.notify_recipient_outcome (
+    order_id          UUID         NOT NULL REFERENCES public.notify_order(order_id) ON DELETE RESTRICT,
+    leg_id            UUID         NOT NULL REFERENCES public.notify_leg(leg_id) ON DELETE RESTRICT,
+    recipient_ref     VARCHAR(64)  NOT NULL,
+    outcome_status    VARCHAR(24)  NOT NULL
+                      CHECK (outcome_status::text IN ('excluded', 'submitted', 'delivered', 'failed', 'unknown')),
+    exclusion_reason  VARCHAR(32),
+    recorded_at       TIMESTAMPTZ  NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (leg_id, recipient_ref),
+    CHECK ((outcome_status = 'excluded') = (exclusion_reason IS NOT NULL)),
+    CHECK (exclusion_reason IS NULL OR exclusion_reason::text IN ('FILTERED','BLACKLISTED','FREQUENCY_LIMIT','QUOTA_EXCEEDED','POLICY_DENIED','POST_CHECK_FAILED')),
+    FOREIGN KEY (order_id, leg_id) REFERENCES public.notify_leg(order_id, leg_id),
+    FOREIGN KEY (leg_id, recipient_ref) REFERENCES public.notify_leg(leg_id, recipient_ref)
+);
+
+CREATE TABLE public.notify_bridged_sms_batches (
+    sms_batch_id     BIGINT      PRIMARY KEY,
+    app_id           BIGINT      NOT NULL,
+    origin           VARCHAR(16) NOT NULL DEFAULT 'v2_bridge' CHECK (origin = 'v2_bridge'),
+    hard_expires_at  TIMESTAMPTZ NOT NULL,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE public.notify_sms_bridge_map (
+    leg_id                  UUID        NOT NULL REFERENCES public.notify_leg(leg_id) ON DELETE RESTRICT,
+    activation_generation   INT         NOT NULL CHECK (activation_generation > 0),
+    sms_batch_id            BIGINT      NOT NULL UNIQUE
+                            REFERENCES public.notify_bridged_sms_batches(sms_batch_id) ON DELETE RESTRICT,
+    recipient_ref           VARCHAR(64) NOT NULL,
+    sms_message_id          BIGINT      NOT NULL,
+    sms_message_created_at  TIMESTAMPTZ NOT NULL,
+    quota_cost              INT         NOT NULL CHECK (quota_cost > 0),
+    hard_expires_at         TIMESTAMPTZ NOT NULL,
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (leg_id, activation_generation),
+    FOREIGN KEY (leg_id, recipient_ref) REFERENCES public.notify_leg(leg_id, recipient_ref)
+);
+
+
+CREATE TABLE public.notify_app_callback_meta (
+    app_id                BIGINT      PRIMARY KEY,
+    v2_callback_enabled   BOOLEAN     NOT NULL DEFAULT FALSE,
+    config_version        BIGINT      NOT NULL DEFAULT 1 CHECK (config_version > 0),
+    url_sha256            CHAR(64)    NOT NULL,
+    secret_cipher_sha256  CHAR(64)    NOT NULL,
+    callback_key_version  SMALLINT    NOT NULL CHECK (callback_key_version >= 1),
+    updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CHECK (url_sha256 ~ '^[0-9a-f]{64}$' AND secret_cipher_sha256 ~ '^[0-9a-f]{64}$')
+);
+
+CREATE TABLE public.notify_callback_task (
+    task_id                UUID         PRIMARY KEY,
+    order_id               UUID         NOT NULL REFERENCES public.notify_order(order_id) ON DELETE RESTRICT,
+    app_id                 BIGINT       NOT NULL,
+    event_kind             VARCHAR(32)  NOT NULL
+                           CHECK (event_kind::text IN ('order.finished', 'order.late_corrected')),
+    result_version         INT          NOT NULL CHECK (result_version > 0),
+    callback_config_ver    BIGINT       NOT NULL CHECK (callback_config_ver > 0),
+    callback_key_version   SMALLINT     NOT NULL CHECK (callback_key_version > 0),
+    lease_id               UUID,
+    lease_epoch            BIGINT       NOT NULL DEFAULT 0 CHECK (lease_epoch >= 0),
+    lease_until            TIMESTAMPTZ,
+    invoke_started_at      TIMESTAMPTZ,
+    closed_reason          TEXT         CHECK (closed_reason::text IN ('CONFIG_CHANGED','RETRY_EXHAUSTED','DEADLINE','PERMANENT')),
+    url_sha256             CHAR(64)     NOT NULL,
+    secret_cipher_sha256   CHAR(64)     NOT NULL,
+    payload_digest         CHAR(64)     NOT NULL,
+    overall_status         VARCHAR(24)  NOT NULL
+                           CHECK (overall_status::text IN (
+                               'delivered','accepted_by_provider','partial_delivered',
+                               'failed','rejected','cancelled','expired','completed_unknown'
+                           )),
+    reason_code            VARCHAR(48)
+                           CHECK (reason_code IS NULL OR reason_code::text IN (
+                               'FILTERED','BLACKLISTED','FREQUENCY_LIMIT','QUOTA_EXCEEDED',
+                               'POLICY_DENIED','POST_CHECK_FAILED','DELIVERY_FAILED',
+                               'RESULT_UNKNOWN','CANCELLED','EXPIRED','APPROVAL_REJECTED',
+                               'PROVIDER_NOT_ACCEPTED','LOCAL_STALL'
+                           )),
+    status                 VARCHAR(16)  NOT NULL
+                           CHECK (status::text IN ('pending', 'delivering', 'delivered', 'retrying', 'dead')),
+    retry_count            SMALLINT     NOT NULL DEFAULT 0 CHECK (retry_count BETWEEN 0 AND 5),
+    next_retry_at          TIMESTAMPTZ,
+    finished_at            TIMESTAMPTZ,
+    created_at             TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    CHECK ((event_kind = 'order.finished') = (result_version = 1)),
+    CHECK (num_nonnulls(lease_id, lease_until) = CASE WHEN status = 'delivering' THEN 2 ELSE 0 END),
+    CHECK (status <> 'delivering' OR (lease_epoch > 0 AND (invoke_started_at IS NULL OR invoke_started_at < lease_until))),
+    CHECK (invoke_started_at IS NULL OR status = 'delivering'),
+    CHECK ((status::text IN ('dead', 'delivered')) = (finished_at IS NOT NULL)),
+    CHECK ((status = 'dead') = (closed_reason IS NOT NULL)),
+    CHECK ((status::text IN ('pending', 'retrying')) = (next_retry_at IS NOT NULL)),
+    CHECK (url_sha256 ~ '^[0-9a-f]{64}$' AND secret_cipher_sha256 ~ '^[0-9a-f]{64}$' AND payload_digest ~ '^[0-9a-f]{64}$'),
+    UNIQUE (order_id, result_version),
+    FOREIGN KEY (order_id, app_id) REFERENCES public.notify_order(order_id, app_id)
+);
+
+CREATE TABLE public.notify_leg_target_secret (
+    leg_id              UUID        PRIMARY KEY REFERENCES public.notify_leg(leg_id) ON DELETE CASCADE,
+    recipient_ref       VARCHAR(64) NOT NULL,
+    enc_key_version     SMALLINT    NOT NULL CHECK (enc_key_version >= 1),
+    key_id              VARCHAR(32) NOT NULL,
+    aad_version         SMALLINT    NOT NULL DEFAULT 1 CHECK (aad_version = 1),
+    target_nonce        BYTEA       NOT NULL CHECK (octet_length(target_nonce) = 12),
+    target_ciphertext   BYTEA       NOT NULL,
+    wrapped_target_dek  BYTEA       NOT NULL,
+    template_vars_enc   BYTEA       CHECK (template_vars_enc IS NULL),
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    FOREIGN KEY (leg_id, recipient_ref) REFERENCES public.notify_leg(leg_id, recipient_ref),
+    CHECK (octet_length(target_ciphertext) >= 16 AND octet_length(wrapped_target_dek) = 93)
+);
+
+CREATE TABLE public.notify_intent_guard (
+    app_id                BIGINT      NOT NULL,
+    principal_id          UUID        NOT NULL,
+    intent_id             VARCHAR(64) NOT NULL,
+    order_id              UUID,
+    merged_into_intent_id VARCHAR(64) CHECK (merged_into_intent_id IS NULL OR
+       (merged_into_intent_id <> intent_id AND order_id IS NOT NULL)),
+    bound_intent_id       VARCHAR(64) GENERATED ALWAYS AS
+       (COALESCE(merged_into_intent_id,intent_id)) STORED,
+    acceptance_state      VARCHAR(16) NOT NULL
+                          CHECK (acceptance_state::text IN ('none', 'unknown', 'persisted')),
+    fix_attempts_used     SMALLINT    NOT NULL DEFAULT 0 CHECK (fix_attempts_used IN (0, 1)),
+    retry_same_used       SMALLINT    NOT NULL DEFAULT 0 CHECK (retry_same_used IN (0, 1)),
+    lookup_attempts_used  SMALLINT    NOT NULL DEFAULT 0 CHECK (lookup_attempts_used BETWEEN 0 AND 3),
+    page_count            SMALLINT    NOT NULL DEFAULT 0 CHECK (page_count BETWEEN 0 AND 3),
+    next_lookup_at        TIMESTAMPTZ,
+    deadline_at           TIMESTAMPTZ NOT NULL,
+    state_version         BIGINT      NOT NULL DEFAULT 1 CHECK (state_version >= 1),
+    expires_at            TIMESTAMPTZ NOT NULL,
+    updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (app_id, principal_id, intent_id),
+    FOREIGN KEY (app_id, principal_id)
+        REFERENCES public.notify_principal(app_id, principal_id) ON DELETE RESTRICT,
+    CONSTRAINT fk_intent_order
+        FOREIGN KEY (order_id, app_id, principal_id, bound_intent_id)
+        REFERENCES public.notify_order(order_id, app_id, principal_id, intent_id)
+        DEFERRABLE INITIALLY DEFERRED,
+    CHECK ((acceptance_state = 'persisted') = (order_id IS NOT NULL))
+);
+
+CREATE TABLE public.notify_intent_biz_map (
+    app_id        BIGINT      NOT NULL,
+    biz_id        VARCHAR(64) NOT NULL,
+    principal_id  UUID        NOT NULL,
+    intent_id     VARCHAR(64) NOT NULL,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (app_id, biz_id),
+    FOREIGN KEY (app_id, principal_id, intent_id)
+        REFERENCES public.notify_intent_guard(app_id, principal_id, intent_id) ON DELETE RESTRICT
+);
+
+CREATE TABLE public.notify_app_template_grant (
+    app_id           BIGINT      NOT NULL,
+    template_kind    VARCHAR(16) NOT NULL CHECK (template_kind::text IN ('sms_v1', 'group_v2')),
+    template_id      BIGINT      NOT NULL,
+    version          INT         NOT NULL CHECK (version > 0),
+    channel          VARCHAR(16) NOT NULL CHECK (channel::text IN ('sms', 'wecom_app', 'wecom_bot', 'email', 'webhook')),
+    category         VARCHAR(16) NOT NULL CHECK (category::text IN ('verify', 'notice')),
+    content_digest   CHAR(64)    NOT NULL,
+    sign_id          BIGINT,
+    variable_schema  JSONB       NOT NULL CHECK (jsonb_typeof(variable_schema) = 'object'),
+    template_source_enc BYTEA    NOT NULL CHECK (octet_length(template_source_enc) BETWEEN 29 AND 65536),
+    source_version SMALLINT      NOT NULL CHECK (source_version > 0),
+    is_active        BOOLEAN     NOT NULL DEFAULT TRUE,
+    created_by       BIGINT      NOT NULL,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (app_id, template_kind, template_id, version, channel),
+    CONSTRAINT ck_tpl_grant_sms_requires_sign CHECK ((channel = 'sms') = (sign_id IS NOT NULL)),
+    CONSTRAINT ck_tpl_grant_verify_sms_only CHECK (category <> 'verify' OR (channel = 'sms' AND template_kind = 'sms_v1')),
+    CHECK ((channel = 'sms') = (template_kind = 'sms_v1')),
+    CHECK (content_digest ~ '^[0-9a-f]{64}$')
+);
+
+CREATE TABLE public.notify_approval (
+    approval_id              UUID        PRIMARY KEY,
+    order_id                 UUID        NOT NULL REFERENCES public.notify_order(order_id) ON DELETE RESTRICT,
+    generation               INT         NOT NULL CHECK (generation > 0),
+    owner_account_id         BIGINT      NOT NULL,
+    initiator_account_id     BIGINT,
+    approver_account_id      BIGINT,
+    copilot                  BOOLEAN     NOT NULL DEFAULT FALSE,
+    status                   VARCHAR(16) NOT NULL
+                             CHECK (status::text IN ('pending', 'approved', 'rejected', 'expired', 'cancelled')),
+    plan_digest              CHAR(64)    NOT NULL,
+    reserved_bytes           INT         NOT NULL CHECK (reserved_bytes > 0),
+    reserved_recipient_cost  INT         NOT NULL CHECK (reserved_recipient_cost >= 1),
+    quota_scopes_json        JSONB       NOT NULL CHECK (jsonb_typeof(quota_scopes_json) = 'array'),
+    quota_released           BOOLEAN     NOT NULL DEFAULT FALSE,
+    decided_at               TIMESTAMPTZ,
+    expires_at               TIMESTAMPTZ NOT NULL,
+    created_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (order_id, generation),
+    CONSTRAINT ck_notify_approval_decider_presence
+        CHECK ((status::text IN ('approved', 'rejected')) = (approver_account_id IS NOT NULL)),
+    CONSTRAINT ck_notify_approval_no_self_approve
+        CHECK (
+            approver_account_id IS NULL
+            OR (
+                approver_account_id <> owner_account_id
+                AND (initiator_account_id IS NULL OR approver_account_id <> initiator_account_id)
+            )
+        ),
+    CONSTRAINT ck_notify_approval_release_consistency
+        CHECK ((status = 'pending') = (NOT quota_released)),
+    CHECK (NOT copilot OR initiator_account_id IS NOT NULL),
+    CHECK (jsonb_array_length(quota_scopes_json) = 3),
+    CHECK ((status = 'pending') = (decided_at IS NULL))
+);
+CREATE UNIQUE INDEX uq_notify_approval_single_pending
+    ON public.notify_approval (order_id)
+    WHERE status = 'pending';
+
+CREATE TABLE public.notify_draft_quota (
+    scope_kind             VARCHAR(16) NOT NULL CHECK (scope_kind::text IN ('global', 'app', 'principal')),
+    scope_id               VARCHAR(64) NOT NULL,
+    active_pending         INT         NOT NULL DEFAULT 0 CHECK (active_pending >= 0),
+    active_bytes           BIGINT      NOT NULL DEFAULT 0 CHECK (active_bytes >= 0),
+    active_recipient_cost  BIGINT      NOT NULL DEFAULT 0 CHECK (active_recipient_cost >= 0),
+    window_epoch           BIGINT      NOT NULL DEFAULT 0,
+    window_created         INT         NOT NULL DEFAULT 0 CHECK (window_created >= 0),
+    PRIMARY KEY (scope_kind, scope_id)
+);
+
+CREATE TABLE public.notify_target_pacer (
+    provider_bucket_id   VARCHAR(64)   PRIMARY KEY,
+    active_attempt_id    UUID,
+    active_lease_until   TIMESTAMPTZ,
+    last_started_at      TIMESTAMPTZ,
+    last_finished_at     TIMESTAMPTZ,
+    cooldown_until       TIMESTAMPTZ   NOT NULL DEFAULT '-infinity',
+    recent_starts_ms     BIGINT[]      NOT NULL DEFAULT '{}',
+    updated_at           TIMESTAMPTZ   NOT NULL DEFAULT now(),
+    CHECK ((active_attempt_id IS NULL) = (active_lease_until IS NULL)),
+    CHECK (cardinality(recent_starts_ms) <= 18)
+);
+
+CREATE TABLE public.notify_bucket_backlog (
+    scope_kind      VARCHAR(16)  NOT NULL CHECK (scope_kind::text IN ('global', 'app', 'bucket')),
+    scope_id        VARCHAR(64)  NOT NULL,
+    queued_count    INT          NOT NULL DEFAULT 0 CHECK (queued_count >= 0),
+    queued_bytes    BIGINT       NOT NULL DEFAULT 0 CHECK (queued_bytes >= 0),
+    next_slot_at    TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    cooldown_until  TIMESTAMPTZ  NOT NULL DEFAULT '-infinity',
+    PRIMARY KEY (scope_kind, scope_id)
+);
+
+CREATE TABLE public.notify_dispatch_cursor (
+    queue_name       VARCHAR(24)  PRIMARY KEY,
+    realtime_streak  SMALLINT     NOT NULL DEFAULT 0 CHECK (realtime_streak BETWEEN 0 AND 4),
+    max_inflight     SMALLINT     NOT NULL DEFAULT 1 CHECK (max_inflight BETWEEN 1 AND 200),
+    updated_at       TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
+CREATE TABLE public.notify_sms_slot (
+    slot_id        UUID        PRIMARY KEY,
+    order_id       UUID        NOT NULL REFERENCES public.notify_order(order_id) ON DELETE RESTRICT,
+    leg_id         UUID        NOT NULL REFERENCES public.notify_leg(leg_id) ON DELETE RESTRICT,
+    recipient_ref  VARCHAR(64) NOT NULL,
+    render_material_enc BYTEA   NOT NULL CHECK (octet_length(render_material_enc) BETWEEN 29 AND 65536),
+    material_version SMALLINT   NOT NULL CHECK (material_version > 0),
+    phone_enc      BYTEA       NOT NULL,
+    phone_hmac     CHAR(64)    NOT NULL,
+    phone_mask     VARCHAR(16) NOT NULL,
+    key_version    SMALLINT    NOT NULL CHECK (key_version >= 1),
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (leg_id, recipient_ref),
+    FOREIGN KEY (order_id, leg_id) REFERENCES public.notify_leg(order_id, leg_id),
+    FOREIGN KEY (leg_id, recipient_ref) REFERENCES public.notify_leg(leg_id, recipient_ref)
+);
+
+CREATE TABLE public.notify_migration_substeps (
+    migration_rev  VARCHAR(64)  NOT NULL CHECK (migration_rev = '0004_qingluan_v2_foundation'),
+    step_no        INTEGER      NOT NULL CHECK (step_no BETWEEN 1 AND 51),
+    step_name      TEXT         NOT NULL,
+    ddl_sha256     CHAR(64)     NOT NULL CHECK (ddl_sha256 ~ '^[0-9a-f]{64}$'),
+    finished_at    TIMESTAMPTZ  NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (migration_rev, step_no),
+    UNIQUE (migration_rev, step_name)
+);
+
+CREATE UNIQUE INDEX uq_notify_unresolved ON public.notify_leg_attempt(leg_id)
+    WHERE invoke_started_at IS NOT NULL AND (finished_at IS NULL OR outcome = 'unknown_after_invoke');
+CREATE UNIQUE INDEX uq_notify_merge ON public.notify_order(app_id, principal_id, incident_key)
+    WHERE incident_key IS NOT NULL AND overall_status = 'queued';
+CREATE INDEX idx_notify_slot_order ON public.notify_sms_slot(order_id);
+CREATE INDEX idx_notify_callback_due ON public.notify_callback_task(next_retry_at, task_id)
+    WHERE status::text IN ('pending', 'retrying');
+CREATE INDEX idx_notify_lease_due ON public.notify_leg(lease_until, leg_id)
+    WHERE status::text IN ('bridging', 'executing');
+CREATE INDEX idx_notify_payload_due ON public.notify_order(payload_expires_at, order_id)
+    WHERE payload_erased_at IS NULL;
+CREATE INDEX idx_notify_pacer_rebuild ON public.notify_leg_attempt(provider_bucket_id, invoke_started_at)
+    WHERE invoke_started_at IS NOT NULL;
+CREATE INDEX idx_notify_bridge_ref ON public.notify_bridged_sms_batches(app_id, hard_expires_at);
+INSERT INTO public.notify_dispatch_cursor(queue_name, max_inflight) VALUES ('channel', 1);
+
+CREATE FUNCTION public.notify_immutable() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+  IF TG_OP = 'DELETE' OR TG_NARGS = 0 THEN
+    RAISE EXCEPTION 'append only %', TG_TABLE_NAME USING ERRCODE = '23514';
+  END IF;
+  FOR i IN 0..TG_NARGS - 1 LOOP
+    IF (to_jsonb(NEW) -> TG_ARGV[i]) IS DISTINCT FROM (to_jsonb(OLD) -> TG_ARGV[i]) THEN
+      RAISE EXCEPTION 'immutable identity %', TG_TABLE_NAME USING ERRCODE = '23514';
+    END IF;
+  END LOOP;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.notify_immutable() FROM PUBLIC;
+
+CREATE TRIGGER immutable_credential BEFORE UPDATE OR DELETE ON public.notify_credential
+ FOR EACH ROW EXECUTE FUNCTION public.notify_immutable('credential_id','app_id','principal_id','kind','policy_id','created_by','created_at');
+CREATE TRIGGER immutable_principal BEFORE UPDATE OR DELETE ON public.notify_principal
+ FOR EACH ROW EXECUTE FUNCTION public.notify_immutable('app_id','principal_id','kind','active_policy_id','host_issuer','require_initiator');
+CREATE TRIGGER immutable_policy BEFORE UPDATE OR DELETE ON public.notify_credential_policy
+ FOR EACH ROW EXECUTE FUNCTION public.notify_immutable();
+CREATE TRIGGER immutable_budget BEFORE UPDATE OR DELETE ON public.notify_app_budget_policy
+ FOR EACH ROW EXECUTE FUNCTION public.notify_immutable();
+CREATE TRIGGER immutable_grant BEFORE UPDATE OR DELETE ON public.notify_app_template_grant
+ FOR EACH ROW EXECUTE FUNCTION public.notify_immutable('app_id','template_kind','template_id','version','channel','category','content_digest','sign_id','variable_schema','template_source_enc','source_version','created_by','created_at');
+CREATE TRIGGER immutable_order BEFORE UPDATE ON public.notify_order FOR EACH ROW EXECUTE FUNCTION public.notify_immutable(
+ 'order_id','order_no','app_id','principal_id','credential_id','owner_auth_generation','policy_id','policy_version','category',
+ 'lane','strategy_mode','plan_digest','request_fingerprint','intent_id','issuer','quota_cost_expected','otp_expires_at','expires_at',
+ 'allow_sms','max_sms_segments','incident_key','copilot','initiator_id','payload_bytes','recipient_cost');
+CREATE TRIGGER immutable_leg BEFORE UPDATE ON public.notify_leg FOR EACH ROW EXECUTE FUNCTION public.notify_immutable(
+ 'leg_id','order_id','leg_ordinal','channel','provider_bucket_id','recipient_ref','template_kind','template_id','template_version','template_digest','fallback_from');
+CREATE TRIGGER immutable_route BEFORE UPDATE ON public.notify_outbox FOR EACH ROW EXECUTE FUNCTION public.notify_immutable(
+ 'id','kind','resource_id','generation','task_seq','expires_at');
+CREATE TRIGGER immutable_biz BEFORE UPDATE ON public.notify_intent_biz_map FOR EACH ROW EXECUTE FUNCTION public.notify_immutable();
+CREATE TRIGGER immutable_jti BEFORE UPDATE ON public.notify_order_jti FOR EACH ROW EXECUTE FUNCTION public.notify_immutable();
+CREATE TRIGGER immutable_evidence BEFORE UPDATE ON public.notify_channel_attempt_evidence FOR EACH ROW EXECUTE FUNCTION public.notify_immutable();
+CREATE TRIGGER immutable_callback BEFORE UPDATE ON public.notify_callback_task FOR EACH ROW EXECUTE FUNCTION public.notify_immutable(
+ 'task_id','app_id','order_id','event_kind','result_version','callback_config_ver','callback_key_version','created_at','url_sha256','secret_cipher_sha256','overall_status','reason_code','payload_digest');
+CREATE TRIGGER immutable_approval BEFORE UPDATE ON public.notify_approval FOR EACH ROW EXECUTE FUNCTION public.notify_immutable(
+ 'order_id','approval_id','generation','plan_digest','reserved_bytes','reserved_recipient_cost','quota_scopes_json','owner_account_id','initiator_account_id','copilot','expires_at');
+
+CREATE FUNCTION public.notify_monotone() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+  IF TG_TABLE_NAME = 'notify_draft_quota' THEN
+    IF NEW.window_epoch < OLD.window_epoch OR (NEW.window_epoch = OLD.window_epoch AND NEW.window_created < OLD.window_created) THEN
+      RAISE EXCEPTION 'stale epoch' USING ERRCODE = '23514';
+    END IF;
+  ELSIF TG_TABLE_NAME = 'notify_principal' THEN
+    IF NEW.owner_auth_generation <> OLD.owner_auth_generation + (NEW.owner_account_id <> OLD.owner_account_id)::int THEN
+      RAISE EXCEPTION 'owner generation' USING ERRCODE = '23514';
+    END IF;
+  ELSIF TG_TABLE_NAME = 'notify_approval' THEN
+    IF OLD.status <> 'pending' OR NEW.status = 'pending' THEN
+      RAISE EXCEPTION 'approval final' USING ERRCODE = '23514';
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.notify_monotone() FROM PUBLIC;
+CREATE TRIGGER owner_generation BEFORE UPDATE ON public.notify_principal FOR EACH ROW EXECUTE FUNCTION public.notify_monotone();
+CREATE TRIGGER monotone_draft BEFORE UPDATE ON public.notify_draft_quota FOR EACH ROW EXECUTE FUNCTION public.notify_monotone();
+CREATE TRIGGER approval_once BEFORE UPDATE ON public.notify_approval FOR EACH ROW EXECUTE FUNCTION public.notify_monotone();
+
+GRANT SELECT(id, status, allowed_categories, dept) ON public.app TO sms_channel_auth_verifier;
+GRANT SELECT(id, status, dept) ON public.user_account TO sms_channel_auth_verifier;
+GRANT SELECT ON public.notify_order, public.notify_leg, public.notify_principal, public.notify_policy_active,
+ public.notify_credential_policy, public.notify_app_budget_active, public.notify_app_budget_policy,
+ public.notify_app_template_grant TO sms_channel_auth_verifier;
+GRANT SELECT(credential_id, app_id, principal_id, kind, policy_id, revoked_at, expires_at, scopes, credential_daily_sms_cap)
+ ON public.notify_credential TO sms_channel_auth_verifier;
+GRANT UPDATE(updated_at) ON public.notify_principal, public.notify_policy_active, public.notify_app_budget_active TO sms_channel_auth_verifier;
+GRANT UPDATE(revoked_reason) ON public.notify_credential TO sms_channel_auth_verifier;
+GRANT UPDATE(is_active) ON public.notify_app_template_grant TO sms_channel_auth_verifier;
+
+-- 视图所有者按主键序加共享行锁，调用方不获得旧表更新权。
+CREATE VIEW public.notify_account_lock WITH (security_barrier = true) AS
+ SELECT id,dept,status FROM public.user_account ORDER BY id FOR SHARE;
+REVOKE ALL ON public.notify_account_lock FROM PUBLIC;
+GRANT SELECT ON public.notify_account_lock TO sms_notify_writer,sms_channel_auth_verifier;
+
+CREATE FUNCTION public.lock_notify_authority(p_leg_id uuid) RETURNS void
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE k record;
+BEGIN
+  SELECT o.app_id, o.principal_id, o.policy_id, o.credential_id, l.template_id, l.template_kind, l.template_version, l.channel
+    INTO STRICT k
+    FROM public.notify_leg l JOIN public.notify_order o USING (order_id)
+   WHERE l.leg_id = p_leg_id;
+  PERFORM 1 FROM public.notify_account_lock u WHERE u.id IN (
+    SELECT p.owner_account_id FROM public.notify_principal p
+      WHERE p.app_id=k.app_id AND p.principal_id=k.principal_id
+    UNION ALL SELECT o.initiator_id FROM public.notify_order o
+      JOIN public.notify_leg l USING(order_id) WHERE l.leg_id=p_leg_id
+  ) ORDER BY u.id;
+  IF k.channel = 'sms' THEN
+    PERFORM 1 FROM public.notify_app_budget_active WHERE app_id = k.app_id FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'budget missing' USING ERRCODE = '42501'; END IF;
+  END IF;
+  PERFORM 1 FROM public.notify_principal WHERE app_id = k.app_id AND principal_id = k.principal_id FOR SHARE;
+  PERFORM 1 FROM public.notify_policy_active WHERE app_id = k.app_id AND policy_id = k.policy_id FOR SHARE;
+  PERFORM 1 FROM public.notify_credential WHERE credential_id = k.credential_id FOR SHARE;
+  IF k.template_id IS NOT NULL THEN
+    PERFORM 1 FROM public.notify_app_template_grant g
+     WHERE (g.app_id, g.template_kind, g.template_id, g.version, g.channel)
+         = (k.app_id, k.template_kind, k.template_id, k.template_version, k.channel)
+       FOR SHARE;
+  END IF;
+END $$;
+ALTER FUNCTION public.lock_notify_authority(uuid) OWNER TO sms_channel_auth_verifier;
+REVOKE ALL ON FUNCTION public.lock_notify_authority(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.lock_notify_authority(uuid) TO sms_channel_definer, sms_accept;
+
+CREATE FUNCTION public.verify_channel_leg_live_auth(p_leg_id uuid)
+RETURNS TABLE(is_allowed boolean, deny_code varchar(32), effective_policy_version bigint, hard_deadline timestamptz)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE now_ts timestamptz := clock_timestamp();
+BEGIN
+  RETURN QUERY WITH facts AS (
+    SELECT v.active_version AS ver,
+      LEAST(l.hard_expires_at, o.expires_at, o.auth_expires_at, c.expires_at, o.otp_expires_at) AS deadline,
+      (a.status = 1 AND u.status = 1 AND u.dept <> '' AND u.dept=a.dept AND p.is_active
+       AND (o.issuer = 'service_direct' AND p.kind='standard_service' AND NOT p.require_initiator
+         OR o.issuer = p.host_issuer AND p.require_initiator = o.copilot)
+       AND (NOT o.copilot OR EXISTS (SELECT FROM public.user_account actor
+           WHERE actor.id=o.initiator_id AND actor.status=1 AND actor.dept=a.dept)) AND c.revoked_at IS NULL AND
+       p.owner_auth_generation = o.owner_auth_generation AND v.active_version = o.policy_version AND
+       'send' = ANY(c.scopes) AND o.category = ANY(regexp_split_to_array(a.allowed_categories, '\s*,\s*')) AND
+       l.channel = ANY(cp.allowed_channels) AND o.category = ANY(cp.allowed_categories) AND o.lane = ANY(cp.allowed_lanes) AND
+       o.overall_status::text IN ('queued', 'dispatching') AND o.payload_erased_at IS NULL AND l.payload_erased_at IS NULL AND
+       (o.category <> 'verify' OR (l.channel = 'sms' AND p.kind = 'standard_service' AND o.otp_expires_at IS NOT NULL)) AND
+       ((l.template_id IS NULL AND p.kind = 'standard_service' AND o.category = 'notice' AND l.channel <> 'sms'
+         AND cp.allow_inline_map -> l.channel::text = 'true'::jsonb)
+        OR (g.is_active AND g.content_digest = l.template_digest AND g.category = o.category)) AND
+       (l.channel <> 'sms' OR (o.allow_sms AND o.quota_cost_expected BETWEEN 1 AND o.max_sms_segments
+         AND bp.daily_auto_sms_limit > 0 AND cp.principal_auto_sms_daily_segments > 0
+         AND COALESCE(c.credential_daily_sms_cap, 1) > 0 AND (o.issuer <> 'service_direct' OR
+              (p.kind = 'standard_service' AND cp.allow_service_auto_sms))))
+      ) AS valid
+    FROM public.notify_leg l
+    JOIN public.notify_order o USING (order_id)
+    JOIN public.app a ON a.id = o.app_id
+    JOIN public.notify_principal p ON (p.app_id, p.principal_id, p.active_policy_id) = (o.app_id, o.principal_id, o.policy_id)
+    JOIN public.user_account u ON u.id = p.owner_account_id
+    JOIN public.notify_credential c ON (c.app_id, c.principal_id, c.credential_id, c.policy_id) = (o.app_id, o.principal_id, o.credential_id, o.policy_id)
+    JOIN public.notify_policy_active v ON (v.app_id, v.policy_id) = (o.app_id, o.policy_id)
+    JOIN public.notify_credential_policy cp ON (cp.app_id, cp.policy_id, cp.version) = (v.app_id, v.policy_id, v.active_version)
+    LEFT JOIN public.notify_app_budget_active b ON b.app_id = o.app_id
+    LEFT JOIN public.notify_app_budget_policy bp ON (bp.app_id, bp.version) = (b.app_id, b.active_version)
+    LEFT JOIN public.notify_app_template_grant g
+      ON (g.app_id, g.template_kind, g.template_id, g.version, g.channel)
+       = (o.app_id, l.template_kind, l.template_id, l.template_version, l.channel)
+    WHERE l.leg_id = p_leg_id
+  )
+  SELECT (valid IS TRUE AND now_ts < deadline),
+    CASE WHEN valid IS NOT TRUE THEN 'AUTH_REVOKED' WHEN now_ts >= deadline THEN 'EXPIRED' END::varchar,
+    ver, deadline FROM facts;
+  IF NOT FOUND THEN RETURN QUERY SELECT false, 'MISSING'::varchar, NULL::bigint, NULL::timestamptz; END IF;
+END $$;
+ALTER FUNCTION public.verify_channel_leg_live_auth(uuid) OWNER TO sms_channel_auth_verifier;
+REVOKE ALL ON FUNCTION public.verify_channel_leg_live_auth(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.verify_channel_leg_live_auth(uuid) TO sms_channel_definer;
+
+-- 来源行始终可见。关联丢失、授权撤销或状态不符时只关闭出站，不能把桥接批变成原生批。
+-- 视图不会向 v1 角色开放验权函数、原始授权行或其他业务列。两处事实表达式由测试逐字对照。
+CREATE VIEW public.v_bridged_sms_batches
+WITH (security_barrier = true) AS
+SELECT src.sms_batch_id, src.app_id, src.origin,
+  COALESCE((
+    WITH facts AS (
+    SELECT v.active_version AS ver,
+      LEAST(l.hard_expires_at, o.expires_at, o.auth_expires_at, c.expires_at, o.otp_expires_at) AS deadline,
+      (a.status = 1 AND u.status = 1 AND u.dept <> '' AND u.dept=a.dept AND p.is_active
+       AND (o.issuer = 'service_direct' AND p.kind='standard_service' AND NOT p.require_initiator
+         OR o.issuer = p.host_issuer AND p.require_initiator = o.copilot)
+       AND (NOT o.copilot OR EXISTS (SELECT FROM public.user_account actor
+           WHERE actor.id=o.initiator_id AND actor.status=1 AND actor.dept=a.dept)) AND c.revoked_at IS NULL AND
+       p.owner_auth_generation = o.owner_auth_generation AND v.active_version = o.policy_version AND
+       'send' = ANY(c.scopes) AND o.category = ANY(regexp_split_to_array(a.allowed_categories, '\s*,\s*')) AND
+       l.channel = ANY(cp.allowed_channels) AND o.category = ANY(cp.allowed_categories) AND o.lane = ANY(cp.allowed_lanes) AND
+       o.overall_status::text IN ('queued', 'dispatching') AND o.payload_erased_at IS NULL AND l.payload_erased_at IS NULL AND
+       (o.category <> 'verify' OR (l.channel = 'sms' AND p.kind = 'standard_service' AND o.otp_expires_at IS NOT NULL)) AND
+       ((l.template_id IS NULL AND p.kind = 'standard_service' AND o.category = 'notice' AND l.channel <> 'sms'
+         AND cp.allow_inline_map -> l.channel::text = 'true'::jsonb)
+        OR (g.is_active AND g.content_digest = l.template_digest AND g.category = o.category)) AND
+       (l.channel <> 'sms' OR (o.allow_sms AND o.quota_cost_expected BETWEEN 1 AND o.max_sms_segments
+         AND bp.daily_auto_sms_limit > 0 AND cp.principal_auto_sms_daily_segments > 0
+         AND COALESCE(c.credential_daily_sms_cap, 1) > 0 AND (o.issuer <> 'service_direct' OR
+              (p.kind = 'standard_service' AND cp.allow_service_auto_sms))))
+      ) AS valid
+    FROM public.notify_leg l
+    JOIN public.notify_order o USING (order_id)
+    JOIN public.app a ON a.id = o.app_id
+    JOIN public.notify_principal p ON (p.app_id, p.principal_id, p.active_policy_id) = (o.app_id, o.principal_id, o.policy_id)
+    JOIN public.user_account u ON u.id = p.owner_account_id
+    JOIN public.notify_credential c ON (c.app_id, c.principal_id, c.credential_id, c.policy_id) = (o.app_id, o.principal_id, o.credential_id, o.policy_id)
+    JOIN public.notify_policy_active v ON (v.app_id, v.policy_id) = (o.app_id, o.policy_id)
+    JOIN public.notify_credential_policy cp ON (cp.app_id, cp.policy_id, cp.version) = (v.app_id, v.policy_id, v.active_version)
+    LEFT JOIN public.notify_app_budget_active b ON b.app_id = o.app_id
+    LEFT JOIN public.notify_app_budget_policy bp ON (bp.app_id, bp.version) = (b.app_id, b.active_version)
+    LEFT JOIN public.notify_app_template_grant g
+      ON (g.app_id, g.template_kind, g.template_id, g.version, g.channel)
+       = (o.app_id, l.template_kind, l.template_id, l.template_version, l.channel)
+    JOIN public.notify_sms_bridge_map m ON (m.leg_id, m.activation_generation) =
+         (l.leg_id, l.activation_generation)
+    WHERE m.sms_batch_id=src.sms_batch_id AND o.app_id=src.app_id
+      AND l.channel='sms' AND l.status::text IN ('dispatched_sms','balance_blocked')
+      AND m.recipient_ref=l.recipient_ref AND m.hard_expires_at=src.hard_expires_at
+    )
+    SELECT LEAST(src.hard_expires_at, deadline) FROM facts WHERE valid IS TRUE
+  ), '-infinity'::timestamptz) AS hard_expires_at
+FROM public.notify_bridged_sms_batches src;
+REVOKE ALL ON public.notify_bridged_sms_batches FROM PUBLIC;
+REVOKE ALL ON public.v_bridged_sms_batches FROM PUBLIC;
+GRANT SELECT ON public.v_bridged_sms_batches TO sms_accept, sms_send, sms_callback, sms_export;
+
+GRANT SELECT ON public.notify_order, public.notify_leg, public.notify_leg_target_secret, public.notify_leg_attempt,
+ public.notify_target_pacer, public.notify_outbox TO sms_channel_definer;
+GRANT UPDATE(updated_at) ON public.notify_order TO sms_channel_definer;
+GRANT UPDATE(status, lease_id, lease_epoch, lease_until, updated_at) ON public.notify_leg TO sms_channel_definer;
+GRANT INSERT, UPDATE(invoke_started_at, finished_at, renew_count, current_phase, outcome, reason_code, provider_ref, cooldown_until, version)
+ ON public.notify_leg_attempt TO sms_channel_definer;
+GRANT INSERT ON public.notify_channel_attempt_evidence TO sms_channel_definer;
+GRANT UPDATE(active_attempt_id, active_lease_until, last_started_at, last_finished_at, cooldown_until, recent_starts_ms, updated_at)
+ ON public.notify_target_pacer TO sms_channel_definer;
+GRANT UPDATE(status, lease_id, not_before, next_check_at) ON public.notify_outbox TO sms_channel_definer;
+
+CREATE FUNCTION public.claim_channel_task(p_outbox_id uuid, p_resource_id uuid, p_generation int, p_worker_id varchar(64))
+RETURNS TABLE(
+  attempt_id uuid, leg_id uuid, lease_id uuid, lease_epoch bigint, lease_until timestamptz,
+  channel varchar(16), provider_bucket_id varchar(64), app_id bigint, order_id uuid, recipient_ref varchar(64),
+  target_ciphertext bytea, wrapped_target_dek bytea, target_nonce bytea, aad_version smallint, enc_key_version smallint,
+  key_id varchar(32), policy_version bigint, owner_auth_generation bigint, hard_deadline timestamptz
+)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE l public.notify_leg%ROWTYPE; o public.notify_order%ROWTYPE; w public.notify_outbox%ROWTYPE;
+ a record; t timestamptz; lid uuid := gen_random_uuid(); aid uuid := gen_random_uuid();
+BEGIN
+  IF session_user <> 'sms_channel' OR p_worker_id IS NULL OR p_worker_id !~ '^[a-zA-Z0-9_.-]{1,64}$' THEN
+    RAISE insufficient_privilege;
+  END IF;
+  SELECT * INTO w FROM public.notify_outbox x
+   WHERE x.id = p_outbox_id AND x.kind = 'channel_attempt'
+     AND x.resource_id = p_resource_id AND x.generation = p_generation AND x.status IN ('leased', 'published');
+  IF NOT FOUND THEN RETURN; END IF;
+  PERFORM public.lock_notify_authority(p_resource_id);
+  SELECT h.* INTO o FROM public.notify_order h JOIN public.notify_leg g ON g.order_id = h.order_id
+   WHERE g.leg_id = p_resource_id FOR SHARE OF h;
+  SELECT * INTO l FROM public.notify_leg g
+   WHERE g.leg_id = p_resource_id AND g.activation_generation = p_generation
+     AND g.status = 'ready' AND g.channel <> 'sms' FOR UPDATE;
+  IF NOT FOUND OR EXISTS (
+    SELECT FROM public.notify_leg_attempt z
+     WHERE z.leg_id = p_resource_id AND (z.finished_at IS NULL OR z.outcome = 'unknown_after_invoke')
+  ) THEN RETURN; END IF;
+  IF NOT EXISTS (SELECT FROM public.notify_leg_target_secret s WHERE s.leg_id = l.leg_id) THEN
+    RAISE EXCEPTION 'MISSING_ENVELOPE';
+  END IF;
+  INSERT INTO public.notify_leg_attempt(
+    attempt_id, leg_id, lease_epoch, provider_bucket_id, current_phase, outbox_id, generation, task_seq, worker_id, lease_id
+  ) VALUES (aid, l.leg_id, l.lease_epoch + 1, l.provider_bucket_id, 'claimed', w.id, w.generation, w.task_seq, p_worker_id, lid);
+  SELECT * INTO STRICT w FROM public.notify_outbox x
+   WHERE x.id = p_outbox_id AND x.kind = 'channel_attempt'
+     AND x.resource_id = p_resource_id AND x.generation = p_generation AND x.status IN ('leased', 'published') FOR UPDATE;
+  SELECT * INTO a FROM public.verify_channel_leg_live_auth(l.leg_id);
+  t := clock_timestamp();
+  IF NOT a.is_allowed OR t >= LEAST(a.hard_deadline, w.expires_at) OR t < w.not_before THEN
+    RAISE insufficient_privilege;
+  END IF;
+  UPDATE public.notify_leg g
+     SET status = 'executing', lease_id = lid, lease_epoch = g.lease_epoch + 1,
+         lease_until = LEAST(t + interval '30 seconds', a.hard_deadline, w.expires_at), updated_at = t
+   WHERE g.leg_id = l.leg_id RETURNING g.* INTO l;
+  RETURN QUERY
+    SELECT aid, l.leg_id, lid, l.lease_epoch, l.lease_until, l.channel, l.provider_bucket_id,
+           o.app_id, o.order_id, s.recipient_ref, s.target_ciphertext, s.wrapped_target_dek, s.target_nonce,
+           s.aad_version, s.enc_key_version, s.key_id, o.policy_version, o.owner_auth_generation, LEAST(a.hard_deadline, w.expires_at)
+      FROM public.notify_leg_target_secret s WHERE s.leg_id = l.leg_id;
+END $$;
+
+CREATE FUNCTION public.renew_channel_lease(p_leg_id uuid, p_lease_id uuid, p_lease_epoch bigint)
+RETURNS timestamptz LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE l public.notify_leg%ROWTYPE; z public.notify_leg_attempt%ROWTYPE; a record; end_at timestamptz;
+BEGIN
+  IF session_user <> 'sms_channel' THEN RAISE insufficient_privilege; END IF;
+  PERFORM public.lock_notify_authority(p_leg_id);
+  PERFORM 1 FROM public.notify_order h JOIN public.notify_leg g USING (order_id) WHERE g.leg_id = p_leg_id FOR SHARE OF h;
+  SELECT * INTO STRICT l FROM public.notify_leg
+   WHERE leg_id = p_leg_id AND status = 'executing' AND lease_id = p_lease_id AND lease_epoch = p_lease_epoch FOR UPDATE;
+  SELECT * INTO STRICT z FROM public.notify_leg_attempt
+   WHERE leg_id = p_leg_id AND lease_epoch = p_lease_epoch
+     AND lease_id = p_lease_id AND renew_count < 2 AND current_phase = 'claimed' FOR UPDATE;
+  SELECT * INTO a FROM public.verify_channel_leg_live_auth(p_leg_id);
+  SELECT LEAST(l.lease_until + interval '15 seconds', a.hard_deadline, x.expires_at)
+    INTO end_at FROM public.notify_outbox x WHERE x.id = z.outbox_id AND x.status IN ('leased', 'published');
+  IF NOT a.is_allowed OR end_at IS NULL OR clock_timestamp() >= l.lease_until OR end_at <= l.lease_until THEN
+    RAISE no_data_found;
+  END IF;
+  UPDATE public.notify_leg_attempt SET renew_count = renew_count + 1 WHERE attempt_id = z.attempt_id;
+  UPDATE public.notify_leg SET lease_until = end_at WHERE leg_id = p_leg_id;
+  RETURN end_at;
+END $$;
+
+CREATE FUNCTION public.begin_channel_invoke(p_leg_id uuid, p_lease_id uuid, p_lease_epoch bigint, p_attempt_id uuid)
+RETURNS TABLE(decision text, invoke_started_at timestamptz, hard_deadline timestamptz, retry_at timestamptz)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE l public.notify_leg%ROWTYPE; z public.notify_leg_attempt%ROWTYPE; p public.notify_target_pacer%ROWTYPE;
+ w public.notify_outbox%ROWTYPE; a record; t timestamptz; ms bigint; recent bigint[]; due timestamptz; cutoff timestamptz;
+BEGIN
+  IF session_user <> 'sms_channel' THEN RAISE insufficient_privilege; END IF;
+  PERFORM public.lock_notify_authority(p_leg_id);
+  PERFORM 1 FROM public.notify_order h JOIN public.notify_leg g USING (order_id) WHERE g.leg_id = p_leg_id FOR SHARE OF h;
+  SELECT * INTO STRICT l FROM public.notify_leg
+   WHERE leg_id = p_leg_id AND lease_id = p_lease_id AND lease_epoch = p_lease_epoch AND status = 'executing' FOR UPDATE;
+  SELECT * INTO STRICT z FROM public.notify_leg_attempt x
+   WHERE x.attempt_id = p_attempt_id AND x.leg_id = p_leg_id AND x.lease_id = p_lease_id
+     AND x.lease_epoch = p_lease_epoch AND x.generation = l.activation_generation FOR UPDATE;
+  IF z.current_phase <> 'claimed' OR EXISTS (
+    SELECT FROM public.notify_leg_attempt h
+     WHERE h.leg_id = p_leg_id AND h.invoke_started_at IS NOT NULL AND (h.finished_at IS NULL OR h.outcome = 'unknown_after_invoke')
+  ) THEN RAISE unique_violation; END IF;
+  SELECT * INTO STRICT p FROM public.notify_target_pacer WHERE provider_bucket_id = l.provider_bucket_id FOR UPDATE;
+  SELECT * INTO STRICT w FROM public.notify_outbox
+   WHERE id = z.outbox_id AND resource_id = l.leg_id
+     AND kind = 'channel_attempt' AND task_seq = z.task_seq AND generation = z.generation AND status IN ('leased', 'published') FOR UPDATE;
+  SELECT * INTO a FROM public.verify_channel_leg_live_auth(p_leg_id);
+  t := clock_timestamp(); cutoff := LEAST(l.lease_until, w.expires_at, a.hard_deadline);
+  IF NOT a.is_allowed THEN RAISE insufficient_privilege; END IF;
+  IF t >= cutoff OR t < w.not_before THEN RAISE no_data_found; END IF;
+  ms := floor(extract(epoch FROM t) * 1000)::bigint;
+  SELECT COALESCE(array_agg(n ORDER BY n), '{}'::bigint[]) INTO recent FROM unnest(p.recent_starts_ms) n WHERE n > ms - 60000;
+  due := GREATEST(
+    p.cooldown_until,
+    CASE WHEN recent[cardinality(recent)] > ms THEN to_timestamp(recent[cardinality(recent)] / 1000.0) END,
+    CASE WHEN cardinality(recent) >= 18 THEN to_timestamp((recent[1] + 60000) / 1000.0) END,
+    CASE WHEN p.active_attempt_id IS NOT NULL THEN t + interval '1 second' END
+  );
+  IF due > t THEN
+    UPDATE public.notify_leg_attempt
+       SET current_phase = 'finished', outcome = 'deferred_before_invoke', finished_at = t, reason_code = 'PACER_DEFERRED'
+     WHERE attempt_id = p_attempt_id;
+    UPDATE public.notify_leg
+       SET status = CASE WHEN due >= LEAST(w.expires_at, a.hard_deadline) THEN 'expired' ELSE 'ready' END,
+           lease_id = NULL, lease_until = NULL, updated_at = t
+     WHERE leg_id = p_leg_id;
+    UPDATE public.notify_outbox
+       SET status = CASE WHEN due >= LEAST(w.expires_at, a.hard_deadline) THEN 'expired' ELSE 'ready' END,
+           not_before = due, next_check_at = due, lease_id = NULL
+     WHERE id = w.id;
+    RETURN QUERY SELECT CASE WHEN due >= LEAST(w.expires_at, a.hard_deadline) THEN 'expired' ELSE 'deferred' END, NULL::timestamptz, cutoff, due;
+    RETURN;
+  END IF;
+  UPDATE public.notify_leg_attempt SET current_phase = 'invoke_started', invoke_started_at = t WHERE attempt_id = p_attempt_id;
+  INSERT INTO public.notify_channel_attempt_evidence(attempt_id, seq, phase, executor_role, correlation_id)
+  VALUES (p_attempt_id, 1, 'invoke_started', session_user, p_attempt_id::text);
+  UPDATE public.notify_target_pacer
+     SET active_attempt_id = p_attempt_id, active_lease_until = cutoff, last_started_at = t,
+         recent_starts_ms = array_append(recent, ms), updated_at = t
+   WHERE provider_bucket_id = l.provider_bucket_id;
+  RETURN QUERY SELECT 'invoke'::text, t, cutoff, NULL::timestamptz;
+END $$;
+
+CREATE FUNCTION public.finish_channel_attempt(
+  p_leg_id uuid, p_lease_id uuid, p_lease_epoch bigint, p_attempt_id uuid,
+  p_outcome varchar(32), p_reason_code varchar(48), p_provider_ref varchar(128), p_detail_digest char(64)
+)
+RETURNS TABLE(final_leg_status varchar(24), cooldown_until timestamptz)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE l public.notify_leg%ROWTYPE; z public.notify_leg_attempt%ROWTYPE; p public.notify_target_pacer%ROWTYPE;
+ t timestamptz; until_ts timestamptz; result varchar(24); outcome_v text;
+BEGIN
+  IF session_user <> 'sms_channel' THEN RAISE insufficient_privilege; END IF;
+  IF p_outcome IS NULL OR p_reason_code IS NULL OR (p_outcome, p_reason_code) NOT IN (
+       ('delivered','VERIFIED_RECEIPT'), ('accepted_by_provider','PROVIDER_OK'), ('rejected_safe','PROVIDER_NOT_ACCEPTED'),
+       ('rejected_policy','POLICY_DENIED'), ('rejected_policy','POST_CHECK_FAILED'), ('aborted_pre_socket_stall','LOCAL_STALL'), ('unknown_after_invoke','RESULT_UNKNOWN')
+     )
+     OR (p_reason_code='POST_CHECK_FAILED' AND p_provider_ref IS NOT NULL)
+     OR (p_provider_ref IS NOT NULL AND p_provider_ref !~ '^[a-f0-9]{64}$')
+     OR p_detail_digest IS NULL OR p_detail_digest::text !~ '^[a-f0-9]{64}$' THEN
+    RAISE invalid_parameter_value;
+  END IF;
+  SELECT * INTO STRICT l FROM public.notify_leg WHERE leg_id = p_leg_id FOR UPDATE;
+  SELECT * INTO STRICT z FROM public.notify_leg_attempt
+   WHERE attempt_id = p_attempt_id AND leg_id = p_leg_id
+     AND lease_id = p_lease_id AND lease_epoch = p_lease_epoch AND invoke_started_at IS NOT NULL FOR UPDATE;
+  SELECT * INTO STRICT p FROM public.notify_target_pacer WHERE provider_bucket_id = z.provider_bucket_id FOR UPDATE;
+  IF z.finished_at IS NOT NULL THEN
+    IF z.outcome='unknown_after_invoke' AND z.reason_code IS DISTINCT FROM p_reason_code THEN
+      INSERT INTO public.notify_channel_attempt_evidence(attempt_id, seq, phase, reason_code, detail_digest, executor_role, correlation_id)
+      VALUES (p_attempt_id, 3, 'late_reported', p_reason_code, p_detail_digest, session_user, p_attempt_id::text)
+      ON CONFLICT DO NOTHING;
+    ELSIF z.reason_code IS DISTINCT FROM p_reason_code OR z.provider_ref IS DISTINCT FROM p_provider_ref THEN
+      RAISE unique_violation;
+    END IF;
+    RETURN QUERY SELECT l.status, z.cooldown_until; RETURN;
+  END IF;
+  t := clock_timestamp();
+  IF l.status <> 'executing' OR (l.lease_id, l.lease_epoch) IS DISTINCT FROM (p_lease_id, p_lease_epoch)
+     OR t >= l.lease_until OR p.active_attempt_id IS DISTINCT FROM p_attempt_id THEN
+    INSERT INTO public.notify_channel_attempt_evidence(attempt_id, seq, phase, reason_code, detail_digest, executor_role, correlation_id)
+    VALUES (p_attempt_id, 3, 'late_reported', p_reason_code, p_detail_digest, session_user, p_attempt_id::text) ON CONFLICT DO NOTHING;
+    RETURN QUERY SELECT l.status, p.cooldown_until; RETURN;
+  END IF;
+  outcome_v := CASE WHEN p_outcome = 'aborted_pre_socket_stall' THEN 'unknown_after_invoke' ELSE p_outcome END;
+  result := CASE WHEN outcome_v = 'unknown_after_invoke' THEN 'unknown_pending' ELSE outcome_v END;
+  until_ts := GREATEST(p.last_started_at, t) + interval '3334 ms';
+  UPDATE public.notify_leg_attempt
+     SET current_phase = 'finished', finished_at = t, outcome = outcome_v, reason_code = p_reason_code,
+         provider_ref = p_provider_ref, cooldown_until = until_ts
+   WHERE attempt_id = p_attempt_id;
+  INSERT INTO public.notify_channel_attempt_evidence(attempt_id, seq, phase, reason_code, detail_digest, executor_role, correlation_id)
+  VALUES (p_attempt_id, 2, 'finished', p_reason_code, p_detail_digest, session_user, p_attempt_id::text);
+  UPDATE public.notify_leg SET status = result, lease_id = NULL, lease_until = NULL, updated_at = t WHERE leg_id = p_leg_id;
+  UPDATE public.notify_target_pacer
+     SET active_attempt_id = NULL, active_lease_until = NULL, last_finished_at = t, cooldown_until = until_ts, updated_at = t
+   WHERE provider_bucket_id = z.provider_bucket_id AND active_attempt_id = p_attempt_id;
+  UPDATE public.notify_outbox SET status = 'done', lease_id = NULL
+   WHERE id = z.outbox_id AND kind = 'channel_attempt'
+     AND resource_id = p_leg_id AND generation = z.generation AND task_seq = z.task_seq AND status IN ('leased', 'published');
+  IF NOT FOUND THEN RAISE EXCEPTION 'work unit mismatch'; END IF;
+  RETURN QUERY SELECT result, until_ts;
+END $$;
+
+-- P0-1 Closure: Fenced reaper for lost publishes, crashed pre-invoke claims, and post-invoke lease timeouts.
+-- Strictly follows Stage 1 -> 3.1 -> 3.3 -> 3.5 -> 4.5 -> 5.5 -> 5.6 lock order after unlocked outbox lookup.
+CREATE FUNCTION public.reap_channel_attempt(p_outbox_id uuid, p_process_fenced boolean DEFAULT false)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE v_leg_id uuid; l public.notify_leg%ROWTYPE; z public.notify_leg_attempt%ROWTYPE;
+ p public.notify_target_pacer%ROWTYPE; w public.notify_outbox%ROWTYPE; a record;
+ has_attempt boolean; t timestamptz; until_ts timestamptz; next_leg varchar(24);
+BEGIN
+  IF session_user <> 'sms_scheduler' OR p_process_fenced IS DISTINCT FROM false THEN
+    -- 本版没有跨进程可信死亡证明。即使调度者传 true 也不得提前释放。
+    RAISE insufficient_privilege;
+  END IF;
+  SELECT resource_id INTO v_leg_id
+    FROM public.notify_outbox
+   WHERE id = p_outbox_id AND kind = 'channel_attempt' AND (status IN ('leased', 'published') OR
+     (status='ready' AND expires_at <= clock_timestamp()));
+  IF NOT FOUND THEN RETURN 'closed'; END IF;
+  PERFORM public.lock_notify_authority(v_leg_id);
+  PERFORM 1 FROM public.notify_order h JOIN public.notify_leg g USING (order_id) WHERE g.leg_id = v_leg_id FOR SHARE OF h;
+  SELECT * INTO STRICT l FROM public.notify_leg WHERE leg_id = v_leg_id FOR UPDATE;
+  SELECT * INTO z FROM public.notify_leg_attempt
+   WHERE leg_id = v_leg_id AND outbox_id = p_outbox_id AND finished_at IS NULL
+   ORDER BY lease_epoch DESC LIMIT 1 FOR UPDATE;
+  has_attempt := FOUND;
+  SELECT * INTO STRICT p FROM public.notify_target_pacer WHERE provider_bucket_id = l.provider_bucket_id FOR UPDATE;
+  SELECT * INTO STRICT w FROM public.notify_outbox WHERE id = p_outbox_id AND kind = 'channel_attempt' FOR UPDATE;
+  t := clock_timestamp();
+  IF w.status NOT IN ('leased','published') AND NOT (w.status='ready' AND w.expires_at <= t) THEN
+    RETURN 'closed';
+  END IF;
+  IF w.resource_id <> l.leg_id OR w.generation <> l.activation_generation THEN RETURN 'skip'; END IF;
+  SELECT * INTO a FROM public.verify_channel_leg_live_auth(l.leg_id);
+
+  -- Case A: Broker lost publish before consumer claim
+  IF NOT has_attempt THEN
+    IF l.status <> 'ready' THEN RETURN 'skip'; END IF;
+    IF w.next_check_at > t AND w.expires_at > t THEN RETURN 'skip'; END IF;
+    IF NOT a.is_allowed OR t >= LEAST(w.expires_at, a.hard_deadline) THEN
+      next_leg := CASE WHEN NOT a.is_allowed AND t < LEAST(w.expires_at, a.hard_deadline) THEN 'rejected_policy' ELSE 'expired' END;
+      UPDATE public.notify_leg SET status = next_leg, lease_id = NULL, lease_until = NULL, updated_at = t WHERE leg_id = l.leg_id;
+      UPDATE public.notify_outbox
+         SET status = CASE WHEN next_leg = 'expired' THEN 'expired' ELSE 'done' END, lease_id = NULL, next_check_at = t
+       WHERE id = w.id;
+      RETURN 'closed_unclaimed';
+    END IF;
+    UPDATE public.notify_outbox SET status = 'ready', lease_id = NULL, next_check_at = t WHERE id = w.id;
+    RETURN 'republish';
+  END IF;
+
+  IF l.status = 'executing' AND l.lease_until > t THEN RETURN 'skip'; END IF;
+
+  -- Case B: Claimed, crashed before begin_channel_invoke committed (zero wire activity possible)
+  IF z.invoke_started_at IS NULL THEN
+    UPDATE public.notify_leg_attempt
+       SET current_phase = 'finished', finished_at = t, outcome = 'aborted_lease_expired', reason_code = 'EXPIRED'
+     WHERE attempt_id = z.attempt_id;
+    INSERT INTO public.notify_channel_attempt_evidence(attempt_id, seq, phase, reason_code, executor_role, correlation_id)
+    VALUES (z.attempt_id, 2, 'reaped_uninvoked', 'EXPIRED', session_user, z.attempt_id::text) ON CONFLICT DO NOTHING;
+    IF NOT a.is_allowed OR t >= LEAST(w.expires_at, a.hard_deadline) THEN
+      next_leg := CASE WHEN NOT a.is_allowed AND t < LEAST(w.expires_at, a.hard_deadline) THEN 'rejected_policy' ELSE 'expired' END;
+      UPDATE public.notify_leg SET status = next_leg, lease_id = NULL, lease_until = NULL, updated_at = t WHERE leg_id = l.leg_id;
+      UPDATE public.notify_outbox
+         SET status = CASE WHEN next_leg = 'expired' THEN 'expired' ELSE 'done' END, lease_id = NULL, next_check_at = t
+       WHERE id = w.id;
+      RETURN 'closed_uninvoked';
+    END IF;
+    UPDATE public.notify_leg SET status = 'ready', lease_id = NULL, lease_until = NULL, updated_at = t WHERE leg_id = l.leg_id;
+    UPDATE public.notify_outbox SET status = 'ready', lease_id = NULL, next_check_at = t WHERE id = w.id;
+    RETURN 'requeued_uninvoked';
+  END IF;
+
+  -- Case C: Invoked, then crashed or exceeded lease. The 12s supervisor grace period is mandatory.
+  IF t < COALESCE(l.lease_until, t) + interval '12 seconds' THEN
+    RETURN 'awaiting_fence';
+  END IF;
+  until_ts := GREATEST(p.cooldown_until, COALESCE(p.active_lease_until, l.lease_until, t), t) + interval '3334 ms';
+  UPDATE public.notify_leg_attempt
+     SET current_phase = 'finished', finished_at = t, outcome = 'unknown_after_invoke',
+         reason_code = 'RESULT_UNKNOWN', cooldown_until = until_ts
+   WHERE attempt_id = z.attempt_id;
+  INSERT INTO public.notify_channel_attempt_evidence(attempt_id, seq, phase, reason_code, executor_role, correlation_id)
+  VALUES (z.attempt_id, 2, 'reaped_unknown', 'RESULT_UNKNOWN', session_user, z.attempt_id::text) ON CONFLICT DO NOTHING;
+  UPDATE public.notify_leg SET status = 'unknown_pending', lease_id = NULL, lease_until = NULL, updated_at = t WHERE leg_id = l.leg_id;
+  IF p.active_attempt_id IS DISTINCT FROM z.attempt_id THEN
+    RAISE EXCEPTION 'pacer ownership mismatch';
+  END IF;
+  UPDATE public.notify_target_pacer
+     SET active_attempt_id = NULL, active_lease_until = NULL, last_finished_at = t, cooldown_until = until_ts, updated_at = t
+   WHERE provider_bucket_id = l.provider_bucket_id;
+  UPDATE public.notify_outbox SET status = 'done', lease_id = NULL, next_check_at = t WHERE id = w.id;
+  RETURN 'fenced_unknown_pending';
+END $$;
+
+DO $secure$
+DECLARE fn regprocedure;
+BEGIN
+  FOREACH fn IN ARRAY ARRAY[
+    'public.claim_channel_task(uuid,uuid,integer,character varying)'::regprocedure,
+    'public.renew_channel_lease(uuid,uuid,bigint)'::regprocedure,
+    'public.begin_channel_invoke(uuid,uuid,bigint,uuid)'::regprocedure,
+    'public.finish_channel_attempt(uuid,uuid,bigint,uuid,character varying,character varying,character varying,character)'::regprocedure
+  ] LOOP
+    EXECUTE format('ALTER FUNCTION %s OWNER TO sms_channel_definer', fn);
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', fn);
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO sms_channel', fn);
+  END LOOP;
+  ALTER FUNCTION public.reap_channel_attempt(uuid, boolean) OWNER TO sms_channel_definer;
+  REVOKE ALL ON FUNCTION public.reap_channel_attempt(uuid, boolean) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION public.reap_channel_attempt(uuid, boolean) TO sms_scheduler;
+END $secure$;
+
+GRANT EXECUTE ON FUNCTION public.lock_notify_authority(uuid), public.verify_channel_leg_live_auth(uuid) TO sms_notify_writer;
+GRANT SELECT ON public.notify_order, public.notify_leg, public.notify_leg_attempt, public.notify_app_budget_active,
+ public.notify_app_budget_policy, public.notify_principal, public.notify_policy_active, public.notify_credential_policy,
+ public.notify_app_template_grant, public.notify_auto_hold, public.notify_auto_app_day, public.notify_auto_principal_day,
+ public.notify_bridged_sms_batches, public.notify_sms_bridge_map, public.notify_order_jti, public.notify_intent_guard,
+ public.notify_callback_task, public.notify_app_callback_meta, public.notify_approval, public.notify_draft_quota,
+ public.notify_sms_slot, public.notify_leg_target_secret TO sms_notify_writer;
+GRANT SELECT(credential_id, credential_daily_sms_cap) ON public.notify_credential TO sms_notify_writer;
+GRANT SELECT(id, app_id, batch_no, category, channel, template_id, sign_name, biz_id, quota_cost, usage_reservation_id, is_test, resend_of) ON public.sms_batch TO sms_notify_writer;
+GRANT SELECT(id, created_at, batch_id) ON public.sms_message TO sms_notify_writer;
+GRANT SELECT(id, app_id, category, usage_date, request_key, quota_cost, state) ON public.usage_reservation TO sms_notify_writer;
+GRANT SELECT(batch_id, app_id, scope_kind, scope_id, biz_id, request_hash, request_hash_key_version, fingerprint_format_version) ON public.idempotency_record TO sms_notify_writer;
+GRANT SELECT(id, vendor_state) ON public.sms_template TO sms_notify_writer;
+GRANT SELECT(id, name, vendor_state) ON public.sms_sign TO sms_notify_writer;
+GRANT INSERT ON public.notify_auto_hold, public.notify_auto_app_day, public.notify_auto_principal_day,
+ public.notify_auto_hold_day_shift, public.notify_bridged_sms_batches, public.notify_sms_bridge_map,
+ public.notify_approval, public.notify_draft_quota, public.notify_order_jti, public.notify_callback_task, public.notify_outbox TO sms_notify_writer;
+GRANT DELETE ON public.notify_sms_slot, public.notify_leg_target_secret TO sms_notify_writer;
+GRANT UPDATE(state, shanghai_date, migration_seq, app_budget_version, release_reason, guard_xid, bridge_usage_key, updated_at)
+ ON public.notify_auto_hold TO sms_notify_writer;
+GRANT UPDATE(held, committed) ON public.notify_auto_app_day, public.notify_auto_principal_day TO sms_notify_writer;
+GRANT UPDATE(status, lease_until, lease_id, bridged_at, payload_erased_at, payload_erase_reason, erase_policy_version, updated_at)
+ ON public.notify_leg TO sms_notify_writer;
+GRANT UPDATE(auth_expires_at, overall_status, result_version, result_digest, failure_code, state_version,
+             terminal_at, payload_expires_at, payload_erased_at, payload_erase_reason, erase_policy_version, updated_at)
+ ON public.notify_order TO sms_notify_writer;
+GRANT UPDATE(active_pending, active_bytes, active_recipient_cost, window_epoch, window_created) ON public.notify_draft_quota TO sms_notify_writer;
+GRANT UPDATE(status, approver_account_id, decided_at, quota_released) ON public.notify_approval TO sms_notify_writer;
+GRANT UPDATE(lookup_attempts_used, next_lookup_at, state_version) ON public.notify_intent_guard TO sms_notify_writer;
+GRANT UPDATE(updated_at) ON public.notify_app_callback_meta TO sms_notify_writer;
+
+CREATE FUNCTION public.notify_usage_key(a bigint, b varchar, d date) RETURNS text
+LANGUAGE sql STABLE STRICT SET search_path = pg_catalog AS $$
+  SELECT 'acceptance:v2:' || encode(sha256(convert_to('sms-platform:usage-request:v2', 'UTF8') || decode('00', 'hex') ||
+         convert_to('notify_bridge:' || a::text, 'UTF8') || decode('00', 'hex') || convert_to(b, 'UTF8')), 'hex')
+         || ':' || to_char(d, 'YYYYMMDD')
+$$;
+REVOKE ALL ON FUNCTION public.notify_usage_key(bigint, varchar, date) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.notify_usage_key(bigint, varchar, date) TO sms_notify_writer, sms_accept;
+
+CREATE FUNCTION public.notify_prepare_sms(
+  lid uuid, gen int, lease uuid, epoch bigint, hid uuid, fp text, kv int, mode text DEFAULT 'save'
+) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE o public.notify_order%ROWTYPE; l public.notify_leg%ROWTYPE; h public.notify_auto_hold%ROWTYPE;
+ al int; pl int; av bigint; d date; old_d date; n int; valid boolean; existing boolean; t timestamptz;
+BEGIN
+  IF session_user <> 'sms_accept' OR mode IS NULL OR mode NOT IN ('inspect','save','filtered','release','blacklist','frequency','quota','post_check') THEN
+    RAISE insufficient_privilege;
+  END IF;
+  PERFORM public.lock_notify_authority(lid);
+  SELECT x.* INTO STRICT o FROM public.notify_order x JOIN public.notify_leg y USING (order_id) WHERE y.leg_id = lid FOR UPDATE OF x;
+  SELECT * INTO STRICT l FROM public.notify_leg
+   WHERE leg_id = lid AND channel = 'sms' AND status = 'bridging'
+     AND lease_id = lease AND lease_epoch = epoch AND activation_generation = gen FOR UPDATE;
+  SELECT * INTO h FROM public.notify_auto_hold WHERE leg_id = lid AND activation_generation = gen FOR UPDATE;
+  existing := FOUND; t := clock_timestamp(); d := (t AT TIME ZONE 'Asia/Shanghai')::date; n := o.quota_cost_expected;
+  IF mode='inspect' THEN
+    IF l.lease_until<=t OR hid IS NULL OR (existing AND (h.hold_id<>hid OR h.state<>'held')) THEN
+      RAISE EXCEPTION 'invalid lease' USING ERRCODE='P6001';
+    END IF;
+    SELECT is_allowed INTO valid FROM public.verify_channel_leg_live_auth(lid);
+    RETURN CASE WHEN valid THEN 'inspect' ELSE 'denied' END;
+  END IF;
+  IF l.lease_until <= t OR hid IS NULL OR kv IS NULL OR kv NOT BETWEEN 1 AND 32767 OR fp IS NULL OR fp !~ '^[0-9a-f]{64}$'
+     OR n < 1 OR (SELECT count(*) FROM public.notify_leg WHERE order_id = o.order_id AND channel = 'sms') <> 1 THEN
+    RAISE EXCEPTION 'stale or invalid' USING ERRCODE = 'P6001';
+  END IF;
+  IF existing AND (h.state <> 'held' OR (h.hold_id, h.order_id, h.app_id, h.principal_id, h.policy_version, h.cost_segments, h.bridge_request_hash, h.bridge_hash_key_version)
+     IS DISTINCT FROM (hid, o.order_id, o.app_id, o.principal_id, o.policy_version, n, fp, kv)) THEN
+    RAISE EXCEPTION 'hold conflict' USING ERRCODE = 'P6002';
+  END IF;
+  SELECT is_allowed INTO valid FROM public.verify_channel_leg_live_auth(lid);
+  SELECT b.daily_auto_sms_limit, a.active_version,
+         LEAST(cp.principal_auto_sms_daily_segments, c.credential_daily_sms_cap)
+    INTO STRICT al, av, pl
+    FROM public.notify_app_budget_active a
+    JOIN public.notify_app_budget_policy b ON (b.app_id, b.version) = (a.app_id, a.active_version)
+    JOIN public.notify_credential_policy cp ON (cp.app_id, cp.policy_id, cp.version) = (o.app_id, o.policy_id, o.policy_version)
+    JOIN public.notify_credential c ON c.credential_id = o.credential_id
+   WHERE a.app_id = o.app_id;
+  old_d := COALESCE(h.shanghai_date, d);
+  IF old_d > d THEN RAISE EXCEPTION 'clock rollback' USING ERRCODE = 'P6003'; END IF;
+  IF existing AND (old_d < d OR mode <> 'save' OR NOT valid) AND EXISTS (
+       SELECT FROM public.usage_reservation r WHERE r.request_key = public.notify_usage_key(o.app_id, h.bridge_biz_id, old_d) AND r.state <> 'released'
+       UNION ALL SELECT FROM public.idempotency_record i WHERE i.scope_kind = 'notify_bridge' AND i.scope_id = o.app_id::text AND i.biz_id = h.bridge_biz_id
+       UNION ALL SELECT FROM public.notify_sms_bridge_map m WHERE m.leg_id = lid AND m.activation_generation = gen
+     ) THEN
+    RAISE EXCEPTION 'reconcile first' USING ERRCODE = 'P6004';
+  END IF;
+  IF NOT existing AND valid AND mode = 'save' THEN
+    INSERT INTO public.notify_auto_hold(
+      hold_id, order_id, leg_id, activation_generation, app_id, principal_id, shanghai_date,
+      cost_segments, state, app_budget_version, policy_version, bridge_request_hash, bridge_hash_key_version
+    ) VALUES (hid, o.order_id, lid, gen, o.app_id, o.principal_id, d, n, 'held', av, o.policy_version, fp, kv)
+    RETURNING * INTO h;
+  END IF;
+  IF NOT valid OR mode <> 'save' THEN
+    INSERT INTO public.notify_recipient_outcome(order_id, leg_id, recipient_ref, outcome_status, exclusion_reason)
+    VALUES (o.order_id, l.leg_id, l.recipient_ref, 'excluded', CASE
+      WHEN NOT valid THEN 'POLICY_DENIED'
+      WHEN mode = 'blacklist' THEN 'BLACKLISTED'
+      WHEN mode = 'frequency' THEN 'FREQUENCY_LIMIT'
+      WHEN mode = 'quota' THEN 'QUOTA_EXCEEDED'
+      WHEN mode = 'filtered' THEN 'FILTERED'
+      WHEN mode = 'post_check' THEN 'POST_CHECK_FAILED'
+      ELSE 'POLICY_DENIED' END);
+  END IF;
+  IF existing OR (valid AND mode = 'save') THEN
+    INSERT INTO public.notify_auto_app_day(app_id, shanghai_date) VALUES (o.app_id, old_d) ON CONFLICT DO NOTHING;
+    PERFORM 1 FROM public.notify_auto_app_day WHERE app_id = o.app_id AND shanghai_date = old_d FOR UPDATE;
+    IF old_d < d THEN
+      INSERT INTO public.notify_auto_app_day(app_id, shanghai_date) VALUES (o.app_id, d) ON CONFLICT DO NOTHING;
+      PERFORM 1 FROM public.notify_auto_app_day WHERE app_id = o.app_id AND shanghai_date = d FOR UPDATE;
+    END IF;
+    INSERT INTO public.notify_auto_principal_day(app_id, principal_id, shanghai_date) VALUES (o.app_id, o.principal_id, old_d) ON CONFLICT DO NOTHING;
+    PERFORM 1 FROM public.notify_auto_principal_day WHERE app_id = o.app_id AND principal_id = o.principal_id AND shanghai_date = old_d FOR UPDATE;
+    IF old_d < d THEN
+      INSERT INTO public.notify_auto_principal_day(app_id, principal_id, shanghai_date) VALUES (o.app_id, o.principal_id, d) ON CONFLICT DO NOTHING;
+      PERFORM 1 FROM public.notify_auto_principal_day WHERE app_id = o.app_id AND principal_id = o.principal_id AND shanghai_date = d FOR UPDATE;
+    END IF;
+  END IF;
+  IF existing AND (old_d <> d OR NOT valid OR mode <> 'save') THEN
+    UPDATE public.notify_auto_app_day SET held = held - n WHERE app_id = o.app_id AND shanghai_date = old_d AND held >= n;
+    IF NOT FOUND THEN RAISE check_violation; END IF;
+    UPDATE public.notify_auto_principal_day SET held = held - n WHERE app_id = o.app_id AND principal_id = o.principal_id AND shanghai_date = old_d AND held >= n;
+    IF NOT FOUND THEN RAISE check_violation; END IF;
+  END IF;
+  IF NOT valid OR mode <> 'save' THEN
+    IF existing THEN
+      UPDATE public.notify_auto_hold SET state = 'released', release_reason = CASE WHEN NOT valid THEN 'AUTH_OR_BUDGET' ELSE mode END, guard_xid = NULL
+       WHERE hold_id = hid AND state = 'held';
+      IF NOT FOUND THEN RAISE check_violation; END IF;
+    END IF;
+    UPDATE public.notify_leg SET status = 'rejected_policy', lease_id = NULL, lease_until = NULL, updated_at = clock_timestamp()
+     WHERE leg_id = lid AND lease_until > clock_timestamp() AND status = 'bridging';
+    IF NOT FOUND THEN RAISE EXCEPTION 'lease' USING ERRCODE = 'P6001'; END IF;
+    RETURN CASE WHEN NOT valid THEN 'denied' ELSE mode END;
+  END IF;
+  IF NOT existing OR old_d <> d THEN
+    UPDATE public.notify_auto_app_day SET held = held + n WHERE app_id = o.app_id AND shanghai_date = d AND al > 0 AND held::bigint + committed + n <= al;
+    IF NOT FOUND THEN RAISE EXCEPTION 'app quota' USING ERRCODE = 'P6005'; END IF;
+    UPDATE public.notify_auto_principal_day SET held = held + n WHERE app_id = o.app_id AND principal_id = o.principal_id AND shanghai_date = d
+       AND pl > 0 AND held::bigint + committed + n <= pl;
+    IF NOT FOUND THEN RAISE EXCEPTION 'principal quota' USING ERRCODE = 'P6005'; END IF;
+    IF old_d <> d THEN
+      INSERT INTO public.notify_auto_hold_day_shift(hold_id, from_date, to_date, migration_seq)
+      VALUES (hid, old_d, d, h.migration_seq + 1);
+    END IF;
+  END IF;
+  t := clock_timestamp();
+  IF (t AT TIME ZONE 'Asia/Shanghai')::date <> d OR t >= LEAST(l.lease_until, l.hard_expires_at, o.expires_at, o.auth_expires_at, o.otp_expires_at) THEN
+    RAISE EXCEPTION 'boundary' USING ERRCODE = 'P6001';
+  END IF;
+  UPDATE public.notify_auto_hold
+     SET shanghai_date = d, migration_seq = migration_seq + (old_d <> d)::int,
+         app_budget_version = CASE WHEN old_d <> d THEN av ELSE app_budget_version END,
+         bridge_usage_key = public.notify_usage_key(o.app_id, h.bridge_biz_id, d),
+         guard_xid = pg_current_xact_id(), updated_at = t
+   WHERE hold_id = hid AND state = 'held' AND shanghai_date = old_d;
+  IF NOT FOUND THEN RAISE check_violation; END IF;
+  RETURN h.bridge_biz_id;
+END $$;
+
+CREATE FUNCTION public.notify_match_sms(lid uuid, gen int, aid bigint, biz text, fp text, kv int, bid bigint)
+RETURNS boolean LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
+  SELECT session_user = 'sms_accept' AND EXISTS (
+    SELECT FROM public.notify_auto_hold h
+    JOIN public.notify_sms_bridge_map m USING (leg_id, activation_generation)
+    JOIN public.notify_bridged_sms_batches s ON (s.sms_batch_id, s.app_id) = (m.sms_batch_id, h.app_id)
+    JOIN public.sms_batch b ON (b.id, b.app_id, b.biz_id) = (s.sms_batch_id, s.app_id, h.bridge_biz_id)
+    JOIN public.idempotency_record i ON (i.batch_id, i.app_id, i.scope_kind, i.scope_id, i.biz_id) = (b.id, b.app_id, 'notify_bridge', b.app_id::text, b.biz_id)
+    JOIN public.sms_message msg ON (msg.batch_id, msg.id, msg.created_at) = (b.id, m.sms_message_id, m.sms_message_created_at)
+    WHERE (h.leg_id, h.activation_generation, h.app_id, h.bridge_biz_id, h.bridge_request_hash, h.bridge_hash_key_version, b.id)
+        = (lid, gen, aid, biz, fp, kv, bid)
+      AND s.origin = 'v2_bridge' AND i.request_hash = fp AND i.request_hash_key_version = kv
+      AND i.fingerprint_format_version = 2 AND m.quota_cost = h.cost_segments AND b.quota_cost = m.quota_cost
+  )
+$$;
+
+CREATE FUNCTION public.notify_finish_sms(lid uuid, gen int, lease uuid, epoch bigint, hid uuid, bid bigint, mid bigint, mt timestamptz)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE h public.notify_auto_hold%ROWTYPE; l public.notify_leg%ROWTYPE; o public.notify_order%ROWTYPE; t timestamptz; a record;
+BEGIN
+  IF session_user <> 'sms_accept' THEN RAISE insufficient_privilege; END IF;
+  SELECT * INTO STRICT h FROM public.notify_auto_hold
+   WHERE hold_id = hid AND state = 'held' AND guard_xid = pg_current_xact_id() AND leg_id = lid AND activation_generation = gen;
+  SELECT * INTO STRICT l FROM public.notify_leg WHERE leg_id = lid AND channel = 'sms';
+  SELECT * INTO STRICT o FROM public.notify_order WHERE order_id = h.order_id;
+  IF NOT EXISTS (
+    SELECT FROM public.sms_batch b
+    JOIN public.usage_reservation r ON r.id = b.usage_reservation_id AND r.app_id = b.app_id AND r.category = b.category
+    JOIN public.notify_app_template_grant g ON (g.app_id, g.template_kind, g.template_id, g.version, g.channel) = (b.app_id, 'sms_v1', b.template_id, l.template_version, 'sms')
+    JOIN public.sms_sign s ON s.id = g.sign_id AND ('【' || s.name || '】') = b.sign_name AND s.vendor_state = 'approved'
+    JOIN public.sms_template st ON st.id = b.template_id AND st.vendor_state = 'approved'
+    WHERE (b.id, b.app_id, b.category, b.channel, b.template_id, b.biz_id, b.quota_cost)
+        = (bid, o.app_id, o.category, 'api', l.template_id, h.bridge_biz_id, h.cost_segments)
+      AND b.resend_of IS NULL AND NOT b.is_test AND r.state = 'committed' AND r.quota_cost = h.cost_segments AND r.usage_date = h.shanghai_date
+      AND r.request_key = public.notify_usage_key(h.app_id, h.bridge_biz_id, h.shanghai_date)
+      AND (SELECT count(*) FROM public.sms_message WHERE batch_id = bid) = 1
+  ) THEN RAISE EXCEPTION 'batch or usage mismatch' USING ERRCODE = 'P6006'; END IF;
+  INSERT INTO public.notify_bridged_sms_batches(sms_batch_id, app_id, hard_expires_at)
+  VALUES (bid, o.app_id, LEAST(l.hard_expires_at, o.expires_at, o.auth_expires_at, o.otp_expires_at));
+  INSERT INTO public.notify_sms_bridge_map(leg_id, activation_generation, sms_batch_id, recipient_ref, sms_message_id, sms_message_created_at, quota_cost, hard_expires_at)
+  VALUES (lid, gen, bid, l.recipient_ref, mid, mt, h.cost_segments, LEAST(l.hard_expires_at, o.expires_at, o.auth_expires_at, o.otp_expires_at));
+  IF NOT public.notify_match_sms(lid, gen, h.app_id, h.bridge_biz_id, h.bridge_request_hash, h.bridge_hash_key_version, bid) THEN
+    RAISE EXCEPTION 'idempotency mismatch' USING ERRCODE = 'P6007';
+  END IF;
+  UPDATE public.notify_auto_app_day SET held = held - h.cost_segments, committed = committed + h.cost_segments
+   WHERE app_id = h.app_id AND shanghai_date = h.shanghai_date AND held >= h.cost_segments;
+  IF NOT FOUND THEN RAISE check_violation; END IF;
+  UPDATE public.notify_auto_principal_day SET held = held - h.cost_segments, committed = committed + h.cost_segments
+   WHERE app_id = h.app_id AND principal_id = h.principal_id AND shanghai_date = h.shanghai_date AND held >= h.cost_segments;
+  IF NOT FOUND THEN RAISE check_violation; END IF;
+  UPDATE public.notify_auto_hold SET state = 'committed', guard_xid = NULL, updated_at = clock_timestamp()
+   WHERE hold_id = hid AND guard_xid = pg_current_xact_id() AND state = 'held';
+  IF NOT FOUND THEN RAISE check_violation; END IF;
+  SELECT * INTO a FROM public.verify_channel_leg_live_auth(lid);
+  t := clock_timestamp();
+  UPDATE public.notify_leg SET status = 'dispatched_sms', bridged_at = t, lease_id = NULL, lease_until = NULL, updated_at = t
+   WHERE leg_id = lid AND status = 'bridging' AND activation_generation = gen AND lease_id = lease AND lease_epoch = epoch
+     AND a.is_allowed AND t < LEAST(a.hard_deadline, lease_until) AND (t AT TIME ZONE 'Asia/Shanghai')::date = h.shanghai_date;
+  IF NOT FOUND THEN RAISE EXCEPTION 'final fence' USING ERRCODE = 'P6001'; END IF;
+END $$;
+
+DO $acl$
+DECLARE f regprocedure;
+BEGIN
+  FOREACH f IN ARRAY ARRAY[
+    'public.notify_prepare_sms(uuid,int,uuid,bigint,uuid,text,int,text)'::regprocedure,
+    'public.notify_match_sms(uuid,int,bigint,text,text,int,bigint)'::regprocedure,
+    'public.notify_finish_sms(uuid,int,uuid,bigint,uuid,bigint,bigint,timestamptz)'::regprocedure
+  ] LOOP
+    EXECUTE format('ALTER FUNCTION %s OWNER TO sms_notify_writer', f);
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', f);
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO sms_accept', f);
+  END LOOP;
+END $acl$;
+
+GRANT INSERT(provider_bucket_id) ON public.notify_target_pacer TO sms_notify_writer;
+CREATE FUNCTION public.notify_draft(oid uuid, aid uuid, g int, action text, actor bigint DEFAULT NULL)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE o public.notify_order%ROWTYPE; a public.notify_approval%ROWTYPE; owner_id bigint; r record;
+ kinds text[] := ARRAY['global','app','principal']; ids text[]; scopes jsonb; c bigint; t timestamptz;
+ mx int[] := ARRAY[500, 100, 10]; mb int[] := ARRAY[33554432, 4194304, 524288];
+ mc int[] := ARRAY[2000, 400, 40]; mm int[] := ARRAY[60, 20, 4];
+BEGIN
+  IF session_user <> 'sms_accept' OR action IS NULL OR action NOT IN ('create','approved','rejected','expired','cancelled') THEN
+    RAISE insufficient_privilege;
+  END IF;
+  IF action IN ('approved','rejected','cancelled') THEN
+    IF actor IS NULL OR NOT EXISTS (
+      SELECT FROM public.audit_log h JOIN public.notify_order x ON x.order_no=h.object_id
+       WHERE h.actor_subject_kind='human' AND h.actor_account_id=$5
+         AND h.correlation_id=nullif(current_setting('sms.correlation_id',true),'')::uuid
+         AND h.action='notify.decide' AND h.object_type='notify_order' AND x.order_id=oid
+         AND h.after_val=jsonb_build_object('op',$4,'generation',g,
+                    'xid',translate(pg_current_xact_id()::text,'0123456789','ghijklmnop'))
+    ) THEN RAISE insufficient_privilege; END IF;
+  ELSIF actor IS NOT NULL THEN RAISE insufficient_privilege;
+  END IF;
+  IF action='approved' THEN
+    -- 先锁预算指针，再按获批模板的键序取得全部授权。尚未审批的依赖腿也须有效。
+    FOR r IN SELECT l.leg_id FROM public.notify_leg l WHERE l.order_id=oid
+         ORDER BY (l.channel='sms') DESC,l.template_kind COLLATE "C",l.template_id,
+             l.template_version,l.channel COLLATE "C", l.leg_id
+    LOOP
+      PERFORM public.lock_notify_authority(r.leg_id);
+    END LOOP;
+  END IF;
+  SELECT p.owner_account_id INTO STRICT owner_id
+    FROM public.notify_principal p JOIN public.notify_order x USING (app_id, principal_id)
+   WHERE x.order_id = oid FOR SHARE OF p;
+  SELECT * INTO STRICT o FROM public.notify_order WHERE order_id = oid AND overall_status = 'pending_approval' FOR UPDATE;
+  IF o.category<>'notice' OR g<1 OR (o.copilot AND o.initiator_id IS NULL) THEN
+    RAISE insufficient_privilege;
+  END IF;
+  IF action='cancelled' AND (actor IS DISTINCT FROM owner_id AND actor IS DISTINCT FROM o.initiator_id
+        OR NOT EXISTS (SELECT FROM public.user_account u JOIN public.app a0 ON a0.id=o.app_id
+          WHERE u.id=actor AND u.status=1 AND u.dept=a0.dept AND u.dept<>'')) THEN
+    RAISE insufficient_privilege;
+  END IF;
+  ids := ARRAY['all', lpad(o.app_id::text, 20, '0'), o.principal_id::text];
+  scopes := jsonb_build_array(jsonb_build_array(kinds[1], ids[1]), jsonb_build_array(kinds[2], ids[2]), jsonb_build_array(kinds[3], ids[3]));
+  IF action = 'create' THEN
+    IF actor IS NOT NULL THEN RAISE invalid_parameter_value; END IF;
+    INSERT INTO public.notify_approval(
+      approval_id, order_id, generation, owner_account_id, initiator_account_id, copilot, status,
+      plan_digest, reserved_bytes, reserved_recipient_cost, quota_scopes_json, expires_at
+    ) VALUES (aid, oid, g, owner_id, o.initiator_id, o.copilot, 'pending', o.plan_digest, o.payload_bytes, o.recipient_cost, scopes, o.expires_at);
+  ELSE
+    SELECT * INTO STRICT a FROM public.notify_approval
+     WHERE approval_id = aid AND order_id = oid AND generation = g AND status = 'pending'
+       AND NOT quota_released AND plan_digest = o.plan_digest AND quota_scopes_json = scopes FOR UPDATE;
+    IF action = 'approved' AND (a.owner_account_id <> owner_id OR NOT EXISTS (
+         SELECT FROM public.notify_principal p
+          WHERE p.principal_id = o.principal_id AND p.owner_auth_generation = o.owner_auth_generation AND p.is_active
+       )) THEN
+      RAISE insufficient_privilege;
+    END IF;
+    IF action IN ('approved','rejected') AND NOT EXISTS (
+         SELECT FROM public.user_account u JOIN public.app app ON app.id=o.app_id
+         WHERE u.id=actor AND u.id NOT IN (owner_id,a.owner_account_id)
+           AND u.id IS DISTINCT FROM o.initiator_id AND u.status=1 AND u.role='approver'
+           AND u.dept<>'' AND u.dept=app.dept
+       ) THEN RAISE insufficient_privilege; END IF;
+    -- 截止检查和后续激活均只使用已锁定的腿，先于配额锁。
+    PERFORM 1 FROM public.notify_leg WHERE order_id = oid ORDER BY leg_id FOR UPDATE;
+  END IF;
+  FOR k IN 1..3 LOOP
+    IF action = 'create' THEN
+      INSERT INTO public.notify_draft_quota(scope_kind, scope_id) VALUES (kinds[k], ids[k]) ON CONFLICT DO NOTHING;
+    END IF;
+    PERFORM 1 FROM public.notify_draft_quota WHERE scope_kind = kinds[k] AND scope_id = ids[k] FOR UPDATE;
+    IF NOT FOUND THEN RAISE check_violation; END IF;
+  END LOOP;
+  t := clock_timestamp(); c := floor(extract(epoch FROM t) / 60)::bigint;
+  IF (action IN ('approved', 'rejected', 'create') AND t >= o.expires_at)
+     OR (action = 'expired' AND t < o.expires_at)
+     OR (action IN ('approved', 'create') AND t >= o.auth_expires_at) THEN
+    RAISE invalid_parameter_value;
+  END IF;
+  FOR k IN 1..3 LOOP
+    IF action = 'create' THEN
+      UPDATE public.notify_draft_quota
+         SET active_pending = active_pending + 1, active_bytes = active_bytes + o.payload_bytes,
+             active_recipient_cost = active_recipient_cost + o.recipient_cost,
+             window_created = CASE WHEN window_epoch = c THEN window_created + 1 ELSE 1 END, window_epoch = c
+       WHERE scope_kind = kinds[k] AND scope_id = ids[k] AND window_epoch <= c AND (window_epoch < c OR window_created < mm[k])
+         AND active_pending < mx[k] AND active_bytes + o.payload_bytes <= mb[k] AND active_recipient_cost + o.recipient_cost <= mc[k];
+    ELSE
+      UPDATE public.notify_draft_quota
+         SET active_pending = active_pending - 1, active_bytes = active_bytes - a.reserved_bytes,
+             active_recipient_cost = active_recipient_cost - a.reserved_recipient_cost
+       WHERE scope_kind = kinds[k] AND scope_id = ids[k]
+         AND active_pending >= 1 AND active_bytes >= a.reserved_bytes AND active_recipient_cost >= a.reserved_recipient_cost;
+    END IF;
+    IF NOT FOUND THEN RAISE EXCEPTION 'quota refused or inconsistent' USING ERRCODE = 'P6008'; END IF;
+  END LOOP;
+  IF action <> 'create' THEN
+    UPDATE public.notify_approval SET status = action, approver_account_id = CASE WHEN action IN ('approved','rejected') THEN actor END, decided_at = t, quota_released = true
+     WHERE approval_id = aid AND status = 'pending' AND NOT quota_released;
+    IF NOT FOUND THEN RAISE check_violation; END IF;
+    IF action IN ('rejected', 'expired', 'cancelled') THEN
+      UPDATE public.notify_leg
+         SET status = CASE WHEN action = 'rejected' THEN 'rejected_policy' ELSE action END,
+             lease_id = NULL, lease_until = NULL, updated_at = t
+       WHERE order_id = oid AND status IN ('blocked_approval', 'blocked_dependency');
+    END IF;
+    UPDATE public.notify_order
+       SET overall_status = CASE WHEN action = 'approved' THEN 'queued' ELSE action END,
+           state_version = state_version + 1, updated_at = t
+     WHERE order_id = oid;
+    IF action='approved' THEN
+      IF EXISTS (SELECT FROM public.notify_leg l WHERE l.order_id=oid
+                 AND (l.status NOT IN ('blocked_approval','blocked_dependency')
+                   OR (l.status='blocked_dependency')<>(l.fallback_from IS NOT NULL)))
+         OR NOT EXISTS (SELECT FROM public.notify_leg WHERE order_id=oid AND status='blocked_approval')
+      THEN RAISE check_violation; END IF;
+      FOR r IN SELECT * FROM public.notify_leg WHERE order_id=oid ORDER BY leg_id
+      LOOP
+        IF (SELECT is_allowed FROM public.verify_channel_leg_live_auth(r.leg_id)) IS NOT TRUE
+           OR r.hard_expires_at<=clock_timestamp()
+           OR (r.channel='sms' AND NOT EXISTS (SELECT FROM public.notify_sms_slot WHERE leg_id=r.leg_id))
+           OR (r.channel<>'sms' AND NOT EXISTS (SELECT FROM public.notify_leg_target_secret WHERE leg_id=r.leg_id))
+        THEN RAISE insufficient_privilege; END IF;
+        IF r.status='blocked_approval' THEN
+          UPDATE public.notify_leg SET status='ready',updated_at=t WHERE leg_id=r.leg_id;
+          IF r.channel<>'sms' THEN
+            INSERT INTO public.notify_target_pacer(provider_bucket_id)
+             VALUES(r.provider_bucket_id) ON CONFLICT DO NOTHING;
+            INSERT INTO public.notify_outbox(id,kind,resource_id,generation,priority_weight,not_before,
+                expires_at,status,next_check_at)
+             VALUES(gen_random_uuid(),'channel_attempt',r.leg_id,r.activation_generation,
+                CASE WHEN o.lane='realtime' THEN 4 ELSE 1 END,t,r.hard_expires_at,'ready',t);
+          END IF;
+        END IF;
+      END LOOP;
+      IF clock_timestamp()>=LEAST(o.auth_expires_at,o.expires_at) THEN RAISE invalid_parameter_value; END IF;
+    END IF;
+  END IF;
+  RETURN action;
+END $$;
+GRANT UPDATE(updated_at) ON public.notify_principal TO sms_notify_writer;
+
+CREATE FUNCTION public.notify_lookup(a bigint, p uuid, i text) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE t timestamptz; used integer;
+BEGIN
+  IF session_user <> 'sms_accept' THEN RAISE insufficient_privilege; END IF;
+  PERFORM 1 FROM public.notify_intent_guard WHERE (app_id, principal_id, intent_id) = (a, p, i) FOR UPDATE;
+  t := clock_timestamp();
+  UPDATE public.notify_intent_guard
+     SET lookup_attempts_used = lookup_attempts_used + 1, state_version = state_version + 1,
+         next_lookup_at = CASE lookup_attempts_used WHEN 0 THEN t + interval '15 seconds' WHEN 1 THEN t + interval '60 seconds' END
+   WHERE (app_id, principal_id, intent_id) = (a, p, i) AND acceptance_state IN ('persisted', 'unknown')
+     AND t >= next_lookup_at AND t < LEAST(deadline_at, expires_at) AND lookup_attempts_used < 3
+   RETURNING lookup_attempts_used INTO used;
+  RETURN used;
+END $$;
+
+-- P1-1 & P2-2 Closure: Preserves non-SMS closed reason_code and respects v2_callback_enabled opt-in.
+GRANT SELECT(status) ON public.sms_batch TO sms_notify_writer;
+GRANT SELECT(status,chunk_id) ON public.sms_message TO sms_notify_writer;
+GRANT SELECT(id,batch_id,status) ON public.sms_chunk TO sms_notify_writer;
+GRANT UPDATE(outcome_status,recorded_at) ON public.notify_recipient_outcome TO sms_notify_writer;
+
+CREATE FUNCTION public.notify_result(oid uuid) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE o public.notify_order%ROWTYPE; v public.notify_app_callback_meta%ROWTYPE;
+ s text; d text; n int; tid uuid := gen_random_uuid(); t timestamptz; attempt_reason varchar(48); msg record;
+BEGIN
+  IF session_user NOT IN ('sms_accept', 'sms_scheduler') THEN RAISE insufficient_privilege; END IF;
+  SELECT * INTO v FROM public.notify_app_callback_meta WHERE app_id = (SELECT app_id FROM public.notify_order WHERE order_id = oid) FOR SHARE;
+  SELECT * INTO STRICT o FROM public.notify_order WHERE order_id = oid FOR UPDATE;
+  PERFORM 1 FROM public.notify_leg WHERE order_id = oid ORDER BY leg_id FOR UPDATE;
+  -- 在新事务中读旧链已提交快照。绝不对旧表加行锁或从旧链回调本函数。
+  IF o.allow_sms THEN
+    SELECT l.leg_id,l.recipient_ref,l.status AS current_status,
+           CASE
+             WHEN m.status='delivered' THEN 'delivered'
+             WHEN m.status='failed' THEN 'failed'
+             WHEN l.status='unknown_terminal' THEN l.status
+             WHEN c.status IN ('uncertain','unknown_terminal') OR b.status='completed_unknown'
+               OR m.status IN ('unknown','other') OR l.status='unknown_pending'
+               OR l.reconcile_until<=clock_timestamp() THEN 'unknown_pending'
+             WHEN c.status='failed' OR b.status IN ('rejected','cancelled','expired') THEN 'failed'
+             WHEN m.status='sent' OR c.status='submitted' OR l.status='awaiting_report' THEN 'awaiting_report'
+             WHEN b.status='balance_blocked' THEN 'balance_blocked'
+             ELSE 'dispatched_sms'
+           END AS projected INTO msg
+      FROM public.notify_leg l
+      JOIN public.notify_sms_bridge_map bm ON (bm.leg_id,bm.activation_generation,bm.recipient_ref)
+         =(l.leg_id,l.activation_generation,l.recipient_ref)
+      JOIN public.sms_batch b ON b.id=bm.sms_batch_id AND b.app_id=o.app_id
+      JOIN public.sms_message m ON (m.batch_id,m.id,m.created_at)
+          =(b.id,bm.sms_message_id,bm.sms_message_created_at)
+      LEFT JOIN public.sms_chunk c ON c.id=m.chunk_id AND c.batch_id=b.id
+     WHERE l.order_id=oid AND l.channel='sms'
+       AND l.status IN ('dispatched_sms','awaiting_report','balance_blocked','unknown_pending','unknown_terminal');
+    IF FOUND AND msg.projected<>msg.current_status THEN
+      UPDATE public.notify_leg SET status=msg.projected,updated_at=clock_timestamp()
+        WHERE leg_id=msg.leg_id;
+      IF msg.projected IN ('awaiting_report','delivered','failed','unknown_pending') THEN
+        INSERT INTO public.notify_recipient_outcome(order_id,leg_id,recipient_ref,outcome_status)
+          VALUES (oid,msg.leg_id,msg.recipient_ref,
+            CASE msg.projected WHEN 'awaiting_report' THEN 'submitted'
+               WHEN 'unknown_pending' THEN 'unknown' ELSE msg.projected END)
+          ON CONFLICT(leg_id,recipient_ref) DO UPDATE
+            SET outcome_status=excluded.outcome_status,recorded_at=clock_timestamp()
+            WHERE public.notify_recipient_outcome.outcome_status IN ('submitted','unknown');
+      END IF;
+      IF msg.projected NOT IN ('delivered','failed') THEN
+        UPDATE public.notify_order SET overall_status='dispatching',state_version=state_version+1,
+               updated_at=clock_timestamp() WHERE order_id=oid AND terminal_at IS NULL;
+      END IF;
+    END IF;
+  END IF;
+  IF o.overall_status IN ('rejected', 'cancelled', 'expired') THEN
+    s := o.overall_status;
+  ELSE
+    SELECT CASE
+      WHEN count(*) = 0 OR bool_or(status NOT IN ('unknown_terminal','failed','expired','rejected_policy','rejected_safe','cancelled','delivered','accepted_by_provider')) THEN NULL
+      WHEN bool_or(status = 'unknown_terminal') THEN 'completed_unknown'
+      WHEN o.strategy_mode = 'fallback' AND bool_or(status = 'delivered') THEN 'delivered'
+      WHEN o.strategy_mode = 'fallback' AND bool_or(status = 'accepted_by_provider') THEN 'accepted_by_provider'
+      WHEN bool_and(status = 'delivered') THEN 'delivered'
+      WHEN bool_and(status IN ('delivered', 'accepted_by_provider')) THEN 'accepted_by_provider'
+      WHEN bool_or(status IN ('delivered', 'accepted_by_provider')) THEN 'partial_delivered'
+      WHEN bool_and(status = 'expired') THEN 'expired'
+      WHEN bool_and(status = 'cancelled') THEN 'cancelled'
+      ELSE 'failed' END INTO s
+      FROM public.notify_leg WHERE order_id = oid;
+  END IF;
+  IF s IS NULL THEN RETURN 0; END IF;
+  IF s IN ('delivered', 'accepted_by_provider') THEN
+    o.failure_code := NULL;
+  ELSIF s = 'completed_unknown' THEN
+    o.failure_code := 'RESULT_UNKNOWN';
+  ELSIF s = 'expired' THEN
+    o.failure_code := 'EXPIRED';
+  ELSIF s = 'cancelled' THEN
+    o.failure_code := 'CANCELLED';
+  ELSIF s = 'rejected' THEN
+    o.failure_code := COALESCE(o.failure_code, 'APPROVAL_REJECTED');
+  ELSE
+    SELECT r.exclusion_reason INTO o.failure_code
+      FROM public.notify_recipient_outcome r JOIN public.notify_leg l USING (leg_id)
+     WHERE r.order_id = oid AND r.outcome_status = 'excluded' ORDER BY l.leg_ordinal, r.leg_id LIMIT 1;
+    IF o.failure_code IS NULL THEN
+      SELECT z.reason_code INTO attempt_reason
+        FROM public.notify_leg_attempt z JOIN public.notify_leg l USING (leg_id)
+       WHERE l.order_id = oid
+         AND (z.reason_code IN ('POLICY_DENIED','PROVIDER_NOT_ACCEPTED','LOCAL_STALL','QUOTA_EXCEEDED','RESULT_UNKNOWN')
+           OR (z.reason_code='POST_CHECK_FAILED' AND z.outcome='rejected_policy' AND z.finished_at IS NOT NULL))
+       ORDER BY l.leg_ordinal DESC, z.lease_epoch DESC LIMIT 1;
+      o.failure_code := attempt_reason;
+    END IF;
+    IF o.failure_code IS NULL AND EXISTS (SELECT FROM public.notify_leg WHERE order_id = oid AND status = 'rejected_policy') THEN
+      o.failure_code := 'POLICY_DENIED';
+    END IF;
+    o.failure_code := COALESCE(o.failure_code, 'DELIVERY_FAILED');
+  END IF;
+  d := encode(sha256(convert_to(jsonb_build_array(o.order_id::text, s, o.failure_code)::text, 'UTF8')), 'hex');
+  IF o.result_digest = d AND o.terminal_at IS NOT NULL THEN RETURN o.result_version; END IF;
+  n := o.result_version + 1; t := clock_timestamp();
+  UPDATE public.notify_order
+     SET terminal_at = COALESCE(o.terminal_at, t),
+         payload_expires_at = CASE WHEN o.category = 'verify' THEN o.otp_expires_at
+                                   ELSE COALESCE(o.terminal_at,t) + interval '168 hours' END,
+         result_digest = d, result_version = n, overall_status = s, failure_code = o.failure_code,
+         state_version = state_version + 1, updated_at = t
+   WHERE order_id = oid;
+  IF v.app_id IS NOT NULL AND v.v2_callback_enabled
+     AND current_setting('sms.notify_callback_v2',true) = 'on' THEN
+    INSERT INTO public.notify_callback_task(
+      task_id, order_id, app_id, event_kind, result_version, callback_config_ver, callback_key_version,
+      url_sha256, secret_cipher_sha256, payload_digest, status, next_retry_at, overall_status, reason_code
+    ) VALUES (
+      tid, oid, o.app_id, CASE WHEN n = 1 THEN 'order.finished' ELSE 'order.late_corrected' END,
+      n, v.config_version, v.callback_key_version, v.url_sha256, v.secret_cipher_sha256, d, 'pending', t, s, o.failure_code
+    );
+    INSERT INTO public.notify_outbox(id, kind, resource_id, generation, priority_weight, not_before, expires_at, status, next_check_at)
+    VALUES (gen_random_uuid(), 'notify_callback', tid, n, 1, t, t + interval '24 hours', 'ready', t);
+  END IF;
+  RETURN n;
+END $$;
+
+-- P0-2 Closure Part A: Converge expired unknown_pending / bridge_commit_unknown legs to unknown_terminal without refund.
+CREATE FUNCTION public.notify_converge_unknown(p_order_id uuid) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE t timestamptz; changed int := 0; h_row record;
+BEGIN
+  IF session_user NOT IN ('sms_accept', 'sms_scheduler') THEN RAISE insufficient_privilege; END IF;
+  PERFORM 1 FROM public.notify_order WHERE order_id = p_order_id FOR UPDATE;
+  IF NOT FOUND THEN RETURN 0; END IF;
+  PERFORM 1 FROM public.notify_leg WHERE order_id = p_order_id ORDER BY leg_id FOR UPDATE;
+  PERFORM 1 FROM public.notify_auto_hold WHERE order_id = p_order_id ORDER BY hold_id FOR UPDATE;
+  t:=clock_timestamp();
+  FOR h_row IN SELECT h.* FROM public.notify_auto_hold h JOIN public.notify_leg l USING(leg_id)
+       WHERE h.order_id=p_order_id AND h.state='held'
+        AND l.status IN ('unknown_pending','bridge_commit_unknown') AND l.reconcile_until<=t
+       ORDER BY h.shanghai_date,h.app_id,h.principal_id
+  LOOP
+    UPDATE public.notify_auto_app_day SET held=held-h_row.cost_segments,committed=committed+h_row.cost_segments
+     WHERE app_id=h_row.app_id AND shanghai_date=h_row.shanghai_date AND held>=h_row.cost_segments;
+    IF NOT FOUND THEN RAISE check_violation; END IF;
+    UPDATE public.notify_auto_principal_day SET held=held-h_row.cost_segments,committed=committed+h_row.cost_segments
+     WHERE app_id=h_row.app_id AND principal_id=h_row.principal_id AND shanghai_date=h_row.shanghai_date AND held>=h_row.cost_segments;
+    IF NOT FOUND THEN RAISE check_violation; END IF;
+  END LOOP;
+  UPDATE public.notify_auto_hold h
+     SET state = 'committed_unknown', guard_xid = NULL, updated_at = t
+    FROM public.notify_leg l
+   WHERE h.leg_id = l.leg_id AND h.order_id = p_order_id AND h.state IN ('held','committed')
+     AND l.status IN ('unknown_pending', 'bridge_commit_unknown') AND l.reconcile_until <= t;
+  UPDATE public.notify_leg
+     SET status = 'unknown_terminal', lease_id = NULL, lease_until = NULL, updated_at = t
+   WHERE order_id = p_order_id AND status IN ('unknown_pending', 'bridge_commit_unknown') AND reconcile_until <= t;
+  GET DIAGNOSTICS changed = ROW_COUNT;
+  RETURN changed;
+END $$;
+
+-- P0-2 Closure Part B: Online whole-row PII/OTP secret erasure keeping notify_sms_slot 4 columns NOT NULL.
+CREATE FUNCTION public.notify_erase_payload(p_order_id uuid, p_policy_ver bigint) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE o public.notify_order%ROWTYPE; t timestamptz; reason varchar(48);
+BEGIN
+  IF session_user NOT IN ('sms_accept', 'sms_scheduler') OR p_policy_ver IS NULL OR p_policy_ver < 1 THEN
+    RAISE insufficient_privilege;
+  END IF;
+  SELECT * INTO STRICT o FROM public.notify_order WHERE order_id = p_order_id FOR UPDATE;
+  IF o.payload_erased_at IS NOT NULL THEN RETURN false; END IF;
+  PERFORM 1 FROM public.notify_leg WHERE order_id = p_order_id ORDER BY leg_id FOR UPDATE;
+  PERFORM 1 FROM public.notify_auto_hold WHERE order_id = p_order_id ORDER BY hold_id FOR SHARE;
+  t := clock_timestamp();
+  IF o.overall_status NOT IN ('delivered','accepted_by_provider','partial_delivered','failed','rejected','cancelled','expired','completed_unknown')
+     OR o.terminal_at IS NULL OR o.result_version < 1
+     OR (o.category='notice' AND o.terminal_at + interval '168 hours' > t)
+     OR (o.category='verify' AND o.otp_expires_at > t)
+     OR o.payload_expires_at > t
+     OR (o.legal_hold_until IS NOT NULL AND o.legal_hold_until > t)
+     OR EXISTS (
+          SELECT FROM public.notify_leg
+           WHERE order_id = p_order_id
+             AND (status NOT IN ('unknown_terminal','failed','expired','rejected_policy','rejected_safe','cancelled','delivered','accepted_by_provider')
+                  OR lease_id IS NOT NULL)
+        )
+     OR EXISTS (
+          SELECT FROM public.notify_leg_attempt z JOIN public.notify_leg l USING (leg_id)
+           WHERE l.order_id = p_order_id AND z.finished_at IS NULL
+        )
+     OR EXISTS (
+          SELECT FROM public.notify_auto_hold WHERE order_id = p_order_id AND state = 'held'
+        )
+     OR EXISTS (
+          SELECT FROM public.notify_callback_task WHERE order_id = p_order_id AND status NOT IN ('delivered', 'dead')
+        ) THEN
+    RETURN false;
+  END IF;
+  reason := CASE WHEN o.category = 'verify' THEN 'OTP_TTL_EXPIRED' ELSE 'PAYLOAD_RETENTION_EXPIRED' END;
+  DELETE FROM public.notify_sms_slot WHERE order_id = p_order_id;
+  DELETE FROM public.notify_leg_target_secret WHERE leg_id IN (SELECT leg_id FROM public.notify_leg WHERE order_id = p_order_id);
+  UPDATE public.notify_leg
+     SET payload_erased_at = t, payload_erase_reason = reason, erase_policy_version = p_policy_ver, updated_at = t
+   WHERE order_id = p_order_id;
+  UPDATE public.notify_order
+     SET payload_erased_at = t, payload_erase_reason = reason, erase_policy_version = p_policy_ver,
+         state_version = state_version + 1, updated_at = t
+   WHERE order_id = p_order_id;
+  RETURN true;
+END $$;
+
+DO $acl$
+DECLARE f regprocedure;
+BEGIN
+  FOREACH f IN ARRAY ARRAY[
+    'public.notify_draft(uuid,uuid,int,text,bigint)'::regprocedure,
+    'public.notify_lookup(bigint,uuid,text)'::regprocedure
+  ] LOOP
+    EXECUTE format('ALTER FUNCTION %s OWNER TO sms_notify_writer', f);
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', f);
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO sms_accept', f);
+  END LOOP;
+  FOREACH f IN ARRAY ARRAY[
+    'public.notify_result(uuid)'::regprocedure,
+    'public.notify_converge_unknown(uuid)'::regprocedure,
+    'public.notify_erase_payload(uuid,bigint)'::regprocedure
+  ] LOOP
+    EXECUTE format('ALTER FUNCTION %s OWNER TO sms_notify_writer', f);
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', f);
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO sms_accept, sms_scheduler', f);
+  END LOOP;
+END $acl$;
+
+-- 仅通过旧版本表判断新旧头，不以新表探测失败作为旧头证据。
+GRANT SELECT(version_num) ON public.alembic_version TO sms_send, sms_callback, sms_export, sms_scheduler;
+GRANT SELECT(step_no,migration_rev,step_name,ddl_sha256) ON public.notify_migration_substeps TO sms_accept;
+GRANT SELECT ON public.notify_credential, public.notify_principal, public.notify_policy_active, public.notify_credential_policy TO sms_auth;
+GRANT SELECT, INSERT ON public.notify_idempotency, public.notify_intent_guard, public.notify_intent_biz_map, public.notify_order,
+ public.notify_order_jti, public.notify_leg, public.notify_sms_slot, public.notify_outbox TO sms_accept;
+GRANT INSERT ON public.notify_leg_target_secret TO sms_accept;
+GRANT SELECT ON public.notify_app_budget_policy, public.notify_app_budget_active, public.notify_principal, public.notify_policy_active,
+ public.notify_credential_policy, public.notify_app_template_grant, public.notify_approval, public.notify_leg_attempt,
+ public.notify_auto_hold, public.notify_sms_bridge_map, public.notify_recipient_outcome TO sms_accept;
+GRANT SELECT(credential_id, app_id, principal_id, kind, policy_id, scopes, expires_at, revoked_at, credential_daily_sms_cap) ON public.notify_credential TO sms_accept;
+GRANT UPDATE(status, lease_id, lease_epoch, lease_until, updated_at, activation_generation, queued_bytes) ON public.notify_leg TO sms_accept;
+GRANT UPDATE(updated_at, merge_count) ON public.notify_order TO sms_accept;
+GRANT UPDATE(updated_at, order_id, acceptance_state, fix_attempts_used, retry_same_used, page_count) ON public.notify_intent_guard TO sms_accept;
+GRANT SELECT(order_id, overall_status, terminal_at, payload_expires_at, payload_erased_at, legal_hold_until, reconcile_until) ON public.notify_order TO sms_scheduler;
+GRANT SELECT(leg_id, order_id, status, lease_until, reconcile_until) ON public.notify_leg TO sms_scheduler;
+GRANT SELECT(queue_name, realtime_streak, max_inflight) ON public.notify_dispatch_cursor TO sms_accept;
+GRANT SELECT, UPDATE(realtime_streak, updated_at) ON public.notify_dispatch_cursor TO sms_scheduler;
+GRANT SELECT, UPDATE(status, lease_id, lease_epoch, publish_attempts, next_check_at, not_before) ON public.notify_outbox TO sms_scheduler;
+GRANT SELECT(outbox_id, leg_id, invoke_started_at, finished_at, outcome, task_seq, generation) ON public.notify_leg_attempt TO sms_scheduler;
+GRANT SELECT, INSERT, UPDATE(queued_count, queued_bytes, next_slot_at, cooldown_until) ON public.notify_bucket_backlog TO sms_accept;
+GRANT SELECT, INSERT ON public.notify_target_pacer TO sms_accept;
+GRANT SELECT ON public.notify_app_callback_meta TO sms_callback;
+GRANT SELECT ON public.notify_callback_task TO sms_accept;
+GRANT SELECT(id, kind, status, resource_id, generation, task_seq) ON public.notify_outbox TO sms_callback;
+
+ALTER TABLE public.notify_outbox ENABLE ROW LEVEL SECURITY;
+CREATE POLICY outbox_notify_callback ON public.notify_outbox TO sms_callback
+ USING (kind = 'notify_callback') WITH CHECK (kind = 'notify_callback');
+CREATE POLICY outbox_notify_services ON public.notify_outbox TO sms_scheduler, sms_accept, sms_notify_writer
+ USING (true) WITH CHECK (true);
+CREATE POLICY outbox_channel ON public.notify_outbox TO sms_channel_definer
+ USING (kind = 'channel_attempt') WITH CHECK (kind = 'channel_attempt');
+
+GRANT SELECT(key_prefix, key_hash, cred_hash_version, prev_cred_hash_version, prev_key_expires_at, revoked_at, expires_at),
+ UPDATE(key_prefix, key_hash, cred_hash_version, prev_key_prefix, prev_key_hash, prev_cred_hash_version, prev_key_expires_at, revoked_at, revoked_reason)
+ ON public.notify_credential TO sms_notify_writer;
+
+CREATE FUNCTION public.notify_rotate(cid uuid, expected int, new_prefix text, new_hash text, next_ver int, grace int)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE t timestamptz;
+BEGIN
+  IF session_user <> 'sms_auth' OR new_prefix IS NULL OR new_prefix !~ '^[a-zA-Z0-9_]{12}$' OR new_hash IS NULL OR new_hash !~ '^[0-9a-f]{64}$'
+     OR grace IS NULL OR grace NOT BETWEEN 1 AND 900 OR next_ver IS NULL OR next_ver NOT BETWEEN 1 AND 32767 THEN
+    RAISE invalid_parameter_value;
+  END IF;
+  PERFORM 1 FROM public.notify_credential WHERE credential_id = cid FOR UPDATE;
+  t := clock_timestamp();
+  UPDATE public.notify_credential
+     SET prev_key_prefix = key_prefix, prev_key_hash = key_hash, prev_cred_hash_version = cred_hash_version,
+         prev_key_expires_at = LEAST(t + make_interval(secs => grace), expires_at),
+         key_prefix = new_prefix, key_hash = new_hash, cred_hash_version = next_ver
+   WHERE credential_id = cid AND revoked_at IS NULL AND expires_at > t AND cred_hash_version = expected AND next_ver > expected
+     AND key_hash <> new_hash AND (prev_key_expires_at IS NULL OR prev_key_expires_at <= t);
+  IF NOT FOUND THEN RAISE no_data_found; END IF;
+END $$;
+ALTER FUNCTION public.notify_rotate(uuid, int, text, text, int, int) OWNER TO sms_notify_writer;
+REVOKE ALL ON FUNCTION public.notify_rotate(uuid, int, text, text, int, int) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.notify_rotate(uuid, int, text, text, int, int) TO sms_auth;
+
+CREATE FUNCTION public.notify_revoke(cid uuid) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+BEGIN
+  IF session_user <> 'sms_auth' THEN RAISE insufficient_privilege; END IF;
+  UPDATE public.notify_credential SET revoked_at = clock_timestamp(), revoked_reason = 'ADMIN_REVOKE'
+   WHERE credential_id = cid AND revoked_at IS NULL;
+  RETURN FOUND;
+END $$;
+ALTER FUNCTION public.notify_revoke(uuid) OWNER TO sms_notify_writer;
+REVOKE ALL ON FUNCTION public.notify_revoke(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.notify_revoke(uuid) TO sms_auth;
+
+CREATE FUNCTION public.notify_extend(oid uuid, iss text, j text, issued bigint, ends bigint, pd text, fp text)
+RETURNS timestamptz LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE o public.notify_order%ROWTYPE; t timestamptz; cap timestamptz;
+BEGIN
+  IF session_user <> 'sms_accept' OR iss = 'service_direct' OR j IS NULL OR length(j) NOT BETWEEN 1 AND 64 OR ends IS NULL OR issued IS NULL THEN
+    RAISE insufficient_privilege;
+  END IF;
+  SELECT * INTO STRICT o FROM public.notify_order WHERE order_id = oid AND issuer = iss AND plan_digest = pd AND request_fingerprint = fp;
+  PERFORM public.lock_notify_authority((SELECT leg_id FROM public.notify_leg WHERE order_id = oid ORDER BY (channel = 'sms') DESC, leg_id LIMIT 1));
+  PERFORM 1 FROM public.notify_intent_guard WHERE app_id = o.app_id AND principal_id = o.principal_id AND intent_id = o.intent_id AND order_id = oid FOR UPDATE;
+  IF NOT FOUND THEN RAISE no_data_found; END IF;
+  INSERT INTO public.notify_order_jti(issuer, aud, app_id, jti, order_id, plan_digest, iat, exp)
+  VALUES (iss, 'qingluan-v2', o.app_id, j, oid, pd, issued, ends);
+  SELECT * INTO STRICT o FROM public.notify_order WHERE order_id = oid FOR UPDATE;
+  t := clock_timestamp(); cap := LEAST(o.expires_at, to_timestamp(ends));
+  IF issued > extract(epoch FROM t) + 60 OR cap <= t OR cap <= o.auth_expires_at OR o.overall_status NOT IN ('pending_approval', 'queued', 'dispatching')
+     OR EXISTS (SELECT FROM public.notify_order_jti WHERE order_id = oid AND jti <> j AND (iat >= issued OR exp >= ends))
+     OR NOT EXISTS (
+          SELECT FROM public.notify_principal p
+          JOIN public.notify_policy_active v ON (v.app_id, v.policy_id) = (p.app_id, p.active_policy_id)
+          JOIN public.notify_credential c ON c.credential_id = o.credential_id
+          WHERE p.principal_id = o.principal_id AND p.is_active AND p.owner_auth_generation = o.owner_auth_generation
+            AND v.active_version = o.policy_version AND c.revoked_at IS NULL AND c.expires_at > t
+        ) THEN
+    RAISE insufficient_privilege;
+  END IF;
+  SET CONSTRAINTS public.fk_jti_order IMMEDIATE;
+  UPDATE public.notify_order SET auth_expires_at = cap, state_version = state_version + 1, updated_at = t WHERE order_id = oid;
+  RETURN cap;
+END $$;
+ALTER FUNCTION public.notify_extend(uuid, text, text, bigint, bigint, text, text) OWNER TO sms_notify_writer;
+REVOKE ALL ON FUNCTION public.notify_extend(uuid, text, text, bigint, bigint, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.notify_extend(uuid, text, text, bigint, bigint, text, text) TO sms_accept;
+
+CREATE FUNCTION public.notify_guard_intent() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+  IF NEW.fix_attempts_used < OLD.fix_attempts_used OR NEW.retry_same_used < OLD.retry_same_used OR NEW.lookup_attempts_used < OLD.lookup_attempts_used
+     OR NEW.page_count < OLD.page_count OR NEW.state_version < OLD.state_version OR (OLD.order_id IS NOT NULL AND NEW.order_id IS DISTINCT FROM OLD.order_id)
+     OR (OLD.acceptance_state = 'unknown' AND NEW.acceptance_state = 'none') THEN
+    RAISE check_violation;
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.notify_guard_intent() FROM PUBLIC;
+CREATE TRIGGER guard_intent BEFORE UPDATE ON public.notify_intent_guard FOR EACH ROW EXECUTE FUNCTION public.notify_guard_intent();
+GRANT SELECT, INSERT ON public.notify_recipient_outcome TO sms_notify_writer;
+
+INSERT INTO public.notify_dispatch_cursor(queue_name, max_inflight) VALUES ('callback', 200);
+CREATE UNIQUE INDEX uq_notify_one_callback_work ON public.notify_outbox(resource_id) WHERE kind = 'notify_callback';
+CREATE INDEX idx_notify_lost_callback ON public.notify_callback_task(lease_until, task_id) WHERE status = 'delivering';
+GRANT SELECT, UPDATE(status, lease_id, lease_until, lease_epoch, invoke_started_at, retry_count, next_retry_at, finished_at, closed_reason)
+ ON public.notify_callback_task TO sms_notify_writer;
+GRANT SELECT, UPDATE(status, lease_id, not_before, next_check_at) ON public.notify_outbox TO sms_notify_writer;
+GRANT SELECT(task_id, status, lease_until, next_retry_at) ON public.notify_callback_task TO sms_scheduler;
+
+CREATE FUNCTION public.notify_callback_config_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+  IF TG_OP = 'DELETE' OR NEW.app_id <> OLD.app_id OR NEW.config_version <> OLD.config_version + 1
+     OR NEW.callback_key_version < OLD.callback_key_version
+     OR (NEW.secret_cipher_sha256 <> OLD.secret_cipher_sha256 AND NEW.callback_key_version <= OLD.callback_key_version) THEN
+    RAISE check_violation;
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.notify_callback_config_guard() FROM PUBLIC;
+CREATE TRIGGER callback_config_compare BEFORE UPDATE OR DELETE ON public.notify_app_callback_meta
+ FOR EACH ROW EXECUTE FUNCTION public.notify_callback_config_guard();
+
+CREATE FUNCTION public.notify_callback_step(
+  op text, tid uuid, lid uuid DEFAULT NULL, epoch bigint DEFAULT NULL,
+  config_ver bigint DEFAULT NULL, key_ver int DEFAULT NULL, url_hash text DEFAULT NULL, cipher_hash text DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE
+  c public.notify_app_callback_meta%ROWTYPE; x public.notify_callback_task%ROWTYPE; w public.notify_outbox%ROWTYPE;
+  t timestamptz; due timestamptz; changed boolean; why text; close_as text; token uuid;
+BEGIN
+  IF op IS NULL OR NOT ((session_user = 'sms_callback' AND op IN ('claim','begin','ack','retry','permanent'))
+     OR (session_user = 'sms_scheduler' AND op = 'reap')) THEN
+    RAISE insufficient_privilege;
+  END IF;
+  SELECT * INTO c FROM public.notify_app_callback_meta WHERE app_id = (SELECT app_id FROM public.notify_callback_task WHERE task_id = tid) FOR SHARE;
+  SELECT * INTO STRICT x FROM public.notify_callback_task WHERE task_id = tid FOR UPDATE;
+  SELECT * INTO STRICT w FROM public.notify_outbox WHERE kind = 'notify_callback' AND resource_id = tid
+     AND generation = x.result_version AND task_seq = 1 FOR UPDATE;
+  t := clock_timestamp();
+  changed := (NOT COALESCE(c.v2_callback_enabled, false))
+    OR (c.app_id, c.config_version, c.callback_key_version, c.url_sha256, c.secret_cipher_sha256)
+       IS DISTINCT FROM (x.app_id, x.callback_config_ver, x.callback_key_version, x.url_sha256, x.secret_cipher_sha256);
+  IF x.status IN ('dead', 'delivered') THEN RETURN jsonb_build_object('decision', 'closed'); END IF;
+  IF op = 'claim' THEN
+    IF x.status NOT IN ('pending', 'retrying') OR w.status NOT IN ('leased', 'published')
+       OR x.next_retry_at > t OR w.not_before > t THEN
+      RETURN jsonb_build_object('decision', 'skip');
+    END IF;
+  ELSIF op = 'reap' THEN
+    IF x.status = 'delivering' AND x.lease_until > t THEN RETURN jsonb_build_object('decision', 'skip'); END IF;
+    IF x.status <> 'delivering' AND w.expires_at > t AND NOT changed THEN
+      IF w.status IN ('leased', 'published') AND w.next_check_at <= t THEN
+        UPDATE public.notify_outbox SET status = 'ready', lease_id = NULL, next_check_at = GREATEST(t, x.next_retry_at)
+         WHERE id = w.id AND status = w.status AND lease_epoch = w.lease_epoch;
+        IF NOT FOUND THEN RAISE serialization_failure; END IF;
+        RETURN jsonb_build_object('decision', 'republish');
+      END IF;
+      RETURN jsonb_build_object('decision', 'skip');
+    END IF;
+  ELSE
+    IF x.status <> 'delivering' OR (x.lease_id, x.lease_epoch) IS DISTINCT FROM (lid, epoch)
+       OR x.lease_until <= t THEN
+      RETURN jsonb_build_object('decision', 'stale');
+    END IF;
+    IF op = 'begin' AND x.invoke_started_at IS NOT NULL THEN RETURN jsonb_build_object('decision', 'already_started'); END IF;
+    IF op IN ('ack', 'retry', 'permanent') AND x.invoke_started_at IS NULL THEN RAISE check_violation; END IF;
+  END IF;
+  IF op = 'ack' THEN
+    close_as := 'delivered';
+  ELSIF changed THEN
+    why := 'CONFIG_CHANGED';
+  ELSIF t >= w.expires_at THEN
+    why := 'DEADLINE';
+  ELSIF op = 'permanent' THEN
+    why := 'PERMANENT';
+  ELSIF op = 'claim' THEN
+    token := gen_random_uuid();
+    UPDATE public.notify_callback_task SET status = 'delivering', lease_id = token, lease_epoch = lease_epoch + 1,
+           lease_until = LEAST(t + interval '30 seconds', w.expires_at), next_retry_at = NULL WHERE task_id = tid;
+    RETURN jsonb_build_object('decision','claimed','lease_id',token,'lease_epoch',x.lease_epoch+1,
+      'lease_until',LEAST(t + interval '30 seconds', w.expires_at),'app_id',x.app_id,'config_version',x.callback_config_ver,
+      'callback_key_version',x.callback_key_version);
+  ELSIF op = 'begin' THEN
+    IF (config_ver, key_ver, url_hash, cipher_hash) IS DISTINCT FROM
+       (x.callback_config_ver, x.callback_key_version::int, x.url_sha256::text, x.secret_cipher_sha256::text) THEN
+      RAISE insufficient_privilege;
+    END IF;
+    UPDATE public.notify_callback_task SET invoke_started_at = t WHERE task_id = tid;
+    RETURN jsonb_build_object('decision','invoke','config_version',x.callback_config_ver,
+      'callback_key_version',x.callback_key_version,'lease_until',x.lease_until,
+      'body',jsonb_build_object('task_id',x.task_id,'order_id',x.order_id,'event_kind',x.event_kind,
+       'result_version',x.result_version,'overall_status',x.overall_status,'reason_code',x.reason_code,
+       'created_at',to_char(x.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')));
+  ELSIF x.retry_count >= 5 THEN
+    why := 'RETRY_EXHAUSTED';
+  ELSE
+    due := t + make_interval(mins => (ARRAY[1,5,15,60,240])[x.retry_count + 1]);
+    IF due >= w.expires_at THEN why := 'DEADLINE'; ELSE close_as := 'retrying'; END IF;
+  END IF;
+  IF why IS NOT NULL THEN close_as := 'dead'; END IF;
+  UPDATE public.notify_callback_task
+     SET status = close_as, lease_id = NULL, lease_until = NULL, invoke_started_at = NULL,
+         retry_count = retry_count + (close_as = 'retrying')::int, closed_reason = why,
+         next_retry_at = CASE WHEN close_as = 'retrying' THEN due END,
+         finished_at = CASE WHEN close_as <> 'retrying' THEN t END
+   WHERE task_id = tid AND status = x.status AND lease_epoch = x.lease_epoch AND lease_id IS NOT DISTINCT FROM x.lease_id;
+  IF NOT FOUND THEN RAISE serialization_failure; END IF;
+  UPDATE public.notify_outbox
+     SET status = CASE WHEN close_as = 'retrying' THEN 'ready' WHEN why = 'DEADLINE' THEN 'expired' ELSE 'done' END,
+         not_before = CASE WHEN close_as = 'retrying' THEN due ELSE not_before END,
+         next_check_at = CASE WHEN close_as = 'retrying' THEN due ELSE t END, lease_id = NULL
+   WHERE id = w.id AND status IN ('ready', 'leased', 'published') AND lease_epoch = w.lease_epoch;
+  IF NOT FOUND THEN RAISE serialization_failure; END IF;
+  RETURN jsonb_build_object('decision', close_as, 'reason', why, 'retry_at', CASE WHEN close_as = 'retrying' THEN due END);
+END $$;
+ALTER FUNCTION public.notify_callback_step(text, uuid, uuid, bigint, bigint, int, text, text) OWNER TO sms_notify_writer;
+REVOKE ALL ON FUNCTION public.notify_callback_step(text, uuid, uuid, bigint, bigint, int, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.notify_callback_step(text, uuid, uuid, bigint, bigint, int, text, text) TO sms_callback, sms_scheduler;
+
+-- 新增触发器独立撤销 v2，绝不改变既有 v1 触发器或回调任务。
+-- 仅从两个固定的 UPDATE 触发点进入，不向任何登录角色授予 EXECUTE。
+CREATE FUNCTION public.notify_callback_invalidate() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE t timestamptz := clock_timestamp();
+BEGIN
+  IF TG_OP <> 'UPDATE' OR TG_WHEN <> 'AFTER' OR TG_LEVEL <> 'ROW' THEN
+    RAISE insufficient_privilege;
+  END IF;
+  IF TG_RELID = 'public.app'::regclass THEN
+    UPDATE public.notify_app_callback_meta
+       SET v2_callback_enabled=false,config_version=config_version+1
+     WHERE app_id=OLD.id AND v2_callback_enabled;
+  ELSIF TG_RELID = 'public.notify_app_callback_meta'::regclass THEN
+    WITH pending AS MATERIALIZED (
+       SELECT task_id FROM public.notify_callback_task
+        WHERE app_id=OLD.app_id AND callback_config_ver<NEW.config_version
+          AND status IN ('pending','retrying','delivering') AND invoke_started_at IS NULL
+        ORDER BY task_id FOR UPDATE
+    ), closed AS (
+       UPDATE public.notify_callback_task c
+          SET status='dead',closed_reason='CONFIG_CHANGED',next_retry_at=NULL,finished_at=t,
+              lease_id=NULL,lease_until=NULL
+         FROM pending p WHERE c.task_id=p.task_id
+       RETURNING c.task_id,c.result_version
+    )
+    UPDATE public.notify_outbox w SET status='done',lease_id=NULL,next_check_at=t
+      FROM closed c WHERE w.kind='notify_callback' AND w.resource_id=c.task_id
+       AND w.generation=c.result_version AND w.task_seq=1
+       AND w.status IN ('ready','leased','published');
+  ELSE
+    RAISE insufficient_privilege;
+  END IF;
+  RETURN NEW;
+END $$;
+ALTER FUNCTION public.notify_callback_invalidate() OWNER TO sms_notify_writer;
+REVOKE ALL ON FUNCTION public.notify_callback_invalidate() FROM PUBLIC;
+CREATE TRIGGER notify_invalidate_app AFTER UPDATE OF callback_url,callback_secret_enc,status ON public.app
+ FOR EACH ROW WHEN (OLD.callback_url IS DISTINCT FROM NEW.callback_url
+                 OR OLD.callback_secret_enc IS DISTINCT FROM NEW.callback_secret_enc
+                 OR (OLD.status=1 AND NEW.status<>1))
+ EXECUTE FUNCTION public.notify_callback_invalidate();
+CREATE TRIGGER notify_invalidate_meta AFTER UPDATE ON public.notify_app_callback_meta
+ FOR EACH ROW EXECUTE FUNCTION public.notify_callback_invalidate();
+
+CREATE FUNCTION public.notify_check_reservation(hid uuid, aid bigint, rkey text, d date, lid uuid, epoch bigint)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE h public.notify_auto_hold%ROWTYPE; l public.notify_leg%ROWTYPE; a record; the_leg uuid; t timestamptz;
+BEGIN
+  IF session_user <> 'sms_accept' THEN RAISE insufficient_privilege; END IF;
+  SELECT leg_id INTO STRICT the_leg FROM public.notify_auto_hold WHERE hold_id = hid;
+  PERFORM public.lock_notify_authority(the_leg);
+  PERFORM 1 FROM public.notify_order o JOIN public.notify_leg g ON g.order_id = o.order_id WHERE g.leg_id = the_leg FOR SHARE OF o;
+  SELECT * INTO STRICT l FROM public.notify_leg WHERE leg_id = the_leg AND status = 'bridging' AND lease_id = lid AND lease_epoch = epoch FOR SHARE;
+  SELECT * INTO STRICT h FROM public.notify_auto_hold
+   WHERE hold_id = hid AND state = 'held' AND leg_id = the_leg
+     AND activation_generation = l.activation_generation AND app_id = aid AND shanghai_date = d FOR UPDATE;
+  SELECT * INTO a FROM public.verify_channel_leg_live_auth(the_leg);
+  t := clock_timestamp();
+  IF rkey IS DISTINCT FROM h.bridge_usage_key OR rkey IS DISTINCT FROM public.notify_usage_key(aid, h.bridge_biz_id, d) OR NOT a.is_allowed
+     OR t >= LEAST(l.lease_until, a.hard_deadline) OR d <> (t AT TIME ZONE 'Asia/Shanghai')::date THEN
+    RAISE EXCEPTION 'stale bridge reservation' USING ERRCODE = 'P6001';
+  END IF;
+  IF EXISTS (SELECT FROM public.usage_reservation WHERE request_key = rkey AND state NOT IN ('reserved', 'released'))
+     OR EXISTS (SELECT FROM public.notify_sms_bridge_map WHERE leg_id = the_leg AND activation_generation = l.activation_generation) THEN
+    RAISE EXCEPTION 'reconcile bridge before reservation' USING ERRCODE = 'P6004';
+  END IF;
+END $$;
+ALTER FUNCTION public.notify_check_reservation(uuid, bigint, text, date, uuid, bigint) OWNER TO sms_notify_writer;
+REVOKE ALL ON FUNCTION public.notify_check_reservation(uuid, bigint, text, date, uuid, bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.notify_check_reservation(uuid, bigint, text, date, uuid, bigint) TO sms_accept;
+
+-- 孤儿巡检只能判断一条预留是否受通知保护，不能读取主体、号码或授权。
+CREATE VIEW public.notify_protected_usage WITH (security_barrier=true) AS
+ SELECT r.id AS reservation_id
+   FROM public.usage_reservation r JOIN public.notify_auto_hold h
+     ON r.app_id=h.app_id AND r.request_key=h.bridge_usage_key
+  WHERE h.state::text IN ('held','committed','committed_unknown');
+REVOKE ALL ON public.notify_protected_usage FROM PUBLIC;
+GRANT SELECT ON public.notify_protected_usage TO sms_accept, sms_send;
+
+-- D3 受控配置。受理身份没有对策略、预算、模板、凭据或负责人的直接写权限。
+GRANT SELECT(id, dept, status, role, security_version) ON public.user_account TO sms_notify_writer;
+GRANT SELECT(id, dept, status) ON public.app TO sms_notify_writer;
+GRANT SELECT(correlation_id, actor_account_id, actor_subject_kind, action, object_type, object_id, after_val)
+  ON public.audit_log TO sms_notify_writer;
+GRANT INSERT ON public.notify_principal, public.notify_credential_policy, public.notify_policy_active,
+  public.notify_credential, public.notify_app_template_grant, public.notify_app_budget_policy,
+  public.notify_app_budget_active, public.notify_app_callback_meta TO sms_notify_writer;
+GRANT UPDATE(owner_account_id,owner_auth_generation,is_active,next_owner,proposed_by,proposal_until)
+  ON public.notify_principal TO sms_notify_writer;
+GRANT UPDATE(active_version,updated_by,updated_at)
+  ON public.notify_policy_active,public.notify_app_budget_active TO sms_notify_writer;
+GRANT UPDATE(is_active) ON public.notify_app_template_grant TO sms_notify_writer;
+GRANT UPDATE(v2_callback_enabled,config_version,url_sha256,secret_cipher_sha256,callback_key_version)
+  ON public.notify_app_callback_meta TO sms_notify_writer;
+
+CREATE FUNCTION public.notify_configure(aid bigint, p_actor bigint, op text, spec jsonb)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE
+  dept_name text; actor_role text; actor_dept text; now_ts timestamptz := clock_timestamp();
+  p public.notify_principal%ROWTYPE; pid uuid; policy uuid; ver bigint; owner_id bigint;
+BEGIN
+  -- 控制器先写由既有签名触发器验证的实名审计。用当前事务号及请求摘要阻断跨操作借用。
+  IF session_user <> 'sms_accept' OR aid IS NULL OR p_actor IS NULL OR op IS NULL
+     OR jsonb_typeof(spec) IS DISTINCT FROM 'object' OR octet_length(spec::text)>196608
+     OR NOT EXISTS (
+        SELECT FROM public.audit_log h
+         WHERE h.actor_subject_kind='human' AND h.actor_account_id=p_actor
+           AND h.correlation_id=nullif(current_setting('sms.correlation_id', true),'')::uuid
+           AND h.action='notify.configure' AND h.object_type='notify_app' AND h.object_id=aid::text
+           AND h.after_val=jsonb_build_object('op',op,'xid',translate(pg_current_xact_id()::text,'0123456789','ghijklmnop'),
+             'digest', translate(encode(sha256(convert_to(spec::text,'UTF8')),'hex'),
+                  '0123456789','ghijklmnop'))
+     ) THEN RAISE insufficient_privilege; END IF;
+  -- 锁住办理人和所有相关人员的在职状态，按稳定账号 ID 升序。配置写入不依赖浏览器快照。
+  PERFORM 1 FROM public.notify_account_lock u WHERE u.id IN
+    (p_actor, (spec->>'owner_id')::bigint,
+     (SELECT pp.proposed_by FROM public.notify_principal pp
+       WHERE pp.app_id=aid AND pp.principal_id=(spec->>'principal_id')::uuid))
+    ORDER BY u.id;
+  SELECT a.dept,u.role,u.dept INTO dept_name,actor_role,actor_dept
+    FROM public.app a JOIN public.user_account u ON u.id=p_actor
+   WHERE a.id=aid AND a.status=1 AND a.dept<>'' AND u.status=1
+     AND u.security_version=(spec->>'security_version')::bigint;
+  IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
+  IF op IN ('handover.request','handover.confirm') THEN
+    IF actor_role <> 'approver' OR actor_dept IS DISTINCT FROM dept_name THEN
+      RAISE insufficient_privilege;
+    END IF;
+  ELSIF actor_role <> 'admin' THEN RAISE insufficient_privilege;
+  END IF;
+  pid := (spec->>'principal_id')::uuid;
+  ver := (spec->>'version')::bigint;
+  owner_id := (spec->>'owner_id')::bigint;
+  IF op IN ('policy.advance','credential.create','principal.disable','handover.request','handover.confirm') THEN
+    SELECT * INTO STRICT p FROM public.notify_principal
+     WHERE app_id=aid AND principal_id=pid AND is_active FOR UPDATE;
+    IF p.owner_auth_generation IS DISTINCT FROM (spec->>'owner_generation')::bigint THEN
+      RAISE serialization_failure;
+    END IF;
+  END IF;
+
+  now_ts := clock_timestamp();
+  IF op IN ('principal.create','policy.advance') THEN
+    policy := (spec->>'policy_id')::uuid;
+    IF op='principal.create' THEN
+      IF ver IS DISTINCT FROM 1 OR NOT EXISTS (
+        SELECT FROM public.user_account u WHERE u.id=owner_id AND u.status=1 AND u.dept=dept_name
+      ) THEN RAISE insufficient_privilege; END IF;
+    ELSE
+      PERFORM 1 FROM public.notify_policy_active WHERE app_id=aid AND policy_id=policy
+        AND active_version=ver-1 FOR UPDATE;
+      IF NOT FOUND OR policy IS DISTINCT FROM p.active_policy_id THEN RAISE serialization_failure; END IF;
+    END IF;
+    INSERT INTO public.notify_credential_policy(
+      app_id,policy_id,version,allowed_channels,allowed_categories,allowed_lanes,allowed_email_domains,
+      allowed_link_domains,allow_service_auto_sms,auto_approval_free_limit,max_recipients_per_order,
+      principal_auto_sms_daily_segments,allow_inline_map,created_by)
+    VALUES (aid,policy,ver,ARRAY(SELECT jsonb_array_elements_text(spec->'channels')),
+      ARRAY(SELECT jsonb_array_elements_text(spec->'categories')),
+      ARRAY(SELECT jsonb_array_elements_text(spec->'lanes')),
+      ARRAY(SELECT jsonb_array_elements_text(spec->'email_domains')),
+      ARRAY(SELECT jsonb_array_elements_text(spec->'link_domains')),
+      (spec->>'auto_sms')::boolean,(spec->>'free_limit')::int,(spec->>'max_recipients')::int,
+      (spec->>'daily_segments')::int,spec->'inline',p_actor);
+    IF op='principal.create' THEN
+      INSERT INTO public.notify_policy_active(app_id,policy_id,active_version,updated_by)
+      VALUES (aid,policy,ver,p_actor);
+      INSERT INTO public.notify_principal(app_id,principal_id,kind,name,owner_account_id,
+        active_policy_id,host_issuer,require_initiator)
+      VALUES (aid,pid,spec->>'kind',spec->>'name',owner_id,policy,
+        spec->>'host_issuer',(spec->>'require_initiator')::boolean);
+    ELSE
+      UPDATE public.notify_policy_active SET active_version=ver,updated_by=p_actor,updated_at=now_ts
+        WHERE app_id=aid AND policy_id=policy AND active_version=ver-1;
+      IF NOT FOUND THEN RAISE serialization_failure; END IF;
+    END IF;
+  ELSIF op='credential.create' THEN
+    IF (spec->>'expires_at')::timestamptz<=now_ts OR length(spec->>'prefix')<>12 THEN
+      RAISE invalid_parameter_value;
+    END IF;
+    INSERT INTO public.notify_credential(credential_id,app_id,principal_id,kind,policy_id,key_prefix,
+      key_hash,cred_hash_version,key_hash_algorithm,scopes,credential_daily_sms_cap,expires_at,created_by)
+    VALUES ((spec->>'credential_id')::uuid,aid,pid,p.kind,p.active_policy_id,spec->>'prefix',
+      spec->>'digest',1,'hmac-sha256-v2',ARRAY(SELECT jsonb_array_elements_text(spec->'scopes')),
+      (spec->>'daily_cap')::int,(spec->>'expires_at')::timestamptz,p_actor);
+  ELSIF op='principal.disable' THEN
+    UPDATE public.notify_principal SET is_active=false,next_owner=NULL,proposed_by=NULL,
+      proposal_until=NULL,updated_at=now_ts WHERE app_id=aid AND principal_id=pid;
+  ELSIF op='budget.advance' THEN
+    IF ver<>1 THEN
+      PERFORM 1 FROM public.notify_app_budget_active WHERE app_id=aid AND active_version=ver-1 FOR UPDATE;
+      IF NOT FOUND THEN RAISE serialization_failure; END IF;
+    END IF;
+    INSERT INTO public.notify_app_budget_policy(app_id,version,daily_auto_sms_limit,created_by)
+    VALUES (aid,ver,(spec->>'daily_segments')::int,p_actor);
+    IF ver=1 THEN
+      INSERT INTO public.notify_app_budget_active(app_id,active_version,updated_by)
+      VALUES (aid,ver,p_actor);
+    ELSE
+      UPDATE public.notify_app_budget_active SET active_version=ver,updated_at=now_ts,updated_by=p_actor
+       WHERE app_id=aid AND active_version=ver-1;
+      IF NOT FOUND THEN RAISE serialization_failure; END IF;
+    END IF;
+  ELSIF op='template.create' THEN
+    INSERT INTO public.notify_app_template_grant(app_id,template_kind,template_id,version,channel,category,
+      content_digest,sign_id,variable_schema,template_source_enc,source_version,created_by)
+    VALUES (aid,spec->>'kind',(spec->>'template_id')::bigint,ver,spec->>'channel',spec->>'category',
+      spec->>'digest',(spec->>'sign_id')::bigint,spec->'schema',decode(spec->>'sealed','hex'),
+      (spec->>'source_version')::smallint,p_actor);
+  ELSIF op='template.disable' THEN
+    UPDATE public.notify_app_template_grant SET is_active=false
+      WHERE (app_id,template_kind,template_id,version,channel)=
+       (aid,spec->>'kind',(spec->>'template_id')::bigint,ver,spec->>'channel') AND is_active;
+    IF NOT FOUND THEN RAISE no_data_found; END IF;
+  ELSIF op='callback.rotate' THEN
+    INSERT INTO public.notify_app_callback_meta(app_id,v2_callback_enabled,config_version,
+      url_sha256,secret_cipher_sha256,callback_key_version)
+    SELECT aid,(spec->>'enabled')::boolean,ver,spec->>'url_digest',spec->>'cipher_digest',(spec->>'key_version')::int
+     WHERE ver=1 OR EXISTS (SELECT FROM public.notify_app_callback_meta WHERE app_id=aid AND config_version=ver-1)
+    ON CONFLICT (app_id) DO UPDATE SET v2_callback_enabled=excluded.v2_callback_enabled,
+      config_version=excluded.config_version,url_sha256=excluded.url_sha256,updated_at=now_ts,
+      secret_cipher_sha256=excluded.secret_cipher_sha256,callback_key_version=excluded.callback_key_version
+     WHERE notify_app_callback_meta.config_version=excluded.config_version-1;
+    IF NOT FOUND THEN RAISE serialization_failure; END IF;
+  ELSIF op IN ('handover.request','handover.confirm') THEN
+    IF p_actor IN (owner_id,p.owner_account_id) OR owner_id=p.owner_account_id
+      OR NOT EXISTS (SELECT FROM public.user_account u WHERE u.id=owner_id AND u.status=1 AND u.dept=dept_name)
+    THEN RAISE insufficient_privilege; END IF;
+    IF op='handover.request' THEN
+      UPDATE public.notify_principal SET next_owner=owner_id,proposed_by=p_actor,
+        proposal_until=now_ts+interval '15 minutes',updated_at=now_ts
+       WHERE app_id=aid AND principal_id=pid AND (proposal_until IS NULL OR proposal_until<=now_ts);
+      IF NOT FOUND THEN RAISE serialization_failure; END IF;
+    ELSE
+      IF p.next_owner IS DISTINCT FROM owner_id OR p.proposed_by=p_actor OR p.proposal_until<=clock_timestamp()
+         OR NOT EXISTS (SELECT FROM public.user_account u WHERE u.id=p.proposed_by
+                          AND u.role='approver' AND u.status=1 AND u.dept=dept_name)
+      THEN RAISE insufficient_privilege; END IF;
+      UPDATE public.notify_principal SET next_owner=NULL,proposed_by=NULL,proposal_until=NULL,
+        owner_account_id=owner_id,owner_auth_generation=owner_auth_generation+1,updated_at=now_ts
+       WHERE app_id=aid AND principal_id=pid;
+    END IF;
+  ELSE RAISE invalid_parameter_value;
+  END IF;
+END $$;
+ALTER FUNCTION public.notify_configure(bigint,bigint,text,jsonb) OWNER TO sms_notify_writer;
+REVOKE ALL ON FUNCTION public.notify_configure(bigint,bigint,text,jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.notify_configure(bigint,bigint,text,jsonb) TO sms_accept;
+
+-- 受理时尚无腿标识。仅受理身份可在第一次写入前按统一顺序锁住当前授权。
+GRANT SELECT(cred_hash_version,prev_cred_hash_version,prev_key_expires_at)
+ ON public.notify_credential TO sms_channel_auth_verifier;
+CREATE FUNCTION public.notify_lock_admission(
+  aid bigint, pid uuid, cid uuid, generation bigint, cred_ver int, policy uuid, ver bigint,
+  required_scope text, paid boolean, templates jsonb, initiator bigint
+) RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE k record; owner_id bigint; count_locked int; authenticated boolean; t timestamptz;
+BEGIN
+  IF session_user<>'sms_accept' OR jsonb_typeof(templates) IS DISTINCT FROM 'array'
+     OR jsonb_array_length(templates)>100 OR paid IS NULL OR required_scope IS NULL
+     OR required_scope NOT IN ('send','query','preview','discover','templates','capabilities:health')
+  THEN RAISE insufficient_privilege; END IF;
+  SELECT p.owner_account_id INTO STRICT owner_id FROM public.notify_principal p
+    WHERE p.app_id=aid AND p.principal_id=pid;
+  PERFORM 1 FROM public.notify_account_lock u JOIN public.app a ON a.id=aid
+    WHERE u.id IN (owner_id,initiator) AND u.status=1 AND u.dept=a.dept AND u.dept<>''
+      AND a.status=1 ORDER BY u.id;
+  GET DIAGNOSTICS count_locked=ROW_COUNT;
+  IF count_locked<>1+(initiator IS NOT NULL AND initiator<>owner_id)::int THEN
+    RAISE insufficient_privilege;
+  END IF;
+  IF paid THEN
+    PERFORM 1 FROM public.notify_app_budget_active WHERE app_id=aid FOR UPDATE;
+    IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
+  END IF;
+  PERFORM 1 FROM public.notify_principal WHERE app_id=aid AND principal_id=pid AND is_active
+     AND owner_account_id=owner_id AND owner_auth_generation=generation AND active_policy_id=policy FOR SHARE;
+  IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
+  PERFORM 1 FROM public.notify_policy_active WHERE app_id=aid AND policy_id=policy AND active_version=ver FOR SHARE;
+  IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
+  PERFORM 1 FROM public.notify_credential WHERE app_id=aid AND principal_id=pid
+    AND credential_id=cid AND policy_id=policy FOR SHARE;
+  IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
+  FOR k IN SELECT * FROM jsonb_to_recordset(templates)
+       AS x(kind text,id bigint,version int,channel text,digest text)
+       ORDER BY x.kind COLLATE "C",x.id,x.version,x.channel COLLATE "C"
+  LOOP
+    PERFORM 1 FROM public.notify_app_template_grant g WHERE g.app_id=aid
+      AND (g.template_kind,g.template_id,g.version,g.channel,g.content_digest)
+          =(k.kind,k.id,k.version,k.channel,k.digest) AND g.is_active FOR SHARE;
+    IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
+  END LOOP;
+  t:=clock_timestamp();
+  SELECT EXISTS(SELECT FROM public.notify_credential c WHERE c.credential_id=cid
+    AND c.revoked_at IS NULL AND c.expires_at>t AND required_scope=ANY(c.scopes)
+    AND (c.cred_hash_version=cred_ver OR (c.prev_cred_hash_version=cred_ver
+                                            AND c.prev_key_expires_at>t))) INTO authenticated;
+  IF authenticated IS NOT TRUE THEN RAISE insufficient_privilege; END IF;
+END $$;
+ALTER FUNCTION public.notify_lock_admission(bigint,uuid,uuid,bigint,int,uuid,bigint,text,boolean,jsonb,bigint)
+ OWNER TO sms_channel_auth_verifier;
+REVOKE ALL ON FUNCTION public.notify_lock_admission(bigint,uuid,uuid,bigint,int,uuid,bigint,text,boolean,jsonb,bigint)
+ FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.notify_lock_admission(bigint,uuid,uuid,bigint,int,uuid,bigint,text,boolean,jsonb,bigint)
+ TO sms_accept;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',1,'foundation','bf8030266850f75a33ef387e0e22707a107ccdea72d5d8e2e2f058d5c81f12c7');
+ALTER TABLE public.notify_principal ADD CONSTRAINT fk_n01_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',2,'fk_n01_app_add','23886e94487d6935dba1674dddd2825681ded1ecd123c9d778038d01d9c83678');
+ALTER TABLE public.notify_principal ADD CONSTRAINT fk_n02_user_account FOREIGN KEY(owner_account_id) REFERENCES public.user_account(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',3,'fk_n02_user_account_add','4b5d5fba48d585da96f4c23aaf71f2d409fe7d6161ea5dc215d24684fd3ec22c');
+ALTER TABLE public.notify_credential_policy ADD CONSTRAINT fk_n03_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',4,'fk_n03_app_add','c499cf4920042322baae315addb5dfa1bf33ffb175fb66f2957c46238f9238fd');
+ALTER TABLE public.notify_credential_policy ADD CONSTRAINT fk_n04_user_account FOREIGN KEY(created_by) REFERENCES public.user_account(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',5,'fk_n04_user_account_add','b15b63b75a8dea4e9fec3c443e4343595fa6f5dddf14395a1177737a05715968');
+ALTER TABLE public.notify_policy_active ADD CONSTRAINT fk_n05_user_account FOREIGN KEY(updated_by) REFERENCES public.user_account(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',6,'fk_n05_user_account_add','fb2cc5adecdedebeeeb5e89b6e97c51fcfc5c28e8333621706cde9911cdcda10');
+ALTER TABLE public.notify_credential ADD CONSTRAINT fk_n06_user_account FOREIGN KEY(created_by) REFERENCES public.user_account(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',7,'fk_n06_user_account_add','97da50a52f23106a4c54b5ae4502a6e5464d5ac6c0cf72bba5846d228c412cca');
+ALTER TABLE public.notify_order ADD CONSTRAINT fk_n07_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',8,'fk_n07_app_add','a5415ac9d1fbe154f345b8e7ee7b8e9008e2c948a1a93c6cf36f5053878210d9');
+ALTER TABLE public.notify_idempotency ADD CONSTRAINT fk_n08_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',9,'fk_n08_app_add','67933182496381b9e50cff769626a7b533b467de518fe6783549d34ff4af307d');
+ALTER TABLE public.notify_order_jti ADD CONSTRAINT fk_n09_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',10,'fk_n09_app_add','b52ece7cb3ac539646772c0b95c9ce4f9b309bb6d41745ff29c53c311b728fa9');
+ALTER TABLE public.notify_app_budget_policy ADD CONSTRAINT fk_n10_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',11,'fk_n10_app_add','52691f560f2c59369677789cf4244282ebbee2942e493fc2d05cd7fcb75a373a');
+ALTER TABLE public.notify_app_budget_policy ADD CONSTRAINT fk_n11_user_account FOREIGN KEY(created_by) REFERENCES public.user_account(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',12,'fk_n11_user_account_add','f207c8439d162726b78a847f4d0f3e9d852f79dbccc78e4aed0f664eabe53f19');
+ALTER TABLE public.notify_app_budget_active ADD CONSTRAINT fk_n12_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',13,'fk_n12_app_add','bd15b353cadd6c2aec034abaeb45e125ed598f56126fc38788415327c0d47403');
+ALTER TABLE public.notify_app_budget_active ADD CONSTRAINT fk_n13_user_account FOREIGN KEY(updated_by) REFERENCES public.user_account(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',14,'fk_n13_user_account_add','0bc6fff5429b74eea5c27ad8e6c9332fe6fc39d478aaf16669fb2cf6e76694e2');
+ALTER TABLE public.notify_auto_app_day ADD CONSTRAINT fk_n14_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',15,'fk_n14_app_add','a9c5766aa9e58408e0f10806ba038493b64a115fde437c48f62552d1de8dd138');
+ALTER TABLE public.notify_bridged_sms_batches ADD CONSTRAINT fk_n15_sms_batch FOREIGN KEY(sms_batch_id) REFERENCES public.sms_batch(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',16,'fk_n15_sms_batch_add','a1e15db5e6339f3cb4c87a92038f59bf5913f4ec465756642b507178e8f4ab62');
+ALTER TABLE public.notify_bridged_sms_batches ADD CONSTRAINT fk_n16_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',17,'fk_n16_app_add','2b67a54ade7de81160935b10c3bd4a313eb9bbdc96fa49e9ebea6b01924e7ff1');
+ALTER TABLE public.notify_app_callback_meta ADD CONSTRAINT fk_n17_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',18,'fk_n17_app_add','2b6b2228f42af57b8a8f5d3cfa21a803ea49c979cc3e487ee16445a3d3f89702');
+ALTER TABLE public.notify_callback_task ADD CONSTRAINT fk_n18_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',19,'fk_n18_app_add','3f8b0990ca45d268914ad8e1302d9c06bf4547ae9a7eb31e2482ba7ed211b1ff');
+ALTER TABLE public.notify_intent_guard ADD CONSTRAINT fk_n19_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',20,'fk_n19_app_add','b32f22015c62660bcd73e9ced927267f36b5ea094f081e195fb7c99f4ce73c88');
+ALTER TABLE public.notify_app_template_grant ADD CONSTRAINT fk_n20_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',21,'fk_n20_app_add','573271f13fc8862e49240221da9cabc40f150fa1817f8d6b91d9b127dc77515b');
+ALTER TABLE public.notify_app_template_grant ADD CONSTRAINT fk_n21_sms_sign FOREIGN KEY(sign_id) REFERENCES public.sms_sign(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',22,'fk_n21_sms_sign_add','772978fdb1154cc4c6ee7c1e112eadbd5995bd57392719272d9948adf683e33d');
+ALTER TABLE public.notify_app_template_grant ADD CONSTRAINT fk_n22_user_account FOREIGN KEY(created_by) REFERENCES public.user_account(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',23,'fk_n22_user_account_add','b0984642e13576644f7c4068dddc134116b44bf67e799cc98cdbfd22dde085c3');
+ALTER TABLE public.notify_approval ADD CONSTRAINT fk_n23_user_account FOREIGN KEY(owner_account_id) REFERENCES public.user_account(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',24,'fk_n23_user_account_add','8916c0f658dd474bf0dc9c2e5ca200589e596311cd820bbd74c8ca71052a24ec');
+ALTER TABLE public.notify_approval ADD CONSTRAINT fk_n24_user_account FOREIGN KEY(initiator_account_id) REFERENCES public.user_account(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',25,'fk_n24_user_account_add','a3e4d46f2c20fea6f35796c89f481d695f3db5347c5f2ce7b799d85c02ca0269');
+ALTER TABLE public.notify_approval ADD CONSTRAINT fk_n25_user_account FOREIGN KEY(approver_account_id) REFERENCES public.user_account(id) ON DELETE RESTRICT NOT VALID;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',26,'fk_n25_user_account_add','fa8d1635f0acf8de32d0de044d1b170ca9f94a89e633b9b937c801940b2a00cc');
+ALTER TABLE public.notify_principal VALIDATE CONSTRAINT fk_n01_app;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',27,'fk_n01_app_validate','2ef6ad5767340ad01242605481fac9255feb2f5f6dbb76a392a016d0df85fd2c');
+ALTER TABLE public.notify_principal VALIDATE CONSTRAINT fk_n02_user_account;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',28,'fk_n02_user_account_validate','9bcfb4891e7fe38b94630b2bda6ca3265033a453de048c523204cca38c59520f');
+ALTER TABLE public.notify_credential_policy VALIDATE CONSTRAINT fk_n03_app;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',29,'fk_n03_app_validate','52c554a87f176d5f1f063087d12d77338468cf9152ecb0c87248a85aee62a7e5');
+ALTER TABLE public.notify_credential_policy VALIDATE CONSTRAINT fk_n04_user_account;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',30,'fk_n04_user_account_validate','fd7776c790f2007ebb19561e8c6e86b0884291ae9ce4e6994b82355eb05b5826');
+ALTER TABLE public.notify_policy_active VALIDATE CONSTRAINT fk_n05_user_account;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',31,'fk_n05_user_account_validate','54d5f3b382088a0c637a8f29679ddc213ca0fdbb87ee4481a3f65921fa2655e9');
+ALTER TABLE public.notify_credential VALIDATE CONSTRAINT fk_n06_user_account;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',32,'fk_n06_user_account_validate','05c6f98128aa35be9d5bba8137d047116d1b15ca207310f96e91d71a9c898778');
+ALTER TABLE public.notify_order VALIDATE CONSTRAINT fk_n07_app;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',33,'fk_n07_app_validate','eeacd854cec4b50333a7c44144c0bc7fc9214bea00674572b1a302aae0bf94ff');
+ALTER TABLE public.notify_idempotency VALIDATE CONSTRAINT fk_n08_app;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',34,'fk_n08_app_validate','616d720f1671fcd3413b9769d222ac91fdeba12feee10d29d02491538c1dee41');
+ALTER TABLE public.notify_order_jti VALIDATE CONSTRAINT fk_n09_app;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',35,'fk_n09_app_validate','758eec6771c38a0b4e790df28620446383697740c5d059aa1dadb0260174256a');
+ALTER TABLE public.notify_app_budget_policy VALIDATE CONSTRAINT fk_n10_app;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',36,'fk_n10_app_validate','9fbc84c0b40ac569f5067297dadd3b0394eb3305f49415b6e986669322f7c2bb');
+ALTER TABLE public.notify_app_budget_policy VALIDATE CONSTRAINT fk_n11_user_account;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',37,'fk_n11_user_account_validate','50d40ee549a7369c5f0a4015cf483a20bb387cf73f7961bb3644aff067e89abb');
+ALTER TABLE public.notify_app_budget_active VALIDATE CONSTRAINT fk_n12_app;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',38,'fk_n12_app_validate','4543d01facd87104205b894c28234ab2379534bc5e14ce6cab5e27635105d8ec');
+ALTER TABLE public.notify_app_budget_active VALIDATE CONSTRAINT fk_n13_user_account;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',39,'fk_n13_user_account_validate','9f8878b32cc6264744b96a90644aae6aed41d4c65ed8bf9428ad5ff5e2e71a5d');
+ALTER TABLE public.notify_auto_app_day VALIDATE CONSTRAINT fk_n14_app;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',40,'fk_n14_app_validate','564f6a1ac262dc37fd4e1c918f7c0022e7c8f562efe70e329044acadb931b6de');
+ALTER TABLE public.notify_bridged_sms_batches VALIDATE CONSTRAINT fk_n15_sms_batch;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',41,'fk_n15_sms_batch_validate','d6f7814a80e91d3b853c11784a0f8894ba7c0b41aca5030da3a98640d998a959');
+ALTER TABLE public.notify_bridged_sms_batches VALIDATE CONSTRAINT fk_n16_app;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',42,'fk_n16_app_validate','758c8df8691b766530a819fec93fd77b18a698ac617e7925a281609f4f92c39e');
+ALTER TABLE public.notify_app_callback_meta VALIDATE CONSTRAINT fk_n17_app;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',43,'fk_n17_app_validate','85bf1a9ae9942104240e783ce419975c9b53cc7b20daa0d9af57da5792449f44');
+ALTER TABLE public.notify_callback_task VALIDATE CONSTRAINT fk_n18_app;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',44,'fk_n18_app_validate','7cb92d29f7654c49d3cea57886d5e08db3c17cc9e39145c2dfb1a5a6cac05eab');
+ALTER TABLE public.notify_intent_guard VALIDATE CONSTRAINT fk_n19_app;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',45,'fk_n19_app_validate','5a3574eb74bd1efc645df7a5446e27a8f407ed8579f4219e24e15a09238af7d3');
+ALTER TABLE public.notify_app_template_grant VALIDATE CONSTRAINT fk_n20_app;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',46,'fk_n20_app_validate','c9052c615fed5e8c0d694fc43e5da4b268900a9a3b46a7c2bcfe21a17200907d');
+ALTER TABLE public.notify_app_template_grant VALIDATE CONSTRAINT fk_n21_sms_sign;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',47,'fk_n21_sms_sign_validate','9f0103fc0cddd9f0983c32356d1786a07b79ed72c41b65969a8e3495662277c7');
+ALTER TABLE public.notify_app_template_grant VALIDATE CONSTRAINT fk_n22_user_account;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',48,'fk_n22_user_account_validate','3995a645bb06efe0409e5a3cf06281cad544d178c6c64f3c40359600a54069f3');
+ALTER TABLE public.notify_approval VALIDATE CONSTRAINT fk_n23_user_account;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',49,'fk_n23_user_account_validate','115e4335bbffd2b9b3605432fa6562dbe058b6f52766a906f89c7f6854b62154');
+ALTER TABLE public.notify_approval VALIDATE CONSTRAINT fk_n24_user_account;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',50,'fk_n24_user_account_validate','5b7e422518b1264d94975acbd0a3936d377f2f351bac347a7fe5bcf18515399d');
+ALTER TABLE public.notify_approval VALIDATE CONSTRAINT fk_n25_user_account;
+INSERT INTO public.notify_migration_substeps(migration_rev,step_no,step_name,ddl_sha256)
+VALUES ('0004_qingluan_v2_foundation',51,'fk_n25_user_account_validate','ecd71bfbdad663909dfe9cd4b8e2274778b1daceb08a66aa7c1bece9860b5ff3');

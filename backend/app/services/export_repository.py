@@ -17,6 +17,7 @@ from app.core.auth.export_authorization import (
     lock_export_authorization,
 )
 from app.core.sql_repository import SqlRepositoryBase
+from app.notify.source import native_only
 from app.services.export import (
     MAX_EXPORT_ROWS,
     ExportFilterSet,
@@ -173,6 +174,7 @@ class SqlExportRepository(SqlRepositoryBase):
                     "SELECT count(*) FROM (SELECT 1 FROM sms_message m "
                     "JOIN sms_batch b ON b.id=m.batch_id WHERE "
                     + _message_where()
+                    + await native_only(connection)
                     + f" LIMIT {MAX_EXPORT_ROWS + 1}) bounded"
                 )
             result = await connection.execute(text(statement), _params(filters))
@@ -352,9 +354,7 @@ class SqlExportRepository(SqlRepositoryBase):
         engine = self._engine()
         async with (
             engine.begin() as connection,
-            lock_export_authorization(
-                self.settings, authorization, connection
-            ) as auth_connection,
+            lock_export_authorization(self.settings, authorization, connection) as auth_connection,
         ):
             row = await self._downloadable_row(
                 connection,
@@ -630,8 +630,7 @@ class SqlExportRepository(SqlRepositoryBase):
                 {"days": retention_days},
             )
             return [
-                ExpiredExport(int(row["id"]), str(row["file_path"]))
-                for row in result.mappings()
+                ExpiredExport(int(row["id"]), str(row["file_path"])) for row in result.mappings()
             ]
 
     async def clear_file(self, task_id: int, file_path: str) -> None:
@@ -655,8 +654,7 @@ class SqlExportRepository(SqlRepositoryBase):
                 {"days": retention_days},
             )
             return [
-                ExpiredExport(int(row["id"]), str(row["file_path"]))
-                for row in result.mappings()
+                ExpiredExport(int(row["id"]), str(row["file_path"])) for row in result.mappings()
             ]
 
     async def active_leases(self) -> list[ExportLeaseRef]:
@@ -690,47 +688,44 @@ class SqlExportRepository(SqlRepositoryBase):
     async def rows(self, claim: ExportClaim) -> AsyncIterator[dict[str, object]]:
         """按 task 固化 scope 顺序流出最多 100001 行；仅明文导出选择密文字段。"""
 
-        if claim.filters.dataset == "unmatched":
-            phone_columns = (
-                "u.phone_enc,trim(u.phone_hmac) phone_hmac,u.key_version"
-                if claim.decrypted
-                else "u.phone_mask"
-            )
-            statement = text(
-                f"""
-                SELECT u.created_at,u.custom_id,u.vendor_task_id,{phone_columns},
-                  u.report_status,u.report_desc,u.report_time
-                FROM unmatched_report u WHERE {_unmatched_where()}
-                ORDER BY u.created_at,u.id LIMIT {MAX_EXPORT_ROWS + 1}
-                """
-            )
-        else:
-            phone_columns = (
-                "m.phone_enc,trim(m.phone_hmac) phone_hmac,m.key_version"
-                if claim.decrypted
-                else "m.phone_mask"
-            )
-            statement = text(
-                f"""
-                SELECT m.id,m.created_at,trim(b.batch_no) batch_no,b.category,
-                  {phone_columns},m.status,b.status AS batch_status,
-                  ({MESSAGE_DISPLAY_STATUS_SQL}) AS display_status,
-                  m.report_desc,m.report_time,b.display_content_enc,
-                  (
-                    SELECT exclusion.reason FROM sms_dispatch_exclusion exclusion
-                    WHERE exclusion.message_id=m.id
-                      AND exclusion.message_created_at=m.created_at
-                    LIMIT 1
-                  ) AS exclusion_reason
-                FROM sms_message m JOIN sms_batch b ON b.id=m.batch_id
-                WHERE {_message_where()}
-                ORDER BY m.created_at,m.id LIMIT {MAX_EXPORT_ROWS + 1}
-                """
-            )
-        engine = self._engine()
-        async with (
-            engine.connect() as connection,
-            connection.stream(statement, _params(claim.filters)) as result,
-        ):
-            async for row in result.mappings():
-                yield dict(row)
+        async with self._engine().connect() as connection:
+            if claim.filters.dataset == "unmatched":
+                phone_columns = (
+                    "u.phone_enc,trim(u.phone_hmac) phone_hmac,u.key_version"
+                    if claim.decrypted
+                    else "u.phone_mask"
+                )
+                statement = text(
+                    f"""
+                    SELECT u.created_at,u.custom_id,u.vendor_task_id,{phone_columns},
+                      u.report_status,u.report_desc,u.report_time
+                    FROM unmatched_report u WHERE {_unmatched_where()}
+                    ORDER BY u.created_at,u.id LIMIT {MAX_EXPORT_ROWS + 1}
+                    """
+                )
+            else:
+                phone_columns = (
+                    "m.phone_enc,trim(m.phone_hmac) phone_hmac,m.key_version"
+                    if claim.decrypted
+                    else "m.phone_mask"
+                )
+                statement = text(
+                    f"""
+                    SELECT m.id,m.created_at,trim(b.batch_no) batch_no,b.category,
+                      {phone_columns},m.status,b.status AS batch_status,
+                      ({MESSAGE_DISPLAY_STATUS_SQL}) AS display_status,
+                      m.report_desc,m.report_time,b.display_content_enc,
+                      (
+                        SELECT exclusion.reason FROM sms_dispatch_exclusion exclusion
+                        WHERE exclusion.message_id=m.id
+                          AND exclusion.message_created_at=m.created_at
+                        LIMIT 1
+                      ) AS exclusion_reason
+                    FROM sms_message m JOIN sms_batch b ON b.id=m.batch_id
+                    WHERE {_message_where()}{await native_only(connection)}
+                    ORDER BY m.created_at,m.id LIMIT {MAX_EXPORT_ROWS + 1}
+                    """
+                )
+            async with connection.stream(statement, _params(claim.filters)) as result:
+                async for row in result.mappings():
+                    yield dict(row)

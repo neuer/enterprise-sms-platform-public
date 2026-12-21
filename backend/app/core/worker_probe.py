@@ -150,9 +150,7 @@ def consume_probe(task: ProbeTask, nonce: str, role: str) -> None:
     )
 
 
-def run_probe(
-    app: ProbeCeleryApp, queue: str, nonce: str, hostname: str
-) -> dict[str, object]:
+def run_probe(app: ProbeCeleryApp, queue: str, nonce: str, hostname: str) -> dict[str, object]:
     """固定十秒期限；发布、消费或响应异常均失败，绝不回显原始异常或连接凭据。"""
 
     expected = expected_reply(queue, nonce, hostname)
@@ -187,9 +185,42 @@ def run_probe(
             client.delete(key)
 
 
+class ChannelProbe(Protocol):
+    def execute_command(self, *args: str) -> object: ...
+
+
+def channel_ready(client: ChannelProbe) -> bool:
+    """不发送任务、不获取结果、不发布控制消息。"""
+    pong = client.execute_command("PING")
+    depth = client.execute_command("LLEN", "channel")
+    return pong is True and type(depth) is int and depth >= 0
+
+
+def channel_main() -> int:
+    """只有独立通道身份可执行探针，失败只输出固定错误。"""
+    from redis import Redis
+    from redis.exceptions import RedisError
+
+    from app.settings import get_settings
+
+    try:
+        settings = get_settings()
+        if settings.sms_component != "channel" or settings.redis_broker_role != "channel":
+            return 2
+        with Redis.from_url(
+            settings.redis_broker_url, socket_connect_timeout=2, socket_timeout=2
+        ) as c:
+            return 0 if channel_ready(c) else 1
+    except (RuntimeError, ValueError, OSError, RedisError):
+        print("channel queue unavailable", file=sys.stderr)
+        return 1
+
+
 def main() -> int:
     """仅在指定 worker 容器内使用其既有凭据，输出经绑定校验的最小 JSON。"""
 
+    if sys.argv[1:] == ["--channel"]:
+        return channel_main()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--queue", required=True, choices=sorted(PROBE_QUEUES))
     parser.add_argument("--nonce", required=True)

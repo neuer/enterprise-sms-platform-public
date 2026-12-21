@@ -63,6 +63,7 @@ def check_mock(path: Path) -> None:
         "ENVIRONMENT": "development",
         "AUTH_MOCK": "1",
         "VENDOR_MOCK": "1",
+        "CHANNEL_MOCK": "1",
         "VENDOR_BASE_URL": "http://mock-vendor:9028",
         "DEBUG": "1",
         "COMPOSE_PROFILES": "dev",

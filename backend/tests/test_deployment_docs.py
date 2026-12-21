@@ -32,7 +32,7 @@ RETIRED_DANGEROUS_ENTRYPOINTS = (
 )
 
 _DB_ROLES = ("owner", "auth", "accept", "send", "callback", "export", "scheduler", "metrics")
-_BROKER_ROLES = ("realtime", "report", "bulk", "callback", "beat", "dispatcher")
+_BROKER_ROLES = ("realtime", "report", "bulk", "callback", "beat", "dispatcher", "channel")
 _AUDIT_SYSTEM_SCOPES = ("api", "realtime", "bulk")
 REDIS_SECRET_NAMES = {
     "redis_broker_password",
@@ -58,9 +58,19 @@ PRODUCTION_SECRETS = (
     | {f"db_{role}_password" for role in _DB_ROLES}
     | REDIS_SECRET_NAMES
 )
+NOTIFICATION_SECRETS = {
+    "db_channel_password", "host_intent_verify_pubkeys", "api_host_ingress_private_key",
+    "channel_endpoint_public_key", "channel_endpoint_private_key",
+    "notify_credential_pepper", "notify_plan_binding_key", "notify_cursor_key",
+    "channel_wecom_credentials", "channel_smtp_credentials",
+}
+CONTROL_DERIVED_SECRETS = {
+    "redis_control_channel_ctrl_password", "redis_control_channel_loader_password",
+}
 COMPOSE_DIRECT_REDIS_SECRETS = {"redis_tls_server_key"}
 COMPOSE_INTERNAL_SECRET_ALIASES = (
-    {"migrate_audit_context_key", "redis_broker_users_acl", "redis_control_channel_acl"}
+    {"postgres_db_channel_password"}
+    | {"migrate_audit_context_key", "redis_broker_users_acl", "redis_control_channel_acl"}
     | {f"redis_{domain}_reload_acl" for domain in ("broker", "auth", "control")}
     | {f"migrate_audit_system_{scope}_context_key" for scope in _AUDIT_SYSTEM_SCOPES}
     | {f"postgres_db_{role}_password" for role in _DB_ROLES}
@@ -160,21 +170,27 @@ def test_compose_and_secret_runbook_cover_exact_production_secrets() -> None:
         (DEPLOY / "docker-compose.redis-tls.yml").read_text(encoding="utf-8")
     )
     compose_secrets = {**compose["secrets"], **redis_tls["secrets"]}
+    assert len(PRODUCTION_SECRETS) == 26 and len(NOTIFICATION_SECRETS) == 10
+    assert not PRODUCTION_SECRETS & NOTIFICATION_SECRETS
     assert (
         set(compose_secrets)
         == (PRODUCTION_SECRETS - REDIS_SECRET_NAMES)
         | COMPOSE_INTERNAL_SECRET_ALIASES
         | COMPOSE_DIRECT_REDIS_SECRETS
+        | NOTIFICATION_SECRETS
+        | CONTROL_DERIVED_SECRETS
     )
     assert {Path(item["file"]).name for item in compose_secrets.values()} == (
         PRODUCTION_SECRETS
+        | NOTIFICATION_SECRETS
+        | CONTROL_DERIVED_SECRETS
         | {f"redis_broker_{role}_password" for role in _BROKER_ROLES}
         | {"redis_broker_users.acl", "redis_control_channel.acl"}
         | {f"redis_{domain}_reload.acl" for domain in ("broker", "auth", "control")}
     )
 
     secrets_doc = (DEPLOY / "secrets.md").read_text(encoding="utf-8")
-    for name in PRODUCTION_SECRETS:
+    for name in PRODUCTION_SECRETS | NOTIFICATION_SECRETS | CONTROL_DERIVED_SECRETS:
         assert f"`{name}`" in secrets_doc
 
 

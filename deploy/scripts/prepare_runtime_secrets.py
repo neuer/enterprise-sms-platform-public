@@ -7,6 +7,7 @@ import argparse
 import contextlib
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import shutil
@@ -50,6 +51,7 @@ from secret_primitives import (  # noqa: E402
     DEV_ONLY_SLOTS,
     GENERATION_NAME_PATTERN,
     MAX_SECRET_BYTES,
+    NOTIFY_SOURCE_SLOTS,
     PKCS8_PEM_BEGIN,
     PKCS8_PEM_END,
     REDIS_ACL_SLOTS,
@@ -278,8 +280,20 @@ def _rollback_current(runtime_root: Path, old_target: str | None) -> None:
             rollback.unlink()
 
 
+def _inventory(notify: bool) -> dict[str, frozenset[str]]:
+    """保留原有代次读取，启用时按执行 UID 分发新增文件。"""
+    if not notify:
+        return _SERVICE_SECRET_NAMES
+    return {
+        **_SERVICE_SECRET_NAMES,
+        "backend": BACKEND_SECRET_NAMES | NOTIFY_SOURCE_SLOTS,
+        "postgres": POSTGRES_SECRET_NAMES | {"db_channel_password"},
+    }
+
+
 def _verify_service_inventory(generation: Path) -> None:
-    for service, expected_names in _SERVICE_SECRET_NAMES.items():
+    notify = (generation / "backend" / "db_channel_password").exists()
+    for service, expected_names in _inventory(notify).items():
         service_dir = generation / service
         actual_names = {path.name for path in service_dir.iterdir()}
         if actual_names != expected_names:
@@ -432,6 +446,7 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     prepare_parser = subparsers.add_parser("prepare")
+    prepare_parser.add_argument("--require-notify", action="store_true")
     prepare_parser.add_argument("--source-dir", type=Path, required=True)
     prepare_parser.add_argument("--runtime-root", type=Path, required=True)
     prepare_parser.add_argument(
@@ -439,6 +454,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     revoke_parser = subparsers.add_parser("revoke-vendor")
+    revoke_parser.add_argument("--require-notify", action="store_true")
     revoke_parser.add_argument("--source-dir", type=Path, required=True)
     revoke_parser.add_argument("--runtime-root", type=Path, required=True)
     revoke_parser.add_argument("--mode", choices=("development",), required=True)
@@ -473,10 +489,80 @@ def _read_source_file(
     return read_pinned_regular_file(
         path,
         label=f"secret {logical_name}",
+        require_single_link=logical_name in NOTIFY_SOURCE_SLOTS,
         expected_mode=0o600,
         maximum_bytes=MAX_SECRET_BYTES,
         expected_owner=expected_owner,
     )
+
+
+def _with_notification_slots(
+    source: Path, values: dict[str, bytes], mode: str, owner: tuple[int, int] | None
+) -> dict[str, bytes]:
+    """拒绝截断、错配、复用、类别混用及真实通道凭据进入开发环境。"""
+    if not any(os.path.lexists(source / key) for key in NOTIFY_SOURCE_SLOTS):
+        return values
+    extra = {
+        name: _read_source_file(source / name, name, expected_owner=owner)
+        for name in sorted(NOTIFY_SOURCE_SLOTS)
+    }
+    db = extra["db_channel_password"].rstrip(b"\r\n")
+    if not SERVICE_PASSWORD_PATTERN.fullmatch(db) or any(
+        secrets.compare_digest(db, values[k].rstrip(b"\r\n"))
+        for k in (*DATABASE_PASSWORD_NAMES, *REDIS_PASSWORD_NAMES)
+    ):
+        raise RuntimeSecretsError("unsafe channel database credential")
+    keys = {
+        name: decode_base64_key_32(extra[name], name)
+        for name in (
+            "api_host_ingress_private_key",
+            "channel_endpoint_public_key",
+            "channel_endpoint_private_key",
+            "notify_credential_pepper",
+            "notify_plan_binding_key",
+            "notify_cursor_key",
+        )
+    }
+    if not secrets.compare_digest(
+        x25519_public(keys["channel_endpoint_private_key"]), keys["channel_endpoint_public_key"]
+    ):
+        raise RuntimeSecretsError("channel keypair mismatch")
+    if len(set(keys.values())) != len(keys) or any(
+        secrets.compare_digest(value.rstrip(b"\r\n"), old.rstrip(b"\r\n"))
+        for name, value in extra.items()
+        if name in keys
+        for old in values.values()
+    ):
+        raise RuntimeSecretsError("notification keys must be independent")
+
+    def strict_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate credential key")
+        return obj
+
+    try:
+        for field in (
+            "host_intent_verify_pubkeys",
+            "channel_wecom_credentials",
+            "channel_smtp_credentials",
+        ):
+            obj = json.loads(extra[field], object_pairs_hook=strict_object)
+            if not isinstance(obj, dict):
+                raise RuntimeSecretsError("notification configuration must be an object")
+            if field == "host_intent_verify_pubkeys":
+                for kid, raw in obj.items():
+                    if not kid or len(kid) > 64 or not isinstance(raw, str):
+                        raise RuntimeSecretsError("invalid host public key")
+                    decode_base64_key_32(raw.encode("ascii"), field)
+            elif mode != "production":
+                if set(obj) != {"mock"} or obj["mock"] is not True:
+                    raise RuntimeSecretsError("real channel credentials forbidden")
+            elif "mock" in obj:
+                raise RuntimeSecretsError("mock channel credentials forbidden")
+    except (ValueError, UnicodeError, RecursionError):
+        raise RuntimeSecretsError("invalid channel credential format") from None
+    return {**values, **extra}
 
 
 def validate_source(
@@ -505,7 +591,7 @@ def validate_source(
     if mode == "production":
         _validate_distinct_service_passwords(values)
         validate_redis_tls_server_key(values[REDIS_PEM_SLOT])
-    return values
+    return _with_notification_slots(source_dir, values, mode, expected_owner)
 
 
 _validate_source = validate_source
@@ -673,7 +759,7 @@ def _materialize_generation(
     switched = False
     pointer_temp: Path | None = None
     try:
-        for service, names in _SERVICE_SECRET_NAMES.items():
+        for service, names in _inventory("db_channel_password" in values).items():
             service_dir = staging / service
             service_dir.mkdir(mode=0o700)
             for name in sorted(names):
@@ -730,6 +816,7 @@ def prepare(
     redis_tls_certificate_path: Path = REDIS_TLS_CERTIFICATE_PATH,
     redis_tls_public_owner: tuple[int, int] = (0, 0),
     production_source_owner: tuple[int, int] = (0, 0),
+    require_notify: bool = False,
 ) -> None:
     """校验核心凭据与 Redis ACL secrets 并原子生成服务级只读副本。"""
 
@@ -758,6 +845,8 @@ def prepare(
             mode,
             production_owner=production_source_owner,
         )
+        if require_notify and not values.keys() >= NOTIFY_SOURCE_SLOTS:
+            raise RuntimeSecretsError("notification material required")
         redis_tls_metadata = None
         if mode == "production":
             redis_tls_metadata = build_redis_tls_public_metadata(
@@ -785,6 +874,7 @@ def revoke_vendor(
     migrate_owner: tuple[int, int],
     redis_owner: tuple[int, int] | None = None,
     require_root: bool = True,
+    require_notify: bool = False,
 ) -> None:
     """生成固定撤销凭据副本，且从不读取 canonical 厂商凭据内容。"""
 
@@ -811,6 +901,9 @@ def revoke_vendor(
             for name in sorted(CANONICAL_SECRET_NAMES - VENDOR_SECRET_NAMES)
         }
         _validate_security_key_material(values)
+        values = _with_notification_slots(source_dir, values, mode, None)
+        if require_notify and not values.keys() >= NOTIFY_SOURCE_SLOTS:
+            raise RuntimeSecretsError("notification material required")
         for name in VENDOR_SECRET_NAMES:
             values[name] = VENDOR_REVOCATION_TOMBSTONE
         _materialize_generation(
@@ -840,6 +933,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "prepare":
             b_own, p_own, m_own, r_own, req_root = _owners_for_cli(args.mode)
             prepare(
+                require_notify=args.require_notify,
                 source_dir=args.source_dir,
                 runtime_root=args.runtime_root,
                 mode=args.mode,
@@ -853,6 +947,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "revoke-vendor":
             b_own, p_own, m_own, r_own, req_root = _owners_for_cli(args.mode)
             revoke_vendor(
+                require_notify=args.require_notify,
                 source_dir=args.source_dir,
                 runtime_root=args.runtime_root,
                 mode=args.mode,

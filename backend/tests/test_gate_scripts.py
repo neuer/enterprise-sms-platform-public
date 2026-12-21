@@ -86,7 +86,7 @@ def test_g2_unit_tests_enable_debug_with_auth_mock() -> None:
 
     assert "scripts/g2_timing.py" in all_gate
     runner = (ROOT / "scripts/run_backend_tests.sh").read_text()
-    assert "ENVIRONMENT=test DEBUG=1 VENDOR_MOCK=1 AUTH_MOCK=1" in runner
+    assert "ENVIRONMENT=test DEBUG=1 VENDOR_MOCK=1 CHANNEL_MOCK=1 AUTH_MOCK=1" in runner
 
 
 def test_g2_migration_check_uses_explicit_test_settings() -> None:

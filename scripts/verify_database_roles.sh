@@ -16,12 +16,12 @@ result="$(
     WITH runtime(role_name) AS (
       VALUES
         ('sms_auth'),('sms_accept'),('sms_send'),('sms_callback'),
-        ('sms_export'),('sms_scheduler'),('sms_metrics')
+        ('sms_export'),('sms_scheduler'),('sms_metrics'),('sms_channel')
     )
     SELECT
-      (SELECT count(*)=7 AND bool_and(
+      (SELECT count(*)=8 AND bool_and(
          rolcanlogin AND NOT rolsuper AND NOT rolcreatedb
-         AND NOT rolcreaterole AND NOT rolreplication AND NOT rolinherit
+         AND NOT rolcreaterole AND NOT rolreplication AND NOT rolinherit AND NOT rolbypassrls
        ) FROM runtime JOIN pg_roles ON rolname=role_name),
       (SELECT bool_and(
          NOT has_database_privilege(role_name,current_database(),'TEMP')
@@ -31,7 +31,7 @@ result="$(
          AND NOT has_table_privilege(role_name,'audit_log','UPDATE')
          AND NOT has_table_privilege(role_name,'audit_log','DELETE')
          AND NOT has_table_privilege(role_name,'audit_log','TRUNCATE')
-       ) FROM runtime WHERE role_name <> 'sms_metrics'),
+       ) FROM runtime WHERE role_name NOT IN ('sms_metrics','sms_channel')),
       (NOT has_table_privilege('sms_metrics','audit_log','INSERT')),
       (NOT has_table_privilege('sms_callback','user_account','UPDATE')),
       (NOT has_table_privilege('sms_callback','auth_provider','UPDATE')),
@@ -242,23 +242,39 @@ if compose exec -T postgres psql -U sms_owner -d sms -v ON_ERROR_STOP=1 \
 fi
 
 compose exec -T postgres psql -U sms_owner -d sms -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
+BEGIN;
 CREATE TABLE role_matrix_future_probe(id bigint PRIMARY KEY);
 DO $verify$
 BEGIN
+  IF NOT (
+    SELECT count(*)=4 AND bool_and(
+      (rolcanlogin = (rolname = 'sms_channel')) AND NOT rolsuper
+      AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolbypassrls
+      AND NOT rolreplication AND NOT rolinherit
+      AND NOT has_schema_privilege(r.oid,'public','CREATE')
+      AND NOT has_database_privilege(r.oid,current_database(),'CREATE,TEMP')
+      AND NOT has_table_privilege(r.oid,'audit_log','UPDATE,DELETE,TRUNCATE')
+      AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE r.oid IN (m.member,m.roleid))
+    ) FROM pg_roles r WHERE rolname IN ('sms_channel','sms_channel_definer','sms_channel_auth_verifier','sms_notify_writer')
+  ) OR has_table_privilege('sms_channel','audit_log','INSERT')
+    OR has_any_column_privilege('sms_channel','sms_message','SELECT,INSERT,UPDATE') THEN
+    RAISE EXCEPTION 'untrusted notification roles';
+  END IF;
   IF EXISTS (
     SELECT 1 FROM information_schema.role_table_grants
     WHERE table_schema='public'
       AND table_name='role_matrix_future_probe'
       AND grantee IN (
         'sms_auth','sms_accept','sms_send','sms_callback',
-        'sms_export','sms_scheduler','sms_metrics','sms_app'
+        'sms_export','sms_scheduler','sms_metrics','sms_app',
+        'sms_channel','sms_channel_definer','sms_channel_auth_verifier','sms_notify_writer'
       )
   ) THEN
     RAISE EXCEPTION 'future table inherited runtime privileges';
   END IF;
 END
 $verify$;
-DROP TABLE role_matrix_future_probe;
+ROLLBACK;
 SQL
 
-echo "数据库角色矩阵验证通过：七职责隔离、审计不可篡改、未来表默认拒绝"
+echo "数据库角色矩阵验证通过：八职责隔离与三个受限属主、审计不可篡改、未来表默认拒绝"

@@ -9,8 +9,12 @@ fi
 
 tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/sms-vendor-postgres.XXXXXX")"
 chmod 700 "$tmp_root"
-container="sms-vendor-postgres-${UID}-$$"
-redis_container="sms-vendor-auth-redis-${UID}-$$"
+claim="$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+container="sms-vendor-postgres-$claim"
+redis_container="sms-vendor-auth-redis-$claim"
+label="org.sms.test.claim=$claim"
+pg_id=""
+redis_id=""
 database="sms_vendor_recovery"
 owner_password_file="$tmp_root/db_owner_password"
 data_aes_key_file="$tmp_root/data_aes_key"
@@ -26,14 +30,27 @@ printf '%s\n' "$data_hmac_key" >"$data_hmac_key_file"
 # 让容器内已降权的 postgres 用户能够读取只读 bind mount。
 chmod 0444 "$owner_password_file"
 
+owned() {
+  [[ "$1" =~ ^[a-f0-9]{64}$ ]] &&
+    [[ "$(docker inspect --type container --format '{{index .Config.Labels "org.sms.test.claim"}}' "$1")" == "$claim" ]]
+}
 cleanup() {
-  docker rm -f "$container" >/dev/null 2>&1 || true
-  docker rm -f "$redis_container" >/dev/null 2>&1 || true
+  local id rc=0
+  for id in "$pg_id" "$redis_id"; do
+    [[ -n "$id" ]] || continue
+    if owned "$id"; then
+      docker rm -fv "$id" >/dev/null || rc=1
+    else
+      echo "拒绝清理归属不明的临时容器" >&2
+      rc=1
+    fi
+  done
   rm -rf "$tmp_root"
+  if [[ "$rc" != 0 ]]; then exit "$rc"; fi
 }
 trap cleanup EXIT
 
-docker run --detach --name "$container" \
+pg_id="$(docker run --detach --name "$container" --label "$label" \
   --tmpfs /var/lib/postgresql/data:rw,nosuid,nodev,size=512m \
   --publish 127.0.0.1::5432 \
   --env POSTGRES_DB="$database" \
@@ -41,7 +58,9 @@ docker run --detach --name "$container" \
   --env POSTGRES_PASSWORD_FILE=/run/secrets/db_owner_password \
   --volume "$owner_password_file:/run/secrets/db_owner_password:ro" \
   --volume "$ROOT/deploy/initdb/01-create-app-role.sh:/docker-entrypoint-initdb.d/01-create-app-role.sh:ro" \
-  postgres:16-alpine >/dev/null
+  postgres:16-alpine)"
+owned "$pg_id"
+container="$pg_id"
 
 ready=0
 for _ in $(seq 1 90); do
@@ -58,9 +77,11 @@ done
   exit 1
 }
 
-docker run --detach --name "$redis_container" \
+redis_id="$(docker run --detach --name "$redis_container" --label "$label" \
   --publish 127.0.0.1::6379 \
-  redis:7-alpine >/dev/null
+  redis:7-alpine)"
+owned "$redis_id"
+redis_container="$redis_id"
 redis_ready=0
 for _ in $(seq 1 30); do
   if docker exec "$redis_container" redis-cli ping >/dev/null 2>&1; then
@@ -107,7 +128,7 @@ esac
       pytest_args+=(--cov=app --cov-report=)
     fi
   fi
-  ENVIRONMENT=test DEBUG=1 AUTH_MOCK=1 VENDOR_MOCK=1 \
+  ENVIRONMENT=test DEBUG=1 AUTH_MOCK=1 VENDOR_MOCK=1 CHANNEL_MOCK=1 \
   DB_HOST=127.0.0.1 \
   DB_PORT="$port" \
   DB_NAME="$database" \
@@ -213,7 +234,7 @@ SQL
     exit 1
   fi
 
-  ENVIRONMENT=test DEBUG=1 AUTH_MOCK=1 VENDOR_MOCK=1 \
+  ENVIRONMENT=test DEBUG=1 AUTH_MOCK=1 VENDOR_MOCK=1 CHANNEL_MOCK=1 \
   SMS_ISOLATED_TEST_DATABASE="$database" \
   DB_OWNER_PASSWORD_FILE="$owner_password_file" \
   EXPORT_AUTH_POSTGRES_DSN="postgresql+asyncpg://sms_owner:${owner_password}@127.0.0.1:${port}/${database}" \

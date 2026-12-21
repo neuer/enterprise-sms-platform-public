@@ -83,8 +83,9 @@ def check_outbox_invariants(ctx: InvariantContext) -> None:
         "command: python -m app.outbox_dispatcher",
         "migrate: { condition: service_completed_successfully }",
     )
-    dispatcher_section = compose.split("  outbox-dispatcher:", maxsplit=1)[-1].split(
-        "\n  mock-vendor:",
+    dispatcher_section = re.split(
+        r"(?m)^  [a-zA-Z0-9_-]+:\s*$",
+        compose.split("\n  outbox-dispatcher:", maxsplit=1)[-1],
         maxsplit=1,
     )[0]
     if "redis:" in dispatcher_section:

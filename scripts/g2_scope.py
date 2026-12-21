@@ -119,6 +119,7 @@ def validate_topology(conf: dict[str, Any], project: str, run: str, env: Mapping
     required = {
         "ENVIRONMENT": "development",
         "VENDOR_MOCK": "1",
+        "CHANNEL_MOCK": "1",
         "AUTH_MOCK": "1",
         "DEBUG": "1",
         "VENDOR_BASE_URL": "http://mock-vendor:9028",

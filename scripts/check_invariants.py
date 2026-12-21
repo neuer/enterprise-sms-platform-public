@@ -121,7 +121,7 @@ def check_vendor_live_invariants() -> None:
     settings = require_fragments(
         APP / "settings.py",
         "development/test requires VENDOR_MOCK=1",
-        "production requires DEBUG=0, AUTH_MOCK=0 and VENDOR_MOCK=0",
+        "production requires DEBUG=0, AUTH_MOCK=0, VENDOR_MOCK=0 and CHANNEL_MOCK=0",
     )
     if "vendor_secret_name:" in settings or "vendor_secret_key:" in settings:
         fail(APP / "settings.py", "厂商凭据不得成为环境变量值字段")

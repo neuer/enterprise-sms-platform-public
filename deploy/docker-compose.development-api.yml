@@ -48,6 +48,14 @@ services:
     build:
       labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
     labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  channel-loader:
+    build:
+      labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  worker-channel:
+    build:
+      labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
   worker-callback:
     build:
       labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }

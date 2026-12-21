@@ -372,3 +372,59 @@ class DockerRuntime:
         if not candidate or candidate.cid != cid:
             raise ReleaseError("refuse unbound removal")
         self.call("docker", "rm", "-f", cid)
+
+
+DARK_CONSUMERS = (
+    "worker-realtime",
+    "worker-report",
+    "worker-bulk",
+    "worker-callback",
+    "outbox-dispatcher",
+    "beat",
+    "worker-channel",
+)
+UNIT_B_STEPS = ("roles", "acl", "migrate", "verify", *DARK_CONSUMERS)
+
+
+def complete_foundation(
+    progress: dict[str, str],
+    *,
+    revision: Callable[[], str],
+    invoke: Callable[[str], None],
+    save: Callable[[dict[str, str]], None],
+) -> None:
+    """Unit B 只向前恢复。执行前落在途标识，失败保留双头 API 和原数据库。"""
+    from release_contract import NOTIFY, PRE_NOTIFY
+
+    if set(progress) - {"last", "inflight"}:
+        raise ReleaseError("invalid unit B progress")
+    last = progress.get("last")
+    if last is not None and last not in UNIT_B_STEPS:
+        raise ReleaseError("unexpected unit B checkpoint")
+    start = UNIT_B_STEPS.index(last) + 1 if last else 0
+    inflight = progress.get("inflight")
+    if inflight is not None and (
+        start >= len(UNIT_B_STEPS) or inflight != UNIT_B_STEPS[start]
+    ):
+        raise ReleaseError("out-of-order unit B operation")
+    head = revision()
+    migration = UNIT_B_STEPS.index("migrate")
+    if head == NOTIFY:
+        if start <= migration and inflight != "migrate":
+            raise ReleaseError("missing unit B migration receipt")
+        # 丢失最后一次提交应答时不重做迁移。目录终检独立于版本号。
+        invoke("verify")
+    elif head != PRE_NOTIFY or start > migration:
+        raise ReleaseError("unexpected revision during unit B recovery")
+    for step in UNIT_B_STEPS[start:]:
+        progress["inflight"] = step
+        save(dict(progress))
+        if not (step == "migrate" and head == NOTIFY):
+            invoke(step)
+        expected = PRE_NOTIFY if step in ("roles", "acl") else NOTIFY
+        if revision() != expected:
+            raise ReleaseError("unexpected version after " + step)
+        progress.clear()
+        progress["last"] = step
+        save(dict(progress))
+    invoke("verify")
