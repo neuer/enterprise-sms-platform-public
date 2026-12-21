@@ -46,8 +46,16 @@ class ChannelDelivery(BrokerTask):
             or self.request.id != str(ref.id)
         ):
             raise Reject("channel unavailable", requeue=False)
-        # 业务适配器接入前禁止由队列触发数据库授权或任何外呼。
-        raise Reject("channel is dark", requeue=False)
+        from sqlalchemy.exc import SQLAlchemyError
+
+        from app.channels.delivery import deliver
+        from app.core.worker_runtime import run_worker_async
+
+        try:
+            run_worker_async(deliver(settings, ref))
+        except (OSError, SQLAlchemyError, RuntimeError, ValueError, TimeoutError):
+            # 任何不确定结果只由受限数据库回收逻辑处理。禁止 Broker 立即重投。
+            raise Reject("channel result awaits reconciliation", requeue=False) from None
 
 
 def build_worker(settings: Settings) -> Celery:

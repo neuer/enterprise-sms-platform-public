@@ -117,10 +117,23 @@ def compare_documents(
     return missing, extra, diffs
 
 
+def active_notification_app() -> Any:
+    """只在契约检查进程内构造已开启的 REST 路由，不修改服务开关。"""
+    create_app = load_symbol("app.main:create_app")
+    base = load_symbol("app.main:get_settings")()
+    flags = load_symbol("app.notify.release:disabled_flags")()
+    flags["rest_v2"] = True
+    settings = base.model_copy(update={
+        "notify_flags": flags,
+        "notify_approved_flags": frozenset({"rest_v2"}),
+    })
+    return create_app(settings)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("spec", type=Path)
-    parser.add_argument("--app", default="app.main:app")
+    parser.add_argument("--app")
     parser.add_argument(
         "--allow-missing",
         action="store_true",
@@ -129,8 +142,19 @@ def main() -> int:
     args = parser.parse_args()
 
     expected_doc = yaml.safe_load(args.spec.read_text(encoding="utf-8"))
-    app = load_symbol(args.app)
+    app = load_symbol(args.app or "app.main:app")
     actual_doc = app.openapi()
+
+    if args.app is None and any(p.startswith("/api/v2/") for p in expected_doc["paths"]):
+        enabled = active_notification_app().openapi()
+        legacy = deepcopy(enabled)
+        legacy["paths"] = {
+            p: spec for p, spec in legacy["paths"].items() if not p.startswith("/api/v2/")
+        }
+        if any(compare_documents(legacy, actual_doc, allow_missing=False)):
+            print("暗态与通知模式原有接口不一致", file=sys.stderr)
+            return 1
+        actual_doc = enabled
 
     missing, extra, diffs = compare_documents(
         expected_doc,

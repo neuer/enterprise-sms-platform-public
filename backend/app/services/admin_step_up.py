@@ -48,6 +48,7 @@ return 1
 """
 _FIELDS = {
     "catalog_import": {"sha256"},
+    "notify_configure": {"sha256"},
     "config_update": {"items"},
     "app_create": {"config"},
     "app_update": {"config", "expected_updated_at"},
@@ -67,7 +68,7 @@ _FIELDS = {
 
 @dataclass(frozen=True, slots=True)
 class AdminIntent:
-    operation: AdminOperation | Literal["catalog_import"]
+    operation: AdminOperation | Literal["catalog_import", "notify_configure"]
     target_id: str
     fingerprint: str
 
@@ -115,7 +116,7 @@ def _normalize_role_mappings(mappings: object, roles: set[str]) -> list[dict[str
 
 
 def admin_intent(
-    operation: AdminOperation | Literal["catalog_import"],
+    operation: AdminOperation | Literal["catalog_import", "notify_configure"],
     target_id: str,
     parameters: Mapping[str, object],
 ) -> AdminIntent:
@@ -128,11 +129,26 @@ def admin_intent(
     if operation not in _FIELDS or (not first_app_import and set(parameters) != _FIELDS[operation]):
         raise ApiError(422, "INVALID_PARAM", "二次认证操作参数不完整或包含未知字段", None)
     values: dict[str, object] = dict(parameters)
+    if operation == "notify_configure":
+        # 只允许交互工具签发，HTTP 枚举不扩展。
+        fingerprint = values["sha256"]
+        if (
+            not target_id.isascii()
+            or not target_id.isdecimal()
+            or not 1 <= len(target_id) <= 16
+            or int(target_id) < 1
+            or not isinstance(fingerprint, str)
+            or len(fingerprint) != 64
+            or any(c not in "0123456789abcdef" for c in fingerprint)
+        ):
+            raise ApiError(422, "INVALID_PARAM", "通知配置摘要无效", None)
     if operation == "catalog_import":
         # 仅宿主交互工具使用，不扩展 HTTP 请求契约 AdminOperation。
         digest = values["sha256"]
         if (
-            target_id != "first-app" or not isinstance(digest, str) or len(digest) != 64
+            target_id != "first-app"
+            or not isinstance(digest, str)
+            or len(digest) != 64
             or any(c not in "0123456789abcdef" for c in digest)
         ):
             raise ApiError(422, "INVALID_PARAM", "迁移清单无效", None)

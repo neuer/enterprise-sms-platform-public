@@ -49,6 +49,11 @@ async def _poll(
     # 批次任务会异步生成分片任务。成功派发后短暂加快空轮询，避免两次整秒等待。
     # 连续空闲或数据库错误均退回原有周期，不对故障循环加压。
     followups = 0
+    extra = None
+    if isinstance(repository, SqlRepositoryBase) and repository.settings.notify_flags["publisher"]:
+        from app.notify.dispatch import Slice
+
+        extra = Slice(repository._engine(), repository.settings)
     next_monitor_at = monotonic()
     while not stop.is_set():
         failed = False
@@ -88,6 +93,13 @@ async def _poll(
                 LOGGER.error(
                     "outbox monitor iteration failed",
                     extra={"error_type": type(exc).__name__},
+                )
+        if extra and not failed and not stop.is_set():
+            try:
+                await extra.turn(stop)
+            except Exception as exc:
+                LOGGER.error(
+                    "notification dispatch unavailable", extra={"error_type": type(exc).__name__}
                 )
         if published:
             followups = 2

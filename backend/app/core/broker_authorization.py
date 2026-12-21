@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from celery import Task
 from celery.exceptions import Reject
 
-from app.channels.reference import CHANNEL_TASK, QUEUE, Reference
+from app.channels.reference import CALLBACK_TASK, CHANNEL_TASK, QUEUE, Reference
 
 WORKER_QUEUES = {
     "realtime": "realtime",
@@ -76,6 +76,10 @@ class TaskBoundaryError(ValueError):
 
 def check_producer(role: str, queue: str, task: str) -> None:
     """旧队列依旧按原有职责发布，只有独立派发器能投递通道引用。"""
+    if task == CALLBACK_TASK:
+        if (role, queue) != ("dispatcher", "callback"):
+            raise TaskBoundaryError("callback producer denied")
+        return
     if queue not in PRODUCER_QUEUES.get(role, frozenset()) or (
         (queue == QUEUE) != (task == CHANNEL_TASK)
     ):
@@ -94,8 +98,9 @@ def check_task_boundary(
 ) -> None:
     """主体来自部署配置；消息自报队列或嵌套任务不能扩张执行能力。"""
 
-    if role == QUEUE:
-        if task_name != CHANNEL_TASK or routing_key != QUEUE or args:
+    if role == QUEUE or task_name == CALLBACK_TASK:
+        expected = CHANNEL_TASK if role == QUEUE else CALLBACK_TASK
+        if role not in (QUEUE, "callback") or task_name != expected or routing_key != role or args:
             raise TaskBoundaryError("channel task not permitted")
         try:
             Reference.parse(kwargs)
@@ -149,9 +154,18 @@ class BrokerTask(Task):  # type: ignore[misc]
             self.request.is_eager
             and settings.environment in {"development", "test"}
             and settings.sms_component not in {"worker", "channel"}
-            and self.name != CHANNEL_TASK
+            and self.name not in (CHANNEL_TASK, CALLBACK_TASK)
         ):
             return
+        if self.name == CALLBACK_TASK and (
+            self.request.is_eager
+            or self.request.called_directly
+            or task_id != kwargs.get("id")
+            or settings.sms_component != "worker"
+            or settings.db_runtime_role != "callback"
+            or not settings.notify_flags["callback_v2"]
+        ):
+            raise Reject("callback task rejected", requeue=False)
         if settings.sms_component == "channel":
             if (
                 settings.redis_broker_role != QUEUE

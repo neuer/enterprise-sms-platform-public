@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 CHANNEL_TASK = "app.tasks.notify.deliver_channel"
+CALLBACK_TASK = "app.tasks.notify.deliver_callback"
 QUEUE = "channel"
 
 

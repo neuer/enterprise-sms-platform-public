@@ -675,6 +675,7 @@ def broker_runtime_material(seed: bytes) -> dict[str, bytes]:
             bindings = " ".join("~_kombu.binding." + name for name in targets)
             lines.append(
                 prefix
+                + (" +info|memory" if role == "dispatcher" else "")
                 + f" ({enqueue} +lpush +llen +exists) "
                 + f"({bindings} +sadd +srem +smembers +exists)"
             )
@@ -684,7 +685,7 @@ def broker_runtime_material(seed: bytes) -> dict[str, bytes]:
     for line in lines[1:]:
         for token in line.split():
             token = token.strip("()")
-            if token.startswith(("~", "+")):
+            if token != "+info|memory" and token.startswith(("~", "+")):
                 replay_rules.add(token)
     lines[0] = "user default reset off " + " ".join(sorted(replay_rules))
     values[BROKER_ACL_NAME] = ("\n".join(lines) + "\n").encode("ascii")

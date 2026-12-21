@@ -1,0 +1,224 @@
+"""所有通道 HTTP 请求的唯一出口。目标按类型构造，HTTP 错误不携带地址和原文。"""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import os
+import re
+import socket
+from dataclasses import dataclass, field
+from typing import Literal
+from urllib.parse import urlencode
+
+import httpx
+
+from app.channels.invocation import Invocation, PolicyError, Unconfirmed
+from app.core.sensitive_http import sensitive_http_request
+from app.notify.plan import encode
+from app.settings import Settings
+
+WECOM = "qyapi.weixin.qq.com"
+MAX_RESPONSE = 65536
+type Operation = Literal["token", "application"]
+_ROUTES: dict[Operation, tuple[str, str, tuple[str, ...]]] = {
+    "token": ("GET", "/cgi-bin/gettoken", ("corpid", "corpsecret")),
+    "application": ("POST", "/cgi-bin/message/send", ("access_token",)),
+}
+
+
+@dataclass(slots=True, repr=False)
+class MockReply:
+    status: int = 200
+    body: bytes = b'{"errcode":0,"msgid":"synthetic"}'
+    encoding: str = "identity"
+    declared: int | None = None
+
+
+@dataclass(slots=True, repr=False)
+class MockWire:
+    """与真传输共用目标、长度和协议判断。只记录操作名，永远不解析真实 DNS。"""
+
+    replies: list[MockReply] = field(default_factory=list)
+    addresses: tuple[str, ...] = ("2000::1",)
+    operations: list[str] = field(default_factory=list)
+
+    def response(self, operation: Operation) -> httpx.Response:
+        self.operations.append(operation)
+        if self.replies:
+            reply = self.replies.pop(0)
+        elif operation == "token":
+            reply = MockReply(
+                body=encode(
+                    {"errcode": 0, "access_token": "synthetic-app-token", "expires_in": 7200}
+                )
+            )
+        else:
+            reply = MockReply()
+        headers = {"Content-Encoding": reply.encoding}
+        if reply.declared is not None:
+            headers["Content-Length"] = str(reply.declared)
+        return httpx.Response(reply.status, headers=headers, stream=httpx.ByteStream(reply.body))
+
+
+def vetted_ips(addresses: tuple[str, ...]) -> tuple[str, ...]:
+    """任一解析结果不安全即整组拒绝。只将已验证 IP 交给连接层。"""
+    accepted: list[str] = []
+    if not addresses or len(addresses) > 128:
+        raise PolicyError("missing or excessive resolution")
+    for raw in addresses:
+        try:
+            ip = ipaddress.ip_address(raw)
+        except ValueError:
+            raise PolicyError("invalid address") from None
+        if (
+            not ip.is_global
+            or ip.is_loopback
+            or ip.is_multicast
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_unspecified
+            or ip.is_private
+            or "%" in raw
+            or isinstance(ip, ipaddress.IPv6Address)
+            and (
+                ip.ipv4_mapped is not None
+                or ip.sixtofour is not None
+                or ip.teredo is not None
+                or ip in ipaddress.ip_network("64:ff9b::/96")
+            )
+        ):
+            raise PolicyError("disallowed resolution")
+        if str(ip) not in accepted:
+            accepted.append(str(ip))
+    return tuple(accepted)
+
+
+async def _resolve(host: str) -> tuple[str, ...]:
+    rows = await asyncio.get_running_loop().getaddrinfo(
+        host, 443, family=socket.AF_UNSPEC, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP
+    )
+    return tuple(str(address[0]) for _, _, _, _, address in rows)
+
+
+def validate_network(settings: Settings, mock: MockWire | None) -> None:
+    """测试和开发只能使用无网络替身，正式配置不得降级到模拟成功。"""
+    if (
+        settings.sms_component != "channel"
+        or settings.db_runtime_role != "channel"
+        or settings.redis_broker_role != "channel"
+        or settings.notify_flags.get("channel") is not True
+    ):
+        raise PolicyError("channel disabled")
+    if settings.environment in ("development", "test"):
+        if settings.channel_mock is not True or type(mock) is not MockWire:
+            raise PolicyError("mock is required")
+    elif (
+        settings.environment != "production"
+        or settings.channel_mock is not False
+        or mock is not None
+        or any(
+            v
+            for k, v in os.environ.items()
+            if k.lower() in {"http_proxy", "https_proxy", "all_proxy"}
+        )
+    ):
+        raise PolicyError("direct channel only")
+
+
+async def _bounded(response: httpx.Response) -> bytes:
+    """只读未压缩的原始响应，声明长度与实际长度均受约束。"""
+    try:
+        headers = response.headers
+        size = headers.get("content-length")
+        if (
+            response.status_code != 200
+            or sum(len(k) + len(v) + 4 for k, v in headers.raw) > 16384
+            or headers.get("content-encoding", "identity").lower() != "identity"
+            or size is not None
+            and (
+                not re.fullmatch("[0-9]{1,5}", size)
+                or int(size) > MAX_RESPONSE
+                or "transfer-encoding" in headers
+            )
+        ):
+            raise Unconfirmed()
+        buf = bytearray()
+        async for chunk in response.aiter_raw():
+            if len(buf) + len(chunk) > MAX_RESPONSE:
+                raise Unconfirmed()
+            buf.extend(chunk)
+        if size is not None and len(buf) != int(size):
+            raise Unconfirmed()
+        return bytes(buf)
+    finally:
+        await response.aclose()
+
+
+async def _direct(settings: Settings, permit: Invocation, request: httpx.Request) -> bytes:
+    """只连选好的 IP。不会尝试其他 IP、读取环境代理或跟随重定向。"""
+    validate_network(settings, None)
+    timeout = permit.remaining()
+    request.extensions["timeout"] = dict.fromkeys(("read", "write", "connect", "pool"), timeout)
+    with sensitive_http_request():
+        transport = httpx.AsyncHTTPTransport(
+            verify=True,
+            trust_env=False,
+            retries=0,
+            http2=False,
+            limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
+        )
+        async with httpx.AsyncClient(
+            transport=transport, follow_redirects=False, trust_env=False, timeout=timeout
+        ) as client:
+            permit.remaining()
+            response = await client.send(request, stream=True, follow_redirects=False)
+            return await _bounded(response)
+
+
+async def exchange(
+    settings: Settings,
+    permit: Invocation,
+    operation: Operation,
+    query: dict[str, str],
+    body: bytes,
+    wire: MockWire | None,
+) -> bytes:
+    """固定企微方法、主机、443 端口和路径。每个授权只消费一次。"""
+    validate_network(settings, wire)
+    if operation not in _ROUTES or type(permit) is not Invocation:
+        raise PolicyError("unknown operation")
+    method, path, fields = _ROUTES[operation]
+    if (
+        set(query) != set(fields)
+        or any(not re.fullmatch(r"[A-Za-z0-9._~-]{1,2048}", v) for v in query.values())
+        or bool(body) != (method == "POST")
+        or len(body) > 65536
+    ):
+        raise PolicyError("invalid request")
+    permit.consume("wecom_app", token=operation == "token")
+    try:
+        async with asyncio.timeout(permit.remaining()):
+            addresses = wire.addresses if wire is not None else await _resolve(WECOM)
+            pin = vetted_ips(addresses)[0]
+            url = httpx.URL(
+                scheme="https", host=pin, port=443, path=path, query=urlencode(query).encode()
+            )
+            request = httpx.Request(
+                method,
+                url,
+                headers={
+                    "Host": WECOM,
+                    "Accept-Encoding": "identity",
+                    "Content-Type": "application/json",
+                    "Connection": "close",
+                },
+                content=body,
+                extensions={"sni_hostname": WECOM},
+            )
+            permit.remaining()
+            if wire is not None:
+                return await _bounded(wire.response(operation))
+            return await _direct(settings, permit, request)
+    except (httpx.HTTPError, OSError, TimeoutError, ValueError, RuntimeError):
+        raise Unconfirmed() from None

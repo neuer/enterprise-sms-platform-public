@@ -46,7 +46,7 @@ case "$domain" in
     maxmemory='192mb'
     replay='(~ch_rl:* +zadd +zremrangebyscore +pexpireat +del) (~ch_tok:* +set +del +pexpireat) (~ch_script:v1 +set)'
     key_rules='~acceptance:* ~admission:* ~alert:* ~anomaly:* ~app:* ~approval:* ~batch:* ~blacklist:* ~callback:* ~dept:* ~freq:* ~idem:* ~lock:* ~queue:paused:* ~quota:* ~ratelimit:* ~scheduled:* ~sms-platform:* ~uat:* ~usage:* ~vuat:*'
-    command_rules='+ping +get +set +del +mget +exists +incr +incrby +expire +pexpire +pexpireat +ttl +pttl +hget +hset +hincrby +hdel +hgetall +hlen +hmget +type +sadd +srem +smembers +smismember +zadd +zcard +zrange +zrem +zremrangebyscore +time +eval +evalsha +script|load +multi +exec +discard +watch +unwatch +scan'
+    command_rules='+ping +info|memory +get +set +del +mget +exists +incr +incrby +expire +pexpire +pexpireat +ttl +pttl +hget +hset +hincrby +hdel +hgetall +hlen +hmget +type +sadd +srem +smembers +smismember +zadd +zcard +zrange +zrem +zremrangebyscore +time +eval +evalsha +script|load +multi +exec +discard +watch +unwatch +scan'
     ;;
 esac
 
@@ -81,7 +81,7 @@ fi
 append_acl /run/secrets/redis_reload.acl
 cp "$acl_file" /run/redis/active.acl
 # 回切去掉增量身份和派发权，但保留 default 的 AOF 回放选择器。
-sed -e '/^user channel_ctrl /d' -e '/^user channel_loader /d' \
+sed -e 's/ +info|memory / /g' -e '/^user channel_ctrl /d' -e '/^user channel_loader /d' \
     -e '/^user sms_broker_channel /d' \
     -e '/^user sms_broker_dispatcher /s/ ~channel / /g' \
     -e '/^user sms_broker_dispatcher /s/ ~_kombu\.binding\.channel / /g' \

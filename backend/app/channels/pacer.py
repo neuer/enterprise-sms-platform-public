@@ -65,3 +65,9 @@ async def reserve(ctrl: Connection, bucket: str, attempt: UUID) -> bool:
             return result == 1
     except (RedisError, OSError, TimeoutError) as exc:
         raise PacerOffline from exc
+
+
+def scoped_bucket(bucket: str) -> str:
+    if not bucket or len(bucket) > 64:
+        raise ValueError("invalid provider bucket")
+    return hashlib.sha256(bucket.encode()).hexdigest()

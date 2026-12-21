@@ -8,7 +8,7 @@ import re
 from datetime import UTC, datetime
 from threading import RLock
 from time import monotonic
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict
@@ -72,6 +72,7 @@ class CallbackRecord(TypedDict):
     raw_body: str
     signature: str | None
     timestamp: str | None
+    notify: NotRequired[dict[str, str]]
 
 
 class MockCatalogState(TypedDict):
@@ -531,13 +532,15 @@ async def callback_sink(request: Request) -> Response:
 
     raw_body = await request.body()
     with STATE.lock:
-        STATE.callbacks.append(
-            {
-                "raw_body": raw_body.decode("utf-8", errors="replace"),
-                "signature": request.headers.get("X-Sms-Signature"),
-                "timestamp": request.headers.get("X-Sms-Timestamp"),
-            }
-        )
+        record: CallbackRecord = {
+            "raw_body": raw_body.decode("utf-8", errors="replace"),
+            "signature": request.headers.get("X-Sms-Signature"),
+            "timestamp": request.headers.get("X-Sms-Timestamp"),
+        }
+        fields = ("X-Notify-Task", "X-Notify-Config", "X-Notify-Key", "X-Notify-Signature")
+        if any(name in request.headers for name in fields):
+            record["notify"] = {name: request.headers.get(name, "") for name in fields}
+        STATE.callbacks.append(record)
         if STATE.callback_failures > 0:
             STATE.callback_failures -= 1
             return Response(status_code=STATE.callback_status)

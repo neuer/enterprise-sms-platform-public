@@ -237,6 +237,8 @@ SQL
   ENVIRONMENT=test DEBUG=1 AUTH_MOCK=1 VENDOR_MOCK=1 CHANNEL_MOCK=1 \
   SMS_ISOLATED_TEST_DATABASE="$database" \
   DB_OWNER_PASSWORD_FILE="$owner_password_file" \
+  DATA_AES_KEY_FILE="$data_aes_key_file" \
+  DATA_HMAC_KEY_FILE="$data_hmac_key_file" \
   EXPORT_AUTH_POSTGRES_DSN="postgresql+asyncpg://sms_owner:${owner_password}@127.0.0.1:${port}/${database}" \
   SECURITY_SESSION_POSTGRES_DSN="postgresql+asyncpg://sms_owner:${owner_password}@127.0.0.1:${port}/${database}" \
   OUTBOX_POSTGRES_DSN="postgresql+asyncpg://sms_owner:${owner_password}@127.0.0.1:${port}/${database}" \

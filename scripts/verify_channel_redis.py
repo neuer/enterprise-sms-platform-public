@@ -117,6 +117,12 @@ def run(root: Path, suffix: str, *, restart: bool) -> None:
         for probe in (ctrl, broker, auth):
             probe.fault()
             probe.apply("active")
+        for domain, role in ((ctrl, "sms_control"), (broker, "sms_broker_dispatcher")):
+            memory = domain.query(role, "INFO memory")
+            check(any(item.startswith("used_memory:") for item in memory), "memory monitor")
+            check(any(item.startswith("maxmemory:") for item in memory), "memory ceiling")
+            domain.matrix(role, {"INFO server": "NOPERM", "CONFIG GET maxmemory": "NOPERM"})
+        broker.matrix("sms_broker_beat", {"INFO memory": "NOPERM"})
         broker.matrix(
             "sms_broker_beat",
             {"LPUSH channel x": "NOPERM", "SADD _kombu.binding.channel x": "NOPERM"},

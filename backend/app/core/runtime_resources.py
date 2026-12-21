@@ -60,6 +60,13 @@ class DatabasePoolBudget:
             raise ValueError("database statement timeout is outside the safe range")
 
 
+# v2 两个身份绝不共用同一 PostgreSQL 会话。每进程常驻 1 + 1，受理最多多借 1。
+_NOTIFY_POOLS = {
+    "notify-channel": DatabasePoolBudget(1, 0, 1.5, 1.5, 3000),
+    "notify-auth": DatabasePoolBudget(1, 0, 1.5, 1.5, 3000),
+    "notify-accept": DatabasePoolBudget(1, 1, 1.5, 1.5, 5000),
+}
+
 DEFAULT_BUDGETS = {
     "api": DatabasePoolBudget(8, 2, 3.0, 3.0, 15_000),
     "worker": DatabasePoolBudget(3, 1, 3.0, 3.0, 30_000),
@@ -444,13 +451,13 @@ def database_engine(
     """按组件与 DSN 复用有界池；同一进程绝不按请求重复创建 engine。"""
 
     selected = (component or _RUNTIME_COMPONENT).strip().casefold()
-    if selected not in DATABASE_COMPONENTS:
+    if selected not in DATABASE_COMPONENTS and selected not in _NOTIFY_POOLS:
         raise ValueError("invalid database component")
     key = (selected, database_url)
     with _RESOURCE_LOCK:
         managed = _DATABASE_ENGINES.get(key)
         if managed is None:
-            budget = _BUDGETS[selected]
+            budget = _NOTIFY_POOLS.get(selected) or _BUDGETS[selected]
             engine = create_async_engine(
                 database_url,
                 hide_parameters=True,

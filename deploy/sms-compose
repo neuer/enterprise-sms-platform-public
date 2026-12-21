@@ -725,6 +725,19 @@ run_db_lifecycle_op() {
   esac
 }
 
+run_pacer_rebuild() {
+  [[ $# -eq 0 ]] || return 2
+  if [[ "$SECRETS_MODE" == production ]]; then validate_production_launch release || return 1; fi
+  current_runtime_target >/dev/null || return 1
+  validate_channel_boundary || return 1
+  local -a loader=("${COMPOSE[@]}" --profile channel-maintenance run --rm -T --no-deps --pull never
+                   channel-loader python -m scripts_support.pacer_rebuild)
+  "${loader[@]}" begin |
+    "${COMPOSE[@]}" exec -T api python -m scripts_support.pacer_rebuild snapshot |
+    "${COMPOSE[@]}" exec -T worker-channel python -m scripts_support.pacer_rebuild project |
+    "${loader[@]}" seal
+}
+
 run_unit_b() {
   local stage="$1" pair service domain path db_head previous
   local -a applied=()
@@ -942,6 +955,7 @@ run_locked_operation() {
         "${CONTROL_PYTHON[@]}" "$HOST_PYTHON_PREFLIGHT" lifecycle >&2 || return $?
       fi
       SMS_LIFECYCLE_LOCKED=1 SMS_LIFECYCLE_LOCK_FD="$lock_fd" "${CONTROL_PYTHON[@]}" "$LIFECYCLE_MANAGER" --root "$ROOT" "$1" ;;
+    rebuild-channel-pacer) run_pacer_rebuild "$@" ;;
     release-unit-b)
       [[ $# -eq 1 ]] || return 2
       run_unit_b "$1" ;;
@@ -1018,6 +1032,7 @@ case "$ACTION" in
   host-lifecycle)
     [[ "$SECRETS_MODE" == production && $# -eq 1 && "$1" =~ ^(backup|drill|restore-drill|status|backup-status)$ ]] || { usage; exit 2; }
     run_with_lifecycle_lock host-lifecycle "$1" ;;
+  rebuild-channel-pacer) [[ $# -eq 0 ]] || exit 2; run_with_lifecycle_lock rebuild-channel-pacer ;;
   release-unit-b)
     [[ $# -eq 1 ]] || exit 2
     [[ "$SECRETS_MODE" != production || ( "$RELEASE_INTERNAL_ACTIVE" == 1 && "${SMS_LIFECYCLE_LOCKED:-}" == 1 ) ]] || exit 2

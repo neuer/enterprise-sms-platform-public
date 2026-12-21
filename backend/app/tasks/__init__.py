@@ -42,7 +42,7 @@ from app.core.worker_runtime import close_worker_runtime, start_worker_runtime
 from app.settings import get_settings
 
 settings = get_settings()
-TASK_MODULES = (
+TASK_MODULES: tuple[str, ...] = (
     "app.tasks.send",
     "app.tasks.poll_report",
     "app.tasks.expire_report_timeouts",
@@ -65,6 +65,12 @@ TASK_MODULES = (
     "app.tasks.usage_projection",
     "app.tasks.worker_probe",
 )
+if (
+    settings.sms_component == "worker"
+    and settings.redis_broker_role == "callback"
+    and settings.notify_flags["callback_v2"]
+):
+    TASK_MODULES += ("app.tasks.notify",)
 broker_url = (
     settings.redis_broker_url
     if settings.sms_component in {"worker", "beat", "background"}

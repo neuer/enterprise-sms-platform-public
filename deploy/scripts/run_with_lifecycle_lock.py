@@ -155,6 +155,7 @@ def _parse_run_args() -> argparse.Namespace:
             "catalog-import",
             "release",
             "release-unit-b",
+            "rebuild-channel-pacer",
             "host-lifecycle",
             "db-lifecycle",
             "rolling-api-next",

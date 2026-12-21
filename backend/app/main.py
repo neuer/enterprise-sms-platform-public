@@ -100,6 +100,7 @@ def create_lifespan(
         session_policy = None
         admission_policy = None
         transition_audit = None
+        pressure_watch = None
         try:
             register_task_modules()
             startup_gate: StartupConfigGate = application.state.startup_config_gate
@@ -126,8 +127,15 @@ def create_lifespan(
             session_policy.start()
             admission_policy.start()
             transition_audit.start()
+            if selected.notify_flags["rest_v2"] or selected.notify_flags["mcp"]:
+                from app.notify.pressure import control_monitor
+
+                pressure_watch = asyncio.create_task(control_monitor(selected))
             yield
         finally:
+            if pressure_watch is not None:
+                pressure_watch.cancel()
+                await asyncio.gather(pressure_watch, return_exceptions=True)
             if admission_policy is not None:
                 await admission_policy.stop()
             if session_policy is not None:
@@ -200,6 +208,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(templates_router)
     application.include_router(users_router)
     application.include_router(web_messages_router)
+    if any(selected_settings.notify_flags.values()):
+        from app.notify.admission import Slots
+
+        application.state.notify_slots = Slots()
+        if selected_settings.notify_flags["rest_v2"] and not selected_settings.is_production:
+            from app.api.notify import router as notify_router
+
+            application.include_router(notify_router)
 
     @application.get("/livez", tags=["system"])
     async def livez() -> JSONResponse:
