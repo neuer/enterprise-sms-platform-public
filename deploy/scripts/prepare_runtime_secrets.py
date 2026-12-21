@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import shutil
 import stat
@@ -552,7 +553,13 @@ def _with_notification_slots(
                 raise RuntimeSecretsError("notification configuration must be an object")
             if field == "host_intent_verify_pubkeys":
                 for kid, raw in obj.items():
-                    if not kid or len(kid) > 64 or not isinstance(raw, str):
+                    if (
+                        not re.fullmatch(
+                            r"[1-9][0-9]{0,18}:[A-Za-z0-9_.-]{1,64}:[A-Za-z0-9_.-]{1,64}",
+                            kid,
+                        )
+                        or not isinstance(raw, str)
+                    ):
                         raise RuntimeSecretsError("invalid host public key")
                     decode_base64_key_32(raw.encode("ascii"), field)
             elif mode != "production":

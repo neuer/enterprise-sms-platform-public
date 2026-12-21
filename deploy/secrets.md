@@ -163,7 +163,7 @@ sudo /usr/local/sbin/sms-compose config --quiet
 |---|---|---|
 | `db_channel_password` | worker-channel、db-role-provision | 独立于所有现行数据库和 Redis 密码。制备副本分别归 UID 10001 和 UID 70 |
 | `api_host_ingress_private_key` | API | 32 字节的 Base64 编码，仅用于第一段收件 |
-| `host_intent_verify_pubkeys` | API | JSON 对象，以 kid 索引 32 字节 Base64 公钥。空集不能验收签发方 |
+| `host_intent_verify_pubkeys` | API | JSON 对象，按 `app_id:issuer:kid` 索引 32 字节 Base64 公钥，见[宿主协议](../docs/d132/host.md)。空集不能验收签发方 |
 | `channel_endpoint_public_key` | API | 第二段收件公钥，与通道私钥配对 |
 | `channel_endpoint_private_key` | worker-channel | 32 字节的 Base64 编码，API 不持此文件 |
 | `notify_credential_pepper` | API | 独立的通知凭据摘要密钥 |

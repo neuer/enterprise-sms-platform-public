@@ -92,7 +92,28 @@ async def _seal_template(db: AsyncConnection, change: Template, dept: str) -> di
     if source is None or PHONE_IN_TEXT.search(source):
         raise denied()
     render_template(source, specs, ["x" * v.max_len for v in change.variables])
-    schema = {"variables": variables}
+    schema: dict[str, object] = {"variables": variables}
+    if change.aliases:
+        # 配置入口始终锁同一应用，历史同代别名不能改绑到底层新账号。
+        await db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:k,0))"),
+            {"k": f"notify.alias.{change.app_id}"},
+        )
+        aliases = [a.model_dump(mode="json") for a in change.aliases]
+        if await db.scalar(
+            text("""
+            SELECT EXISTS (
+                SELECT FROM notify_app_template_grant g
+                CROSS JOIN LATERAL jsonb_array_elements(g.variable_schema->'aliases') x
+                JOIN jsonb_array_elements(CAST(:aliases AS jsonb)) y
+                ON x->>'alias_id'=y->>'alias_id' AND x->>'alias_version'=y->>'alias_version'
+                WHERE g.app_id=:a AND g.channel=:channel AND x<>y
+            )
+        """),
+            {"a": change.app_id, "channel": change.channel, "aliases": encode(aliases).decode()},
+        ):
+            raise denied()
+        schema["aliases"] = aliases
     fingerprint = digest({"source": source, "schema": schema, "sign_id": change.sign_id})
     context = template_context(
         change.app_id,
@@ -173,7 +194,7 @@ async def _configure(db: AsyncConnection, actor: JwtClaims, change: Command) -> 
     if app is None:
         raise denied()
     spec = change.model_dump(
-        mode="json", exclude={"op", "app_id", "source", "variables", "ttl_seconds"}
+        mode="json", exclude={"op", "app_id", "source", "variables", "aliases", "ttl_seconds"}
     )
     spec["security_version"] = actor.security_version
     result = None

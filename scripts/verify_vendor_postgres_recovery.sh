@@ -64,7 +64,7 @@ container="$pg_id"
 
 ready=0
 for _ in $(seq 1 90); do
-  if docker exec "$container" pg_isready -U sms_owner -d "$database" >/dev/null 2>&1; then
+  if docker exec "$container" pg_isready -h 127.0.0.1 -U sms_owner -d "$database" >/dev/null 2>&1; then
     ready=1
     break
   fi

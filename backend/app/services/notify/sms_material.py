@@ -49,7 +49,7 @@ _SLOT = text("""
 """)
 
 
-async def check_budget(db: AsyncConnection, actor: Subject, cost: int) -> None:
+async def balance(db: AsyncConnection, actor: Subject) -> int:
     """应用指针锁内核验双方余额，激活和绑定阶段仍须按原序预占与复核。"""
     limit = (
         actor.daily_segments
@@ -59,7 +59,12 @@ async def check_budget(db: AsyncConnection, actor: Subject, cost: int) -> None:
     available = await db.scalar(
         _BUDGET, {"aid": actor.app.app_id, "pid": actor.principal_id, "cap": limit}
     )
-    if not cost or available is None or cost > available:
+    return max(0, int(available or 0))
+
+
+async def check_budget(db: AsyncConnection, actor: Subject, cost: int) -> None:
+    """锁后统一校验实际开销。"""
+    if not cost or cost > await balance(db, actor):
         raise denied()
 
 

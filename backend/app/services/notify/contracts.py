@@ -30,6 +30,9 @@ OrderNumber = Annotated[str, Field(pattern=r"^[a-z0-9]{32}$")]
 
 
 class NotifyCoordinates(Strict):
+    webhook: Name | None = Field(default=None, repr=False)
+    email: str | None = Field(default=None, min_length=3, max_length=320, repr=False)
+    wecom_bot: Name | None = Field(default=None, repr=False)
     sms: str | None = Field(default=None, pattern=r"^1[0-9]{10}$", repr=False)
     wecom_app: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_@.-]{1,64}$", repr=False)
 
@@ -51,12 +54,21 @@ class NotifyTarget(Strict):
 class NotifyService(Strict):
     mode: Literal["service_direct"]
     intent_id: Reference
-    service_targets: list[NotifyTarget] = Field(min_length=1, max_length=1, repr=False)
+    service_targets: list[NotifyTarget] = Field(min_length=1, max_length=20, repr=False)
+
+
+class NotifyHost(Strict):
+    mode: Literal["host_intent_token"]
+    intent_token: str = Field(
+        min_length=16, max_length=8192, repr=False, json_schema_extra={"writeOnly": True}
+    )
 
 
 class NotifyStrategy(Strict):
-    mode: Literal["single"]
-    ordered_channels: list[Literal["wecom_app", "sms"]] = Field(min_length=1, max_length=1)
+    mode: Literal["single", "parallel"]
+    ordered_channels: list[Literal["wecom_app", "wecom_bot", "email", "webhook", "sms"]] = Field(
+        min_length=1, max_length=3
+    )
     allow_sms: bool
     max_sms_segments: int = Field(ge=0, le=100)
 
@@ -76,13 +88,35 @@ class NotifyContent(Strict):
     variables: dict[Name, Parameter] = Field(max_length=16, repr=False)
 
 
+class NotifyInline(Strict):
+    kind: Literal["inline_ast"]
+    subject: str = Field(max_length=128, pattern=r"^[^\r\n\x00]*$", repr=False)
+    inline_markdown: str = Field(min_length=1, max_length=8192, repr=False)
+
+
+class NotifyMixed(Strict):
+    kind: Literal["mixed"]
+    primary: NotifyContent | NotifyInline = Field(discriminator="kind", repr=False)
+    sms: NotifyContent = Field(repr=False)
+
+    @model_validator(mode="after")
+    def types(self) -> Self:
+        if self.sms.template_kind != "sms_v1" or (
+            isinstance(self.primary, NotifyContent) and self.primary.template_kind != "group_v2"
+        ):
+            raise ValueError("mixed grant mismatch")
+        return self
+
+
 class NotifyPreview(Strict):
-    auth_envelope: NotifyService
+    auth_envelope: NotifyService | NotifyHost = Field(discriminator="mode", repr=False)
     incident_ref: Reference | None = None
     category: Literal["notice", "verify"]
     lane: Lane
     strategy: NotifyStrategy
-    content_spec: NotifyContent
+    content_spec: NotifyContent | NotifyInline | NotifyMixed = Field(
+        discriminator="kind", repr=False
+    )
     expires_at: str = Field(
         pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$",
         max_length=32,
@@ -93,30 +127,64 @@ class NotifyPreview(Strict):
         max_length=32,
     )
 
+    def part(self, channel: str) -> NotifyContent | NotifyInline:
+        spec = self.content_spec
+        if isinstance(spec, NotifyMixed):
+            return spec.sms if channel == "sms" else spec.primary
+        return spec
+
+    def variable_names(self) -> set[str]:
+        return {
+            k
+            for channel in self.strategy.ordered_channels
+            if isinstance((part := self.part(channel)), NotifyContent)
+            for k in part.variables
+        }
+
     @model_validator(mode="after")
     def consistent(self) -> Self:
         channels = self.strategy.ordered_channels
         sms = "sms" in channels
+        mixed = sms and len(channels) > 1
+        spec = self.content_spec
         if (
-            sms != self.strategy.allow_sms
+            len(set(channels)) != len(channels)
+            or (self.strategy.mode == "single") != (len(channels) == 1)
+            or sms != self.strategy.allow_sms
             or sms != (self.strategy.max_sms_segments > 0)
-            or sms != (self.content_spec.template_kind == "sms_v1")
-            or any(
-                set(target.channel_coords.model_dump(exclude_none=True)) != set(channels)
-                for target in self.auth_envelope.service_targets
-            )
+            or mixed != isinstance(spec, NotifyMixed)
+            or not mixed
+            and sms != (isinstance(spec, NotifyContent) and spec.template_kind == "sms_v1")
         ):
-            raise ValueError("unexpected target or cost")
+            raise ValueError("unexpected channel, grant or cost")
+        if isinstance(self.auth_envelope, NotifyService):
+            targets = self.auth_envelope.service_targets
+            if (
+                len({t.recipient_ref for t in targets}) != len(targets)
+                or sms
+                and len(targets) != 1
+                or any(
+                    set(t.channel_coords.model_dump(exclude_none=True)) != set(channels)
+                    for t in targets
+                )
+            ):
+                raise ValueError("unexpected target")
         if self.category == "verify":
             from app.services.template import otp_slot
 
-            if not sms or self.lane != "realtime" or self.otp_expires_at is None:
+            if (
+                not isinstance(self.auth_envelope, NotifyService)
+                or channels != ["sms"]
+                or not isinstance(spec, NotifyContent)
+                or self.lane != "realtime"
+                or self.otp_expires_at is None
+            ):
                 raise ValueError("invalid verification plan")
             if datetime.fromisoformat(self.otp_expires_at) > datetime.fromisoformat(
                 self.expires_at
             ):
                 raise ValueError("invalid OTP deadline")
-            code = otp_slot(self.content_spec.variables)
+            code = otp_slot(spec.variables)
             if any(
                 code in value
                 for value in (
@@ -127,7 +195,7 @@ class NotifyPreview(Strict):
                 )
             ):
                 raise ValueError("unsafe metadata")
-        elif self.otp_expires_at is not None or "otp_code" in self.content_spec.variables:
+        elif self.otp_expires_at is not None or "otp_code" in self.variable_names():
             raise ValueError("unauthorized OTP slot")
         return self
 

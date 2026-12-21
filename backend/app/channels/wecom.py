@@ -34,14 +34,14 @@ class Account:
 
 
 def _account(settings: Settings) -> Account:
-    raw = decode(read_secret_file(_CREDENTIALS).encode(), 8192)
+    raw = decode(read_secret_file(_CREDENTIALS).encode(), 65536)
     if not isinstance(raw, dict):
         raise PolicyError()
     if settings.channel_mock:
         if set(raw) != {"mock"} or raw["mock"] is not True:
             raise PolicyError()
         return Account("synthetic-corp", "synthetic-key", 1)
-    if set(raw) != {"corp_id", "corp_secret", "agent_id"}:
+    if set(raw) - {"bots"} != {"corp_id", "corp_secret", "agent_id"}:
         raise PolicyError()
     corp, secret, agent = raw["corp_id"], raw["corp_secret"], raw["agent_id"]
     if (

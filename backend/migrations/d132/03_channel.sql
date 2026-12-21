@@ -192,16 +192,36 @@ BEGIN
      SET current_phase = 'finished', finished_at = t, outcome = outcome_v, reason_code = p_reason_code,
          provider_ref = p_provider_ref, cooldown_until = until_ts
    WHERE attempt_id = p_attempt_id;
-  INSERT INTO public.notify_channel_attempt_evidence(attempt_id, seq, phase, reason_code, detail_digest, executor_role, correlation_id)
-  VALUES (p_attempt_id, 2, 'finished', p_reason_code, p_detail_digest, session_user, p_attempt_id::text);
   UPDATE public.notify_leg SET status = result, lease_id = NULL, lease_until = NULL, updated_at = t WHERE leg_id = p_leg_id;
   UPDATE public.notify_target_pacer
      SET active_attempt_id = NULL, active_lease_until = NULL, last_finished_at = t, cooldown_until = until_ts, updated_at = t
    WHERE provider_bucket_id = z.provider_bucket_id AND active_attempt_id = p_attempt_id;
-  UPDATE public.notify_outbox SET status = 'done', lease_id = NULL
-   WHERE id = z.outbox_id AND kind = 'channel_attempt'
-     AND resource_id = p_leg_id AND generation = z.generation AND task_seq = z.task_seq AND status IN ('leased', 'published');
+  -- 同一桶只允许一次外呼。把本轮冷却同步到仍在排队的同桶工作，
+  -- 防止派发后占用 Redis 窗口才发现冷却未结束。新到任务仍由 begin 复核。
+  -- 所有 outbox 行在同一层按 UUID 升序加锁，再追加证据。禁止推早已有重试时间。
+  WITH locked AS MATERIALIZED (
+    SELECT x.id
+      FROM public.notify_outbox x JOIN public.notify_leg peer ON peer.leg_id = x.resource_id
+     WHERE x.kind = 'channel_attempt' AND (
+       (x.id = z.outbox_id AND x.resource_id = p_leg_id AND x.generation = z.generation
+        AND x.task_seq = z.task_seq AND x.status IN ('leased','published'))
+       OR (x.status = 'ready' AND x.expires_at > t AND x.next_check_at < until_ts
+           AND x.not_before < until_ts AND peer.status = 'ready'
+           AND peer.provider_bucket_id = z.provider_bucket_id
+           AND peer.activation_generation = x.generation)
+     )
+     ORDER BY x.id FOR UPDATE OF x
+  ), shifted AS (
+    UPDATE public.notify_outbox x
+       SET next_check_at = LEAST(until_ts, x.expires_at)
+      FROM locked b WHERE b.id = x.id AND b.id <> z.outbox_id
+       AND x.status = 'ready' AND x.next_check_at < LEAST(until_ts, x.expires_at)
+  )
+  UPDATE public.notify_outbox x SET status = 'done', lease_id = NULL
+    FROM locked b WHERE b.id = x.id AND x.id = z.outbox_id AND x.status IN ('leased','published');
   IF NOT FOUND THEN RAISE EXCEPTION 'work unit mismatch'; END IF;
+  INSERT INTO public.notify_channel_attempt_evidence(attempt_id, seq, phase, reason_code, detail_digest, executor_role, correlation_id)
+  VALUES (p_attempt_id, 2, 'finished', p_reason_code, p_detail_digest, session_user, p_attempt_id::text);
   RETURN QUERY SELECT result, until_ts;
 END $$;
 

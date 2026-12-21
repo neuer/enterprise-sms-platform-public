@@ -1,0 +1,232 @@
+"""通过顶层 ASGI 实施完整的五个工具调用和意图竞争。"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from sqlalchemy import text
+
+from app.core.auth.principal_context import audit_principal_scope
+from app.core.correlation import correlation_scope
+from app.core.errors import ApiError
+from app.main import create_app, get_settings, wrap_fastapi_with_exact_mcp
+from app.mcp.actions import diagnose, refused
+from app.mcp.wire import CAPABILITIES, DIAGNOSE, PREVIEW, SEND, TEMPLATES, valid
+from app.notify.release import disabled_flags
+from app.services.notify.contracts import NotifySend
+from tests.integration.auth_flow_fixtures import SECURITY_SESSION_POSTGRES_MARK
+from tests.integration.auth_flow_fixtures import flow_owner as flow_owner
+from tests.integration.notify_fixtures import Lab
+from tests.integration.notify_fixtures import lab as lab
+from tests.integration.test_notify_host_postgres import facts, setup
+from tests.integration.test_notify_orders_postgres import channel_keys as channel_keys
+from tests.integration.test_notify_orders_postgres import payload, refresh_leases
+from tests.test_notify_mcp import headers, message
+
+pytestmark = [
+    SECURITY_SESSION_POSTGRES_MARK,
+    pytest.mark.asyncio,
+    pytest.mark.usefixtures("channel_keys"),
+]
+
+
+@asynccontextmanager
+async def client(
+    lab: Lab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[httpx.AsyncClient]:
+    enabled = {"mcp", "approval", "channel", "publisher", "rest_v2"}
+    config = get_settings().model_copy(
+        update={
+            "notify_flags": disabled_flags() | dict.fromkeys(enabled, True),
+            "notify_approved_flags": frozenset(enabled),
+            "notify_mcp_hosts": "mock.invalid",
+        }
+    )
+    path = tmp_path / "cursor"
+    path.touch(mode=0o600)
+    path.write_bytes(base64.b64encode(os.urandom(32)))
+    monkeypatch.setattr("app.mcp.catalog._KEY", path)
+    gateway = wrap_fastapi_with_exact_mcp(create_app(config))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=gateway), base_url="http://mock.invalid"
+    ) as http:
+        await refresh_leases(lab)
+        yield http
+
+
+async def invoke(
+    http: httpx.AsyncClient, lab: Lab, name: str, body: dict[str, Any], *, error: bool = False
+) -> dict[str, Any]:
+    key = lab.key.get_secret_value()
+    r = await http.post(
+        "/mcp", headers=headers(key, name=name), json=message(name=name, args=body, rid="A" * 98)
+    )
+    assert r.status_code == 200 and len(r.content) <= 7900
+    assert all(v not in r.text for v in (key, "privatecoord", "privatevariable", "intent_token"))
+    info = r.json()["result"]
+    out = info["structuredContent"]
+    assert info["isError"] == error, out.get("error_code")
+    assert valid(name, "output", out)
+    return out
+
+
+async def test_five_tools_and_rest_share_claims(
+    lab: Lab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    issuer, data, checksum = await setup(lab, tmp_path, monkeypatch)
+    async with client(lab, tmp_path, monkeypatch) as http:
+        found = await invoke(http, lab, CAPABILITIES, {})
+        assert found["allowed_channels"] == ["wecom_app"] and found["channel_health"] is None
+        rejected = await invoke(http, lab, CAPABILITIES, {"include_health": True}, error=True)
+        assert rejected["error_code"] == "POLICY_DENIED"
+        found = await invoke(http, lab, TEMPLATES, {"query": "code"})
+        assert len(found["items"]) == 1 and found["items"][0]["content_digest"] == checksum
+        preview = await invoke(http, lab, PREVIEW, {k: v for k, v in data.items() if k != "biz_id"})
+        assert preview["plan_digest"] == issuer.fields["plan_digest"]
+        assert await facts(lab) == (0, 0, 0, 0, 0)
+        await refresh_leases(lab)
+        confirm = await invoke(http, lab, SEND, data)
+        assert confirm["accepted"] and confirm["allowed_action"] == "WAIT_HUMAN"
+        assert await invoke(http, lab, SEND, data) == confirm
+        order_no = confirm["order_no"]
+        for body in (dict(order_no=order_no), dict(biz_id=data["biz_id"])):
+            out = await invoke(http, lab, DIAGNOSE, body)
+            assert out["query_outcome"] == "FOUND" and out["order_no"] == order_no
+            assert out["legs"][0]["status"] == "blocked_approval"
+        out = await invoke(http, lab, DIAGNOSE, dict(order_no=order_no, known_state_version=1))
+        assert out["query_outcome"] == "UNCHANGED_STATE_VERSION" and not out["legs"]
+        assert await facts(lab) == (1, 1, 1, 1, 1)
+        r = await http.get(
+            "/api/v2/notify/messages/" + order_no, headers={"X-Api-Key": lab.key.get_secret_value()}
+        )
+        assert r.status_code == 200 and r.json()["order_no"] == order_no
+
+
+async def test_signed_catalog_paging(
+    lab: Lab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for tid in range(10, 16):
+        await lab.write(
+            "template.create",
+            template_id=tid,
+            version=1,
+            channel="wecom_app",
+            category="notice",
+            source="测试 {1}",
+            variables=[dict(name="id", source="validated_id_regex", pos=1, max_len=30)],
+        )
+    async with client(lab, tmp_path, monkeypatch) as http:
+        args: dict[str, Any] = {"limit": 1}
+        for tid in range(10, 13):
+            out = await invoke(http, lab, TEMPLATES, args)
+            assert [v["template_id"] for v in out["items"]] == [tid]
+            if tid < 12:
+                assert out["truncated"]
+                args["cursor"] = out["next_cursor"]
+                denied = await invoke(http, lab, TEMPLATES, args | {"limit": 2}, error=True)
+                assert denied["error_code"] == "INVALID_INPUT"
+            else:
+                assert not out["truncated"] and out["next_cursor"] is None
+
+
+async def due(lab: Lab) -> None:
+    async with lab.db.begin() as db:
+        await db.execute(
+            text("""
+          UPDATE notify_intent_guard SET next_lookup_at=clock_timestamp()-interval '1 s'
+            WHERE app_id=:a
+        """),
+            {"a": lab.aid},
+        )
+
+
+async def test_query_cas_and_remaining(
+    lab: Lab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await lab.write(
+        "template.create",
+        template_id=3,
+        version=1,
+        channel="wecom_app",
+        category="notice",
+        source="工单 {1}",
+        variables=[dict(name="code", source="validated_id_regex", pos=1, max_len=18)],
+    )
+    data = payload()
+    data["content_spec"].update(template_id=3, variables={"code": "sample-id"})
+    async with client(lab, tmp_path, monkeypatch) as http:
+        sent = await invoke(http, lab, SEND, data)
+        assert sent["allowed_action"] == "LOOKUP_ONLY"
+        assert sent["remaining_attempts"] == 3 and sent["retry_after_s"] == 5
+        args = {"order_no": sent["order_no"]}
+        early = await invoke(http, lab, DIAGNOSE, args)
+        assert not early["legs"] and early["remaining_attempts"] == 3
+
+        async def query():
+            with audit_principal_scope(), correlation_scope():
+                actor = await lab.auth("query", mcp=True)
+                return (await diagnose(1, actor, args)).values
+
+        # 首次真实等待 PG 五秒门槛，以后在可销毁合成库单独推进控制行时钟。
+        await asyncio.sleep(5.05)
+        for remain, delay in ((2, 15), (1, 60), (0, None)):
+            await due(lab)
+            results = await asyncio.gather(query(), query(), query())
+            assert sum(bool(x["legs"]) for x in results) == 1
+            assert {x["remaining_attempts"] for x in results} == {remain}
+            assert results[0]["retry_after_s"] == delay
+        assert (await query())["allowed_action"] == "STOP"
+
+
+async def test_one_fix_one_retry_then_order(
+    lab: Lab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    issuer, data, _ = await setup(lab, tmp_path, monkeypatch)
+    async with client(lab, tmp_path, monkeypatch) as http:
+        body = NotifySend.model_validate(data)
+
+        async def single(code: str):
+            with audit_principal_scope(), correlation_scope():
+                actor = await lab.auth(mcp=True)
+                return (await refused(actor, body, ApiError(422, code, "test", None))).values
+
+        for name, code in (
+            ("FIX_INPUT", "VALIDATION_ERROR"),
+            ("RETRY_SAME", "NOTIFY_BACKPRESSURE"),
+        ):
+            rows = await asyncio.gather(*(single(code) for _ in range(3)))
+            assert sorted(r["allowed_action"] for r in rows) == [name, "STOP", "STOP"]
+        assert await facts(lab) == (0, 0, 1, 0, 0)
+        await refresh_leases(lab)
+        sent = await invoke(http, lab, SEND, data)
+        assert sent["allowed_action"] == "WAIT_HUMAN"
+        assert await facts(lab) == (1, 1, 1, 1, 1)
+
+
+async def test_unknown_commit_no_recovery_send(
+    lab: Lab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    issuer, data, _ = await setup(lab, tmp_path, monkeypatch)
+    async with client(lab, tmp_path, monkeypatch) as http:
+        with audit_principal_scope(), correlation_scope():
+            actor = await lab.auth(mcp=True)
+            row = await refused(
+                actor,
+                NotifySend.model_validate(data),
+                ApiError(503, "ACCEPTANCE_UNKNOWN", "test", None),
+            )
+            assert row.values["allowed_action"] == "LOOKUP_ONLY"
+        await invoke(http, lab, SEND, data, error=True)
+        for n in range(3):
+            await due(lab)
+            outcome = await invoke(http, lab, DIAGNOSE, dict(biz_id=data["biz_id"]))
+            assert outcome["allowed_action"] == ("STOP_ESCALATE" if n == 2 else "LOOKUP_ONLY")
+        assert await facts(lab) == (0, 0, 1, 0, 0)

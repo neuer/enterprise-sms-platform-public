@@ -132,6 +132,7 @@ class Subject:
     daily_segments: int
     daily_cap: int | None
     inline: dict[str, object]
+    protocol: Protocol = "rest"
 
     @property
     def identity(self) -> ApplicationPrincipal:
@@ -147,6 +148,18 @@ class Subject:
 
 
 async def authenticate(request: Request, protocol: Protocol, scope: Scope) -> Subject:
+    """REST 入口及显式 scope 的协议调用。"""
+    actor = await _authenticate(request, protocol)
+    actor.require(scope)
+    return actor
+
+
+async def authenticate_bearer(request: Request) -> Subject:
+    """顶层协议握手只认证身份。解码工具后逐项授权。"""
+    return await _authenticate(request, "mcp")
+
+
+async def _authenticate(request: Request, protocol: Protocol) -> Subject:
     """只向鉴权角色传入前缀与摘要，要求精确匹配一条有效记录。"""
     key = raw_credential(request, protocol)
     digest = key_digest(key)
@@ -193,8 +206,8 @@ async def authenticate(request: Request, protocol: Protocol, scope: Scope) -> Su
         row["principal_auto_sms_daily_segments"],
         row["credential_daily_sms_cap"],
         row["allow_inline_map"],
+        protocol,
     )
-    actor.require(scope)
     bind_audit_principal(actor.identity)
     return actor
 

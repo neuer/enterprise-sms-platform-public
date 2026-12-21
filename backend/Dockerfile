@@ -84,4 +84,4 @@ LABEL org.opencontainers.image.version="${APP_VERSION}" \
 USER sms
 EXPOSE 8000
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--no-access-log"]
+CMD ["uvicorn", "app.main:gateway", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--no-access-log"]

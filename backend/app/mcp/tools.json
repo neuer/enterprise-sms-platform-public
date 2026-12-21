@@ -1,0 +1,3089 @@
+{
+  "notify_discover_capabilities": {
+    "description": "查询当前主体获批的通知通道、类别、车道、预注册目标别名及自动短信预算档位（只读无副作用）。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "include_health": {
+          "type": "boolean",
+          "default": false
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 10
+        }
+      }
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "policy_version",
+            "allowed_channels",
+            "allowed_categories",
+            "allowed_lanes",
+            "auto_sms_budget_band",
+            "target_aliases",
+            "channel_health",
+            "truncated",
+            "next_cursor"
+          ],
+          "properties": {
+            "policy_version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "allowed_channels": {
+              "type": "array",
+              "maxItems": 5,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "enum": [
+                  "sms",
+                  "wecom_app",
+                  "wecom_bot",
+                  "email",
+                  "webhook"
+                ]
+              }
+            },
+            "allowed_categories": {
+              "type": "array",
+              "maxItems": 2,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "enum": [
+                  "verify",
+                  "notice"
+                ]
+              }
+            },
+            "allowed_lanes": {
+              "type": "array",
+              "maxItems": 2,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "enum": [
+                  "realtime",
+                  "bulk"
+                ]
+              }
+            },
+            "auto_sms_budget_band": {
+              "type": "string",
+              "enum": [
+                "disabled",
+                "exhausted",
+                "low_1_10",
+                "normal_gt_10"
+              ]
+            },
+            "target_aliases": {
+              "type": "array",
+              "maxItems": 10,
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "alias_id",
+                  "alias_version",
+                  "channels",
+                  "untrusted_label"
+                ],
+                "properties": {
+                  "alias_id": {
+                    "type": "string",
+                    "maxLength": 64
+                  },
+                  "alias_version": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "channels": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 5,
+                    "items": {
+                      "enum": [
+                        "sms",
+                        "wecom_app",
+                        "wecom_bot",
+                        "email",
+                        "webhook"
+                      ]
+                    }
+                  },
+                  "untrusted_label": {
+                    "type": "string",
+                    "maxLength": 64
+                  }
+                }
+              }
+            },
+            "channel_health": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "maxItems": 5,
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "channel",
+                  "state"
+                ],
+                "properties": {
+                  "channel": {
+                    "enum": [
+                      "sms",
+                      "wecom_app",
+                      "wecom_bot",
+                      "email",
+                      "webhook"
+                    ]
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "normal",
+                      "degraded",
+                      "paused"
+                    ]
+                  }
+                }
+              }
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "next_cursor": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 256
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "truncated": {
+                    "const": true
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "next_cursor": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "next_cursor": {
+                    "const": null
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "error_code",
+            "allowed_action",
+            "remaining_attempts",
+            "next_tool"
+          ],
+          "properties": {
+            "error_code": {
+              "enum": [
+                "INVALID_INPUT",
+                "POLICY_DENIED",
+                "UNAVAILABLE",
+                "RESPONSE_BUDGET"
+              ]
+            },
+            "allowed_action": {
+              "const": "STOP"
+            },
+            "remaining_attempts": {
+              "const": 0
+            },
+            "next_tool": {
+              "const": null
+            }
+          }
+        }
+      ]
+    }
+  },
+  "notify_search_templates": {
+    "description": "检索当前应用已获授权的通知模板版本、受控变量约束与合成示例（只读无真实历史数据）。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "default": ""
+        },
+        "channel": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "sms",
+            "wecom_app",
+            "wecom_bot",
+            "email",
+            "webhook",
+            null
+          ]
+        },
+        "category": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "verify",
+            "notice",
+            null
+          ]
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 5
+        }
+      }
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "truncated",
+            "next_cursor"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "maxItems": 10,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "template_kind",
+                  "template_id",
+                  "version",
+                  "category",
+                  "channels",
+                  "content_digest",
+                  "variables",
+                  "synthetic_example"
+                ],
+                "properties": {
+                  "template_kind": {
+                    "type": "string",
+                    "enum": [
+                      "sms_v1",
+                      "group_v2"
+                    ]
+                  },
+                  "template_id": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "version": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "category": {
+                    "type": "string",
+                    "enum": [
+                      "verify",
+                      "notice"
+                    ]
+                  },
+                  "channels": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 5,
+                    "items": {
+                      "enum": [
+                        "sms",
+                        "wecom_app",
+                        "wecom_bot",
+                        "email",
+                        "webhook"
+                      ]
+                    }
+                  },
+                  "content_digest": {
+                    "type": "string",
+                    "minLength": 64,
+                    "maxLength": 64,
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "variables": {
+                    "type": "array",
+                    "maxItems": 16,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "name",
+                        "var_type",
+                        "allowed_source",
+                        "max_bytes"
+                      ],
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "maxLength": 32
+                        },
+                        "var_type": {
+                          "type": "string",
+                          "enum": [
+                            "string",
+                            "int",
+                            "otp_code",
+                            "enum",
+                            "resource_id"
+                          ]
+                        },
+                        "allowed_source": {
+                          "type": "string",
+                          "enum": [
+                            "host_injected",
+                            "closed_enum",
+                            "validated_id_regex"
+                          ]
+                        },
+                        "max_bytes": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 256
+                        }
+                      }
+                    }
+                  },
+                  "synthetic_example": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 32,
+                      "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$"
+                    },
+                    "maxProperties": 16,
+                    "additionalProperties": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    }
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "template_kind": {
+                          "const": "sms_v1"
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "channels": {
+                          "const": [
+                            "sms"
+                          ]
+                        }
+                      }
+                    },
+                    "else": {
+                      "properties": {
+                        "category": {
+                          "const": "notice"
+                        },
+                        "channels": {
+                          "type": "array",
+                          "minItems": 1,
+                          "maxItems": 4,
+                          "items": {
+                            "enum": [
+                              "wecom_app",
+                              "wecom_bot",
+                              "email",
+                              "webhook"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "next_cursor": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 256
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "truncated": {
+                    "const": true
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "next_cursor": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "next_cursor": {
+                    "const": null
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "error_code",
+            "allowed_action",
+            "remaining_attempts",
+            "next_tool"
+          ],
+          "properties": {
+            "error_code": {
+              "enum": [
+                "INVALID_INPUT",
+                "POLICY_DENIED",
+                "UNAVAILABLE",
+                "RESPONSE_BUDGET"
+              ]
+            },
+            "allowed_action": {
+              "const": "STOP"
+            },
+            "remaining_attempts": {
+              "const": 0
+            },
+            "next_tool": {
+              "const": null
+            }
+          }
+        }
+      ]
+    }
+  },
+  "notify_preview_send": {
+    "description": "预演校验发送计划、审批门槛、短信分段成本与预计最早启动时间（不落单、不扣额、不消费 JTI）。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "auth_envelope",
+        "category",
+        "lane",
+        "strategy",
+        "content_spec",
+        "expires_at"
+      ],
+      "properties": {
+        "auth_envelope": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "mode",
+                "intent_token"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "host_intent_token"
+                },
+                "intent_token": {
+                  "type": "string",
+                  "minLength": 16,
+                  "maxLength": 8192
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "mode",
+                "intent_id",
+                "service_targets"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "service_direct"
+                },
+                "intent_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "pattern": "^[a-zA-Z0-9._:-]+$"
+                },
+                "service_targets": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 20,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "recipient_ref",
+                      "channel_coords"
+                    ],
+                    "properties": {
+                      "recipient_ref": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "pattern": "^[a-zA-Z0-9._:-]+$"
+                      },
+                      "channel_coords": {
+                        "type": "object",
+                        "minProperties": 1,
+                        "additionalProperties": false,
+                        "properties": {
+                          "sms": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          },
+                          "wecom_app": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          },
+                          "wecom_bot": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          },
+                          "email": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          },
+                          "webhook": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "verify",
+            "notice"
+          ]
+        },
+        "lane": {
+          "type": "string",
+          "enum": [
+            "realtime",
+            "bulk"
+          ]
+        },
+        "strategy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "ordered_channels",
+            "allow_sms",
+            "max_sms_segments"
+          ],
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "single",
+                "fallback",
+                "parallel"
+              ]
+            },
+            "ordered_channels": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 3,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "enum": [
+                  "sms",
+                  "wecom_app",
+                  "wecom_bot",
+                  "email",
+                  "webhook"
+                ]
+              }
+            },
+            "allow_sms": {
+              "type": "boolean"
+            },
+            "max_sms_segments": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            }
+          }
+        },
+        "content_spec": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "template_kind",
+                "template_id",
+                "template_version",
+                "variables"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "template"
+                },
+                "template_kind": {
+                  "const": "sms_v1"
+                },
+                "template_id": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "template_version": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                },
+                "variables": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32,
+                    "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$"
+                  },
+                  "maxProperties": 16,
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "template_kind",
+                "template_id",
+                "template_version",
+                "variables"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "template"
+                },
+                "template_kind": {
+                  "const": "group_v2"
+                },
+                "template_id": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "template_version": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                },
+                "variables": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32,
+                    "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$"
+                  },
+                  "maxProperties": 16,
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "subject",
+                "inline_markdown"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "inline_ast"
+                },
+                "subject": {
+                  "type": "string",
+                  "minLength": 0,
+                  "maxLength": 128,
+                  "pattern": "^[^\\r\\n\\x00]*$"
+                },
+                "inline_markdown": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 8192
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "primary",
+                "sms"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "mixed"
+                },
+                "primary": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "kind",
+                        "template_kind",
+                        "template_id",
+                        "template_version",
+                        "variables"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "const": "template"
+                        },
+                        "template_kind": {
+                          "const": "group_v2"
+                        },
+                        "template_id": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        "template_version": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2147483647
+                        },
+                        "variables": {
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 32,
+                            "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$"
+                          },
+                          "maxProperties": 16,
+                          "additionalProperties": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "kind",
+                        "subject",
+                        "inline_markdown"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "const": "inline_ast"
+                        },
+                        "subject": {
+                          "type": "string",
+                          "minLength": 0,
+                          "maxLength": 128,
+                          "pattern": "^[^\\r\\n\\x00]*$"
+                        },
+                        "inline_markdown": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 8192
+                        }
+                      }
+                    }
+                  ]
+                },
+                "sms": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "kind",
+                    "template_kind",
+                    "template_id",
+                    "template_version",
+                    "variables"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "const": "template"
+                    },
+                    "template_kind": {
+                      "const": "sms_v1"
+                    },
+                    "template_id": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    "template_version": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    },
+                    "variables": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 32,
+                        "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$"
+                      },
+                      "maxProperties": 16,
+                      "additionalProperties": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "otp_expires_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "mode": {
+                    "const": "single"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "ordered_channels": {
+                    "maxItems": 1
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "ordered_channels": {
+                    "minItems": 2
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "ordered_channels": {
+                    "contains": {
+                      "const": "sms"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "allow_sms": {
+                    "const": true
+                  },
+                  "max_sms_segments": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100
+                  }
+                }
+              },
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "maxItems": 1
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "allow_sms": {
+                    "const": false
+                  },
+                  "max_sms_segments": {
+                    "const": 0
+                  }
+                }
+              },
+              "content_spec": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "template",
+                      "inline_ast"
+                    ]
+                  },
+                  "template_kind": {
+                    "const": "group_v2"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "properties": {
+                  "strategy": {
+                    "properties": {
+                      "ordered_channels": {
+                        "contains": {
+                          "const": "sms"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "strategy": {
+                    "properties": {
+                      "mode": {
+                        "const": "single"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "content_spec": {
+                "properties": {
+                  "kind": {
+                    "const": "template"
+                  },
+                  "template_kind": {
+                    "const": "sms_v1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "properties": {
+                  "strategy": {
+                    "properties": {
+                      "ordered_channels": {
+                        "contains": {
+                          "const": "sms"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "strategy": {
+                    "properties": {
+                      "mode": {
+                        "enum": [
+                          "fallback",
+                          "parallel"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "content_spec": {
+                "properties": {
+                  "kind": {
+                    "const": "mixed"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "mode": {
+                    "const": "host_intent_token"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "content_spec": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "template",
+                      "mixed"
+                    ]
+                  },
+                  "primary": {
+                    "properties": {
+                      "kind": {
+                        "const": "template"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "const": "verify"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "otp_expires_at"
+            ],
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "mode": {
+                    "const": "service_direct"
+                  }
+                }
+              },
+              "otp_expires_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "lane": {
+                "const": "realtime"
+              },
+              "strategy": {
+                "properties": {
+                  "mode": {
+                    "const": "single"
+                  },
+                  "ordered_channels": {
+                    "const": [
+                      "sms"
+                    ]
+                  }
+                }
+              },
+              "content_spec": {
+                "properties": {
+                  "variables": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "otp_code"
+                    ],
+                    "properties": {
+                      "otp_code": {
+                        "type": "string",
+                        "minLength": 4,
+                        "maxLength": 8,
+                        "pattern": "^[0-9]{4,8}$"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "otp_expires_at": {
+                "const": null
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "ordered_channels": {
+                    "contains": {
+                      "const": "sms"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "items": {
+                      "properties": {
+                        "channel_coords": {
+                          "required": [
+                            "sms"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "items": {
+                      "properties": {
+                        "channel_coords": {
+                          "not": {
+                            "required": [
+                              "sms"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "ordered_channels": {
+                    "contains": {
+                      "const": "wecom_app"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "items": {
+                      "properties": {
+                        "channel_coords": {
+                          "required": [
+                            "wecom_app"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "items": {
+                      "properties": {
+                        "channel_coords": {
+                          "not": {
+                            "required": [
+                              "wecom_app"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "ordered_channels": {
+                    "contains": {
+                      "const": "wecom_bot"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "items": {
+                      "properties": {
+                        "channel_coords": {
+                          "required": [
+                            "wecom_bot"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "items": {
+                      "properties": {
+                        "channel_coords": {
+                          "not": {
+                            "required": [
+                              "wecom_bot"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "ordered_channels": {
+                    "contains": {
+                      "const": "email"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "items": {
+                      "properties": {
+                        "channel_coords": {
+                          "required": [
+                            "email"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "items": {
+                      "properties": {
+                        "channel_coords": {
+                          "not": {
+                            "required": [
+                              "email"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "ordered_channels": {
+                    "contains": {
+                      "const": "webhook"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "items": {
+                      "properties": {
+                        "channel_coords": {
+                          "required": [
+                            "webhook"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "items": {
+                      "properties": {
+                        "channel_coords": {
+                          "not": {
+                            "required": [
+                              "webhook"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "valid",
+            "plan_digest",
+            "requires_human_approval",
+            "estimated_sms_segments",
+            "predicted_earliest_start_at",
+            "valid_until",
+            "error_code"
+          ],
+          "properties": {
+            "valid": {
+              "type": "boolean"
+            },
+            "plan_digest": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "requires_human_approval": {
+              "type": "boolean"
+            },
+            "estimated_sms_segments": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "predicted_earliest_start_at": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "valid_until": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "error_code": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 48
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "valid": {
+                    "const": true
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "plan_digest": {
+                    "type": "string",
+                    "minLength": 64,
+                    "maxLength": 64,
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "error_code": {
+                    "const": null
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "plan_digest": {
+                    "const": null
+                  },
+                  "error_code": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "^[a-zA-Z0-9._:-]+$"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "error_code",
+            "allowed_action",
+            "remaining_attempts",
+            "next_tool"
+          ],
+          "properties": {
+            "error_code": {
+              "enum": [
+                "INVALID_INPUT",
+                "POLICY_DENIED",
+                "UNAVAILABLE",
+                "RESPONSE_BUDGET"
+              ]
+            },
+            "allowed_action": {
+              "const": "STOP"
+            },
+            "remaining_attempts": {
+              "const": 0
+            },
+            "next_tool": {
+              "const": null
+            }
+          }
+        }
+      ]
+    }
+  },
+  "notify_send": {
+    "description": "幂等提交通知订单（绑定 biz_id 与宿主签名 intent_token 或标准服务目标），返回结构化状态与下一步受控动作枚举。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "biz_id",
+        "auth_envelope",
+        "category",
+        "lane",
+        "strategy",
+        "content_spec",
+        "expires_at"
+      ],
+      "properties": {
+        "biz_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9._:-]{1,64}$"
+        },
+        "incident_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9._:-]+$"
+        },
+        "initiator_token": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 2048
+        },
+        "auth_envelope": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "mode",
+                "intent_token"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "host_intent_token"
+                },
+                "intent_token": {
+                  "type": "string",
+                  "minLength": 16,
+                  "maxLength": 8192
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "mode",
+                "intent_id",
+                "service_targets"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "service_direct"
+                },
+                "intent_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "pattern": "^[a-zA-Z0-9._:-]+$"
+                },
+                "service_targets": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 20,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "recipient_ref",
+                      "channel_coords"
+                    ],
+                    "properties": {
+                      "recipient_ref": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "pattern": "^[a-zA-Z0-9._:-]+$"
+                      },
+                      "channel_coords": {
+                        "type": "object",
+                        "minProperties": 1,
+                        "additionalProperties": false,
+                        "properties": {
+                          "sms": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          },
+                          "wecom_app": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          },
+                          "wecom_bot": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          },
+                          "email": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          },
+                          "webhook": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "verify",
+            "notice"
+          ]
+        },
+        "lane": {
+          "type": "string",
+          "enum": [
+            "realtime",
+            "bulk"
+          ]
+        },
+        "strategy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "ordered_channels",
+            "allow_sms",
+            "max_sms_segments"
+          ],
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "single",
+                "fallback",
+                "parallel"
+              ]
+            },
+            "ordered_channels": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 3,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "enum": [
+                  "sms",
+                  "wecom_app",
+                  "wecom_bot",
+                  "email",
+                  "webhook"
+                ]
+              }
+            },
+            "allow_sms": {
+              "type": "boolean"
+            },
+            "max_sms_segments": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            }
+          }
+        },
+        "content_spec": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "template_kind",
+                "template_id",
+                "template_version",
+                "variables"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "template"
+                },
+                "template_kind": {
+                  "const": "sms_v1"
+                },
+                "template_id": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "template_version": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                },
+                "variables": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32,
+                    "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$"
+                  },
+                  "maxProperties": 16,
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "template_kind",
+                "template_id",
+                "template_version",
+                "variables"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "template"
+                },
+                "template_kind": {
+                  "const": "group_v2"
+                },
+                "template_id": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "template_version": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                },
+                "variables": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32,
+                    "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$"
+                  },
+                  "maxProperties": 16,
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "subject",
+                "inline_markdown"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "inline_ast"
+                },
+                "subject": {
+                  "type": "string",
+                  "minLength": 0,
+                  "maxLength": 128,
+                  "pattern": "^[^\\r\\n\\x00]*$"
+                },
+                "inline_markdown": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 8192
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "primary",
+                "sms"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "mixed"
+                },
+                "primary": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "kind",
+                        "template_kind",
+                        "template_id",
+                        "template_version",
+                        "variables"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "const": "template"
+                        },
+                        "template_kind": {
+                          "const": "group_v2"
+                        },
+                        "template_id": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        "template_version": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2147483647
+                        },
+                        "variables": {
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 32,
+                            "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$"
+                          },
+                          "maxProperties": 16,
+                          "additionalProperties": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "kind",
+                        "subject",
+                        "inline_markdown"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "const": "inline_ast"
+                        },
+                        "subject": {
+                          "type": "string",
+                          "minLength": 0,
+                          "maxLength": 128,
+                          "pattern": "^[^\\r\\n\\x00]*$"
+                        },
+                        "inline_markdown": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 8192
+                        }
+                      }
+                    }
+                  ]
+                },
+                "sms": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "kind",
+                    "template_kind",
+                    "template_id",
+                    "template_version",
+                    "variables"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "const": "template"
+                    },
+                    "template_kind": {
+                      "const": "sms_v1"
+                    },
+                    "template_id": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    "template_version": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    },
+                    "variables": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 32,
+                        "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$"
+                      },
+                      "maxProperties": 16,
+                      "additionalProperties": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "otp_expires_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "mode": {
+                    "const": "single"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "ordered_channels": {
+                    "maxItems": 1
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "ordered_channels": {
+                    "minItems": 2
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "ordered_channels": {
+                    "contains": {
+                      "const": "sms"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "allow_sms": {
+                    "const": true
+                  },
+                  "max_sms_segments": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100
+                  }
+                }
+              },
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "maxItems": 1
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "allow_sms": {
+                    "const": false
+                  },
+                  "max_sms_segments": {
+                    "const": 0
+                  }
+                }
+              },
+              "content_spec": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "template",
+                      "inline_ast"
+                    ]
+                  },
+                  "template_kind": {
+                    "const": "group_v2"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "properties": {
+                  "strategy": {
+                    "properties": {
+                      "ordered_channels": {
+                        "contains": {
+                          "const": "sms"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "strategy": {
+                    "properties": {
+                      "mode": {
+                        "const": "single"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "content_spec": {
+                "properties": {
+                  "kind": {
+                    "const": "template"
+                  },
+                  "template_kind": {
+                    "const": "sms_v1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "properties": {
+                  "strategy": {
+                    "properties": {
+                      "ordered_channels": {
+                        "contains": {
+                          "const": "sms"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "strategy": {
+                    "properties": {
+                      "mode": {
+                        "enum": [
+                          "fallback",
+                          "parallel"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "content_spec": {
+                "properties": {
+                  "kind": {
+                    "const": "mixed"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "mode": {
+                    "const": "host_intent_token"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "content_spec": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "template",
+                      "mixed"
+                    ]
+                  },
+                  "primary": {
+                    "properties": {
+                      "kind": {
+                        "const": "template"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "const": "verify"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "otp_expires_at"
+            ],
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "mode": {
+                    "const": "service_direct"
+                  }
+                }
+              },
+              "otp_expires_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "lane": {
+                "const": "realtime"
+              },
+              "strategy": {
+                "properties": {
+                  "mode": {
+                    "const": "single"
+                  },
+                  "ordered_channels": {
+                    "const": [
+                      "sms"
+                    ]
+                  }
+                }
+              },
+              "content_spec": {
+                "properties": {
+                  "variables": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "otp_code"
+                    ],
+                    "properties": {
+                      "otp_code": {
+                        "type": "string",
+                        "minLength": 4,
+                        "maxLength": 8,
+                        "pattern": "^[0-9]{4,8}$"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "otp_expires_at": {
+                "const": null
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "ordered_channels": {
+                    "contains": {
+                      "const": "sms"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "items": {
+                      "properties": {
+                        "channel_coords": {
+                          "required": [
+                            "sms"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "items": {
+                      "properties": {
+                        "channel_coords": {
+                          "not": {
+                            "required": [
+                              "sms"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "ordered_channels": {
+                    "contains": {
+                      "const": "wecom_app"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "items": {
+                      "properties": {
+                        "channel_coords": {
+                          "required": [
+                            "wecom_app"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "items": {
+                      "properties": {
+                        "channel_coords": {
+                          "not": {
+                            "required": [
+                              "wecom_app"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "ordered_channels": {
+                    "contains": {
+                      "const": "wecom_bot"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "items": {
+                      "properties": {
+                        "channel_coords": {
+                          "required": [
+                            "wecom_bot"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "items": {
+                      "properties": {
+                        "channel_coords": {
+                          "not": {
+                            "required": [
+                              "wecom_bot"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "ordered_channels": {
+                    "contains": {
+                      "const": "email"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "items": {
+                      "properties": {
+                        "channel_coords": {
+                          "required": [
+                            "email"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "items": {
+                      "properties": {
+                        "channel_coords": {
+                          "not": {
+                            "required": [
+                              "email"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "strategy": {
+                "properties": {
+                  "ordered_channels": {
+                    "contains": {
+                      "const": "webhook"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "items": {
+                      "properties": {
+                        "channel_coords": {
+                          "required": [
+                            "webhook"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "auth_envelope": {
+                "properties": {
+                  "service_targets": {
+                    "items": {
+                      "properties": {
+                        "channel_coords": {
+                          "not": {
+                            "required": [
+                              "webhook"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "accepted",
+            "acceptance_state",
+            "order_no",
+            "overall_status",
+            "state_version",
+            "error_code",
+            "allowed_action",
+            "retry_after_s",
+            "deadline_at",
+            "remaining_attempts",
+            "next_tool"
+          ],
+          "properties": {
+            "accepted": {
+              "type": "boolean"
+            },
+            "acceptance_state": {
+              "type": "string",
+              "enum": [
+                "none",
+                "unknown",
+                "persisted"
+              ]
+            },
+            "order_no": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 32
+            },
+            "overall_status": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "pending_approval",
+                "queued",
+                "dispatching",
+                "delivered",
+                "accepted_by_provider",
+                "partial_delivered",
+                "failed",
+                "rejected",
+                "cancelled",
+                "expired",
+                "completed_unknown",
+                null
+              ]
+            },
+            "state_version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "error_code": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 48
+            },
+            "allowed_action": {
+              "type": "string",
+              "enum": [
+                "FIX_INPUT",
+                "RETRY_SAME",
+                "LOOKUP_ONLY",
+                "WAIT_HUMAN",
+                "STOP",
+                "STOP_ESCALATE"
+              ]
+            },
+            "retry_after_s": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "deadline_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "remaining_attempts": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3
+            },
+            "next_tool": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "notify_send",
+                "notify_diagnose_order",
+                null
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "error_code",
+            "allowed_action",
+            "remaining_attempts",
+            "next_tool"
+          ],
+          "properties": {
+            "error_code": {
+              "enum": [
+                "INVALID_INPUT",
+                "POLICY_DENIED",
+                "UNAVAILABLE",
+                "RESPONSE_BUDGET"
+              ]
+            },
+            "allowed_action": {
+              "const": "STOP"
+            },
+            "remaining_attempts": {
+              "const": 0
+            },
+            "next_tool": {
+              "const": null
+            }
+          }
+        }
+      ]
+    }
+  },
+  "notify_diagnose_order": {
+    "description": "按 order_no 或 biz_id（二选一）查询本主体订单状态、各通道腿结果与受限轮询指令（零 PII 回显）。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "order_no"
+          ],
+          "not": {
+            "required": [
+              "biz_id"
+            ]
+          }
+        },
+        {
+          "required": [
+            "biz_id"
+          ],
+          "not": {
+            "required": [
+              "order_no"
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "order_no": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 32,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "biz_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "known_state_version": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      }
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "order_no",
+            "query_outcome",
+            "overall_status",
+            "state_version",
+            "legs",
+            "allowed_action",
+            "retry_after_s",
+            "deadline_at",
+            "remaining_attempts",
+            "next_tool",
+            "truncated",
+            "next_cursor"
+          ],
+          "properties": {
+            "order_no": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 32
+            },
+            "query_outcome": {
+              "type": "string",
+              "enum": [
+                "FOUND",
+                "UNCHANGED_STATE_VERSION",
+                "IN_FLIGHT_GUARD_UNKNOWN",
+                "NOT_FOUND_NEVER_SEEN",
+                "TERMINAL_UNKNOWN"
+              ]
+            },
+            "overall_status": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "pending_approval",
+                "queued",
+                "dispatching",
+                "delivered",
+                "accepted_by_provider",
+                "partial_delivered",
+                "failed",
+                "rejected",
+                "cancelled",
+                "expired",
+                "completed_unknown",
+                null
+              ]
+            },
+            "state_version": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "legs": {
+              "type": "array",
+              "maxItems": 10,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "channel",
+                  "status",
+                  "reason_code"
+                ],
+                "properties": {
+                  "channel": {
+                    "type": "string",
+                    "enum": [
+                      "sms",
+                      "wecom_app",
+                      "wecom_bot",
+                      "email",
+                      "webhook"
+                    ]
+                  },
+                  "status": {
+                    "enum": [
+                      "blocked_approval",
+                      "blocked_dependency",
+                      "blocked_quota",
+                      "ready",
+                      "executing",
+                      "bridging",
+                      "dispatched_sms",
+                      "awaiting_report",
+                      "balance_blocked",
+                      "bridge_commit_unknown",
+                      "accepted_by_provider",
+                      "delivered",
+                      "rejected_safe",
+                      "rejected_policy",
+                      "failed",
+                      "expired",
+                      "cancelled",
+                      "unknown_pending",
+                      "unknown_terminal"
+                    ]
+                  },
+                  "reason_code": {
+                    "enum": [
+                      null,
+                      "FILTERED",
+                      "BLACKLISTED",
+                      "FREQUENCY_LIMIT",
+                      "QUOTA_EXCEEDED",
+                      "POLICY_DENIED",
+                      "POST_CHECK_FAILED",
+                      "DELIVERY_FAILED",
+                      "RESULT_UNKNOWN",
+                      "CANCELLED",
+                      "EXPIRED",
+                      "APPROVAL_REJECTED",
+                      "PROVIDER_NOT_ACCEPTED",
+                      "LOCAL_STALL",
+                      "VERIFIED_RECEIPT",
+                      "PROVIDER_OK",
+                      "PACER_DEFERRED"
+                    ]
+                  }
+                }
+              }
+            },
+            "allowed_action": {
+              "type": "string",
+              "enum": [
+                "LOOKUP_ONLY",
+                "WAIT_HUMAN",
+                "STOP",
+                "STOP_ESCALATE"
+              ]
+            },
+            "retry_after_s": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "deadline_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "remaining_attempts": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3
+            },
+            "next_tool": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "notify_diagnose_order",
+                null
+              ]
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "next_cursor": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 256
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "error_code",
+            "allowed_action",
+            "remaining_attempts",
+            "next_tool"
+          ],
+          "properties": {
+            "error_code": {
+              "enum": [
+                "INVALID_INPUT",
+                "POLICY_DENIED",
+                "UNAVAILABLE",
+                "RESPONSE_BUDGET"
+              ]
+            },
+            "allowed_action": {
+              "const": "STOP"
+            },
+            "remaining_attempts": {
+              "const": 0
+            },
+            "next_tool": {
+              "const": null
+            }
+          }
+        }
+      ]
+    }
+  }
+}

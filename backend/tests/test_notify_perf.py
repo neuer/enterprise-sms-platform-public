@@ -88,9 +88,7 @@ def test_secondary_origin_does_not_copy_business_errors(
 
     seen: list[str] = []
 
-    def rejected(
-        _client: object, method: str, path: str, **kwargs: object
-    ) -> HttpResponse:
+    def rejected(_client: object, method: str, path: str, **kwargs: object) -> HttpResponse:
         seen.append(path)
         key = "untrusted" if len(seen) == 1 else "DEPENDENCY_UNAVAILABLE"
         return HttpResponse(503, {"code": key, "detail": "private"})
@@ -121,13 +119,10 @@ def test_scheduled_pool_respects_unchanged_per_app_caps() -> None:
     totals = Counter(routes)
     assert len(totals) == 15 and set(totals.values()) == {120}
     assert all(
-        name.startswith("app-iam-" if i % 5 == 0 else "app-oa-")
-        for i, name in enumerate(routes)
+        name.startswith("app-iam-" if i % 5 == 0 else "app-oa-") for i, name in enumerate(routes)
     )
     assert "app-iam" not in totals
-    keys = {
-        label: f"mock-{i}" for i, label in enumerate([*totals, "app-iam", "app-oa"])
-    }
+    keys = {label: f"mock-{i}" for i, label in enumerate([*totals, "app-iam", "app-oa"])}
     ScheduledPool.check_keys(keys)
     with pytest.raises(PerformanceFailure):
         ScheduledPool.check_keys({**keys, "app-iam": keys[routes[0]]})

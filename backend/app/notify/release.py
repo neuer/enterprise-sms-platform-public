@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 OLD = "0003_retire_import_test_market"
 NEW = "0004_qingluan_v2_foundation"
-MANIFEST_SHA = "5924cba6073b57436776d4f887ae9c28d84cfd14dc1ca9af91cb4304c2a79c9b"
+MANIFEST_SHA = "d357d7a0b9af3b3a9545294d76181d6390c807bf12edc5da8c3a72f9ba5bcfbe"
 HEAD_QUERY = "SELECT count(*) AS cnt, max(version_num) AS rev FROM public.alembic_version"
 FLAGS = (
     "rest_v2",

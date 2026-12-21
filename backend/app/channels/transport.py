@@ -7,7 +7,11 @@ import ipaddress
 import os
 import re
 import socket
+import ssl
+from contextlib import suppress
 from dataclasses import dataclass, field
+from threading import Lock
+from time import monotonic
 from typing import Literal
 from urllib.parse import urlencode
 
@@ -20,9 +24,11 @@ from app.settings import Settings
 
 WECOM = "qyapi.weixin.qq.com"
 MAX_RESPONSE = 65536
-type Operation = Literal["token", "application"]
-_ROUTES: dict[Operation, tuple[str, str, tuple[str, ...]]] = {
+type WeCom = Literal["token", "application", "robot"]
+type Operation = Literal["token", "application", "robot", "webhook"]
+_ROUTES: dict[WeCom, tuple[str, str, tuple[str, ...]]] = {
     "token": ("GET", "/cgi-bin/gettoken", ("corpid", "corpsecret")),
+    "robot": ("POST", "/cgi-bin/webhook/send", ("key",)),
     "application": ("POST", "/cgi-bin/message/send", ("access_token",)),
 }
 
@@ -47,6 +53,10 @@ class MockWire:
         self.operations.append(operation)
         if self.replies:
             reply = self.replies.pop(0)
+        elif operation == "webhook":
+            reply = MockReply(body=encode({"accepted": True}))
+        elif operation == "robot":
+            reply = MockReply(body=encode({"errcode": 0, "errmsg": "ok"}))
         elif operation == "token":
             reply = MockReply(
                 body=encode(
@@ -179,7 +189,7 @@ async def _direct(settings: Settings, permit: Invocation, request: httpx.Request
 async def exchange(
     settings: Settings,
     permit: Invocation,
-    operation: Operation,
+    operation: WeCom,
     query: dict[str, str],
     body: bytes,
     wire: MockWire | None,
@@ -196,7 +206,7 @@ async def exchange(
         or len(body) > 65536
     ):
         raise PolicyError("invalid request")
-    permit.consume("wecom_app", token=operation == "token")
+    permit.consume("wecom_bot" if operation == "robot" else "wecom_app", token=operation == "token")
     try:
         async with asyncio.timeout(permit.remaining()):
             addresses = wire.addresses if wire is not None else await _resolve(WECOM)
@@ -222,3 +232,107 @@ async def exchange(
             return await _direct(settings, permit, request)
     except (httpx.HTTPError, OSError, TimeoutError, ValueError, RuntimeError):
         raise Unconfirmed() from None
+
+
+async def webhook(
+    settings: Settings,
+    permit: Invocation,
+    aid: int,
+    binding: str,
+    body: bytes,
+    wire: MockWire | None,
+) -> bytes:
+    """只连预登记目标。每次重核整个别名版本和全部地址，禁止客户端传路径或请求头。"""
+    from app.channels.targets import match
+
+    validate_network(settings, wire)
+    approved = match(settings, aid, "webhook", binding=binding)
+    if permit.bucket != "webhook-" + approved.account or not 0 < len(body) <= 65536:
+        raise PolicyError()
+    permit.consume("webhook")
+    host = approved.host
+    try:
+        async with asyncio.timeout(permit.remaining()):
+            answers = wire.addresses if wire is not None else await _resolve(host)
+            pin = vetted_ips(answers)[0]
+            request = httpx.Request(
+                "POST",
+                httpx.URL(scheme="https", host=pin, port=443, path=approved.path),
+                content=body,
+                headers={
+                    "Host": host,
+                    "Accept-Encoding": "identity",
+                    "Connection": "close",
+                    "Content-Type": "application/json",
+                },
+                extensions={"sni_hostname": host},
+            )
+            permit.remaining()
+            if wire is not None:
+                return await _bounded(wire.response("webhook"))
+            return await _direct(settings, permit, request)
+    except PolicyError:
+        raise
+    except (httpx.HTTPError, OSError, TimeoutError, ValueError, RuntimeError):
+        raise Unconfirmed() from None
+
+
+class MailSocket:
+    """记录当前连接，允许监控线程在总截止到达时中断连接和 TLS 握手。"""
+
+    def __init__(self, deadline: float) -> None:
+        self.deadline = deadline
+        self._lock = Lock()
+        self._closed = False
+        self._socket: socket.socket | None = None
+
+    def timeout(self) -> float:
+        delay = self.deadline - monotonic()
+        if not 0 < delay <= 10.0:
+            raise TimeoutError
+        return delay
+
+    def _set(self, sock: socket.socket) -> None:
+        if self._closed:
+            sock.close()
+            raise TimeoutError
+        self._socket = sock
+
+    def secure(self, sock: socket.socket, ctx: ssl.SSLContext, name: str) -> ssl.SSLSocket:
+        """先登记 TLS 对象再握手。CA 或名称校验未启用时立即关闭。"""
+        with self._lock:
+            self._set(sock)
+            if not ctx.check_hostname or ctx.verify_mode != ssl.CERT_REQUIRED:
+                raise PolicyError()
+            channel = ctx.wrap_socket(sock, server_hostname=name, do_handshake_on_connect=False)
+            self._set(channel)
+        channel.settimeout(self.timeout())
+        channel.do_handshake()
+        channel.settimeout(self.timeout())
+        return channel
+
+    def connect(self, name: str) -> ssl.SSLSocket:
+        """只接受部署文件中的 TLS Relay。开发与测试进程在 DNS 解析之前拦截。"""
+        from app.settings import get_settings
+
+        validate_network(get_settings(), None)
+        self.timeout()
+        rows = socket.getaddrinfo(name, 465, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
+        target = vetted_ips(tuple(str(r[4][0]) for r in rows))[0]
+        family = socket.AF_INET6 if ":" in target else socket.AF_INET
+        raw = socket.socket(family, socket.SOCK_STREAM)
+        with self._lock:
+            self._set(raw)
+        raw.settimeout(self.timeout())
+        raw.connect((target, 465))
+        return self.secure(raw, ssl.create_default_context(), name)
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            active, self._socket = self._socket, None
+        if active is not None:
+            with suppress(OSError):
+                active.shutdown(socket.SHUT_RDWR)
+            with suppress(OSError):
+                active.close()

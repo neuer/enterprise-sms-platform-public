@@ -23,9 +23,7 @@ from app.request_credentials import connection_credentials
 # 不得 import raw_spill（raw_spill → crypto → settings 会成环）。
 RAW_SPILL_RECOVERY_CAPTURE_BYTES = 64 * 1024 * 1024
 RAW_SPILL_INTERNAL_FRAME_SIZE = 64 * 1024
-RAW_SPILL_MAX_INTERNAL_FRAMES = (
-    RAW_SPILL_RECOVERY_CAPTURE_BYTES // RAW_SPILL_INTERNAL_FRAME_SIZE
-)
+RAW_SPILL_MAX_INTERNAL_FRAMES = RAW_SPILL_RECOVERY_CAPTURE_BYTES // RAW_SPILL_INTERNAL_FRAME_SIZE
 RAW_SPILL_DATA_FRAME_OVERHEAD_BYTES = 36
 RAW_SPILL_STREAM_HEADER_BUDGET_BYTES = 256
 RAW_SPILL_CONTROL_FRAME_COUNT = 2
@@ -37,9 +35,7 @@ RAW_SPILL_CAPTURE_OVERHEAD_BYTES = (
     + RAW_SPILL_CONTROL_FRAME_COUNT * RAW_SPILL_CONTROL_FRAME_BUDGET_BYTES
     + RAW_SPILL_DIRECTORY_METADATA_BYTES
 )
-RAW_SPILL_MIN_TOTAL_BYTES = (
-    RAW_SPILL_RECOVERY_CAPTURE_BYTES + RAW_SPILL_CAPTURE_OVERHEAD_BYTES
-)
+RAW_SPILL_MIN_TOTAL_BYTES = RAW_SPILL_RECOVERY_CAPTURE_BYTES + RAW_SPILL_CAPTURE_OVERHEAD_BYTES
 # 与 deploy/docker-compose.yml worker-realtime mem_limit: 768m、-c 2 对齐。
 WORKER_RSS_LIMIT_BYTES_DEFAULT = 768 * 1024 * 1024
 RAW_SPILL_RECOVER_CONCURRENCY_DEFAULT = 2
@@ -61,7 +57,6 @@ def _require_readable_file(path: Path, label: str) -> None:
             pass
     except OSError as exc:
         raise ValueError(f"{label} must be a readable CA file") from exc
-
 
 
 DatabaseRole = Literal[
@@ -174,6 +169,9 @@ class Settings(BaseSettings):
     db_background_statement_timeout_ms: int = 30_000
     notify_flags: dict[str, StrictBool] = Field(default_factory=disabled_flags)
     notify_approved_flags: frozenset[str] = frozenset()
+    notify_channel_targets: str = Field(default="[]", max_length=32768, repr=False)
+    notify_mcp_hosts: str = Field(default="", max_length=2048)
+    notify_mcp_origins: str = Field(default="", max_length=4096)
     readiness_timeout_seconds: float = 2.0
     readiness_queue_timeout_seconds: float = 0.1
     readiness_max_concurrency: int = 2
@@ -203,22 +201,14 @@ class Settings(BaseSettings):
     data_hmac_key_file: Path = Path("/run/secrets/data_hmac_key")
     api_key_pepper_key_file: Path = Path("/run/secrets/api_key_pepper_key")
     audit_context_key_file: Path = Path("/run/secrets/audit_context_key")
-    audit_system_api_context_key_file: Path = Path(
-        "/run/secrets/audit_system_api_context_key"
-    )
+    audit_system_api_context_key_file: Path = Path("/run/secrets/audit_system_api_context_key")
     audit_system_realtime_context_key_file: Path = Path(
         "/run/secrets/audit_system_realtime_context_key"
     )
-    audit_system_bulk_context_key_file: Path = Path(
-        "/run/secrets/audit_system_bulk_context_key"
-    )
+    audit_system_bulk_context_key_file: Path = Path("/run/secrets/audit_system_bulk_context_key")
     audit_producer_domain: Literal["api", "realtime", "bulk"] | None = None
-    alert_credential_public_key_file: Path = Path(
-        "/run/secrets/alert_credential_public_key"
-    )
-    alert_credential_private_key_file: Path = Path(
-        "/run/secrets/alert_credential_private_key"
-    )
+    alert_credential_public_key_file: Path = Path("/run/secrets/alert_credential_public_key")
+    alert_credential_private_key_file: Path = Path("/run/secrets/alert_credential_private_key")
     jwt_secret_file: Path = Path("/run/secrets/jwt_secret")
     jwt_accept_legacy: bool = False
     auth_session_policy_refresh_interval_s: float = 5.0
@@ -371,9 +361,9 @@ class Settings(BaseSettings):
         """配额、频控、幂等、业务锁与重建投影专用 Redis。"""
 
         return self._redis_url(
-            username={
-                "channel": "channel_ctrl", "channel-loader": "channel_loader"
-            }.get(self.sms_component, "sms_control"),
+            username={"channel": "channel_ctrl", "channel-loader": "channel_loader"}.get(
+                self.sms_component, "sms_control"
+            ),
             host=self.redis_control_host,
             port=self.redis_control_port,
             database=self.redis_control_db,
@@ -416,10 +406,7 @@ class Settings(BaseSettings):
         if not self.is_production:
             return url
         ca_file = quote(str(self.redis_ca_bundle_file), safe="")
-        return (
-            f"{url}?ssl_ca_certs={ca_file}"
-            "&ssl_cert_reqs=required&ssl_check_hostname=true"
-        )
+        return f"{url}?ssl_ca_certs={ca_file}&ssl_cert_reqs=required&ssl_check_hostname=true"
 
     def credential(self, name: str) -> str:
         """按白名单名称读取运行凭据，不接受任意文件路径。"""
@@ -475,8 +462,7 @@ class Settings(BaseSettings):
         except ValueError as exc:
             raise ValueError("METRICS_ALLOWED_CIDRS contains an invalid network") from exc
         if any(
-            network.prefixlen == 0
-            or not (network.is_private or network.is_loopback)
+            network.prefixlen == 0 or not (network.is_private or network.is_loopback)
             for network in networks
         ):
             raise ValueError("METRICS_ALLOWED_CIDRS must be private or loopback")
@@ -508,9 +494,7 @@ class Settings(BaseSettings):
             return ()
         try:
             networks = tuple(
-                ip_network(item.strip(), strict=False)
-                for item in raw.split(",")
-                if item.strip()
+                ip_network(item.strip(), strict=False) for item in raw.split(",") if item.strip()
             )
         except ValueError as exc:
             raise ValueError("CALLBACK_EGRESS_ALLOWED_CIDRS contains an invalid network") from exc
@@ -571,7 +555,6 @@ class Settings(BaseSettings):
                     raise ValueError("LDAP_ALLOWED_HOSTS contains an invalid port")
         return hosts
 
-
     def _validate_runtime_mode(self) -> None:
         """生产禁止 DEBUG/Mock/通配主机；开发测试必须显式启用 Mock。"""
 
@@ -587,9 +570,7 @@ class Settings(BaseSettings):
                     "production requires DEBUG=0, AUTH_MOCK=0, VENDOR_MOCK=0 and CHANNEL_MOCK=0"
                 )
             if self.redis_ha_mode not in {"isolated-standalone", "managed"}:
-                raise ValueError(
-                    "production requires REDIS_HA_MODE=managed or isolated-standalone"
-                )
+                raise ValueError("production requires REDIS_HA_MODE=managed or isolated-standalone")
             if self.jwt_accept_legacy:
                 raise ValueError("production forbids JWT_ACCEPT_LEGACY")
             hosts = [item.strip() for item in self.trusted_hosts.split(",") if item.strip()]
@@ -597,9 +578,7 @@ class Settings(BaseSettings):
                 raise ValueError("production forbids TRUSTED_HOSTS=*")
         else:
             if not self.debug or not self.auth_mock:
-                raise ValueError(
-                    "development/test requires DEBUG=1 and AUTH_MOCK=1"
-                )
+                raise ValueError("development/test requires DEBUG=1 and AUTH_MOCK=1")
             if not self.vendor_mock:
                 raise ValueError("development/test requires VENDOR_MOCK=1")
             if not self.channel_mock:
@@ -617,9 +596,7 @@ class Settings(BaseSettings):
             if self.sms_component not in {"channel", "channel-loader"}:
                 _require_readable_file(self.ldap_ca_certs_file, "LDAP_CA_CERTS_FILE")
             _require_readable_file(self.redis_ca_bundle_file, "REDIS_CA_CERTS_FILE")
-        if (self.callback_mtls_cert_file is None) != (
-            self.callback_mtls_key_file is None
-        ):
+        if (self.callback_mtls_cert_file is None) != (self.callback_mtls_key_file is None):
             raise ValueError(
                 "CALLBACK_MTLS_CERT_FILE and CALLBACK_MTLS_KEY_FILE must be configured together"
             )
@@ -676,32 +653,30 @@ class Settings(BaseSettings):
             self.redis_control_password_file,
         )
         if any(
-            re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", host.casefold())
-            is None
+            re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", host.casefold()) is None
             for host in redis_hosts
         ):
             raise ValueError("Redis hosts must be DNS names without credentials")
         if any(not 1 <= value <= 65_535 for value in redis_ports):
             raise ValueError("Redis ports must be between 1 and 65535")
         redis_endpoints = {
-            (host.casefold(), port)
-            for host, port in zip(redis_hosts, redis_ports, strict=True)
+            (host.casefold(), port) for host, port in zip(redis_hosts, redis_ports, strict=True)
         }
         if len(redis_endpoints) != 3:
             raise ValueError("Redis broker, auth and control endpoints must be distinct")
-        if self.is_production and self.redis_ha_mode == "managed" and any(
-            host.casefold() in {"redis", "redis-auth", "redis-control", "localhost"}
-            for host in redis_hosts
-        ):
-            raise ValueError(
-                "managed Redis endpoints must be explicit external service names"
+        if (
+            self.is_production
+            and self.redis_ha_mode == "managed"
+            and any(
+                host.casefold() in {"redis", "redis-auth", "redis-control", "localhost"}
+                for host in redis_hosts
             )
+        ):
+            raise ValueError("managed Redis endpoints must be explicit external service names")
         if any(not 0 <= value <= 15 for value in redis_databases):
             raise ValueError("Redis database numbers must be between 0 and 15")
         if len({path.resolve(strict=False) for path in redis_password_files}) != 3:
-            raise ValueError(
-                "Redis broker, auth and control credential files must be distinct"
-            )
+            raise ValueError("Redis broker, auth and control credential files must be distinct")
 
     def _validate_database_pools(self) -> None:
         """各组件连接池、溢出、超时与语句超时必须在部署上界内。"""
@@ -744,9 +719,7 @@ class Settings(BaseSettings):
         if not 0.1 <= self.readiness_timeout_seconds <= 10:
             raise ValueError("READINESS_TIMEOUT_SECONDS must be between 0.1 and 10")
         if not 0.01 <= self.readiness_queue_timeout_seconds <= 1:
-            raise ValueError(
-                "READINESS_QUEUE_TIMEOUT_SECONDS must be between 0.01 and 1"
-            )
+            raise ValueError("READINESS_QUEUE_TIMEOUT_SECONDS must be between 0.01 and 1")
         if not 1 <= self.readiness_max_concurrency <= 8:
             raise ValueError("READINESS_MAX_CONCURRENCY must be between 1 and 8")
         if not 3 <= self.readiness_future_months <= 24:
@@ -754,9 +727,7 @@ class Settings(BaseSettings):
         if not self.metrics_allowed_networks:
             raise ValueError("METRICS_ALLOWED_CIDRS must contain at least one network")
         if not 0.1 <= self.metrics_collection_timeout_seconds <= 10:
-            raise ValueError(
-                "METRICS_COLLECTION_TIMEOUT_SECONDS must be between 0.1 and 10"
-            )
+            raise ValueError("METRICS_COLLECTION_TIMEOUT_SECONDS must be between 0.1 and 10")
         if not 1 <= self.metrics_snapshot_ttl_seconds <= 60:
             raise ValueError("METRICS_SNAPSHOT_TTL_SECONDS must be between 1 and 60")
 
@@ -764,21 +735,12 @@ class Settings(BaseSettings):
         """会话策略刷新间隔必须小于最大陈旧期，保证撤销能及时生效。"""
 
         if not 0.1 <= self.auth_session_policy_refresh_interval_s <= 60:
-            raise ValueError(
-                "AUTH_SESSION_POLICY_REFRESH_INTERVAL_S must be between 0.1 and 60"
-            )
+            raise ValueError("AUTH_SESSION_POLICY_REFRESH_INTERVAL_S must be between 0.1 and 60")
         if not 1 <= self.auth_session_policy_max_staleness_s <= 120:
-            raise ValueError(
-                "AUTH_SESSION_POLICY_MAX_STALENESS_S must be between 1 and 120"
-            )
+            raise ValueError("AUTH_SESSION_POLICY_MAX_STALENESS_S must be between 1 and 120")
         if not 0.1 <= self.auth_session_policy_reconcile_timeout_s <= 10:
-            raise ValueError(
-                "AUTH_SESSION_POLICY_RECONCILE_TIMEOUT_S must be between 0.1 and 10"
-            )
-        if (
-            self.auth_session_policy_refresh_interval_s
-            >= self.auth_session_policy_max_staleness_s
-        ):
+            raise ValueError("AUTH_SESSION_POLICY_RECONCILE_TIMEOUT_S must be between 0.1 and 10")
+        if self.auth_session_policy_refresh_interval_s >= self.auth_session_policy_max_staleness_s:
             raise ValueError(
                 "AUTH_SESSION_POLICY_REFRESH_INTERVAL_S must be less than "
                 "AUTH_SESSION_POLICY_MAX_STALENESS_S"
@@ -819,9 +781,7 @@ class Settings(BaseSettings):
                 "RAW_SPILL_RECOVER_MAX_FILES must be between 1 and RAW_SPILL_MAX_PENDING_FILES"
             )
         if not (
-            1024
-            <= self.raw_spill_recover_max_plaintext_bytes
-            <= self.raw_spill_max_total_bytes
+            1024 <= self.raw_spill_recover_max_plaintext_bytes <= self.raw_spill_max_total_bytes
         ):
             raise ValueError(
                 "RAW_SPILL_RECOVER_MAX_PLAINTEXT_BYTES must be between 1KiB "
@@ -836,9 +796,7 @@ class Settings(BaseSettings):
         if not 0.1 <= self.raw_spill_reclaim_max_seconds <= 15:
             raise ValueError("RAW_SPILL_RECLAIM_MAX_SECONDS must be between 0.1 and 15")
         if not 768 <= self.raw_spill_reclaim_max_header_bytes <= 1024 * 1024:
-            raise ValueError(
-                "RAW_SPILL_RECLAIM_MAX_HEADER_BYTES must be between 768 and 1MiB"
-            )
+            raise ValueError("RAW_SPILL_RECLAIM_MAX_HEADER_BYTES must be between 768 and 1MiB")
         if not 1 <= self.raw_spill_max_cipherq_files <= 4096:
             raise ValueError("RAW_SPILL_MAX_CIPHERQ_FILES must be between 1 and 4096")
         if not RAW_SPILL_MIN_TOTAL_BYTES <= self.raw_spill_max_cipherq_bytes <= max_spill_bytes:
@@ -891,8 +849,7 @@ def reject_unknown_runtime_environment(environ: Mapping[str, str]) -> None:
     unknown = sorted(
         name
         for name in environ
-        if (name in exact_names or name.startswith(protected_prefixes))
-        and name not in allowed
+        if (name in exact_names or name.startswith(protected_prefixes)) and name not in allowed
     )
     if unknown:
         joined = ", ".join(unknown)

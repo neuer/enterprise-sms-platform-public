@@ -8,7 +8,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from app.core.auth.notify import Kind, Scope
-from app.core.sensitive_text import PHONE_IN_TEXT
+from app.core.sensitive_text import PHONE_IN_METADATA, PHONE_IN_TEXT
 from app.notify.plan import decode, encode
 
 Id = Annotated[int, Field(ge=1, le=9007199254740991)]
@@ -170,6 +170,10 @@ class Variable(Strict):
 
     @model_validator(mode="after")
     def check(self) -> Self:
+        if PHONE_IN_METADATA.search(self.name) or self.name.lower().startswith(
+            ("ql2_svc_", "ql2_agt_")
+        ):
+            raise ValueError("unsafe variable name")
         if bool(self.choices) != (self.source == "closed_enum") or len(self.choices) != len(
             set(self.choices)
         ):
@@ -196,15 +200,32 @@ class DisableTemplate(TemplateKey):
     op: Literal["template.disable"]
 
 
+class Alias(Strict):
+    alias_id: Name
+    alias_version: Version
+    account: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")
+
+    @model_validator(mode="after")
+    def safe(self) -> Self:
+        if PHONE_IN_METADATA.search(self.alias_id) or PHONE_IN_METADATA.search(self.account):
+            raise ValueError("unsafe alias")
+        return self
+
+
 class Template(TemplateKey):
     op: Literal["template.create"]
     category: Category
     sign_id: Id | None = None
     source: str | None = Field(default=None, min_length=1, max_length=500, repr=False)
+    aliases: list[Alias] = Field(default_factory=list, max_length=100)
     variables: list[Variable] = Field(default_factory=list, max_length=16)
 
     @model_validator(mode="after")
     def check(self) -> Self:
+        if (self.channel in ("wecom_bot", "webhook")) != bool(self.aliases) or len(
+            {a.alias_id for a in self.aliases}
+        ) != len(self.aliases):
+            raise ValueError("alias requires registered provider")
         if (self.channel == "sms") != (self.source is None) or (self.channel == "sms") != (
             self.sign_id is not None
         ):

@@ -167,3 +167,13 @@ def test_migration_cleanup_requires_container_id_and_random_label(
         with pytest.raises(RuntimeError, match="ownership"):
             check_migration.remove_owned("temporary", expected)
         assert len(calls) == 1 and calls[0][1] == "inspect"
+
+
+def test_first_boot_waits_for_final_postgres_tcp_listener() -> None:
+    """初始化临时库只开放 Unix socket，角色配置和回归都要等待最终 TCP 监听。"""
+    services = yaml.safe_load((ROOT / "deploy/docker-compose.yml").read_text())["services"]
+    assert services["db-role-provision"]["depends_on"]["postgres"]["condition"] == "service_healthy"
+    probe = services["postgres"]["healthcheck"]["test"]
+    assert probe[0] == "CMD-SHELL" and "pg_isready -h 127.0.0.1 " in probe[1]
+    recovery = (ROOT / "scripts/verify_vendor_postgres_recovery.sh").read_text()
+    assert 'docker exec "$container" pg_isready -h 127.0.0.1 ' in recovery

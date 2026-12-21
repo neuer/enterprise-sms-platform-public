@@ -4242,6 +4242,25 @@ components:
       title: NotifyContent
     NotifyCoordinates:
       properties:
+        webhook:
+          anyOf:
+          - type: string
+            pattern: ^[a-zA-Z][a-zA-Z0-9_]{0,31}$
+          - type: 'null'
+          title: Webhook
+        email:
+          anyOf:
+          - type: string
+            maxLength: 320
+            minLength: 3
+          - type: 'null'
+          title: Email
+        wecom_bot:
+          anyOf:
+          - type: string
+            pattern: ^[a-zA-Z][a-zA-Z0-9_]{0,31}$
+          - type: 'null'
+          title: Wecom Bot
         sms:
           anyOf:
           - type: string
@@ -4360,6 +4379,47 @@ components:
       - items
       - truncated
       title: NotifyGrants
+    NotifyHost:
+      properties:
+        mode:
+          type: string
+          const: host_intent_token
+          title: Mode
+        intent_token:
+          type: string
+          maxLength: 8192
+          minLength: 16
+          title: Intent Token
+          writeOnly: true
+      additionalProperties: false
+      type: object
+      required:
+      - mode
+      - intent_token
+      title: NotifyHost
+    NotifyInline:
+      properties:
+        kind:
+          type: string
+          const: inline_ast
+          title: Kind
+        subject:
+          type: string
+          maxLength: 128
+          pattern: ^[^\r\n\x00]*$
+          title: Subject
+        inline_markdown:
+          type: string
+          maxLength: 8192
+          minLength: 1
+          title: Inline Markdown
+      additionalProperties: false
+      type: object
+      required:
+      - kind
+      - subject
+      - inline_markdown
+      title: NotifyInline
     NotifyLegSummary:
       properties:
         leg_ordinal:
@@ -4378,10 +4438,43 @@ components:
       - channel
       - status
       title: NotifyLegSummary
+    NotifyMixed:
+      properties:
+        kind:
+          type: string
+          const: mixed
+          title: Kind
+        primary:
+          oneOf:
+          - $ref: '#/components/schemas/NotifyContent'
+          - $ref: '#/components/schemas/NotifyInline'
+          title: Primary
+          discriminator:
+            propertyName: kind
+            mapping:
+              inline_ast: '#/components/schemas/NotifyInline'
+              template: '#/components/schemas/NotifyContent'
+        sms:
+          $ref: '#/components/schemas/NotifyContent'
+      additionalProperties: false
+      type: object
+      required:
+      - kind
+      - primary
+      - sms
+      title: NotifyMixed
     NotifyPreview:
       properties:
         auth_envelope:
-          $ref: '#/components/schemas/NotifyService'
+          oneOf:
+          - $ref: '#/components/schemas/NotifyService'
+          - $ref: '#/components/schemas/NotifyHost'
+          title: Auth Envelope
+          discriminator:
+            propertyName: mode
+            mapping:
+              host_intent_token: '#/components/schemas/NotifyHost'
+              service_direct: '#/components/schemas/NotifyService'
         incident_ref:
           anyOf:
           - type: string
@@ -4403,7 +4496,17 @@ components:
         strategy:
           $ref: '#/components/schemas/NotifyStrategy'
         content_spec:
-          $ref: '#/components/schemas/NotifyContent'
+          oneOf:
+          - $ref: '#/components/schemas/NotifyContent'
+          - $ref: '#/components/schemas/NotifyInline'
+          - $ref: '#/components/schemas/NotifyMixed'
+          title: Content Spec
+          discriminator:
+            propertyName: kind
+            mapping:
+              inline_ast: '#/components/schemas/NotifyInline'
+              mixed: '#/components/schemas/NotifyMixed'
+              template: '#/components/schemas/NotifyContent'
         expires_at:
           type: string
           maxLength: 32
@@ -4607,7 +4710,15 @@ components:
     NotifySend:
       properties:
         auth_envelope:
-          $ref: '#/components/schemas/NotifyService'
+          oneOf:
+          - $ref: '#/components/schemas/NotifyService'
+          - $ref: '#/components/schemas/NotifyHost'
+          title: Auth Envelope
+          discriminator:
+            propertyName: mode
+            mapping:
+              host_intent_token: '#/components/schemas/NotifyHost'
+              service_direct: '#/components/schemas/NotifyService'
         incident_ref:
           anyOf:
           - type: string
@@ -4629,7 +4740,17 @@ components:
         strategy:
           $ref: '#/components/schemas/NotifyStrategy'
         content_spec:
-          $ref: '#/components/schemas/NotifyContent'
+          oneOf:
+          - $ref: '#/components/schemas/NotifyContent'
+          - $ref: '#/components/schemas/NotifyInline'
+          - $ref: '#/components/schemas/NotifyMixed'
+          title: Content Spec
+          discriminator:
+            propertyName: kind
+            mapping:
+              inline_ast: '#/components/schemas/NotifyInline'
+              mixed: '#/components/schemas/NotifyMixed'
+              template: '#/components/schemas/NotifyContent'
         expires_at:
           type: string
           maxLength: 32
@@ -4671,7 +4792,7 @@ components:
           items:
             $ref: '#/components/schemas/NotifyTarget'
           type: array
-          maxItems: 1
+          maxItems: 20
           minItems: 1
           title: Service Targets
       additionalProperties: false
@@ -4685,16 +4806,21 @@ components:
       properties:
         mode:
           type: string
-          const: single
+          enum:
+          - single
+          - parallel
           title: Mode
         ordered_channels:
           items:
             type: string
             enum:
             - wecom_app
+            - wecom_bot
+            - email
+            - webhook
             - sms
           type: array
-          maxItems: 1
+          maxItems: 3
           minItems: 1
           title: Ordered Channels
         allow_sms:

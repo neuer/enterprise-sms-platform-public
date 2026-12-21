@@ -12,6 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.types import ASGIApp
 
 from app.api.admin import router as admin_router
 from app.api.admin_step_up import router as admin_step_up_router
@@ -275,4 +276,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return application
 
 
+def wrap_fastapi_with_exact_mcp(application: FastAPI) -> ASGIApp:
+    """保留应用工厂和 lifespan，仅在授权部署中加载独立协议入口。"""
+    settings: Settings = application.state.settings
+    if not settings.notify_flags["mcp"] or settings.is_production:
+        return application
+    from app.mcp.transport import gateway_for
+
+    return gateway_for(application, settings, application.state.notify_slots)
+
+
 app = create_app()
+gateway = wrap_fastapi_with_exact_mcp(app)

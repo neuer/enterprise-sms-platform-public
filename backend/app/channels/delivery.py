@@ -13,7 +13,7 @@ from uuid import UUID
 
 from sqlalchemy import text
 
-from app.channels import pacer, wecom
+from app.channels import bot, mail_supervisor, pacer, targets, webhook, wecom
 from app.channels.invocation import (
     UNKNOWN,
     ChannelName,
@@ -23,7 +23,7 @@ from app.channels.invocation import (
     open_target,
 )
 from app.channels.reference import Reference
-from app.channels.transport import MockWire
+from app.channels.transport import MockWire as MockWire
 from app.core.correlation import correlation_scope
 from app.core.runtime_resources import ManagedAsyncEngine, database_engine, redis_client
 from app.settings import Settings
@@ -143,7 +143,23 @@ class Delivery:
         except PolicyError:
             return wecom.POST_CHECK
         try:
+            if permit.channel == "email":
+                return mail_supervisor.deliver(self.settings, permit, material, self.wire)
             async with asyncio.timeout(permit.remaining()):
+                if permit.channel == "webhook":
+                    return await webhook.deliver(
+                        self.settings, permit, material, self.wire, int(str(ticket.raw["app_id"]))
+                    )
+                if permit.channel == "wecom_bot":
+                    if len(material.target) == 64:
+                        record = targets.match(
+                            self.settings,
+                            int(str(ticket.raw["app_id"])),
+                            "wecom_bot",
+                            binding=material.target,
+                        )
+                        material = type(material)(record.account, material.rendered)
+                    return await bot.deliver(self.settings, permit, material, self.wire)
                 if permit.channel == "wecom_app":
                     return await wecom.deliver(self.settings, permit, material, self.wire)
                 return wecom.POST_CHECK

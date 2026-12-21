@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from uuid import uuid4
 
 import pytest
@@ -25,7 +26,8 @@ pytestmark = [SECURITY_SESSION_POSTGRES_MARK, pytest.mark.asyncio]
 
 async def test_from_empty(lab: Lab) -> None:
     subject = await lab.auth()
-    assert subject == await lab.auth(mcp=True)
+    assert subject.protocol == "rest"
+    assert await lab.auth(mcp=True) == replace(subject, protocol="mcp")
     assert subject.app.app_id == lab.aid and subject.kind == "standard_service"
     async with notify_pool("accept").begin() as db:
         await lock_subject(db, subject, "send")

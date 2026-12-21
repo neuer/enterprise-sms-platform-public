@@ -97,6 +97,7 @@ async def admit(
     *,
     leg_id: UUID | None = None,
     channel: str = "wecom_app",
+    other: tuple[tuple[str, int], ...] = (),
 ) -> datetime:
     """受理在幂等认领之后加锁。预览只读。容量、时间或游标不满足一律拒绝。"""
     keys = (("global", "all"), ("app", str(app_id).zfill(20)), ("bucket", bucket))
@@ -118,6 +119,12 @@ async def admit(
     starts = []
     dimensions = ((row.n, row.size), (row.an, row.ab), (row.bn, row.bb))
     for (kind, ident), (n, volume) in zip(keys, dimensions, strict=True):
+        if other:
+            if leg_id is not None:
+                raise ValueError("preview only")
+            extras = [v for k, v in other if kind != "bucket" or k == bucket]
+            n += len(extras)
+            volume += sum(extras)
         count, slot, start = position(row.ms, cool, row.busy, n, 1, lane, row.streak, channel)
         if not within(kind, count, volume + size):
             raise busy()
