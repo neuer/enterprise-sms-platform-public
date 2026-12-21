@@ -146,3 +146,27 @@ def to_vendor_template(content: str, var_specs: Sequence[VarSpecInput]) -> str:
         lambda match: f"{{s{max_lengths[int(match.group(1))]}}}",
         content,
     )
+
+
+def otp_slot(variables: Mapping[str, str]) -> str:
+    """验证码采用独占的具名变量，禁止宽字符、空白、分隔符和多个实参。"""
+    code = variables.get("otp_code")
+    if (
+        set(variables) != {"otp_code"}
+        or not isinstance(code, str)
+        or not re.fullmatch(r"[0-9]{4,8}", code)
+    ):
+        raise _mismatch("验证码槽位无效")
+    return code
+
+
+def render_otp_slots(content: str, var_specs: Sequence[VarSpecInput], code: str) -> tuple[str, str]:
+    """保留原始发送副本，展示副本直接在唯一的变量位置填入等长掩码。"""
+    otp_slot({"otp_code": code})
+    if PLATFORM_PLACEHOLDER.findall(content) != ["1"]:
+        raise _mismatch("验证码模板必须只出现一次变量")
+    original = render_template(content, var_specs, [code])
+    display = render_template(content, var_specs, ["*" * len(code)])
+    if code in display:
+        raise _mismatch("模板静态文本与验证码重复")
+    return original, display

@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.notify.bridge import Bridge
 from app.services.category import SEND_CATEGORIES
 from app.services.quota import QuotaExceeded
 from app.services.usage_ledger.common import (
@@ -108,6 +109,7 @@ class UsageLedgerService(UsageFrequencyMixin, UsageReleaseMixin):
         category: str,
         now: datetime | None = None,
         subject_kind: str = "api_app",
+        bridge: Bridge | None = None,
     ) -> UsageReservation:
         current = now or self.clock()
         await self.ensure_ready(current)
@@ -127,6 +129,17 @@ class UsageLedgerService(UsageFrequencyMixin, UsageReleaseMixin):
         for _ in range(2):
             reservation_id = uuid4()
             async with engine.begin() as connection:
+                if bridge is not None:
+                    if type(bridge) is not Bridge or subject_kind != "api_app":
+                        raise UsageReservationConflict("invalid bridge reservation")
+                    await bridge.check_reservation(
+                        connection,
+                        app_id=app_id,
+                        request_key=request_key,
+                        day=usage_date,
+                        dept=dept,
+                        category=category,
+                    )
                 result = await connection.execute(
                     text(
                         """
@@ -166,6 +179,9 @@ class UsageLedgerService(UsageFrequencyMixin, UsageReleaseMixin):
                     raise UsageReservationConflict("usage reservation contract changed")
                 persisted_id = UUID(str(row["id"]))
                 reused = persisted_id != reservation_id
+                if bridge is not None and row["state"] != "reserved":
+                    # 桥接不沿用旧 uncertain 自动冲回与新建循环。
+                    raise UsageReservationConflict("bridge reservation requires reconciliation")
                 reused_uncertain = reused and str(row["state"]) == "uncertain"
             if not reused_uncertain:
                 return UsageReservation(

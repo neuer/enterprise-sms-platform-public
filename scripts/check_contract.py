@@ -123,9 +123,10 @@ def active_notification_app() -> Any:
     base = load_symbol("app.main:get_settings")()
     flags = load_symbol("app.notify.release:disabled_flags")()
     flags["rest_v2"] = True
+    flags["approval"] = True
     settings = base.model_copy(update={
         "notify_flags": flags,
-        "notify_approved_flags": frozenset({"rest_v2"}),
+        "notify_approved_flags": frozenset({"rest_v2","approval"}),
     })
     return create_app(settings)
 

@@ -9,10 +9,26 @@ type TagEffect = "plain" | "dark"
 const props = defineProps<{ status: string; label?: string }>()
 
 const infoStates = new Set(["queued", "sending"])
-const dangerStates = new Set(["failed", "rejected", "cancelled", "expired", "dead", "unknown"])
+const dangerStates = new Set([
+  "rejected_policy",
+  "rejected_safe",
+  "failed",
+  "rejected",
+  "cancelled",
+  "expired",
+  "dead",
+  "unknown",
+])
 const warningStates = new Set(["pending", "pending_approval", "scheduled", "split_capacity_blocked"])
 const successStates = new Set(["completed", "delivered", "approved"])
-const interventionStates = new Set(["uncertain", "unknown_terminal", "completed_unknown", "balance_blocked"])
+const interventionStates = new Set([
+  "unknown_pending",
+  "bridge_commit_unknown",
+  "uncertain",
+  "unknown_terminal",
+  "completed_unknown",
+  "balance_blocked",
+])
 
 const presentation = computed<{ type: TagType; effect: TagEffect }>(() => {
   if (interventionStates.has(props.status)) return { type: "danger", effect: "dark" }

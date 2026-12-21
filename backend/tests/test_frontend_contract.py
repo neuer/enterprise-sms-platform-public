@@ -44,6 +44,7 @@ def test_qingluan_is_the_only_root_spa() -> None:
         "/audit",
         "/send",
         "/approvals",
+        "/notify-orders",
         "/replies",
         "/batches",
         "/messages",
@@ -56,6 +57,9 @@ def test_qingluan_is_the_only_root_spa() -> None:
         "/sensitive-words",
         "/:pathMatch(.*)*",
     }
+    notification = router.split('path: "/notify-orders",', 1)[1].split("path:", 1)[0]
+    assert 'import("../views/NotifyOrdersView.vue")' in notification
+    assert 'roles: ["operator", "approver", "admin"]' in notification
     assert '{ path: "/:pathMatch(.*)*", redirect: "/dashboard" }' in router
 
 

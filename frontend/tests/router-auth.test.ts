@@ -105,6 +105,7 @@ describe("认证路由判定", () => {
 
     expect(routes["/change-password"].passwordChange).toBeUndefined()
     expect(routes["/send"].roles).toEqual(["operator", "admin"])
+    expect(routes["/notify-orders"].roles).toEqual(["operator", "approver", "admin"])
     expect(routes["/approvals"].roles).toEqual(["approver", "admin"])
     expect(routes["/templates"].roles).toEqual(["operator", "approver", "admin"])
     expect(routes["/signs"].roles).toEqual(["operator", "approver", "admin"])
@@ -133,6 +134,7 @@ describe("认证路由判定", () => {
         group: "治理",
         items: [
           { label: "审批中心", path: "/approvals", marker: "审", roles: ["approver", "admin"] },
+          { label: "通知追踪", path: "/notify-orders", marker: "通", roles: ["operator", "approver", "admin"] },
           { label: "批次列表", path: "/batches", marker: "批", roles: undefined },
           { label: "号码搜索", path: "/messages", marker: "迹", roles: undefined },
           { label: "上行回复", path: "/replies", marker: "回", roles: undefined },

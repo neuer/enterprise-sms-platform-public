@@ -16,13 +16,13 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.core.auth.notify import Subject, denied, lock_subject
 from app.core.sensitive_text import PHONE_IN_METADATA
 from app.notify.envelope import mounted_key
-from app.notify.material import template_context
-from app.notify.plan import digest, encode, plan_digest, require_mode
+from app.notify.plan import encode, plan_digest, require_mode
 from app.services.category import CategoryNotAllowed, notification_weight
-from app.services.crypto import KEY_VERSION_BYTES, get_crypto_service
 from app.services.notify.config import Variable
 from app.services.notify.contracts import NotifyPreview, invalid
+from app.services.notify.sms_material import SmsInput, check_budget, open_grant, render_sms
 from app.services.template import VarSpec, render_template
+from app.settings import Settings, get_settings
 
 _BINDING = Path("/run/secrets/notify_plan_binding_key")
 _PUBLIC = Path("/run/secrets/channel_endpoint_public_key")
@@ -40,6 +40,13 @@ class Prepared:
     ref: str
     bucket: str
     payload: bytes = field(repr=False)
+    sms: SmsInput | None = field(default=None, repr=False)
+
+    pending: bool = False
+
+    @property
+    def deadline(self) -> datetime:
+        return self.sms.otp_deadline if self.sms and self.sms.otp_deadline else self.expires
 
 
 def endpoint_key() -> X25519PublicKey:
@@ -51,16 +58,32 @@ def commitment(key: bytes, label: str, app_id: int, value: object) -> str:
     return hmac.digest(key, encode([1, label, str(app_id), value]), "sha256").hex()
 
 
-def service_allowed(actor: Subject) -> bool:
-    return (
-        not actor.host_required
-        and actor.kind == "standard_service"
-        and "wecom_app" in actor.channels
-        and "notice" in actor.categories
-        and actor.max_recipients >= 1
-        and actor.free_limit >= 1
-        and bool(actor.lanes)
-    )
+def allowed_channels(actor: Subject, settings: Settings | None = None) -> list[str]:
+    """实际开放能力取应用、策略、凭据与部署开关的交集。"""
+    config = settings or get_settings()
+    if (
+        actor.host_required
+        or actor.kind != "standard_service"
+        or actor.max_recipients < 1
+        or not actor.lanes
+        or not actor.categories
+    ):
+        return []
+    immediate = actor.free_limit >= 1 or config.notify_flags["approval"]
+    result = []
+    if "wecom_app" in actor.channels and "notice" in actor.categories and immediate:
+        result.append("wecom_app")
+    if (
+        "sms" in actor.channels
+        and actor.auto_sms
+        and actor.daily_segments > 0
+        and actor.daily_cap != 0
+        and config.notify_flags["sms_bridge"]
+        and not config.is_production
+        and (immediate or "verify" in actor.categories)
+    ):
+        result.append("sms")
+    return result
 
 
 def _render(source: str, schema: dict[str, object], data: NotifyPreview) -> str:
@@ -98,11 +121,22 @@ def _render(source: str, schema: dict[str, object], data: NotifyPreview) -> str:
 
 
 async def prepare(
-    db: AsyncConnection, actor: Subject, data: NotifyPreview, scope: Literal["send", "preview"]
+    db: AsyncConnection,
+    actor: Subject,
+    data: NotifyPreview,
+    scope: Literal["send", "preview"],
+    settings: Settings | None = None,
 ) -> Prepared:
-    """只接受已授权的单收件人企微通知，锁后复核模板摘要与全部授权版本。"""
+    """锁后复核模板摘要、权限版本及付费边界，服务直送只接受授权计划。"""
     actor.require(scope)
-    if not service_allowed(actor):
+    channel = data.strategy.ordered_channels[0]
+    paid = channel == "sms"
+    pending = data.category == "notice" and actor.free_limit < len(
+        {v.recipient_ref for v in data.auth_envelope.service_targets}
+    )
+    if channel not in allowed_channels(actor, settings) or (
+        pending and not (settings or get_settings()).notify_flags["approval"]
+    ):
         raise denied()
     auth = data.auth_envelope
     require_mode(actor.kind, actor.initiator_required, auth.mode)
@@ -116,32 +150,38 @@ async def prepare(
         (
             await db.execute(
                 text("""
-        SELECT content_digest,variable_schema,template_source_enc,source_version FROM
+        SELECT sign_id,content_digest,variable_schema,template_source_enc,source_version FROM
            notify_app_template_grant
-        WHERE app_id=:aid AND template_kind='group_v2' AND template_id=:tid AND version=:ver
-        AND channel='wecom_app' AND category='notice' AND is_active
+        WHERE app_id=:aid AND template_kind=:kind AND template_id=:tid AND version=:ver
+        AND channel=:channel AND category=:category AND is_active
     """),
-                {"aid": aid, "tid": spec.template_id, "ver": spec.template_version},
+                {
+                    "aid": aid,
+                    "tid": spec.template_id,
+                    "ver": spec.template_version,
+                    "kind": spec.template_kind,
+                    "channel": channel,
+                    "category": data.category,
+                },
             )
         )
         .mappings()
         .one_or_none()
     )
-    if grant is None or grant["source_version"] != int.from_bytes(
-        grant["template_source_enc"][:KEY_VERSION_BYTES], "big"
-    ):
+    if grant is None:
         raise denied()
     checksum = str(grant["content_digest"])
     await lock_subject(
         db,
         actor,
         scope,
+        paid=paid,
         templates=(
             {
                 "kind": spec.template_kind,
                 "id": spec.template_id,
                 "version": spec.template_version,
-                "channel": "wecom_app",
+                "channel": channel,
                 "digest": checksum,
             },
         ),
@@ -150,24 +190,47 @@ async def prepare(
     expiry = datetime.fromisoformat(data.expires_at)
     if expiry <= now or expiry > now + timedelta(hours=72):
         raise invalid()
-    ctx = template_context(
+    source = open_grant(
+        grant,
         aid,
+        data.category,
+        channel,
         spec.template_kind,
         spec.template_id,
         spec.template_version,
-        "wecom_app",
-        data.category,
-        checksum,
     )
-    source = get_crypto_service().decrypt_bound_packed_text(grant["template_source_enc"], ctx)
-    schema = grant["variable_schema"]
-    if digest({"source": source, "schema": schema, "sign_id": None}) != checksum:
-        raise denied()
-    rendered = _render(source, schema, data)
     target = auth.service_targets[0]
-    coord = target.channel_coords.wecom_app
-    if PHONE_IN_METADATA.search(coord) or target.recipient_ref == coord:
-        raise invalid()
+    sms = None
+    otp = None
+    sign = None
+    if paid:
+        number = target.channel_coords.sms
+        if number is None:
+            raise invalid()
+        result = await render_sms(
+            db, grant, actor.app.dept, spec.template_id, data.category, source, spec.variables
+        )
+        segments = result.prepared.segments
+        if segments > data.strategy.max_sms_segments:
+            raise denied()
+        if data.otp_expires_at is not None:
+            otp = datetime.fromisoformat(data.otp_expires_at)
+            if otp <= now + timedelta(seconds=2) or otp > expiry:
+                raise invalid()
+        if scope == "preview":
+            await check_budget(db, actor, segments)
+        coord = number
+        rendered = result.prepared.send_content
+        sign = result.sign
+        sms = SmsInput(number, spec.variables, sign, segments, otp)
+        bucket = "native"
+    else:
+        rendered = _render(source, grant["variable_schema"], data)
+        address = target.channel_coords.wecom_app
+        if not address or PHONE_IN_METADATA.search(address) or target.recipient_ref == address:
+            raise invalid()
+        coord = address
+        bucket = WECOM_BUCKET
     key = mounted_key(_BINDING)
     plan: dict[str, object] = {
         "v": 1,
@@ -180,17 +243,17 @@ async def prepare(
         "policy_id": str(actor.policy_id),
         "policy_version": actor.policy_version,
         "intent_id": auth.intent_id,
-        "purpose": "incident_notice",
+        "purpose": "verification" if data.category == "verify" else "incident_notice",
         "copilot": False,
         "initiator_id": None,
         "category": data.category,
         "lane": data.lane,
         "mode": data.strategy.mode,
         "ordered_channels": data.strategy.ordered_channels,
-        "allow_sms": False,
-        "max_sms_segments": 0,
+        "allow_sms": data.strategy.allow_sms,
+        "max_sms_segments": data.strategy.max_sms_segments,
         "expires_at": expiry.astimezone(UTC).isoformat().replace("+00:00", "Z"),
-        "otp_expires_at": None,
+        "otp_expires_at": otp.astimezone(UTC).isoformat().replace("+00:00", "Z") if otp else None,
         "incident_ref": data.incident_ref,
         "fallback_if": None,
         "recipients": [
@@ -198,25 +261,28 @@ async def prepare(
                 "ref": target.recipient_ref,
                 "bindings": [
                     {
-                        "channel": "wecom_app",
-                        "target_commitment": commitment(key, "wecom_app.target", aid, coord),
+                        "channel": channel,
+                        "target_commitment": commitment(key, f"{channel}.target", aid, coord),
                         "alias": None,
                         "alias_version": None,
-                        "bucket": WECOM_BUCKET,
+                        "bucket": bucket,
                     }
                 ],
             }
         ],
         "content": [
             {
-                "channel": "wecom_app",
+                "channel": channel,
                 "kind": spec.template_kind,
                 "id": str(spec.template_id),
                 "version": spec.template_version,
-                "sign_id": None,
+                "sign_id": str(grant["sign_id"]) if paid else None,
                 "template_digest": checksum,
                 "render_commitment": commitment(
-                    key, "wecom_app.render", aid, [rendered, spec.variables]
+                    key,
+                    f"{channel}.render",
+                    aid,
+                    [sign, rendered, spec.variables] if paid else [rendered, spec.variables],
                 ),
             }
         ],
@@ -228,6 +294,8 @@ async def prepare(
         checksum,
         weight,
         target.recipient_ref,
-        WECOM_BUCKET,
-        encode({"version": 1, "target": coord, "rendered": rendered}),
+        bucket,
+        b"" if sms else encode({"version": 1, "target": coord, "rendered": rendered}),
+        sms,
+        pending,
     )

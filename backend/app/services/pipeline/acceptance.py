@@ -560,3 +560,17 @@ class AcceptanceStagesMixin(AcceptanceIdempotencyMixin):
             frequency_hmac_by_active,
             frequency_aliases_by_active,
         )
+
+
+def prepare_otp(source: str, max_len: int, code: str, sign: str) -> PreparedContent:
+    """按签名和未掩码正文计费，只将变量槽位替换后的副本用于展示。"""
+    from app.services.template import VarSpec, render_otp_slots
+
+    raw, hidden = render_otp_slots(source, [VarSpec(1, max_len)], code)
+    prepared = prepare_content(
+        category="verify", channel="api", rendered_content=raw, sign_name=sign, verify_otp_mask=True
+    )
+    display = mask_phone_text(hidden)
+    if code in display or code in sign:
+        raise InvalidContent("验证码展示存在歧义")
+    return PreparedContent(prepared.send_content, display, prepared.segments)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from pydantic import AfterValidator, Field, ValidationInfo, field_validator, model_validator
 
@@ -30,11 +30,14 @@ OrderNumber = Annotated[str, Field(pattern=r"^[a-z0-9]{32}$")]
 
 
 class NotifyCoordinates(Strict):
-    wecom_app: str = Field(pattern=r"^[A-Za-z0-9_@.-]{1,64}$", repr=False)
+    sms: str | None = Field(default=None, pattern=r"^1[0-9]{10}$", repr=False)
+    wecom_app: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_@.-]{1,64}$", repr=False)
 
     @field_validator("wecom_app")
     @classmethod
-    def single(cls, value: str) -> str:
+    def single(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
         if value.startswith("@") or "@" in value or value.lower() == "all":
             raise ValueError("only individual users")
         return value
@@ -53,9 +56,9 @@ class NotifyService(Strict):
 
 class NotifyStrategy(Strict):
     mode: Literal["single"]
-    ordered_channels: list[Literal["wecom_app"]] = Field(min_length=1, max_length=1)
-    allow_sms: Literal[False]
-    max_sms_segments: Literal[0]
+    ordered_channels: list[Literal["wecom_app", "sms"]] = Field(min_length=1, max_length=1)
+    allow_sms: bool
+    max_sms_segments: int = Field(ge=0, le=100)
 
     @field_validator("allow_sms", "max_sms_segments", mode="before")
     @classmethod
@@ -67,7 +70,7 @@ class NotifyStrategy(Strict):
 
 class NotifyContent(Strict):
     kind: Literal["template"]
-    template_kind: Literal["group_v2"]
+    template_kind: Literal["group_v2", "sms_v1"]
     template_id: Id
     template_version: Version
     variables: dict[Name, Parameter] = Field(max_length=16, repr=False)
@@ -76,7 +79,7 @@ class NotifyContent(Strict):
 class NotifyPreview(Strict):
     auth_envelope: NotifyService
     incident_ref: Reference | None = None
-    category: Literal["notice"]
+    category: Literal["notice", "verify"]
     lane: Lane
     strategy: NotifyStrategy
     content_spec: NotifyContent
@@ -84,16 +87,60 @@ class NotifyPreview(Strict):
         pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$",
         max_length=32,
     )
-    otp_expires_at: None = None
+    otp_expires_at: str | None = Field(
+        default=None,
+        pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$",
+        max_length=32,
+    )
+
+    @model_validator(mode="after")
+    def consistent(self) -> Self:
+        channels = self.strategy.ordered_channels
+        sms = "sms" in channels
+        if (
+            sms != self.strategy.allow_sms
+            or sms != (self.strategy.max_sms_segments > 0)
+            or sms != (self.content_spec.template_kind == "sms_v1")
+            or any(
+                set(target.channel_coords.model_dump(exclude_none=True)) != set(channels)
+                for target in self.auth_envelope.service_targets
+            )
+        ):
+            raise ValueError("unexpected target or cost")
+        if self.category == "verify":
+            from app.services.template import otp_slot
+
+            if not sms or self.lane != "realtime" or self.otp_expires_at is None:
+                raise ValueError("invalid verification plan")
+            if datetime.fromisoformat(self.otp_expires_at) > datetime.fromisoformat(
+                self.expires_at
+            ):
+                raise ValueError("invalid OTP deadline")
+            code = otp_slot(self.content_spec.variables)
+            if any(
+                code in value
+                for value in (
+                    self.auth_envelope.intent_id,
+                    self.auth_envelope.service_targets[0].recipient_ref,
+                    self.incident_ref or "",
+                    getattr(self, "biz_id", ""),
+                )
+            ):
+                raise ValueError("unsafe metadata")
+        elif self.otp_expires_at is not None or "otp_code" in self.content_spec.variables:
+            raise ValueError("unauthorized OTP slot")
+        return self
 
     @model_validator(mode="before")
     @classmethod
     def canonical(cls, value: object) -> object:
         return normalized(value)
 
-    @field_validator("expires_at")
+    @field_validator("expires_at", "otp_expires_at")
     @classmethod
-    def expiry(cls, value: str) -> str:
+    def expiry(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
         dt = datetime.fromisoformat(value)
         if dt.tzinfo is None or not 2000 <= dt.year <= 9998:
             raise ValueError("invalid timestamp")

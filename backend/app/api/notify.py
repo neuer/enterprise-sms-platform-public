@@ -88,36 +88,42 @@ router = APIRouter(
 
 @router.get("/capabilities")
 async def get_notify_capabilities(
+    request: Request,
     actor: Annotated[Subject, Depends(require_notification("discover"))],
 ) -> NotifyCapabilities:
-    return await orders.capabilities(actor)
+    return await orders.capabilities(actor, settings=request.app.state.settings)
 
 
 @router.get("/templates")
 async def list_notify_templates(
+    request: Request,
     actor: Annotated[Subject, Depends(require_notification("templates"))],
     limit: Annotated[int, Query(ge=1, le=10)] = 10,
     offset: Annotated[int, Query(ge=0, le=10000)] = 0,
 ) -> NotifyGrants:
-    return await orders.templates(actor, limit, offset)
+    return await orders.templates(actor, limit, offset, settings=request.app.state.settings)
 
 
 @router.post("/preview")
 @audited("notify.preview")
 async def preview_notification(
+    request: Request,
     data: NotifyPreview,
     actor: Annotated[Subject, Depends(require_notification("preview"))],
 ) -> NotifyEstimate:
-    return await orders.preview(actor, data)
+    return await orders.preview(actor, data, settings=request.app.state.settings)
 
 
 @router.post("/messages")
 @audited("notify.send")
 async def create_notification(
+    request: Request,
     data: NotifySend,
     actor: Annotated[Subject, Depends(require_notification("send"))],
 ) -> NotifyReceipt:
-    return await orders.send(actor, data)
+    return await orders.send(
+        actor, data, settings=request.app.state.settings, slots=request.app.state.notify_slots
+    )
 
 
 @router.get("/messages/{order_no}")

@@ -760,3 +760,139 @@
   color: var(--slate-text);
   border-color: color-mix(in srgb, var(--chart-blue) 40%, transparent);
 }
+
+/* 通知追踪复用审批抽屉和分页，手机改为整行可操作的通知卡片。 */
+.notify-filters,
+.notify-panel {
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  border-radius: 12px;
+}
+.notify-filters,
+.notify-search,
+.notify-summary,
+.notify-actions,
+.notify-card span,
+.notify-legs li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.notify-filters,
+.notify-card span,
+.notify-legs li {
+  justify-content: space-between;
+}
+.notify-filters {
+  padding: 14px 18px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+.notify-search {
+  width: min(100%, 390px);
+}
+.notify-panel {
+  overflow: hidden;
+}
+.notify-sub,
+.notify-card small,
+.notify-help,
+.notify-empty span,
+.notify-facts dt {
+  color: var(--tx-2);
+  font-size: var(--fs-sm);
+}
+.notify-sub {
+  display: block;
+  margin-top: 3px;
+}
+.notify-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.notify-empty {
+  display: grid;
+  gap: 8px;
+  place-content: center;
+  text-align: center;
+  min-height: 192px;
+  padding: 18px;
+}
+.notify-help,
+.notify-input-error {
+  line-height: 1.7;
+  margin: 12px 0;
+}
+.notify-input-error {
+  color: var(--el-color-danger);
+}
+.notify-order-link,
+.notify-card {
+  font: inherit;
+  border: 0;
+  cursor: pointer;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+}
+.notify-order-link,
+.notify-summary code,
+.notify-card code {
+  font-family: var(--mono);
+  color: var(--verdi-text);
+  overflow-wrap: anywhere;
+}
+.notify-order-link:hover {
+  text-decoration: underline;
+}
+.notify-summary {
+  flex-wrap: wrap;
+}
+.notify-facts {
+  display: grid;
+  grid-template-columns: 108px minmax(0, 1fr);
+  gap: 14px;
+  padding: 20px 0;
+  margin: 12px 0 22px;
+  border-bottom: 1px solid var(--hair);
+}
+.notify-facts dd {
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.notify-legs {
+  padding: 0;
+  border-radius: 10px;
+  background: var(--panel-2);
+  list-style: none;
+}
+.notify-legs li {
+  padding: 14px;
+}
+.notify-card {
+  display: grid;
+  gap: 9px;
+  width: 100%;
+  padding: 16px;
+  color: var(--tx);
+  overflow-wrap: anywhere;
+}
+.notify-card + .notify-card,
+.notify-legs li + li {
+  border-top: 1px solid var(--hair);
+}
+@media (max-width: 760px) {
+  .notify-filters {
+    padding: 12px;
+  }
+  .notify-search {
+    width: 100%;
+  }
+  .notify-facts {
+    grid-template-columns: 90px minmax(0, 1fr);
+    gap: 12px;
+  }
+  .notify-card code {
+    font-size: var(--fs-sm);
+  }
+}

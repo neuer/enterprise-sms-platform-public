@@ -15,6 +15,7 @@ import app.services.uncertain_resolution as uncertain_resolution_module
 from app.core.auth.accounts import ActorPrincipal, SecurityPrincipal, UncertainEffectPrincipal
 from app.core.runtime_resources import bind_connection_system_audit, redis_client
 from app.core.sql_repository import SqlRepositoryBase
+from app.notify.bridge import Bridge
 from app.notify.source import is_bridged, native_only
 from app.services.approval_repository import record_pending_approval_alert
 from app.services.blacklist import RedisBlacklistCache
@@ -1075,6 +1076,12 @@ class SqlPipelineStore(SqlRepositoryBase):
             )
 
     _insert = insert_pipeline_batch
+
+    async def save_bridge(self, command: BatchCommand, bridge: Bridge) -> StoredBatch:
+        """仅供内部租约持有者提交。旧入口不能通过传字段切换保存策略。"""
+        from app.services.pipeline.bridge import save_bridge
+
+        return await save_bridge(self, command, bridge)
 
     async def save(self, command: BatchCommand) -> StoredBatch:
         batch_no = command.batch_no

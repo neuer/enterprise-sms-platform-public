@@ -41,7 +41,7 @@ class Slots:
             sem.release()
 
 
-async def require_active(settings: Settings, slot: Slot) -> None:
+async def require_active(settings: Settings, slot: Slot | Literal["approval"]) -> None:
     """鉴权前先验证当前库版本，旧头或迁移未结束不得查询通知身份表。"""
     if settings.notify_flags.get(slot) is not True:
         raise ApiError(404, "NOT_FOUND", "接口未开放", None)

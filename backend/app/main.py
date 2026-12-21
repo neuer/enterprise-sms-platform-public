@@ -101,6 +101,8 @@ def create_lifespan(
         admission_policy = None
         transition_audit = None
         pressure_watch = None
+        bridge_watch = None
+        approval_watch = None
         try:
             register_task_modules()
             startup_gate: StartupConfigGate = application.state.startup_config_gate
@@ -131,8 +133,24 @@ def create_lifespan(
                 from app.notify.pressure import control_monitor
 
                 pressure_watch = asyncio.create_task(control_monitor(selected))
+            if selected.notify_flags["approval"] and not selected.is_production:
+                from app.services.notify.review import watch
+
+                approval_watch = asyncio.create_task(watch(selected))
+            if selected.notify_flags["sms_bridge"] and not selected.is_production:
+                from app.services.notify.coordinator import monitor
+
+                bridge_watch = asyncio.create_task(
+                    monitor(selected, application.state.notify_slots)
+                )
             yield
         finally:
+            if approval_watch is not None:
+                approval_watch.cancel()
+                await asyncio.gather(approval_watch, return_exceptions=True)
+            if bridge_watch is not None:
+                bridge_watch.cancel()
+                await asyncio.gather(bridge_watch, return_exceptions=True)
             if pressure_watch is not None:
                 pressure_watch.cancel()
                 await asyncio.gather(pressure_watch, return_exceptions=True)
@@ -216,6 +234,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             from app.api.notify import router as notify_router
 
             application.include_router(notify_router)
+        if selected_settings.notify_flags["approval"] and not selected_settings.is_production:
+            from app.api.notify_review import router as review_router
+
+            application.include_router(review_router)
 
     @application.get("/livez", tags=["system"])
     async def livez() -> JSONResponse:

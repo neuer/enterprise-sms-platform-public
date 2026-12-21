@@ -3666,6 +3666,393 @@ paths:
                     - type: object
                     - type: 'null'
           description: Service Unavailable
+  /api/v2/web/notify-orders:
+    get:
+      tags:
+      - 通知审批
+      summary: Review Orders
+      operationId: review_orders_api_v2_web_notify_orders_get
+      security:
+      - BearerAuth: []
+      parameters:
+      - name: group
+        in: query
+        required: false
+        schema:
+          enum:
+          - pending
+          - closed
+          - all
+          type: string
+          default: pending
+          title: Group
+      - name: order_no
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^[a-z0-9]{32}$
+          - type: 'null'
+          title: Order No
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000000
+          minimum: 1
+          default: 1
+          title: Page
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 20
+          title: Size
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotifyReviewPage'
+        '401':
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                - detail
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  detail:
+                    anyOf:
+                    - type: object
+                    - type: 'null'
+          description: Unauthorized
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                - detail
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  detail:
+                    anyOf:
+                    - type: object
+                    - type: 'null'
+          description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                - detail
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  detail:
+                    anyOf:
+                    - type: object
+                    - type: 'null'
+          description: Not Found
+        '409':
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                - detail
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  detail:
+                    anyOf:
+                    - type: object
+                    - type: 'null'
+          description: Conflict
+        '413':
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                - detail
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  detail:
+                    anyOf:
+                    - type: object
+                    - type: 'null'
+          description: Request Entity Too Large
+        '422':
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                - detail
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  detail:
+                    anyOf:
+                    - type: object
+                    - type: 'null'
+          description: Unprocessable Entity
+        '429':
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                - detail
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  detail:
+                    anyOf:
+                    - type: object
+                    - type: 'null'
+          description: Too Many Requests
+        '503':
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                - detail
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  detail:
+                    anyOf:
+                    - type: object
+                    - type: 'null'
+          description: Service Unavailable
+  /api/v2/web/notify-orders/{order_no}/decision:
+    post:
+      tags:
+      - 通知审批
+      summary: Decide Order
+      operationId: decide_order_api_v2_web_notify_orders__order_no__decision_post
+      security:
+      - BearerAuth: []
+      parameters:
+      - name: order_no
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z0-9]{32}$
+          title: Order No
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotifyDecision'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotifyReviewItem'
+        '401':
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                - detail
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  detail:
+                    anyOf:
+                    - type: object
+                    - type: 'null'
+          description: Unauthorized
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                - detail
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  detail:
+                    anyOf:
+                    - type: object
+                    - type: 'null'
+          description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                - detail
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  detail:
+                    anyOf:
+                    - type: object
+                    - type: 'null'
+          description: Not Found
+        '409':
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                - detail
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  detail:
+                    anyOf:
+                    - type: object
+                    - type: 'null'
+          description: Conflict
+        '413':
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                - detail
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  detail:
+                    anyOf:
+                    - type: object
+                    - type: 'null'
+          description: Request Entity Too Large
+        '422':
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                - detail
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  detail:
+                    anyOf:
+                    - type: object
+                    - type: 'null'
+          description: Unprocessable Entity
+        '429':
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                - detail
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  detail:
+                    anyOf:
+                    - type: object
+                    - type: 'null'
+          description: Too Many Requests
+        '503':
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                - detail
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  detail:
+                    anyOf:
+                    - type: object
+                    - type: 'null'
+          description: Service Unavailable
   # D132 end
 webhooks:
   batchFinished:
@@ -3821,7 +4208,9 @@ components:
           title: Kind
         template_kind:
           type: string
-          const: group_v2
+          enum:
+          - group_v2
+          - sms_v1
           title: Template Kind
         template_id:
           type: integer
@@ -3853,15 +4242,46 @@ components:
       title: NotifyContent
     NotifyCoordinates:
       properties:
+        sms:
+          anyOf:
+          - type: string
+            pattern: ^1[0-9]{10}$
+          - type: 'null'
+          title: Sms
         wecom_app:
-          type: string
-          pattern: ^[A-Za-z0-9_@.-]{1,64}$
+          anyOf:
+          - type: string
+            pattern: ^[A-Za-z0-9_@.-]{1,64}$
+          - type: 'null'
           title: Wecom App
       additionalProperties: false
       type: object
-      required:
-      - wecom_app
       title: NotifyCoordinates
+    NotifyDecision:
+      properties:
+        action:
+          type: string
+          enum:
+          - approve
+          - reject
+          - cancel
+          title: Action
+        expected_generation:
+          type: integer
+          maximum: 2147483647.0
+          minimum: 1.0
+          title: Expected Generation
+        expected_plan_digest:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          title: Expected Plan Digest
+      additionalProperties: false
+      type: object
+      required:
+      - action
+      - expected_generation
+      - expected_plan_digest
+      title: NotifyDecision
     NotifyEstimate:
       properties:
         valid:
@@ -3970,7 +4390,9 @@ components:
           title: Incident Ref
         category:
           type: string
-          const: notice
+          enum:
+          - notice
+          - verify
           title: Category
         lane:
           type: string
@@ -3988,7 +4410,11 @@ components:
           pattern: ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$
           title: Expires At
         otp_expires_at:
-          type: 'null'
+          anyOf:
+          - type: string
+            maxLength: 32
+            pattern: ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$
+          - type: 'null'
           title: Otp Expires At
       additionalProperties: false
       type: object
@@ -4035,6 +4461,149 @@ components:
       - failure_code
       - legs
       title: NotifyReceipt
+    NotifyReviewItem:
+      properties:
+        order_no:
+          type: string
+          pattern: ^[a-z0-9]{32}$
+          title: Order No
+        application:
+          type: string
+          title: Application
+        principal:
+          type: string
+          title: Principal
+        category:
+          type: string
+          title: Category
+        strategy:
+          type: string
+          title: Strategy
+        status:
+          type: string
+          title: Status
+        approval_status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Approval Status
+        generation:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Generation
+        plan_digest:
+          type: string
+          title: Plan Digest
+        recipient_cost:
+          type: integer
+          title: Recipient Cost
+        sms_segments:
+          type: integer
+          title: Sms Segments
+        created_at:
+          type: string
+          title: Created At
+        expires_at:
+          type: string
+          title: Expires At
+        auth_expires_at:
+          type: string
+          title: Auth Expires At
+        decision_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Decision At
+        can_decide:
+          type: boolean
+          title: Can Decide
+        can_cancel:
+          type: boolean
+          title: Can Cancel
+        excluded_self:
+          type: boolean
+          title: Excluded Self
+        reason_code:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason Code
+        legs:
+          items:
+            $ref: '#/components/schemas/NotifyReviewLeg'
+          type: array
+          title: Legs
+      additionalProperties: false
+      type: object
+      required:
+      - order_no
+      - application
+      - principal
+      - category
+      - strategy
+      - status
+      - approval_status
+      - generation
+      - plan_digest
+      - recipient_cost
+      - sms_segments
+      - created_at
+      - expires_at
+      - auth_expires_at
+      - decision_at
+      - can_decide
+      - can_cancel
+      - excluded_self
+      - reason_code
+      - legs
+      title: NotifyReviewItem
+    NotifyReviewLeg:
+      properties:
+        ordinal:
+          type: integer
+          title: Ordinal
+        channel:
+          type: string
+          title: Channel
+        template_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Template Id
+        template_version:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Template Version
+        status:
+          type: string
+          title: Status
+      additionalProperties: false
+      type: object
+      required:
+      - ordinal
+      - channel
+      - template_id
+      - template_version
+      - status
+      title: NotifyReviewLeg
+    NotifyReviewPage:
+      properties:
+        total:
+          type: integer
+          title: Total
+        items:
+          items:
+            $ref: '#/components/schemas/NotifyReviewItem'
+          type: array
+          title: Items
+      additionalProperties: false
+      type: object
+      required:
+      - total
+      - items
+      title: NotifyReviewPage
     NotifySend:
       properties:
         auth_envelope:
@@ -4047,7 +4616,9 @@ components:
           title: Incident Ref
         category:
           type: string
-          const: notice
+          enum:
+          - notice
+          - verify
           title: Category
         lane:
           type: string
@@ -4065,7 +4636,11 @@ components:
           pattern: ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$
           title: Expires At
         otp_expires_at:
-          type: 'null'
+          anyOf:
+          - type: string
+            maxLength: 32
+            pattern: ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$
+          - type: 'null'
           title: Otp Expires At
         biz_id:
           type: string
@@ -4115,18 +4690,20 @@ components:
         ordered_channels:
           items:
             type: string
-            const: wecom_app
+            enum:
+            - wecom_app
+            - sms
           type: array
           maxItems: 1
           minItems: 1
           title: Ordered Channels
         allow_sms:
           type: boolean
-          const: false
           title: Allow Sms
         max_sms_segments:
           type: integer
-          const: 0
+          maximum: 100.0
+          minimum: 0.0
           title: Max Sms Segments
       additionalProperties: false
       type: object

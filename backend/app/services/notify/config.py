@@ -209,9 +209,12 @@ class Template(TemplateKey):
             self.sign_id is not None
         ):
             raise ValueError("template source")
+        if self.category != "verify" and any(v.name == "otp_code" for v in self.variables):
+            raise ValueError("reserved OTP slot")
         if self.category == "verify" and (
             self.channel != "sms"
             or len(self.variables) != 1
+            or self.variables[0].name != "otp_code"
             or self.variables[0].source != "host_injected"
             or not 4 <= self.variables[0].max_len <= 8
         ):

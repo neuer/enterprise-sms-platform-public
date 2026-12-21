@@ -146,6 +146,17 @@ const router = createRouter({
       meta: { title: "人工发送", group: "发送", roles: ["operator", "admin"], nav: { marker: "发", order: 30 } },
     },
     {
+      path: "/notify-orders",
+      name: "notify-orders",
+      component: () => import("../views/NotifyOrdersView.vue"),
+      meta: {
+        title: "通知追踪",
+        group: "治理",
+        roles: ["operator", "approver", "admin"],
+        nav: { marker: "通", order: 45 },
+      },
+    },
+    {
       path: "/approvals",
       name: "approvals",
       component: () => import("../views/ApprovalView.vue"),
