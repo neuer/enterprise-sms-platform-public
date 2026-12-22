@@ -868,6 +868,68 @@ def test_approval_threshold_does_not_send_before_admission_is_ready(
     assert not http.calls
 
 
+def test_billing_needs_fresh_admission_before_reading_quota(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """审批过期验收可能跨过 OPEN 的有效期，计费用例要独立检查大请求准入。"""
+    api = FakeHttp([HttpResponse(200, {"est_segments": 3, "quota_cost": 300})])
+    probe = RecordingProbe(values=["42"], redis_values=[8, 308])
+    suite = UatSuite(
+        api, None, {"app-oa": "oa-key"}, probe=cast(ComposeProbe, probe), run_id="billing"
+    )
+
+    def unavailable(case_id: str) -> None:
+        assert case_id == "13"
+        raise UatFailure("admission precondition unavailable")
+
+    monkeypatch.setattr(suite, "_wait_admission_ready_for_volume", unavailable)
+    with pytest.raises(UatFailure, match="admission precondition unavailable"):
+        suite.case_13()
+    assert not probe.redis_keys and not api.calls
+
+
+@pytest.mark.parametrize(
+    ("status", "quota_after", "error"),
+    [
+        (200, 308, None),
+        (200, 307, "quota delta mismatch"),
+        (503, 8, "expected HTTP 200, got 503"),
+    ],
+)
+def test_billing_checks_single_large_request_after_refresh(
+    monkeypatch: pytest.MonkeyPatch, status: int, quota_after: int, error: str | None
+) -> None:
+    """用独立应用刷新准入。实际计费请求只能发一次，失败与配额差异仍阻断验收。"""
+    waits = _install_recording_wait(monkeypatch)
+    ticks = iter([0.0, 5.2])
+    probe = RecordingProbe(values=["ready", "ready", "ready", "42"], redis_values=[8, quota_after])
+    api = FakeHttp(
+        [HttpResponse(200, {}), HttpResponse(status, {"est_segments": 3, "quota_cost": 300})]
+    )
+    suite = UatSuite(
+        api,
+        None,
+        {"app-iam": "iam-key", "app-oa": "oa-key"},
+        probe=cast(ComposeProbe, probe),
+        run_id="billing",
+        clock=lambda: next(ticks),
+    )
+    if error:
+        with pytest.raises(UatFailure, match=error):
+            suite.case_13()
+    else:
+        suite.case_13()
+    assert waits == [("13", 75, 0.5)]
+    assert len(api.calls) == 2
+    refresh, billing = [cast(dict[str, object], call[1]["payload"]) for call in api.calls]
+    assert refresh["category"] == "verify" and refresh["mobiles"] == [suite.phone(13, 900)]
+    assert billing["category"] == "notice" and billing["content"] == "计" * 150
+    mobiles = billing["mobiles"]
+    assert isinstance(mobiles, list) and len(mobiles) == len(set(mobiles)) == 100
+    assert len(probe.redis_keys) == (2 if status == 200 else 1)
+    assert all(key.startswith("quota:app:42:") for key in probe.redis_keys)
+
+
 @pytest.mark.parametrize(
     ("quota_values", "alert_items", "should_pass"),
     [

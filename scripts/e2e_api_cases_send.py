@@ -324,6 +324,8 @@ class _UatSendCasesMixin(_UatClientMixin):
         wait_until("12", expiration_alert, timeout_s=15, interval_s=0.25)
 
     def case_13(self) -> None:
+        # 前一场景等待审批过期时，准入快照也可能过期。先等 OPEN 再取计费基线。
+        self._wait_admission_ready_for_volume("13")
         app_id_raw = self._probe().psql_value("SELECT id FROM app WHERE name='app-oa'")
         if not app_id_raw.isdecimal():
             raise UatFailure("UAT-13 app id unavailable")
