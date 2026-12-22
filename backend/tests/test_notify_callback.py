@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -19,7 +20,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app.channels.reference import CALLBACK_TASK, Reference
 from app.core.broker_authorization import TaskBoundaryError, check_producer, check_task_boundary
-from app.notify import results
+from app.notify import reap, results
 from app.notify.callback import Claim, Mandate, attempt
 from app.notify.callback_wire import REASONS, encode
 from app.services.app_management import CallbackUrlValidator
@@ -229,3 +230,112 @@ async def test_recovery_lock_wait_is_limited_to_consecutive_conflicts(
     assert waits == [
         f"SET LOCAL lock_timeout='{ms}ms'" for ms in (100, 1, 1, 100, 1, 100, 100, 100)
     ]
+
+
+class _RecoveryPages:
+    """用固定顺序的候选行记录每次翻页和取锁，时间由用例控制。"""
+
+    def __init__(self, jobs: list[UUID]) -> None:
+        self.jobs = jobs
+        self.waits: list[str] = []
+        self.pages: list[tuple[bool, object]] = []
+
+    @asynccontextmanager
+    async def connect(self) -> AsyncIterator[_RecoveryPages]:
+        yield self
+
+    begin = connect
+
+    async def execute(
+        self, query: object, args: dict[str, object] | None = None
+    ) -> SimpleNamespace:
+        if args is None:
+            self.waits.append(str(query))
+            return SimpleNamespace()
+        self.pages.append((query is results._CALLBACK_DUE, args["after"]))
+        after = args["after"]
+        start = self.jobs.index(after) + 1 if isinstance(after, UUID) else 0
+        rows = [SimpleNamespace(item=k, sort_at=1, until_ts=1) for k in self.jobs[start:]]
+        return SimpleNamespace(all=lambda: rows)
+
+
+@pytest.mark.asyncio
+async def test_locked_page_wait_survives_a_short_dispatch_slice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """每轮只够检查一行。回调与父单分别延续锁冲突，读完这页再恢复正常等待。"""
+    clock = 10.0
+    engine = _RecoveryPages([uuid4(), uuid4()])
+
+    class Locked(Exception):
+        sqlstate = "55P03"
+
+    async def locked(*args: object, **kwargs: object) -> None:
+        nonlocal clock
+        clock += 0.21
+        raise DBAPIError(None, None, Locked())
+
+    monkeypatch.setattr(reap, "monotonic", lambda: clock)
+    monkeypatch.setattr(results.callback, "apply", locked)
+    monkeypatch.setattr(results, "aggregate", locked)
+    cursor = results.ResultCursor()
+    for _ in range(6):
+        assert (
+            await results.scan(
+                engine, asyncio.Event(), callbacks=True, cursor=cursor, deadline=clock + 0.3
+            )
+            == 1
+        )
+    assert engine.pages == [
+        (q, prior) for prior in (None, engine.jobs[0], None) for q in (True, False)
+    ]
+    assert engine.waits == [f"SET LOCAL lock_timeout='{ms}ms'" for ms in (100, 100, 1, 1, 100, 100)]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_recovery_tail_gets_one_fresh_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """页中途超时的行有机会排到下一页首位，首位再超时也不能阻塞后续工作。"""
+    first, slow, last = uuid4(), uuid4(), uuid4()
+    cursor = reap.Cursor()
+    seen: list[UUID] = []
+
+    class Engine(_RecoveryPages):
+        async def scalar(self, query: object, args: dict[str, UUID]) -> str:
+            key = args["item"]
+            seen.append(key)
+            if key == slow:
+                raise asyncio.CancelledError
+            return "republish"
+
+    engine = Engine([first, slow, last])
+    monkeypatch.setattr(reap, "monotonic", lambda: 10.0)
+    for _ in range(2):
+        with pytest.raises(asyncio.CancelledError):
+            await reap.scan(engine, asyncio.Event(), cursor, 10.3)
+    assert await reap.scan(engine, asyncio.Event(), cursor, 10.3) == 1
+    assert seen == [first, slow, slow, last]
+    assert [after for _, after in engine.pages] == [None, first, slow]
+    assert cursor.after is None
+
+
+@pytest.mark.asyncio
+async def test_channel_recovery_consecutive_related_locks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """跳过被锁的 Outbox 仍可能在分腿等关联行上冲突，单条成功后恢复正常等待。"""
+
+    class Busy(Exception):
+        sqlstate = "55P03"
+
+    class Engine(_RecoveryPages):
+        async def scalar(self, query: object, args: dict[str, UUID]) -> str:
+            if args["item"] in self.jobs[:2]:
+                raise DBAPIError(None, None, Busy())
+            return "republish"
+
+    engine = Engine([uuid4() for _ in range(4)])
+    monkeypatch.setattr(reap, "monotonic", lambda: 10.0)
+    assert await reap.scan(engine, asyncio.Event(), reap.Cursor(), 10.3) == 4
+    assert engine.waits == [f"SET LOCAL lock_timeout='{ms}ms'" for ms in (100, 1, 1, 100)]

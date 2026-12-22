@@ -8,17 +8,16 @@ from dataclasses import dataclass, field
 from uuid import UUID
 
 from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.runtime_resources import ManagedAsyncEngine
 from app.notify import callback
-from app.notify.reap import NORMAL_WAIT, Cursor, due_page, has_budget
+from app.notify.reap import Cursor, due_page, has_budget
 from app.services.alert_repository import SqlAlertService
 from app.settings import Settings
 
 _LOG = logging.getLogger(__name__)
-_QUICK_WAIT = text("SET LOCAL lock_timeout='1ms'")
 _CALLBACK_DUE = due_page("""
  SELECT c.task_id AS item,least(c.lease_until,w.next_check_at,w.expires_at) AS sort_at,until_ts
  FROM notify_callback_task c JOIN notify_outbox w ON w.resource_id=c.task_id
@@ -78,30 +77,20 @@ async def scan(
         if stop.is_set() or not has_budget(deadline):
             break
         cursor.orders_first = statement is _CALLBACK_DUE
-        wait = NORMAL_WAIT
         async for key in position.keys(engine, statement, deadline):
             if stop.is_set():
                 return served
             served += 1
             try:
-                async with engine.begin() as db:
-                    await db.execute(wait)
+                async with position.transaction(engine) as db:
                     if statement is _CALLBACK_DUE:
                         await callback.apply(db, "reap", key)
                     else:
                         await aggregate(db, key, callbacks=callbacks)
             except (OSError, TimeoutError, SQLAlchemyError) as exc:
-                # 调度角色无权对任务和父单直接加更新锁。连续冲突时只作短探测，
-                # 避免一页的几次锁等待占满整个时间片。0 会禁用 PostgreSQL 锁超时。
-                busy = (
-                    isinstance(exc, DBAPIError) and getattr(exc.orig, "sqlstate", None) == "55P03"
-                )
-                wait = _QUICK_WAIT if busy else NORMAL_WAIT
                 _LOG.warning(
                     "notification close deferred", extra={"error_type": type(exc).__name__}
                 )
-            else:
-                wait = NORMAL_WAIT
     return served
 
 

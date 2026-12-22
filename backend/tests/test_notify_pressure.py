@@ -208,8 +208,9 @@ async def test_short_slice_preserves_unstarted_work(monkeypatch: pytest.MonkeyPa
             rows = [SimpleNamespace(item=k, sort_at=1, until_ts=1) for k in pending]
             return SimpleNamespace(all=lambda: rows)
 
-    async def process(engine: Engine, key: object) -> str:
+    async def process(engine: Engine, key: object, *, cursor: dispatch.reap.Cursor) -> str:
         nonlocal clock
+        assert cursor is runner.channel_cursor
         seen.append(key)
         clock += 0.24
         return "republish"
