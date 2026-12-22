@@ -216,6 +216,9 @@ class NotifyPreview(Strict):
     def expiry(cls, value: str | None) -> str | None:
         if value is None:
             return value
+        # fromisoformat 会把 +08:60 进位成 +09:00。带偏移的输入必须先核对分钟。
+        if not value.endswith("Z") and int(value[-2:]) >= 60:
+            raise ValueError("invalid timestamp offset")
         dt = datetime.fromisoformat(value)
         if dt.tzinfo is None or not 2000 <= dt.year <= 9998:
             raise ValueError("invalid timestamp")

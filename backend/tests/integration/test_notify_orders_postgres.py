@@ -425,3 +425,26 @@ async def test_dynamic_backlog_refresh(lab: Lab, channel_keys: X25519PrivateKey)
         assert await refresh(db) >= 3
         assert await db.scalar(count, key) == 0
         assert await refresh(db) == 0
+
+
+async def test_replay_needs_no_new_envelope(
+    lab: Lab, channel_keys: X25519PrivateKey, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同参重放只读已落单的回执，不需要重新装配通道密文。"""
+    request = NotifySend.model_validate(payload())
+    with audit_principal_scope(), correlation_scope():
+        subject = await lab.auth()
+        first = await orders.send(subject, request)
+        original = await counts(lab)
+
+        def unexpected_seal(*args: object, **kwargs: object) -> None:
+            pytest.fail("repeated order should not be sealed again")
+
+        monkeypatch.setattr(orders, "_seal", unexpected_seal)
+        assert await orders.send(subject, request) == first
+        changed = request.model_dump()
+        changed["content_spec"]["variables"]["code"] = "changed"
+        with pytest.raises(ApiError) as error:
+            await orders.send(subject, NotifySend.model_validate(changed))
+        assert error.value.status_code == 409
+        assert await counts(lab) == original

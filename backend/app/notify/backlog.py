@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import NamedTuple
 from uuid import UUID
 
 from sqlalchemy import text
@@ -57,24 +60,34 @@ _LOCK = text("""
 """)
 _SNAPSHOT = text("""
     WITH moment AS MATERIALIZED (SELECT clock_timestamp() AS t),
-    totals AS (
-      SELECT count(*) AS n,coalesce(sum(l.queued_bytes),0) AS size,
-             count(*) FILTER (WHERE o.app_id=:aid) AS an,
-             coalesce(sum(l.queued_bytes) FILTER (WHERE o.app_id=:aid),0) AS ab,
-             count(*) FILTER (WHERE l.provider_bucket_id=:bucket) AS bn,
-             coalesce(sum(l.queued_bytes) FILTER (WHERE l.provider_bucket_id=:bucket),0) AS bb
+    live AS MATERIALIZED (
+      SELECT o.app_id,l.provider_bucket_id AS bucket,l.queued_bytes AS bytes,
+             l.order_id=CAST(:oid AS uuid) AS own
       FROM notify_leg l JOIN notify_order o USING(order_id)
       WHERE l.channel<>'sms' AND l.status IN ('ready','executing')
-        AND l.leg_id IS DISTINCT FROM CAST(:lid AS uuid)
+    ), totals AS (
+      SELECT count(*) AS n,coalesce(sum(bytes),0) AS size,
+             count(*) FILTER (WHERE app_id=:aid) AS an,
+             coalesce(sum(bytes) FILTER (WHERE app_id=:aid),0) AS ab
+      FROM live
+    ), buckets AS (
+      SELECT bucket,count(*) AS bn,sum(bytes) AS bb,
+             count(*) FILTER (WHERE own AND app_id=:aid) AS own_n,
+             sum(bytes) FILTER (WHERE own AND app_id=:aid) AS own_bytes
+      FROM live WHERE bucket=ANY(CAST(:buckets AS text[])) GROUP BY bucket
     )
-    SELECT totals.*,ceil(extract(epoch FROM t)*1000)::bigint AS ms,
+    SELECT totals.*,i.bucket,coalesce(b.bn,0) AS bn,coalesce(b.bb,0) AS bb,b.own_n,b.own_bytes,
+       ceil(extract(epoch FROM t)*1000)::bigint AS ms,
        ceil(extract(epoch FROM greatest(t,p.cooldown_until))*1000)::bigint AS cool,
        ceil(extract(epoch FROM greatest(t,(SELECT max(active_lease_until)
               FROM notify_target_pacer WHERE active_attempt_id IS NOT NULL)))*1000)::bigint AS busy,
        c.realtime_streak AS streak, p.recent_starts_ms AS recent
-    FROM totals CROSS JOIN moment JOIN notify_dispatch_cursor c
+    FROM unnest(CAST(:buckets AS text[])) AS i(bucket)
+    CROSS JOIN totals CROSS JOIN moment JOIN notify_dispatch_cursor c
       ON c.queue_name='channel' AND c.max_inflight=1
-    LEFT JOIN notify_target_pacer p ON p.provider_bucket_id=:bucket
+    LEFT JOIN buckets b ON b.bucket=i.bucket
+    LEFT JOIN notify_target_pacer p ON p.provider_bucket_id=i.bucket
+    ORDER BY i.bucket
 """)
 _STORE = text("""
     UPDATE notify_bucket_backlog SET queued_count=:n, queued_bytes=:size,
@@ -87,64 +100,97 @@ def _time(ms: int) -> datetime:
     return datetime.fromtimestamp(ms / 1000, UTC)
 
 
+@dataclass(frozen=True, slots=True)
+class Demand:
+    bucket: str
+    channel: str
+    size: int
+    expires: datetime
+
+
+class _Projection(NamedTuple):
+    queued: int
+    size: int
+    slot: int
+    cool: int
+
+
+def _cooldown(now: int, existing: int, starts: list[int] | None) -> int:
+    recent = [t for t in starts or [] if t > now - 60000]
+    if any(t > now for t in recent):
+        raise busy()
+    return max(existing, min(recent) + 60000) if len(recent) >= 18 else existing
+
+
 async def admit(
     db: AsyncConnection,
     app_id: int,
     lane: str,
-    bucket: str,
-    size: int,
-    expires: datetime,
+    entries: list[Demand],
     *,
-    leg_id: UUID | None = None,
-    channel: str = "wecom_app",
-    other: tuple[tuple[str, int], ...] = (),
+    order_id: UUID | None = None,
 ) -> datetime:
-    """受理在幂等认领之后加锁。预览只读。容量、时间或游标不满足一律拒绝。"""
-    keys = (("global", "all"), ("app", str(app_id).zfill(20)), ("bucket", bucket))
-    if leg_id is not None:
-        for kind, ident in keys:
-            await db.execute(_LOCK, {"kind": kind, "id": ident})
-    await require_capacity(db)
-    row = (
-        await db.execute(_SNAPSHOT, {"aid": app_id, "bucket": bucket, "lid": leg_id})
-    ).one_or_none()
-    if row is None or size <= 0:
-        raise busy()
-    cool = row.cool
-    recent = [t for t in row.recent or [] if t > row.ms - 60000]
-    if any(t > row.ms for t in recent):
-        raise busy()
-    if len(recent) >= 18:
-        cool = max(cool, min(recent) + 60000)
-    starts = []
-    dimensions = ((row.n, row.size), (row.an, row.ab), (row.bn, row.bb))
-    for (kind, ident), (n, volume) in zip(keys, dimensions, strict=True):
-        if other:
-            if leg_id is not None:
-                raise ValueError("preview only")
-            extras = [v for k, v in other if kind != "bucket" or k == bucket]
-            n += len(extras)
-            volume += sum(extras)
-        count, slot, start = position(row.ms, cool, row.busy, n, 1, lane, row.streak, channel)
-        if not within(kind, count, volume + size):
+    """整单共用一份快照。预览模拟增加，写入核对本事务已激活的腿，避免重复计数。"""
+    grouped: defaultdict[str, list[Demand]] = defaultdict(list)
+    for entry in entries:
+        if entry.size <= 0:
             raise busy()
-        starts.append(start)
-        if leg_id is not None:
-            await db.execute(
-                _STORE,
-                {
-                    "n": count,
-                    "size": volume + size,
-                    "kind": kind,
-                    "id": ident,
-                    "slot": _time(slot),
-                    "cool": _time(cool),
-                },
+        grouped[entry.bucket].append(entry)
+    if not grouped:
+        raise busy()
+    buckets = sorted(grouped)
+    shared = (("global", "all"), ("app", str(app_id).zfill(20)))
+    keys = [*shared, *(("bucket", bucket) for bucket in buckets)]
+    writing = order_id is not None
+    if writing:
+        await db.execute(_LOCK, [{"kind": k, "id": i} for k, i in keys])
+    await require_capacity(db)
+    rows = (await db.execute(_SNAPSHOT, {"aid": app_id, "buckets": buckets, "oid": order_id})).all()
+    if len(rows) != len(buckets):
+        raise busy()
+    total = sum(e.size for e in entries)
+    projections: dict[tuple[str, str], _Projection] = {}
+    latest = 0
+    for row in rows:
+        group = grouped[row.bucket]
+        channel = group[0].channel
+        volume = sum(e.size for e in group)
+        if any(e.channel != channel for e in group):
+            raise busy()
+        if writing and (row.own_n, row.own_bytes) != (len(group), volume):
+            raise busy()
+        cool = _cooldown(row.ms, row.cool, row.recent)
+        start = 0
+        for key, n, size, demand, extra in (
+            (shared[0], row.n, row.size, len(entries), total),
+            (shared[1], row.an, row.ab, len(entries), total),
+            (("bucket", row.bucket), row.bn, row.bb, len(group), volume),
+        ):
+            count, slot, predicted = position(
+                row.ms, cool, row.busy, n, 0 if writing else demand, lane, row.streak, channel
             )
-    earliest = _time(max(starts))
-    if earliest >= expires:
-        raise ApiError(429, "BACKLOG_EXCEEDS_TTL", "队列等待将超过有效期", None)
-    return earliest
+            amount = size if writing else size + extra
+            if not within(key[0], count, amount):
+                raise busy()
+            start = max(start, predicted)
+            # 共享投影覆盖所有桶的最晚时隙，不能被最后一个较快的桶改早。
+            if writing:
+                previous = projections.get(key, _Projection(0, 0, 0, 0))
+                projections[key] = _Projection(
+                    count, amount, max(slot, previous.slot), max(cool, previous.cool)
+                )
+        if _time(start) >= min(e.expires for e in group):
+            raise ApiError(429, "BACKLOG_EXCEEDS_TTL", "队列等待将超过有效期", None)
+        latest = max(latest, start)
+    if writing:
+        await db.execute(
+            _STORE,
+            [
+                {"kind": k, "id": i, "n": n, "size": size, "slot": _time(slot), "cool": _time(cool)}
+                for (k, i), (n, size, slot, cool) in projections.items()
+            ],
+        )
+    return _time(latest)
 
 
 async def refresh(db: AsyncConnection) -> int:

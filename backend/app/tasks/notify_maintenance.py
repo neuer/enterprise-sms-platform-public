@@ -26,10 +26,13 @@ _LOG = logging.getLogger(__name__)
 NAME = "notify_maintenance"
 _ERASE = text("SELECT notify_erase_payload(:oid,1)")
 _CONVERGE = text("SELECT notify_converge_unknown(:oid)")
+_CORRECTED = text(
+    "SELECT overall_status <> 'completed_unknown' FROM notify_order WHERE order_id=:oid"
+)
 _ELIGIBLE = """o.terminal_at IS NOT NULL AND o.payload_erased_at IS NULL
          AND o.payload_expires_at<=statement_timestamp()
          AND (o.legal_hold_until IS NULL OR o.legal_hold_until<=statement_timestamp())"""
-_LIMITS = {"unknown": 32, "result": 64, "verify": 128, "notice": 128}
+_LIMITS = {"unknown": 32, "result": 64, "late": 16, "verify": 128, "notice": 128}
 _DUE = {
     "unknown": """EXISTS(SELECT FROM notify_leg l WHERE l.order_id=o.order_id
        AND l.status IN ('unknown_pending','bridge_commit_unknown')
@@ -40,6 +43,12 @@ _DUE = {
         WHERE l.order_id=o.order_id AND l.status IN ('dispatched_sms','awaiting_report',
           'balance_blocked','unknown_pending','delivered','failed','expired','cancelled',
           'accepted_by_provider','unknown_terminal','rejected_policy','rejected_safe'))))""",
+    # 关闭短信桥接后，已移交 v1 的批次仍可能收到迟到回执。跳过有通道尝试的腿，
+    # 仅由既有受限函数复核桥接映射和消息复合键，不给调度身份额外的短信读权。
+    "late": """o.overall_status='completed_unknown' AND o.terminal_at IS NOT NULL
+       AND EXISTS(SELECT FROM notify_leg l WHERE l.order_id=o.order_id
+         AND l.status='unknown_terminal' AND NOT EXISTS (
+           SELECT FROM notify_leg_attempt a WHERE a.leg_id=l.leg_id))""",
     # 受限角色没有正文、OTP 或类别读取权。库表约束区分通知的 168 小时
     # 与更早到期的 verify。分类只影响扫描顺序，删除函数仍复核全部条件。
     "verify": _ELIGIBLE + " AND o.payload_expires_at < o.terminal_at + interval '168 hours'",
@@ -90,6 +99,10 @@ class Sweep:
                         elif key == "unknown":
                             # 事务独立结案。释放父单、腿和预占锁后再从正常锁序投影。
                             changed = int(await db.scalar(_CONVERGE, {"oid": oid}) or 0)
+                        elif key == "late":
+                            # 未变化时 notify_result 返回已有版本号，不能误计为本轮修正。
+                            await aggregate(db, oid, callbacks=callbacks)
+                            changed = int(bool(await db.scalar(_CORRECTED, {"oid": oid})))
                         else:
                             changed = int(await aggregate(db, oid, callbacks=callbacks) > 0)
                     counts[key] += changed

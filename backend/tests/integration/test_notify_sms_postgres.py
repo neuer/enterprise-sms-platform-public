@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
@@ -127,6 +128,47 @@ async def _queued(fake: SmsLab) -> str:
             db, actor, request, plan, digest({"plan_digest": plan.digest, "biz_id": request.biz_id})
         )
     return receipt.order_no
+
+
+async def test_locked_bridge_does_not_stall_next_order(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """先到的订单被锁定时释放桥接槽位，锁解除后仍只能为原单建一次批次。"""
+    fake = await sms_lab(lab, monkeypatch, category="notice")
+    first, second = await _queued(fake), await _queued(fake)
+    # 共享隔离库可能有其他用例遗留的待恢复单。保留完整调度谓词，只限本应用。
+    scoped = coordinator._DUE.text.replace(
+        "WHERE l.channel='sms'", "WHERE o.app_id=:app AND l.channel='sms'"
+    )
+    monkeypatch.setattr(coordinator, "_DUE", text(scoped).bindparams(app=lab.aid))
+    async with lab.db.begin() as db:
+        await db.execute(
+            text("""UPDATE notify_leg l SET created_at=clock_timestamp()-interval '10 seconds'
+                      FROM notify_order o WHERE o.order_id=l.order_id AND o.app_id=:a"""),
+            {"a": lab.aid},
+        )
+    cursor = coordinator.BridgeCursor()
+    async with lab.db.begin() as db:
+        await db.execute(
+            text("SELECT order_id FROM notify_order WHERE order_no=:n FOR UPDATE"),
+            {"n": first},
+        )
+        async with asyncio.timeout(2):
+            assert not await coordinator.handoff(lab.settings, first)
+            assert not await coordinator.handoff(lab.settings, cursor=cursor)
+        assert await coordinator.handoff(lab.settings, cursor=cursor)
+        assert (
+            await db.scalar(text("SELECT count(*) FROM sms_batch WHERE app_id=:a"), {"a": lab.aid})
+            == 1
+        )
+    assert await coordinator.handoff(lab.settings, cursor=cursor)
+    assert not await coordinator.handoff(lab.settings, first)
+    assert not await coordinator.handoff(lab.settings, second)
+    async with lab.db.connect() as db:
+        assert (
+            await db.scalar(text("SELECT count(*) FROM sms_batch WHERE app_id=:a"), {"a": lab.aid})
+            == 2
+        )
 
 
 @pytest.mark.parametrize("action", ["restart", "revoke", "replace", "transpose", "late", "closed"])

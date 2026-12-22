@@ -17,7 +17,7 @@ from app.core.auth.notify import Subject, lock_subject, notify_pool
 from app.core.errors import ApiError
 from app.notify import incident
 from app.notify.admission import Slots
-from app.notify.backlog import admit
+from app.notify.backlog import Demand, admit
 from app.notify.envelope import CHANNEL, seal, target_aad
 from app.notify.plan import digest
 from app.notify.pressure import require_capacity
@@ -35,9 +35,10 @@ from app.services.notify.contracts import (
 )
 from app.services.notify.planning import (
     KEY_ID,
+    VISIBLE_VARIABLES,
     Leg,
     Prepared,
-    allowed_channels,
+    delivery_capabilities,
     endpoint_key,
     prepare,
 )
@@ -65,27 +66,7 @@ async def capabilities(actor: Subject, *, settings: Settings | None = None) -> N
     """只列当前主体实际可用的能力。"""
     async with notify_pool("accept").begin() as db:
         await lock_subject(db, actor, "discover")
-        enabled = allowed_channels(actor, settings)
-        categories = actor.categories & (
-            {"notice", "verify"}
-            if "sms" in enabled and not actor.host_required and actor.auto_sms
-            else {"notice"}
-        )
-        yes = bool(enabled)
-        if actor.free_limit < 1 and not (settings or get_settings()).notify_flags["approval"]:
-            categories = categories - {"notice"}
-        return NotifyCapabilities(
-            policy_version=actor.policy_version,
-            allowed_channels=enabled,
-            allowed_categories=sorted(categories) if yes else [],
-            allowed_lanes=sorted(actor.lanes) if yes else [],
-            max_recipients=min(
-                actor.max_recipients, 1 if actor.host_required or enabled == ["sms"] else 20
-            )
-            if yes
-            else 0,
-            scopes=sorted(actor.scopes),
-        )
+        return delivery_capabilities(actor, settings)
 
 
 async def templates(
@@ -96,39 +77,27 @@ async def templates(
         raise invalid()
     async with notify_pool("accept").begin() as db:
         await lock_subject(db, actor, "templates")
-        enabled = allowed_channels(actor, settings)
-        if not enabled:
+        available = delivery_capabilities(actor, settings)
+        if not available.allowed_channels:
             return NotifyGrants(items=[], truncated=False)
         rows = (
             await db.execute(
-                text("""
+                text(f"""
             SELECT channel,template_kind,category,template_id,version,variable_schema
              FROM notify_app_template_grant
             WHERE app_id=:aid AND is_active AND channel=ANY(CAST(:channels AS text[]))
               AND category=ANY(CAST(:categories AS text[]))
-              AND (NOT :limited OR NOT EXISTS (
-                 SELECT FROM jsonb_array_elements(variable_schema->'variables') v
-                 WHERE v->>'source' NOT IN ('host_injected','closed_enum','validated_id_regex')
-              ))
+              AND {VISIBLE_VARIABLES}
               ORDER BY template_kind,template_id,channel,version DESC LIMIT :size OFFSET :start
         """),
                 {
                     "aid": actor.app.app_id,
                     "size": limit + 1,
                     "start": offset,
-                    "channels": enabled,
-                    "limited": actor.host_required,
-                    "categories": sorted(
-                        (
-                            actor.categories
-                            if not actor.host_required and actor.auto_sms
-                            else actor.categories & {"notice"}
-                        )
-                        if actor.free_limit >= 1
-                        or (settings or get_settings()).notify_flags["approval"]
-                        else actor.categories
-                        & ({"verify"} if actor.auto_sms and not actor.host_required else set())
-                    ),
+                    "channels": available.allowed_channels,
+                    "categories": available.allowed_categories,
+                    "limited": actor.host_required or actor.protocol == "mcp",
+                    "signed": bool(actor.issuer),
                 },
             )
         ).all()
@@ -159,30 +128,17 @@ async def preview(
     """同一套授权和渲染校验，预览只记最小审计。"""
     async with notify_pool("accept").begin() as db:
         plan = await prepare(db, actor, data, "preview", settings)
-        if plan.sms:
-            await require_capacity(db)
         # AES-GCM nonce、标签和包装过的 DEK 分别占 12、16 和 93 字节。
-        earliest = plan.now
-        work = [leg for leg in plan.legs if leg.channel != "sms"]
-        dimensions = [(leg.bucket, len(leg.payload) + 121) for leg in work]
-        checked: set[str] = set()
-        for i, leg in enumerate(work):
-            if leg.bucket in checked:
-                continue
-            checked.add(leg.bucket)
-            earliest = max(
-                earliest,
-                await admit(
-                    db,
-                    actor.app.app_id,
-                    data.lane,
-                    leg.bucket,
-                    dimensions[i][1],
-                    plan.valid_until,
-                    channel=leg.channel,
-                    other=tuple(dimensions[:i] + dimensions[i + 1 :]),
-                ),
-            )
+        entries = [
+            Demand(leg.bucket, leg.channel, len(leg.payload) + 121, plan.valid_until)
+            for leg in plan.legs
+            if leg.channel != "sms"
+        ]
+        if entries:
+            earliest = await admit(db, actor.app.app_id, data.lane, entries)
+        else:
+            await require_capacity(db)
+            earliest = plan.now
         await insert_audit(
             db,
             AuditEvent(
@@ -203,7 +159,7 @@ async def preview(
         )
 
 
-_CLAIMS = tuple(
+_IDEMPOTENCY, _INTENT, _MAP, _JTI, _ORDER, _VALIDATE = (
     text(s)
     for s in (
         """INSERT INTO notify_idempotency(app_id,biz_id,principal_id,order_id,
@@ -238,7 +194,7 @@ _CLAIMS = tuple(
     )
 )
 
-_WORK = tuple(
+_LEG, _TARGET, _PACER, _OUTBOX = (
     text(s)
     for s in (
         """INSERT INTO notify_leg(leg_id,order_id,leg_ordinal,channel,provider_bucket_id,
@@ -357,10 +313,6 @@ async def _persist(
     oid = uuid4()
     number = audit_uuid_ref(oid).replace("-", "")
     aid = actor.app.app_id
-    work = [_seal(p, actor, oid, i, leg) for i, leg in enumerate(p.legs, 1)]
-    size = sum(w.size for w in work)
-    if not 0 < size <= 1048576:
-        raise invalid()
     now = p.now
     signed = p.authority.signature
     initial = "blocked_approval" if p.pending else "ready"
@@ -392,8 +344,7 @@ async def _persist(
         "category": data.category,
         "lane": data.lane,
         "mode": data.strategy.mode,
-        "size": size,
-        "recipients": len({w.leg.ref for w in work}),
+        "recipients": len({leg.ref for leg in p.legs}),
         "allow_sms": data.strategy.allow_sms,
         "max_sms": data.strategy.max_sms_segments,
         "cost": p.sms.segments if p.sms else 0,
@@ -406,21 +357,32 @@ async def _persist(
         "weight": p.weight,
     }
     merged = await incident.bind(db, params, p.incident)
-    for index, statement in enumerate(_CLAIMS):
-        if index == 4 and merged:
-            await incident.increment(db, params)
-            continue
-        result = await db.execute(statement, params)
-        if index == 1 and result.scalar_one_or_none() != params["oid"]:
-            raise conflict()
-        if index == 2 and not await db.scalar(
-            text("""
-            SELECT EXISTS(SELECT FROM notify_intent_biz_map WHERE app_id=:aid AND biz_id=:biz
-               AND principal_id=:pid AND intent_id=:intent)
-        """),
-            params,
-        ):
-            raise conflict()
+    # 先让唯一约束裁决业务号。重放走原指纹复核，合并复用原腿，均不再生成密文。
+    await db.execute(_IDEMPOTENCY, params)
+    work = []
+    if not merged:
+        work = [_seal(p, actor, oid, i, leg) for i, leg in enumerate(p.legs, 1)]
+        size = sum(w.size for w in work)
+        if not 0 < size <= 1048576:
+            raise invalid()
+        params["size"] = size
+    if (await db.execute(_INTENT, params)).scalar_one_or_none() != params["oid"]:
+        raise conflict()
+    await db.execute(_MAP, params)
+    if not await db.scalar(
+        text("""
+        SELECT EXISTS(SELECT FROM notify_intent_biz_map WHERE app_id=:aid AND biz_id=:biz
+           AND principal_id=:pid AND intent_id=:intent)
+    """),
+        params,
+    ):
+        raise conflict()
+    await db.execute(_JTI, params)
+    if merged:
+        await incident.increment(db, params)
+    else:
+        await db.execute(_ORDER, params)
+    await db.execute(_VALIDATE)
     if merged:
         await require_capacity(db)
         await insert_audit(
@@ -437,7 +399,7 @@ async def _persist(
         if receipt is None:
             raise conflict()
         return receipt
-    if p.sms or p.pending:
+    if p.pending or all(item.slot is not None for item in work):
         await require_capacity(db)
     if p.sms:
         await check_budget(db, actor, p.sms.segments)
@@ -455,7 +417,7 @@ async def _persist(
             ):
                 raise invalid()
             body.update(dependency=work[0].lid, initial="blocked_dependency")
-        await db.execute(_WORK[0], body)
+        await db.execute(_LEG, body)
         summaries.append(
             NotifyLegSummary(
                 leg_ordinal=item.ordinal, channel=item.leg.channel, status=str(body["initial"])
@@ -464,28 +426,17 @@ async def _persist(
         if item.slot is not None:
             await save_slot(db, item.slot)
         else:
-            await db.execute(_WORK[1], body)
+            await db.execute(_TARGET, body)
             if not p.pending:
                 jobs.append((item, body))
-    # 全部分腿已经是本事务内可见的事实。每个桶只排位一次，精确剔除再补回代表腿。
-    checked = set()
-    for item, _ in sorted(jobs, key=lambda x: (x[0].leg.bucket, x[0].ordinal)):
-        bucket = item.leg.bucket
-        if bucket not in checked:
-            await admit(
-                db,
-                aid,
-                data.lane,
-                bucket,
-                item.size,
-                p.valid_until,
-                leg_id=item.lid,
-                channel=item.leg.channel,
-            )
-            checked.add(bucket)
-    for _, body in sorted(jobs, key=lambda x: (x[0].leg.bucket, x[0].ordinal)):
-        for statement in _WORK[2:]:
-            await db.execute(statement, body)
+    if jobs:
+        entries = [
+            Demand(item.leg.bucket, item.leg.channel, item.size, p.valid_until) for item, _ in jobs
+        ]
+        # 与审批激活保持一致，先建立节流器，再锁积压行。
+        await db.execute(_PACER, [{"bucket": b} for b in sorted({e.bucket for e in entries})])
+        await admit(db, aid, data.lane, entries, order_id=oid)
+        await db.execute(_OUTBOX, [body for _, body in jobs])
     if p.pending:
         await create_draft(db, oid)
     await insert_audit(

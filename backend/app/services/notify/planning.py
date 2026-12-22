@@ -21,10 +21,11 @@ from app.core.auth.notify import Subject, denied, lock_subject
 from app.core.sensitive_text import PHONE_IN_METADATA
 from app.notify.envelope import mounted_key
 from app.notify.plan import digest, encode, plan_digest
-from app.services.category import CategoryNotAllowed, notification_weight
+from app.services.category import CategoryNotAllowed, notification_lanes, notification_weight
 from app.services.notify import fallback, inline
 from app.services.notify.config import Alias, Variable
 from app.services.notify.contracts import (
+    NotifyCapabilities,
     NotifyContent,
     NotifyInline,
     NotifyPreview,
@@ -82,9 +83,7 @@ def commitment(key: bytes, label: str, app_id: int, value: object) -> str:
     return hmac.digest(key, encode([1, label, str(app_id), value]), "sha256").hex()
 
 
-def allowed_channels(actor: Subject, settings: Settings | None = None) -> list[str]:
-    """实际开放能力取应用、策略、凭据与部署开关的交集。"""
-    config = settings or get_settings()
+def _channels(actor: Subject, config: Settings, notice: bool, verify: bool) -> list[str]:
     if (
         (actor.host_required and (not actor.issuer or not config.notify_flags["approval"]))
         or actor.kind not in ("standard_service", "ai_agent")
@@ -93,11 +92,10 @@ def allowed_channels(actor: Subject, settings: Settings | None = None) -> list[s
         or not actor.categories
     ):
         return []
-    immediate = actor.free_limit >= 1 or config.notify_flags["approval"]
     result = []
-    if "wecom_app" in actor.channels and "notice" in actor.categories and immediate:
+    if "wecom_app" in actor.channels and notice:
         result.append("wecom_app")
-    if "webhook" in actor.channels and "notice" in actor.categories and immediate:
+    if "webhook" in actor.channels and notice:
         try:
             if any(
                 r.app_id == actor.app.app_id and r.channel == "webhook"
@@ -106,26 +104,58 @@ def allowed_channels(actor: Subject, settings: Settings | None = None) -> list[s
                 result.append("webhook")
         except PolicyError:
             pass
-    if "wecom_bot" in actor.channels and "notice" in actor.categories and immediate:
+    if "wecom_bot" in actor.channels and notice:
         result.append("wecom_bot")
-    if (
-        "email" in actor.channels
-        and "notice" in actor.categories
-        and actor.email_domains
-        and immediate
-    ):
+    if "email" in actor.channels and notice and actor.email_domains:
         result.append("email")
     if (
         "sms" in actor.channels
-        and (actor.auto_sms or actor.issuer and "notice" in actor.categories)
+        and (verify or notice and (actor.auto_sms or actor.issuer))
         and actor.daily_segments > 0
         and actor.daily_cap != 0
         and config.notify_flags["sms_bridge"]
         and not config.is_production
-        and (immediate or "verify" in actor.categories)
     ):
         result.append("sms")
     return result
+
+
+def delivery_capabilities(actor: Subject, settings: Settings | None = None) -> NotifyCapabilities:
+    """REST、工具目录和受理共用可达的通道、类别、车道与人数上限。"""
+    config = settings or get_settings()
+    approval = config.notify_flags["approval"]
+    notice = "notice" in actor.categories and (actor.free_limit > 0 or approval)
+    verify = (
+        "verify" in actor.categories
+        and actor.auto_sms
+        and not actor.host_required
+        and bool(notification_lanes("verify", actor.lanes))
+    )
+    channels = _channels(actor, config, notice, verify)
+    categories = ["notice"] if notice and channels else []
+    if verify and "sms" in channels:
+        categories.append("verify")
+    maximum = min(actor.max_recipients, 1 if actor.host_required or channels == ["sms"] else 20)
+    if not approval and notice:
+        maximum = min(maximum, actor.free_limit)
+    return NotifyCapabilities(
+        policy_version=actor.policy_version,
+        allowed_channels=channels,
+        allowed_categories=categories,
+        allowed_lanes=sorted(
+            {lane for c in categories for lane in notification_lanes(c, actor.lanes)}
+        ),
+        max_recipients=maximum if categories else 0,
+        scopes=sorted(actor.scopes),
+    )
+
+
+# 在分页前剔除主体无法绑定的模板。验证码的专用 OTP 槽由直发接口提供。
+VISIBLE_VARIABLES = """
+    NOT EXISTS (SELECT FROM jsonb_array_elements(variable_schema->'variables') v
+       WHERE (:limited AND v->>'source' NOT IN ('host_injected','closed_enum','validated_id_regex'))
+          OR (category='notice' AND NOT :signed AND v->>'source'='host_injected'))
+"""
 
 
 def _render(
@@ -403,11 +433,12 @@ async def prepare(
     channels = data.strategy.ordered_channels
     paid = "sms" in channels
     refs = {t.recipient_ref for t in auth.targets}
-    maximum = 1 if paid or actor.host_required else 20
+    available = delivery_capabilities(actor, config)
+    maximum = min(1, available.max_recipients) if paid else available.max_recipients
     if (
-        not 1 <= len(refs) <= min(maximum, actor.max_recipients)
+        not 1 <= len(refs) <= maximum
         or len(refs) != len(auth.targets)
-        or not set(channels) <= set(allowed_channels(actor, config))
+        or not set(channels) <= set(available.allowed_channels)
         or paid
         and not auth.signature
         and not actor.auto_sms

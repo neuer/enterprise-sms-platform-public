@@ -4,26 +4,64 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import TextClause, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.runtime_resources import ManagedAsyncEngine
 
 _LOG = logging.getLogger(__name__)
 
-_CHANNEL_DUE = text("""
-  SELECT w.id FROM notify_outbox w
+_PAGE = 8
+
+
+def due_page(query: str) -> TextClause:
+    """按同一轮的数据库时间截取候选，持续新增的工作留给下一轮。"""
+    return text(f"""
+      WITH tick AS (
+            SELECT coalesce(CAST(:cutoff AS timestamptz),statement_timestamp()) AS until_ts
+           ),
+           candidates AS ({query})
+      SELECT item,sort_at,until_ts FROM candidates
+      WHERE CAST(:after AS uuid) IS NULL OR (sort_at,item)>(CAST(:sort_at AS timestamptz),:after)
+      ORDER BY sort_at,item LIMIT {_PAGE}
+    """)
+
+
+@dataclass(slots=True)
+class Cursor:
+    """调度进程只记扫描位置，取锁前推进。超时后续扫，重启可重查。"""
+
+    after: UUID | None = None
+    sort_at: datetime | None = None
+    cutoff: datetime | None = None
+
+    async def keys(self, engine: ManagedAsyncEngine, query: TextClause) -> AsyncIterator[UUID]:
+        args = {"after": self.after, "sort_at": self.sort_at, "cutoff": self.cutoff}
+        async with engine.connect() as db:
+            rows = (await db.execute(query, args)).all()
+        for row in rows:
+            self.after, self.sort_at, self.cutoff = row.item, row.sort_at, row.until_ts
+            yield row.item
+        if len(rows) < _PAGE:
+            self.after = self.sort_at = self.cutoff = None
+
+
+_CHANNEL_DUE = due_page("""
+  SELECT w.id AS item,least(w.expires_at,w.next_check_at,l.lease_until) AS sort_at,until_ts
+  FROM notify_outbox w
   JOIN notify_leg l ON w.resource_id=l.leg_id
+  CROSS JOIN tick
   WHERE w.kind='channel_attempt' AND (
-      (w.status='ready' AND w.expires_at<=statement_timestamp()) OR
+      (w.status='ready' AND w.expires_at<=until_ts) OR
       (w.status IN ('leased','published') AND (
-         (l.status='executing' AND l.lease_until<=statement_timestamp()) OR
-         (l.status='ready' AND least(w.expires_at,w.next_check_at)<=statement_timestamp())
+         (l.status='executing' AND l.lease_until<=until_ts) OR
+         (l.status='ready' AND least(w.expires_at,w.next_check_at)<=until_ts)
       )))
-  ORDER BY least(w.expires_at,w.next_check_at,l.lease_until),w.id
-  LIMIT 8
 """)
 
 
@@ -37,12 +75,10 @@ async def channel_one(engine: ManagedAsyncEngine, work: UUID) -> str:
     return str(result)
 
 
-async def scan(engine: ManagedAsyncEngine, stop: asyncio.Event) -> int:
+async def scan(engine: ManagedAsyncEngine, stop: asyncio.Event, cursor: Cursor) -> int:
     """故障回收不依赖 Redis 可用性。单行锁冲突或损坏不阻止后续行。"""
-    async with engine.connect() as db:
-        rows = (await db.execute(_CHANNEL_DUE)).scalars().all()
     served = 0
-    for work in rows:
+    async for work in cursor.keys(engine, _CHANNEL_DUE):
         if stop.is_set():
             break
         served += 1

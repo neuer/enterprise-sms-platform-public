@@ -146,6 +146,8 @@ class Slice:
         self.callback_first = False
         self.allowed = False
         self.next_step = 0
+        self.channel_cursor = reap.Cursor()
+        self.result_cursor = results.ResultCursor()
         self.reap_at = self.close_at = self.alert_at = 0.0
 
     async def _publish(self, stop: asyncio.Event, end: float, progress: _Round) -> None:
@@ -197,7 +199,7 @@ class Slice:
                             and progress.rows <= 24
                         ):
                             self.reap_at = monotonic() + 1
-                            progress.rows += await reap.scan(self.engine, stop)
+                            progress.rows += await reap.scan(self.engine, stop, self.channel_cursor)
                     elif step == 2:
                         if monotonic() >= self.close_at and progress.rows <= 16:
                             self.close_at = monotonic() + 1
@@ -205,6 +207,7 @@ class Slice:
                                 self.engine,
                                 stop,
                                 callbacks=self.settings.notify_flags["callback_v2"],
+                                cursor=self.result_cursor,
                             )
                     elif step == 3:
                         if monotonic() >= self.alert_at:

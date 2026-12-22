@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID
@@ -177,9 +179,11 @@ async def test_late_terminal_recomputes_retention(run: Run) -> None:
     assert (await check(run, oid))[2:6] == (False, None, 0, 1)
 
 
+@pytest.mark.parametrize(("late", "callbacks"), [("delivered", False), ("failed", True)])
 async def test_sms_unknown_and_otp_erasure_preserve_accounts(
-    run: Run, monkeypatch: pytest.MonkeyPatch
+    case: Case, monkeypatch: pytest.MonkeyPatch, late: str, callbacks: bool
 ) -> None:
+    run = case.run
     fx = await sms_lab(run.lab, monkeypatch)
     with audit_principal_scope(), correlation_scope():
         body = fx.request(otp_expires_at=(datetime.now(UTC) + timedelta(seconds=5)).isoformat())
@@ -270,3 +274,58 @@ async def test_sms_unknown_and_otp_erasure_preserve_accounts(
         async with run.scheduler.begin() as db:
             await db.execute(text("SELECT phone_enc FROM notify_sms_slot"))
     assert info.value.orig.sqlstate == "42501"
+
+    # 只靠 beat 复核已移交的短信。后期开通回调不能补发旧版本。
+    corrected = replace(case, oid=oid)
+    if callbacks:
+        await corrected.configure()
+    await sweep.tick(run.scheduler, callbacks, threading.Event())
+    assert not await corrected.state()
+    assert (await check(run, oid))[:2] == ("completed_unknown", 1)
+    async with run.lab.db.begin() as db:
+        initial = (
+            await db.execute(
+                text("""SELECT terminal_at, payload_expires_at, payload_erased_at
+                        FROM notify_order WHERE order_id=:o"""),
+                {"o": oid},
+            )
+        ).one()
+        await db.execute(
+            text("UPDATE sms_message SET status=:status WHERE batch_id=:b"),
+            {"b": bid, "status": late},
+        )
+    await sweep.tick(run.scheduler, callbacks, threading.Event())
+    assert (await check(run, oid)) == (
+        late,
+        2,
+        True,
+        "OTP_TTL_EXPIRED",
+        0,
+        0,
+        True,
+        True,
+    )
+    await sweep.tick(run.scheduler, callbacks, threading.Event())
+    async with run.lab.db.connect() as db:
+        state = (
+            await db.execute(
+                text("""SELECT o.terminal_at,o.payload_expires_at,o.payload_erased_at,
+                           o.result_version,l.status,h.state,u.state,
+                           (SELECT count(*) FROM notify_callback_task WHERE order_id=o.order_id),
+                           (SELECT count(*) FROM sms_batch WHERE app_id=o.app_id)
+                         FROM notify_order o JOIN notify_leg l USING(order_id)
+                         JOIN notify_auto_hold h USING(leg_id)
+                         JOIN sms_batch b ON b.id=:b
+                         JOIN usage_reservation u ON u.id=b.usage_reservation_id
+                        WHERE o.order_id=:o"""),
+                {"o": oid, "b": bid},
+            )
+        ).one()
+    assert tuple(state) == (*initial, 2, late, "committed_unknown", "committed", int(callbacks), 1)
+    if callbacks:
+        ref = await corrected.publish(2)
+        assert await corrected.attempt(ref) == "delivered"
+        assert await corrected.attempt(ref) == "skip"
+        [(body, _)] = corrected.sink.seen
+        assert json.loads(body)["event_kind"] == "order.late_corrected"
+        assert await corrected.state() == [(2, "delivered", None, 0, "done")]

@@ -18,7 +18,7 @@ from app.notify.envelope import mounted_key
 from app.notify.plan import decode, encode
 from app.notify.pressure import available
 from app.services.notify.contracts import invalid
-from app.services.notify.planning import allowed_channels
+from app.services.notify.planning import VISIBLE_VARIABLES, delivery_capabilities
 from app.services.notify.sms_material import balance
 from app.settings import Settings
 
@@ -156,7 +156,7 @@ def _describe(row: RowMapping) -> dict[str, object]:
     )
 
 
-_LIST = text("""
+_LIST = text(f"""
     WITH visible AS (
       SELECT template_kind,template_id,version,channel,category,content_digest,variable_schema,
         (template_kind||':'||lpad(template_id::text,20,'0')||':'||
@@ -164,9 +164,7 @@ _LIST = text("""
       FROM notify_app_template_grant
       WHERE app_id=:aid AND channel=ANY(CAST(:channels AS text[])) AND is_active
         AND category=ANY(CAST(:categories AS text[]))
-        AND NOT EXISTS (SELECT FROM jsonb_array_elements(variable_schema->'variables') s
-                        WHERE s->>'source' NOT IN
-                         ('closed_enum','host_injected','validated_id_regex'))
+        AND {VISIBLE_VARIABLES}
         AND (position(:query in template_kind||':'||template_id::text||':'||channel)>0
              OR EXISTS (SELECT FROM jsonb_array_elements(variable_schema->'variables') s
                         WHERE position(:query in lower(s->>'name'))>0))
@@ -189,14 +187,9 @@ async def catalog(
         await lock_subject(db, actor, "discover" if tool == CAPABILITIES else "templates")
         now: datetime = (await db.execute(text("SELECT clock_timestamp()"))).scalar_one()
         page = Page.read(actor, tool, args, now)
-        channels = allowed_channels(actor, settings)
-        categories = actor.categories & (
-            {"notice", "verify"}
-            if "sms" in channels and actor.auto_sms and not actor.host_required
-            else {"notice"}
-        )
-        if actor.free_limit < 1 and not settings.notify_flags["approval"]:
-            categories = categories - {"notice"}
+        options = delivery_capabilities(actor, settings)
+        channels = options.allowed_channels
+        categories = options.allowed_categories
         limit = args.get("limit", 10 if tool == CAPABILITIES else 5)
         if type(limit) is not int or not 1 <= limit <= 10:
             raise invalid()
@@ -217,27 +210,35 @@ async def catalog(
             base: dict[str, object] = dict(
                 policy_version=actor.policy_version,
                 allowed_channels=channels,
-                allowed_categories=sorted(categories) if channels else [],
-                allowed_lanes=sorted(actor.lanes) if channels else [],
+                allowed_categories=categories,
+                allowed_lanes=options.allowed_lanes,
                 auto_sms_budget_band=await _band(db, actor, channels),
                 channel_health=health,
             )
             aliases = (
                 await db.execute(
-                    text("""
+                    text(f"""
                 SELECT x->>'alias_id' AS name, (x->>'alias_version')::int AS version,channel,
                     ((x->>'alias_id')||':'||lpad(x->>'alias_version',10,'0')||':'||channel)
                       COLLATE "C" AS position
                 FROM notify_app_template_grant g
                 CROSS JOIN LATERAL jsonb_array_elements(g.variable_schema->'aliases') x
                 WHERE g.app_id=:aid AND g.is_active AND channel=ANY(CAST(:channels AS text[]))
-                  AND NOT EXISTS (SELECT FROM jsonb_array_elements(g.variable_schema->'variables') v
-                                  WHERE v->>'source'='text')
+                  AND category=ANY(CAST(:categories AS text[]))
+                  AND {VISIBLE_VARIABLES}
                   AND ((x->>'alias_id')||':'||lpad(x->>'alias_version',10,'0')||':'||channel)
                          COLLATE "C" > :after
                 GROUP BY 1,2,3,4 ORDER BY 4 LIMIT :size
             """),
-                    dict(aid=actor.app.app_id, channels=channels, after=page.after, size=limit + 1),
+                    dict(
+                        aid=actor.app.app_id,
+                        channels=channels,
+                        categories=categories,
+                        after=page.after,
+                        size=limit + 1,
+                        limited=True,
+                        signed=bool(actor.issuer),
+                    ),
                 )
             ).all()
             projected = [
@@ -263,6 +264,8 @@ async def catalog(
                         aid=actor.app.app_id,
                         channels=[c for c in channels if args.get("channel") in (None, c)],
                         categories=[c for c in categories if args.get("category") in (None, c)],
+                        limited=True,
+                        signed=bool(actor.issuer),
                         query=str(args.get("query", "")).lower(),
                         after=page.after,
                         n=limit + 1,

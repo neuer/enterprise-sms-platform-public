@@ -6,12 +6,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.channels.reference import Reference
 from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
 from app.core.errors import ApiError
-from app.notify import results
+from app.notify import backlog, results
 from app.notify.plan import encode
 from app.notify.release import disabled_flags
 from app.services.notify import coordinator, orders, review
@@ -24,7 +25,7 @@ from tests.integration.notify_sms_fixtures import sms_lab
 from tests.integration.test_notify_delivery_postgres import Run
 from tests.integration.test_notify_delivery_postgres import run as run
 from tests.integration.test_notify_orders_postgres import channel_keys as channel_keys
-from tests.integration.test_notify_orders_postgres import payload, refresh_leases
+from tests.integration.test_notify_orders_postgres import counts, payload, refresh_leases
 from tests.integration.test_notify_review_postgres import act
 from tests.test_notify_parallel import APPROVED
 
@@ -58,7 +59,7 @@ def switches(sample: Lab) -> None:
     sample.settings.notify_channel_targets = encode([dict(APPROVED, app_id=sample.aid)]).decode()
 
 
-async def test_parallel_webhook_registry_and_partial(run: Run):
+async def test_parallel_webhook_registry_and_partial(run: Run, monkeypatch):
     sample = run.lab
     switches(sample)
     await sample.write(
@@ -87,6 +88,25 @@ async def test_parallel_webhook_registry_and_partial(run: Run):
         with pytest.raises(ApiError):
             await orders.send(subject, request, settings=cfg)
         cfg.notify_flags["parallel"] = True
+        # 同一受众跨两个桶，预览和受理都必须按两条检查。失败不能留下半单。
+        before = await counts(sample)
+        async with sample.db.connect() as db:
+            active, volume = (
+                await db.execute(
+                    text("""SELECT count(*),coalesce(sum(l.queued_bytes),0)
+                        FROM notify_leg l JOIN notify_order o USING(order_id)
+                        WHERE o.app_id=:a AND l.channel<>'sms'
+                          AND l.status IN ('ready','executing')"""),
+                    {"a": sample.aid},
+                )
+            ).one()
+        with monkeypatch.context() as limits:
+            limits.setitem(backlog.LIMITS, "app", (active + 1, 8 * backlog.MIB))
+            for operation in (orders.preview, orders.send):
+                with pytest.raises(ApiError) as failure:
+                    await operation(subject, request, settings=cfg)
+                assert failure.value.status_code == 503
+            assert await counts(sample) == before
         forecast = await orders.preview(subject, request, settings=cfg)
         receipt = await orders.send(subject, request, settings=cfg)
         assert len(receipt.legs) == 2 and all(item.status == "ready" for item in receipt.legs)
@@ -105,6 +125,18 @@ async def test_parallel_webhook_registry_and_partial(run: Run):
         assert len(rows) == 2 and rows[0].plan_digest == forecast.plan_digest
         assert rows[0].recipient_cost == 1
         assert rows[0].payload_bytes == sum(r.queued_bytes for r in rows)
+        # 字典序靠前的 webhook 较慢，共享投影不能被后算的企微槽位覆盖。
+        projected = (
+            await c.execute(
+                text("""SELECT queued_count,queued_bytes,next_slot_at-cooldown_until AS delay
+                    FROM notify_bucket_backlog WHERE scope_kind='app' AND scope_id=:id"""),
+                {"id": str(sample.aid).zfill(20)},
+            )
+        ).one()
+        assert projected[:2] == (active + 2, volume + rows[0].payload_bytes)
+        assert projected.delay >= timedelta(
+            milliseconds=(active + 2) * backlog.CHANNEL_SLOT_MS["webhook"]
+        )
     # API 受理后的目标审批表发生变化。不得转投，另一条合法腿继续。
     run.delivery.settings = run.delivery.settings.model_copy(
         update={
@@ -122,6 +154,68 @@ async def test_parallel_webhook_registry_and_partial(run: Run):
     with audit_principal_scope(), correlation_scope():
         final = await orders.query(await sample.auth("query"), biz_id=request.biz_id)
         assert final.overall_status == "partial_delivered" and final.result_version == 1
+
+
+async def test_review_checks_all_recipients_in_one_snapshot(lab: Lab, monkeypatch) -> None:
+    """同桶多人审批仅做一次积压核算，三级投影仍须覆盖所有密文字节。"""
+    switches(lab)
+    await lab.write(
+        "policy.advance",
+        **lab.proposal(
+            version=2, owner_generation=1, channels=["wecom_app"], max_recipients=20, free_limit=0
+        ),
+    )
+    body = payload(expires_at=(datetime.now(UTC) + timedelta(hours=4)).isoformat())
+    body["auth_envelope"]["service_targets"] = [
+        {"recipient_ref": f"team-{i}", "channel_coords": {"wecom_app": f"member{i}"}}
+        for i in range(20)
+    ]
+    await refresh_leases(lab)
+    with audit_principal_scope(), correlation_scope():
+        receipt = await orders.send(
+            await lab.auth(), NotifySend.model_validate(body), settings=lab.settings
+        )
+        assert receipt.overall_status == "pending_approval"
+    reviewer = lab.people[2]
+    item = (await review.list_orders(reviewer, number=receipt.order_no)).items[0]
+    snapshots = 0
+    execute = AsyncConnection.execute
+
+    async def count(db, statement, *args, **kwargs):
+        nonlocal snapshots
+        if statement is backlog._SNAPSHOT:
+            snapshots += 1
+        return await execute(db, statement, *args, **kwargs)
+
+    await refresh_leases(lab)
+    monkeypatch.setattr(AsyncConnection, "execute", count)
+    approved = await act(lab, item, reviewer)
+    assert len(approved.legs) == 20 and all(leg.status == "ready" for leg in approved.legs)
+    async with lab.db.connect() as db:
+        live = (
+            await db.execute(
+                text("""SELECT o.app_id,l.provider_bucket_id,l.queued_bytes
+                  FROM notify_leg l JOIN notify_order o USING(order_id)
+                 WHERE l.channel<>'sms' AND l.status IN ('ready','executing')"""),
+            )
+        ).all()
+        own = [r for r in live if r.app_id == lab.aid]
+        assert len(own) == 20
+        (bucket,) = {r.provider_bucket_id for r in own}
+        for kind, ident, group in (
+            ("global", "all", live),
+            ("app", str(lab.aid).zfill(20), own),
+            ("bucket", bucket, [r for r in live if r.provider_bucket_id == bucket]),
+        ):
+            stored = (
+                await db.execute(
+                    text("""SELECT queued_count,queued_bytes FROM notify_bucket_backlog
+                        WHERE scope_kind=:kind AND scope_id=:id"""),
+                    {"kind": kind, "id": ident},
+                )
+            ).one()
+            assert stored == (len(group), sum(r.queued_bytes for r in group))
+    assert snapshots == 1
 
 
 async def test_inline_twenty_recipients_and_rejections(lab: Lab):

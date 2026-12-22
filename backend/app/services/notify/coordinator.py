@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
 from cryptography.exceptions import InvalidTag
@@ -34,7 +36,7 @@ _LOG = logging.getLogger(__name__)
 _DEFER = (OSError, RedisError, SQLAlchemyError, RuntimeError, ValueError, InvalidTag)
 _APP = ", ".join("a." + x.strip() for x in APP_SEND_POLICY_COLUMNS.split(","))
 _DUE = text("""
-    SELECT o.order_no,l.leg_id,l.order_id,l.fallback_from,o.app_id,a.name,a.dept
+    SELECT o.order_no,l.leg_id,l.order_id,l.fallback_from,l.hard_expires_at,o.app_id,a.name,a.dept
      FROM notify_leg l JOIN notify_order o USING(order_id)
      JOIN app a ON a.id=o.app_id
      LEFT JOIN notify_leg m ON m.order_id=l.order_id AND m.leg_id=l.fallback_from
@@ -47,6 +49,8 @@ _DUE = text("""
                   OR l.created_at<clock_timestamp()-interval '5 seconds'))
          OR (l.status='bridging' AND l.lease_until<=clock_timestamp()))
        AND (CAST(:number AS text) IS NULL OR o.order_no=:number)
+       AND (CAST(:after AS timestamptz) IS NULL OR
+            (l.hard_expires_at,l.leg_id) > (:after,CAST(:leg AS uuid)))
      ORDER BY l.hard_expires_at,l.leg_id LIMIT 1
 """)
 _MATERIAL = text(f"""
@@ -180,10 +184,21 @@ async def _aggregate(oid: UUID, settings: Settings) -> None:
         await aggregate(db, oid, callbacks=settings.notify_flags["callback_v2"])
 
 
-async def handoff(settings: Settings, number: str | None = None) -> bool:
+@dataclass(slots=True)
+class BridgeCursor:
+    """巡检避开本轮暂不可处理的首单，成功移交或到达末尾后重查最早截止单。"""
+
+    after: datetime | None = None
+    leg: UUID | None = None
+
+
+async def handoff(
+    settings: Settings, number: str | None = None, *, cursor: BridgeCursor | None = None
+) -> bool:
     """仅在提交后调用。任何不确定结果都保留可查询原单，决不创建第二张单。"""
     if settings.is_production or not settings.notify_flags.get("sms_bridge"):
         return False
+    scan = cursor if cursor is not None and number is None else BridgeCursor()
     ref: Bridge | None = None
     permitted = False
     try:
@@ -191,12 +206,21 @@ async def handoff(settings: Settings, number: str | None = None) -> bool:
             picked = (
                 await db.execute(
                     _DUE,
-                    {"number": number, "paid": settings.notify_flags.get("paid_fallback") is True},
+                    {
+                        "number": number,
+                        "paid": settings.notify_flags.get("paid_fallback") is True,
+                        "after": scan.after,
+                        "leg": scan.leg,
+                    },
                 )
             ).one_or_none()
             if picked is None:
+                scan.after = scan.leg = None
                 return False
+            scan.after, scan.leg = picked.hard_expires_at, picked.leg_id
             if picked.fallback_from is None:
+                # 保持授权、父单、分腿的锁顺序。只限制认领等待，不能中断已开始的下发。
+                await db.execute(text("SET LOCAL lock_timeout='300ms'"))
                 ref = await acquire(db, picked.leg_id)
                 if ref is None:
                     return False
@@ -216,6 +240,7 @@ async def handoff(settings: Settings, number: str | None = None) -> bool:
             else:
                 await _exclude(BridgeLedger(settings, ref), "release")
         await _aggregate(picked.order_id, settings)
+        scan.after = scan.leg = None
         return True
     except _DEFER as err:
         _LOG.warning("notification bridge deferred", extra={"error_type": type(err).__name__})
@@ -225,12 +250,13 @@ async def handoff(settings: Settings, number: str | None = None) -> bool:
 async def monitor(settings: Settings, slots: Slots) -> None:
     """扫描只读已提交的回执事实。失效租约回收和新桥接共同受进程槽位约束。"""
     cursor = UUID(int=0)
+    due = BridgeCursor()
     while True:
         busy = False
         try:
             await require_active(settings, "sms_bridge")
             async with slots.hold("sms_bridge"):
-                busy = await handoff(settings)
+                busy = await handoff(settings, cursor=due)
             async with notify_pool("accept").connect() as db:
                 ids = (await db.execute(_PROJECT, {"last": cursor})).scalars().all()
             if not ids:

@@ -260,3 +260,42 @@ async def test_approved_sms_recovers_after_restart(
         assert await coordinator.handoff(lab.settings, item.order_no)
         assert not await coordinator.handoff(lab.settings, item.order_no)
     assert fake.admission.estimates == [item.sms_segments]
+
+
+@pytest.mark.parametrize("batch_size", [1, 8])
+async def test_expiry_continues_past_locked_draft(lab: Lab, batch_size: int, monkeypatch) -> None:
+    """首笔审批锁被占用时，其他过期草稿仍能释放占用，稍后再回收首笔。"""
+    await policy(lab)
+    monkeypatch.setattr(review, "_EXPIRY_BATCH", batch_size)
+    cursor = review.ExpiryCursor()
+    first, second = await draft(lab, 2), await draft(lab, 3)
+    reviewer = lab.people[2]
+    async with lab.db.connect() as db:
+        wait = await db.scalar(
+            text("""SELECT extract(epoch FROM max(expires_at)-clock_timestamp())
+                    FROM notify_order WHERE order_no IN (:first,:second)"""),
+            {"first": first.order_no, "second": second.order_no},
+        )
+    await asyncio.sleep(max(0.0, float(wait)) + 0.05)
+    async with lab.db.begin() as db:
+        await db.execute(
+            text("SELECT order_id FROM notify_order WHERE order_no=:n FOR UPDATE"),
+            {"n": first.order_no},
+        )
+        async with asyncio.timeout(3):
+            if batch_size == 1:
+                assert await review.expire(lab.settings, cursor) == 0
+            assert await review.expire(lab.settings, cursor) == 1
+        pending = await review.list_orders(reviewer, number=first.order_no)
+        assert [r.order_no for r in pending.items] == [first.order_no]
+        assert (await quota(lab))[-1][0] == 1
+    if batch_size == 1:
+        assert await review.expire(lab.settings, cursor) == 0
+    assert await review.expire(lab.settings, cursor) == 1
+    assert await review.expire(lab.settings, cursor) == 0
+    assert (await quota(lab))[-1][:3] == (0, 0, 0)
+    assert await work(lab) == (0, 0)
+    for draft_item in (first, second):
+        closed = await review.list_orders(reviewer, "closed", number=draft_item.order_no)
+        assert len(closed.items) == 1
+        assert closed.items[0].status == closed.items[0].approval_status == "expired"

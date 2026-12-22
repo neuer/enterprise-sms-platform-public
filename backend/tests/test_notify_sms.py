@@ -27,6 +27,16 @@ def verification() -> dict:
     return result
 
 
+def test_otp_deadline_rejects_normalized_invalid_offset() -> None:
+    plan = verification()
+    plan["expires_at"] = "2028-01-01T10:00:00+05:45"
+    plan["otp_expires_at"] = "2028-01-01T09:59:59.123456+05:45"
+    assert NotifySend.model_validate(plan).otp_expires_at == plan["otp_expires_at"]
+    plan["otp_expires_at"] = "2028-01-01T09:59:59.123456+05:60"
+    with pytest.raises(ValidationError):
+        NotifySend.model_validate(plan)
+
+
 @pytest.mark.parametrize("length", range(4, 9))
 @pytest.mark.parametrize("n", [1, 55, 61, 62, 63, 66, 67, 68, 70, 129, 131, 133, 385])
 def test_render_before_mask_and_charge(length: int, n: int) -> None:

@@ -31,6 +31,8 @@ qingluan/callback/v1
 
 调度器在原生派发和心跳之后通过有界扫描调用 `notify_result` 和 `notify_callback_step`。调度身份不持有回调投递私钥。回调 worker 只接受回调队列的三字段引用，领取后再次核验配置，提交开始记录后才发起请求。保存、启用、出站均检查内网边界。出站固定已获准地址，禁用重定向。
 
+通道回收、回调回收和父单结案各自记住扫描位置，每类每次最多处理 8 条。通道与回调按数据库时间取到期工作，同一到期时间用工作 ID 或任务 ID 排序。取锁超过 100 毫秒就暂缓该条。派发器的 300 毫秒时间片用尽后，下次从已尝试的位置继续。如果中断发生在回调扫描中，下次先检查待结案父单，反之亦然。扫到末页后回头检查暂缓项。进程重启可以从头复核，是否允许重新发布仍由数据库根据调用证据和租约决定。
+
 ## 本地检查
 
 在已核实可销毁的隔离环境，从根目录运行以下命令。仅使用合成测试角色及内存传输替身。
@@ -39,6 +41,7 @@ qingluan/callback/v1
 bash scripts/verify_vendor_postgres_recovery.sh \
   tests/integration/test_notify_delivery_postgres.py \
   tests/integration/test_notify_callback_postgres.py \
+  tests/integration/test_notify_recovery_postgres.py \
   tests/integration/test_notify_pipeline_postgres.py
 ```
 

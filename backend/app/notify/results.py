@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass, field
 from uuid import UUID
 
 from sqlalchemy import text
@@ -12,21 +13,22 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.runtime_resources import ManagedAsyncEngine
 from app.notify import callback
+from app.notify.reap import Cursor, due_page
 from app.services.alert_repository import SqlAlertService
 from app.settings import Settings
 
 _LOG = logging.getLogger(__name__)
-_CALLBACK_DUE = text("""
- SELECT c.task_id
+_CALLBACK_DUE = due_page("""
+ SELECT c.task_id AS item,least(c.lease_until,w.next_check_at,w.expires_at) AS sort_at,until_ts
  FROM notify_callback_task c JOIN notify_outbox w ON w.resource_id=c.task_id
+ CROSS JOIN tick
  WHERE w.kind='notify_callback' AND c.status IN ('pending','delivering','retrying')
-   AND ((c.status='delivering' AND c.lease_until<=statement_timestamp())
-        OR (c.status<>'delivering' AND (w.expires_at<=statement_timestamp()
-            OR (w.status IN ('published','leased') AND w.next_check_at<=statement_timestamp()))))
- ORDER BY least(c.lease_until,w.next_check_at,w.expires_at),c.task_id LIMIT 8
+   AND ((c.status='delivering' AND c.lease_until<=until_ts)
+        OR (c.status<>'delivering' AND (w.expires_at<=until_ts
+            OR (w.status IN ('published','leased') AND w.next_check_at<=until_ts))))
 """)
-_TERMINAL = text("""
-  SELECT o.order_id FROM notify_order o
+_TERMINAL = due_page("""
+  SELECT o.order_id AS item,until_ts AS sort_at,until_ts FROM notify_order o CROSS JOIN tick
   WHERE o.terminal_at IS NULL AND (
     o.overall_status IN ('rejected','expired','cancelled') OR (
        o.overall_status IN ('queued','dispatching')
@@ -34,7 +36,6 @@ _TERMINAL = text("""
        AND NOT EXISTS(SELECT FROM notify_leg WHERE order_id=o.order_id AND status NOT IN
            ('delivered','failed','expired','cancelled','accepted_by_provider','unknown_terminal',
             'rejected_policy','rejected_safe'))))
-  ORDER BY o.order_id LIMIT 8
 """)
 
 
@@ -49,15 +50,33 @@ async def aggregate(db: AsyncConnection, oid: UUID, *, callbacks: bool) -> int:
     return int(await db.scalar(text("SELECT notify_result(:oid)"), {"oid": oid}) or 0)
 
 
-async def scan(engine: ManagedAsyncEngine, stop: asyncio.Event, *, callbacks: bool) -> int:
+@dataclass(slots=True)
+class ResultCursor:
+    """回调和父单各自翻页。若某项耗完时间片，下次先给另一项处理机会。"""
+
+    callbacks: Cursor = field(default_factory=Cursor)
+    orders: Cursor = field(default_factory=Cursor)
+    orders_first: bool = False
+
+
+async def scan(
+    engine: ManagedAsyncEngine,
+    stop: asyncio.Event,
+    *,
+    callbacks: bool,
+    cursor: ResultCursor | None = None,
+) -> int:
     """独立恢复过租回调。每次最多八个回调与八张父单，失败行下轮复查。"""
     served = 0
-    for statement in (_CALLBACK_DUE, _TERMINAL):
+    cursor = cursor or ResultCursor()
+    queues = [(_CALLBACK_DUE, cursor.callbacks), (_TERMINAL, cursor.orders)]
+    if cursor.orders_first:
+        queues.reverse()
+    for statement, position in queues:
         if stop.is_set():
             break
-        async with engine.connect() as db:
-            keys = (await db.execute(statement)).scalars().all()
-        for key in keys:
+        cursor.orders_first = statement is _CALLBACK_DUE
+        async for key in position.keys(engine, statement):
             if stop.is_set():
                 return served
             served += 1

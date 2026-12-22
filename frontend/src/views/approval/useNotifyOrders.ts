@@ -1,5 +1,5 @@
 import { ElMessage } from "element-plus"
-import { computed, onMounted, ref } from "vue"
+import { computed, onMounted, ref, watch } from "vue"
 
 import { ApiRequestError } from "../../api/client"
 import {
@@ -14,14 +14,25 @@ import { usePolling } from "../../composables/usePolling"
 import {
   isSessionAbortError,
   onSessionClearing,
+  useSessionActionGuard,
   useSessionOriginGuard,
 } from "../../composables/useSessionGenerationGuard"
+import { copyText } from "../../lib/clipboard"
 import { useConfirmActions } from "../../lib/confirm"
 import { errorText } from "../../lib/error"
+import { formatNumber } from "../../lib/format"
 import { DEFAULT_PAGE_SIZE } from "../../lib/labels"
 
 type Action = Decision["action"]
 const titles: Record<Action, string> = { approve: "通过并投递", reject: "驳回通知", cancel: "取消通知" }
+const orderPattern = /^[a-z0-9]{32}$/
+export const fallbackNote = "仅当企微明确拒绝且复核通过时，才会使用备用短信。结果未知时不会切换。"
+
+export function smsEstimate(row: NotifyItem): string {
+  if (!row.sms_segments) return "不含短信"
+  const count = formatNumber(row.sms_segments)
+  return row.strategy === "fallback" ? `备用短信最多 ${count} 条` : `预计计费 ${count} 条短信`
+}
 
 export function useNotifyOrders() {
   const group = ref<NotifyGroup>("pending")
@@ -39,18 +50,26 @@ export function useNotifyOrders() {
   const saving = ref<Action | null>(null)
   const drawer = ref(false)
   const disabled = ref(false)
+  const confirmation = useSessionActionGuard()
+  const actionBusy = computed(() => pending.value || confirmation.pending.value || !!saving.value)
   const capture = useSessionOriginGuard()
   const read = useLatestRead()
   const { confirmAuditedAction } = useConfirmActions()
   const changed = computed(() => number.value.trim() !== applied.value)
+  watch(number, (value) => {
+    if (!value.trim() || orderPattern.test(value.trim())) inputError.value = ""
+  })
   const expired = computed(() => selected.value != null && Date.parse(selected.value.expires_at) <= now.value)
   const outdated = computed(() => selected.value != null && Date.parse(selected.value.auth_expires_at) <= now.value)
   const close = () => {
+    confirmation.invalidate()
     drawer.value = false
     selected.value = null
   }
   function open(row: NotifyItem) {
-    if (saving.value) return
+    if (pending.value || saving.value) return
+    confirmation.invalidate()
+    now.value = Date.now()
     selected.value = row
     drawer.value = true
   }
@@ -76,12 +95,13 @@ export function useNotifyOrders() {
       rows.value = data.items
       total.value = data.total
       now.value = Date.now()
-      updated.value = Date.now()
+      updated.value = now.value
     } catch (cause) {
       if (signal.aborted || !current() || isSessionAbortError(cause)) return
       close()
       total.value = 0
       rows.value = []
+      updated.value = 0
       disabled.value = cause instanceof ApiRequestError && cause.status === 404
       error.value = disabled.value ? "当前环境未开放通知追踪" : errorText(cause, "通知列表加载失败")
     } finally {
@@ -90,46 +110,68 @@ export function useNotifyOrders() {
   }
   function search(next: NotifyGroup = group.value) {
     const value = number.value.trim()
-    if (value && !/^[a-z0-9]{32}$/.test(value)) {
-      inputError.value = "请输入完整的 32 位通知单号"
+    if (value && !orderPattern.test(value)) {
+      inputError.value = "请输入完整的 32 位通知单号，仅限小写字母和数字"
       return
     }
     if (saving.value) return
     inputError.value = ""
+    number.value = value
     applied.value = value
     group.value = next
     page.value = 1
     close()
     void load()
   }
+  function clearNumber() {
+    number.value = ""
+    search()
+  }
+  async function copyOrderNo() {
+    const value = selected.value?.order_no
+    if (!value || !drawer.value) return
+    const current = capture()
+    const copied = await copyText(value)
+    if (!current() || selected.value?.order_no !== value) return
+    if (copied) ElMessage.success("通知单号已复制")
+    else ElMessage.warning("复制失败，请选中通知单号手动复制")
+  }
   async function decide(action: Action) {
     const row = selected.value
     const current = capture()
-    if (!row || saving.value || !row.generation) return
+    if (!row || actionBusy.value || !row.generation) return
+    const token = confirmation.begin()
     const fresh = () =>
       current() &&
+      confirmation.isCurrent(token) &&
+      !pending.value &&
       drawer.value &&
       selected.value?.order_no === row.order_no &&
       selected.value.generation === row.generation &&
       selected.value.plan_digest === row.plan_digest &&
+      selected.value.status === "pending_approval" &&
       selected.value.approval_status === "pending" &&
       (action === "cancel" ? selected.value.can_cancel : selected.value.can_decide) &&
-      Date.now() < Date.parse(row.expires_at) &&
-      (action !== "approve" || Date.now() < Date.parse(row.auth_expires_at))
-    if (!fresh()) return
-    const consequence =
-      action === "approve"
-        ? `将按已确认的计划开始投递。${row.sms_segments ? `预计最多计费 ${row.sms_segments} 条短信。` : "不包含短信费用。"}`
-        : "未发出的通知将停止投递，草稿占用将释放。"
-    const confirmed = await confirmAuditedAction({
-      title: titles[action],
-      confirmText: titles[action],
-      isCurrent: fresh,
-      body: `通知单 ${row.order_no}。${consequence}`,
-      auditNote: "本次决策、操作人和通知单号将写入审计日志。",
-      danger: action !== "approve",
-    })
-    if (!confirmed || !fresh() || saving.value) return
+      Date.now() < Date.parse(selected.value.expires_at) &&
+      (action !== "approve" || Date.now() < Date.parse(selected.value.auth_expires_at))
+    try {
+      if (!fresh()) return
+      const consequence =
+        action === "approve"
+          ? `将按当前计划投递给 ${formatNumber(row.recipient_cost)} 位收件人。${smsEstimate(row)}。${row.strategy === "fallback" ? fallbackNote : ""}`
+          : "未发出的通知将停止投递，草稿占用将释放。"
+      const confirmed = await confirmAuditedAction({
+        title: titles[action],
+        confirmText: titles[action],
+        isCurrent: fresh,
+        body: `通知单 ${row.order_no}。${consequence}`,
+        auditNote: "本次决策、操作人和通知单号将写入审计日志。",
+        danger: action !== "approve",
+      })
+      if (!confirmed || !fresh()) return
+    } finally {
+      confirmation.finish(token)
+    }
     saving.value = action
     read.cancel()
     pending.value = false
@@ -172,8 +214,12 @@ export function useNotifyOrders() {
       close()
       rows.value = []
       total.value = 0
+      group.value = "pending"
+      page.value = 1
       applied.value = ""
       number.value = ""
+      inputError.value = ""
+      disabled.value = false
       saving.value = null
       error.value = ""
       pending.value = false
@@ -184,6 +230,7 @@ export function useNotifyOrders() {
   return {
     group,
     number,
+    applied,
     changed,
     rows,
     selected,
@@ -194,12 +241,15 @@ export function useNotifyOrders() {
     inputError,
     pending,
     saving,
+    actionBusy,
     drawer,
     expired,
     outdated,
     close,
     open,
     load,
+    clearNumber,
+    copyOrderNo,
     search,
     decide,
   }

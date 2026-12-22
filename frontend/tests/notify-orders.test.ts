@@ -7,8 +7,10 @@ import { useNotifyOrders } from "../src/views/approval/useNotifyOrders"
 
 const api = vi.hoisted(() => ({ getNotifyOrders: vi.fn(), decideNotifyOrder: vi.fn() }))
 const confirm = vi.hoisted(() => ({ confirmAuditedAction: vi.fn() }))
+const clipboard = vi.hoisted(() => ({ copyText: vi.fn() }))
 vi.mock("../src/api/notifyOrders", () => api)
 vi.mock("../src/lib/confirm", () => ({ useConfirmActions: () => confirm }))
+vi.mock("../src/lib/clipboard", () => clipboard)
 
 function item(patch: Partial<NotifyItem> = {}): NotifyItem {
   return {
@@ -59,6 +61,7 @@ describe("通知追踪和审批", () => {
   it("绑定确认代次与摘要，重复提交只写一次", async () => {
     const row = vm.selected.value!
     await Promise.all([vm.decide("approve"), vm.decide("approve")])
+    expect(confirm.confirmAuditedAction).toHaveBeenCalledTimes(1)
     expect(api.decideNotifyOrder).toHaveBeenCalledTimes(1)
     expect(api.decideNotifyOrder).toHaveBeenCalledWith(row.order_no, {
       action: "approve",
@@ -71,6 +74,7 @@ describe("通知追踪和审批", () => {
   it.each([
     { can_decide: false, can_cancel: true, excluded_self: true },
     { approval_status: "approved" },
+    { status: "cancelled" },
     { auth_expires_at: new Date(0).toISOString() },
     { expires_at: new Date(0).toISOString() },
     { generation: null },
@@ -92,6 +96,54 @@ describe("通知追踪和审批", () => {
     await result
     expect(api.decideNotifyOrder).not.toHaveBeenCalled()
   })
+  it("关掉详情再打开同一单时，旧确认不能代替新确认", async () => {
+    const result = vm.decide("approve")
+    vm.close()
+    vm.open(vm.rows.value[0]!)
+    await result
+    expect(api.decideNotifyOrder).not.toHaveBeenCalled()
+    await vm.decide("approve")
+    expect(api.decideNotifyOrder).toHaveBeenCalledTimes(1)
+  })
+  it("确认期间轮询取得更短的授权截止时间，以当前详情为准", async () => {
+    let resolve!: (ok: boolean) => void
+    confirm.confirmAuditedAction.mockReturnValueOnce(
+      new Promise<boolean>((done) => {
+        resolve = done
+      }),
+    )
+    const result = vm.decide("approve")
+    api.getNotifyOrders.mockResolvedValueOnce({
+      items: [item({ auth_expires_at: new Date(0).toISOString() })],
+      total: 1,
+    })
+    await vm.load(true)
+    expect(vm.outdated.value).toBe(true)
+    resolve(true)
+    await result
+    expect(api.decideNotifyOrder).not.toHaveBeenCalled()
+    await vm.decide("reject")
+    expect(api.decideNotifyOrder).toHaveBeenCalledWith(item().order_no, expect.objectContaining({ action: "reject" }))
+  })
+  it("切换范围期间无法再打开上一页的条目或提交", async () => {
+    const prior = vm.rows.value[0]!
+    api.getNotifyOrders.mockResolvedValueOnce({ items: [], total: 0 })
+    vm.search("closed")
+    vm.open(prior)
+    expect(vm.drawer.value).toBe(false)
+    await vm.decide("reject")
+    expect(confirm.confirmAuditedAction).not.toHaveBeenCalled()
+    expect(vm.rows.value).toHaveLength(0)
+  })
+  it("备用短信的确认说明明确限制触发条件和条数", async () => {
+    vm.open(item({ strategy: "fallback", sms_segments: 3 }))
+    confirm.confirmAuditedAction.mockResolvedValueOnce(false)
+    await vm.decide("approve")
+    const body = confirm.confirmAuditedAction.mock.calls[0]![0].body
+    expect(body).toContain("明确拒绝")
+    expect(body).toContain("最多 3 条")
+    expect(body).toContain("未知")
+  })
   it("清理会话会撤销待提交的意图且清空当前页", async () => {
     vm.number.value = item().order_no
     const result = vm.decide("approve")
@@ -108,6 +160,33 @@ describe("通知追踪和审批", () => {
     clear()
     await pending
     expect(vm.total.value).toBe(0)
+    expect(vm.rows.value).toEqual([])
+  })
+  it("仅复制当前详情的通知单号，关闭后不再读取", async () => {
+    clipboard.copyText.mockResolvedValue(true)
+    await vm.copyOrderNo()
+    vm.close()
+    await vm.copyOrderNo()
+    expect(clipboard.copyText).toHaveBeenCalledExactlyOnceWith(item().order_no)
+  })
+  it("清空单号后保留审批范围，并忽略被替换的查询结果", async () => {
+    let finish!: () => void
+    api.getNotifyOrders.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve({ items: [item()], total: 1 })
+      }),
+    )
+    vm.number.value = item().order_no
+    vm.search("closed")
+    const signal = api.getNotifyOrders.mock.calls.at(-1)![3] as AbortSignal
+    api.getNotifyOrders.mockResolvedValueOnce({ items: [], total: 0 })
+    vm.clearNumber()
+    expect(signal.aborted).toBe(true)
+    finish()
+    await nextTick()
+    expect(api.getNotifyOrders).toHaveBeenLastCalledWith("closed", "", 1, expect.any(AbortSignal))
+    expect(vm.pending.value).toBe(false)
+    expect(vm.applied.value).toBe("")
     expect(vm.rows.value).toEqual([])
   })
   it("允许当事人单独取消，关闭确认时不提交", async () => {
@@ -130,10 +209,33 @@ describe("通知追踪和审批", () => {
     await nextTick()
     expect(vm.inputError.value).toBe("")
   })
+  it("超长单号不截取查询，修正输入后清除错误和空格", async () => {
+    vm.number.value = item().order_no + "x"
+    vm.search()
+    expect(vm.inputError.value).toContain("完整")
+    expect(api.getNotifyOrders).toHaveBeenCalledTimes(1)
+    vm.number.value = " " + item().order_no + " "
+    await nextTick()
+    expect(vm.inputError.value).toBe("")
+    vm.search("all")
+    expect(vm.number.value).toBe(item().order_no)
+  })
+  it("清理会话会同时清除筛选、页码和输入错误", () => {
+    vm.page.value = 3
+    vm.group.value = "all"
+    vm.number.value = "abc"
+    vm.search()
+    clear()
+    expect(vm.page.value).toBe(1)
+    expect(vm.group.value).toBe("pending")
+    expect(vm.inputError.value).toBe("")
+    expect(vm.updated.value).toBe(0)
+  })
   it("加载失败后清空旧列表和详情", async () => {
     api.getNotifyOrders.mockRejectedValueOnce(new Error("加载中断"))
     await vm.load()
     expect(vm.error.value).toContain("加载中断")
+    expect(vm.updated.value).toBe(0)
     expect(vm.total.value).toBe(0)
     expect(vm.selected.value).toBeNull()
   })

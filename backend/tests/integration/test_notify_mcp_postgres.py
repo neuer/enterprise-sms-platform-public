@@ -21,11 +21,13 @@ from app.main import create_app, get_settings, wrap_fastapi_with_exact_mcp
 from app.mcp.actions import diagnose, refused
 from app.mcp.wire import CAPABILITIES, DIAGNOSE, PREVIEW, SEND, TEMPLATES, valid
 from app.notify.release import disabled_flags
+from app.services.notify import orders
 from app.services.notify.contracts import NotifySend
 from tests.integration.auth_flow_fixtures import SECURITY_SESSION_POSTGRES_MARK
 from tests.integration.auth_flow_fixtures import flow_owner as flow_owner
 from tests.integration.notify_fixtures import Lab
 from tests.integration.notify_fixtures import lab as lab
+from tests.integration.notify_sms_fixtures import sms_lab
 from tests.integration.test_notify_host_postgres import facts, setup
 from tests.integration.test_notify_orders_postgres import channel_keys as channel_keys
 from tests.integration.test_notify_orders_postgres import payload, refresh_leases
@@ -40,9 +42,15 @@ pytestmark = [
 
 @asynccontextmanager
 async def client(
-    lab: Lab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    lab: Lab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, verify_only: bool = False
 ) -> AsyncIterator[httpx.AsyncClient]:
-    enabled = {"mcp", "approval", "channel", "publisher", "rest_v2"}
+    enabled = {
+        "mcp",
+        "channel",
+        "publisher",
+        "rest_v2",
+        "sms_bridge" if verify_only else "approval",
+    }
     config = get_settings().model_copy(
         update={
             "notify_flags": disabled_flags() | dict.fromkeys(enabled, True),
@@ -76,6 +84,63 @@ async def invoke(
     assert info["isError"] == error, out.get("error_code")
     assert valid(name, "output", out)
     return out
+
+
+async def test_verify_only_offers_realtime_in_both_protocols(
+    lab: Lab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """审批关闭且免审线为零时仍允许验证码，但不应列出批量车道。"""
+    await sms_lab(lab, monkeypatch, free=0)
+    lab.settings.notify_flags["approval"] = False
+    async with client(lab, tmp_path, monkeypatch, verify_only=True) as http:
+        found = await invoke(http, lab, CAPABILITIES, {})
+        templates = await invoke(http, lab, TEMPLATES, {})
+    with audit_principal_scope(), correlation_scope():
+        actor = await lab.auth("discover")
+        rest = await orders.capabilities(actor, settings=lab.settings)
+        visible = await orders.templates(actor, settings=lab.settings)
+    assert rest.allowed_categories == found["allowed_categories"] == ["verify"]
+    assert rest.allowed_channels == found["allowed_channels"] == ["sms"]
+    assert rest.allowed_lanes == found["allowed_lanes"] == ["realtime"]
+    assert rest.max_recipients == 1
+    assert (
+        [r.category for r in visible.items]
+        == [r["category"] for r in templates["items"]]
+        == ["verify"]
+    )
+
+
+async def test_discovery_excludes_missing_host_and_unavailable_approval(
+    lab: Lab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """无宿主主体不能使用注入变量。关闭审批后人数受免审线上限约束。"""
+    await lab.write(
+        "policy.advance",
+        **lab.proposal(version=2, owner_generation=1, max_recipients=20, free_limit=3),
+    )
+    await lab.write(
+        "template.create",
+        template_id=2,
+        version=1,
+        channel="wecom_app",
+        category="notice",
+        source="宿主通知 {1}",
+        variables=[dict(name="who", pos=1, max_len=30, source="host_injected")],
+    )
+    async with client(lab, tmp_path, monkeypatch) as http:
+        tools = await invoke(http, lab, TEMPLATES, {})
+    with audit_principal_scope(), correlation_scope():
+        actor = await lab.auth("discover")
+        config = get_settings().model_copy(
+            update={"notify_flags": disabled_flags() | {"rest_v2": True}}
+        )
+        rest = await orders.capabilities(actor, settings=config)
+        visible = await orders.templates(actor, settings=config)
+        assert rest.max_recipients == 3
+        config.notify_flags["approval"] = True
+        assert (await orders.capabilities(actor, settings=config)).max_recipients == 20
+    assert [r.template_id for r in visible.items] == [1]
+    assert tools["items"] == []
 
 
 async def test_five_tools_and_rest_share_claims(

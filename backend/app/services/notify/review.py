@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
 from pydantic import Field
 from sqlalchemy import text
@@ -18,7 +22,7 @@ from app.core.auth.notify import denied, notify_pool
 from app.core.auth.principal_context import audit_principal_scope
 from app.core.errors import ApiError
 from app.notify.admission import require_active
-from app.notify.backlog import admit
+from app.notify.backlog import Demand, admit
 from app.notify.pressure import require_capacity
 from app.notify.results import aggregate
 from app.services.notify import fallback
@@ -103,6 +107,14 @@ _LEGS = text("""
 _DECISION = text("""
  SELECT notify_draft(:oid,:approval,:generation,:action,:actor)
 """)
+_DUE = text("""
+ SELECT order_id,approval_id,generation,expires_at FROM notify_approval
+ WHERE status='pending' AND expires_at<=statement_timestamp()
+   AND (CAST(:deadline AS timestamptz) IS NULL OR
+        (expires_at,approval_id) > (:deadline,CAST(:last_id AS uuid)))
+ ORDER BY expires_at,approval_id LIMIT :size
+""")
+_EXPIRY_BATCH = 8
 
 
 async def _lock(db: AsyncConnection, user: JwtClaims) -> None:
@@ -201,13 +213,15 @@ async def list_orders(
                 await _lock(db, user)
                 total = await db.scalar(text("SELECT count(*) " + _VISIBLE), params)
                 rows = (await db.execute(_ROWS, params)).mappings().all()
-                legs = (
-                    (await db.execute(_LEGS, {"ids": [r["order_id"] for r in rows]}))
-                    .mappings()
-                    .all()
-                )
+                if not rows:
+                    return NotifyReviewPage(total=int(total or 0), items=[])
+                legs = await db.execute(_LEGS, {"ids": [r["order_id"] for r in rows]})
+                grouped: defaultdict[UUID, list[RowMapping]] = defaultdict(list)
+                for leg in legs.mappings():
+                    grouped[leg["order_id"]].append(leg)
                 return NotifyReviewPage(
-                    total=int(total or 0), items=[_summary(r, list(legs), user) for r in rows]
+                    total=int(total or 0),
+                    items=[_summary(r, grouped[r["order_id"]], user) for r in rows],
                 )
     except SQLAlchemyError:
         raise unavailable() from None
@@ -217,9 +231,9 @@ async def _activate(db: AsyncConnection, row: RowMapping, settings: Settings) ->
     """草稿已转 ready 但仍未提交，任何准入或预算失败会连同审批和工作全部撤销。"""
     if row["strategy_mode"] == "fallback" and not fallback.enabled(settings, row["app_id"]):
         raise denied()
-    await require_capacity(db)
     legs = (await db.execute(_LEGS, {"ids": [row["order_id"]]})).mappings().all()
-    for leg in sorted(legs, key=lambda x: (x["provider_bucket_id"], str(x["leg_id"]))):
+    entries = []
+    for leg in legs:
         if leg["channel"] == "sms":
             if not settings.notify_flags["sms_bridge"]:
                 raise denied()
@@ -240,16 +254,18 @@ async def _activate(db: AsyncConnection, row: RowMapping, settings: Settings) ->
         elif leg["status"] == "ready":
             if not settings.notify_flags["channel"] or not settings.notify_flags["publisher"]:
                 raise denied()
-            await admit(
-                db,
-                row["app_id"],
-                row["lane"],
-                leg["provider_bucket_id"],
-                leg["queued_bytes"],
-                min(leg["hard_expires_at"], row["auth_expires_at"]),
-                leg_id=leg["leg_id"],
-                channel=leg["channel"],
+            entries.append(
+                Demand(
+                    leg["provider_bucket_id"],
+                    leg["channel"],
+                    leg["queued_bytes"],
+                    min(leg["hard_expires_at"], row["auth_expires_at"]),
+                )
             )
+    if entries:
+        await admit(db, row["app_id"], row["lane"], entries, order_id=row["order_id"])
+    else:
+        await require_capacity(db)
     if not await db.scalar(
         text("""
       SELECT bool_and(clock_timestamp()<least(hard_expires_at,CAST(:until AS timestamptz)))
@@ -327,21 +343,30 @@ async def decide(
         raise unavailable() from None
 
 
-async def expire(settings: Settings) -> int:
-    """过期扫描按数据库时间结案，不借用人类身份。每次限八张。"""
+@dataclass(slots=True)
+class ExpiryCursor:
+    """按截止时间和审批单主键继续扫描。扫到末页即回绕，重启可从头复核。"""
+
+    deadline: datetime | None = None
+    last_id: UUID | None = None
+
+
+async def expire(settings: Settings, cursor: ExpiryCursor | None = None) -> int:
+    """按数据库时间结案。单张草稿锁冲突只延后该单，不阻塞后续过期单。"""
+    cursor = cursor or ExpiryCursor()
     async with notify_pool("accept").connect() as db:
         due = (
             await db.execute(
-                text("""
-          SELECT order_id,approval_id,generation FROM notify_approval
-           WHERE status='pending' AND expires_at<=clock_timestamp()
-           ORDER BY expires_at,approval_id LIMIT 8""")
+                _DUE,
+                {"deadline": cursor.deadline, "last_id": cursor.last_id, "size": _EXPIRY_BATCH},
             )
         ).all()
     count = 0
     for row in due:
+        cursor.deadline, cursor.last_id = row.expires_at, row.approval_id
         try:
             async with notify_pool("accept").begin() as db:
+                await db.execute(text("SET LOCAL lock_timeout='100ms'"))
                 await db.execute(
                     _DECISION,
                     {
@@ -352,20 +377,27 @@ async def expire(settings: Settings) -> int:
                         "actor": None,
                     },
                 )
-                count += 1
+            count += 1
             async with notify_pool("accept").begin() as db:
+                await db.execute(text("SET LOCAL lock_timeout='100ms'"))
                 await aggregate(db, row.order_id, callbacks=settings.notify_flags["callback_v2"])
         except DBAPIError as err:
-            if getattr(err.orig, "sqlstate", None) != "P0002":
+            code = getattr(err.orig, "sqlstate", None)
+            if code == "55P03":
+                _LOG.warning("notification approval expiry lock deferred")
+            elif code != "P0002":
                 raise
+    if len(due) < _EXPIRY_BATCH:
+        cursor.deadline = cursor.last_id = None
     return count
 
 
 async def watch(settings: Settings) -> None:
+    cursor = ExpiryCursor()
     while True:
         try:
             await require_active(settings, "approval")
-            await expire(settings)
+            await expire(settings, cursor)
         except (SQLAlchemyError, RuntimeError, TimeoutError, OSError) as err:
             _LOG.warning(
                 "notification approval scan deferred", extra={"error_type": type(err).__name__}

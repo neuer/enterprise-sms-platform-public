@@ -1,0 +1,126 @@
+"""独立调度身份在队首整页持锁时仍应处理后续工作，解锁后再回收原页。"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from sqlalchemy import text
+
+from app.notify import dispatch, results
+from tests.integration.auth_flow_fixtures import SECURITY_SESSION_POSTGRES_MARK
+from tests.integration.auth_flow_fixtures import flow_owner as flow_owner
+from tests.integration.notify_fixtures import lab as lab
+from tests.integration.test_notify_callback_postgres import Case
+from tests.integration.test_notify_callback_postgres import case as case
+from tests.integration.test_notify_delivery_postgres import issue
+from tests.integration.test_notify_delivery_postgres import run as run
+from tests.integration.test_notify_orders_postgres import channel_keys as channel_keys
+
+pytestmark = [SECURITY_SESSION_POSTGRES_MARK, pytest.mark.asyncio]
+
+
+@pytest.mark.parametrize("stage", ["channel", "callback", "terminal"])
+async def test_locked_recovery_page(
+    case: Case, stage: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """只允许巡检，保留真实的每轮 300ms 截止、100ms 锁等待及数据库回收函数。"""
+    run = case.run
+    refs = [run.ref, *[await issue(run.lab) for _ in range(8)]]
+    await case.configure()
+    async with run.lab.db.begin() as db:
+        oids = (
+            (
+                await db.execute(
+                    text("SELECT order_id FROM notify_leg WHERE leg_id=ANY(:legs)"),
+                    {"legs": [ref.resource_id for ref in refs]},
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(set(oids)) == 9
+        if stage != "channel":
+            await db.execute(
+                text("UPDATE notify_leg SET status='expired' WHERE order_id=ANY(:ids)"),
+                {"ids": oids},
+            )
+            await db.execute(
+                text("UPDATE notify_outbox SET status='done' WHERE id=ANY(:ids)"),
+                {"ids": [ref.id for ref in refs]},
+            )
+    if stage == "callback":
+        async with run.scheduler.begin() as db:
+            for oid in oids:
+                assert await results.aggregate(db, oid, callbacks=True) == 1
+    keys = [ref.id for ref in refs] if stage == "channel" else list(oids)
+    if stage != "terminal":
+        async with run.lab.db.begin() as db:
+            if stage == "callback":
+                keys = list(
+                    await db.scalars(
+                        text("SELECT task_id FROM notify_callback_task WHERE order_id=ANY(:ids)"),
+                        {"ids": oids},
+                    )
+                )
+            assert len(keys) == 9
+            await db.execute(
+                text("""UPDATE notify_outbox SET status='published',next_check_at=now()
+                    WHERE (kind='notify_callback' AND resource_id=ANY(:keys))
+                       OR (kind='channel_attempt' AND id=ANY(:keys))"""),
+                {"keys": keys},
+            )
+
+    async def paused() -> bool:
+        return False
+
+    settings = run.delivery.settings.model_copy(
+        update={"notify_flags": {"channel": True, "callback_v2": True}}
+    )
+    runner = dispatch.Slice(run.scheduler, settings)
+    monkeypatch.setattr(runner.monitor, "poll", paused)
+    stop = asyncio.Event()
+    lock = {
+        "channel": "SELECT id FROM notify_outbox WHERE id=ANY(:keys) ORDER BY id",
+        "callback": "SELECT task_id FROM notify_callback_task "
+        "WHERE task_id=ANY(:keys) ORDER BY task_id",
+        "terminal": "SELECT order_id FROM notify_order WHERE order_id=ANY(:keys) ORDER BY order_id",
+    }[stage]
+    check = text(
+        "SELECT count(*) FROM notify_order WHERE order_id=ANY(:keys) AND terminal_at IS NOT NULL"
+        if stage == "terminal"
+        else "SELECT count(*) FROM notify_outbox WHERE status='ready' "
+        "AND (id=ANY(:keys) OR resource_id=ANY(:keys))"
+    )
+    params = {"keys": keys}
+
+    async def scan_until(expected: int) -> None:
+        async with run.lab.db.connect() as reader:
+            for _ in range(8):
+                runner.reap_at = runner.close_at = 0
+                await runner.turn(stop)
+                if await reader.scalar(check, params) == expected:
+                    return
+            assert await reader.scalar(check, params) == expected
+
+    async with run.lab.db.begin() as holder:
+        assert len((await holder.execute(text(lock + " LIMIT 8 FOR UPDATE"), params)).all()) == 8
+        await scan_until(1)
+    await scan_until(9)
+    async with run.lab.db.connect() as db:
+        assert (
+            await db.scalar(
+                text("SELECT count(*) FROM notify_leg_attempt WHERE outbox_id=ANY(:ids)"),
+                {"ids": [ref.id for ref in refs]},
+            )
+            == 0
+        )
+        row = (
+            await db.execute(
+                text("""SELECT count(*),coalesce(sum(retry_count),0)
+                 FROM notify_callback_task WHERE order_id=ANY(:ids)"""),
+                {"ids": oids},
+            )
+        ).one()
+        assert tuple(row) == (0 if stage == "channel" else 9, 0)
+    assert not case.sink.seen

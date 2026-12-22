@@ -72,6 +72,8 @@ def test_enabled_exact_operations_and_security():
         ("order_no", "admin"),
         ("expires_at", "2028-01-01T00:00:00"),
         ("expires_at", "2028-02-31T00:00:00Z"),
+        ("expires_at", "2028-01-01T00:00:00+08:60"),
+        ("expires_at", "2028-01-01T00:00:00.012345-00:99"),
         ("otp_expires_at", "2028-02-15T00:00:00Z"),
         ("initiator_token", "x" * 32),
         ("auth_envelope.kind", "standard_service"),
