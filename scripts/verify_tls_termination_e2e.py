@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -75,16 +76,8 @@ class TlsProxyHandler(http.server.BaseHTTPRequestHandler):
         return
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
-
-
-def _start_proxy(web_port: int) -> tuple[threading.Thread, int]:
-    port = _free_port()
+def _start_proxy(web_port: int) -> tuple[http.server.ThreadingHTTPServer, int]:
     TlsProxyHandler.web_port = web_port
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), TlsProxyHandler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     with tempfile.TemporaryDirectory() as directory:
@@ -113,10 +106,14 @@ def _start_proxy(web_port: int) -> tuple[threading.Thread, int]:
             capture_output=True,
         )
         context.load_cert_chain(str(cert), str(key))
-    server.socket = context.wrap_socket(server.socket, server_side=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    return thread, port
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), TlsProxyHandler)
+    try:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    except Exception:
+        server.server_close()
+        raise
+    return server, server.server_port
 
 
 def _https_request(
@@ -135,12 +132,14 @@ def _https_request(
         "Content-Type": "application/json",
     }
     request_headers.update(headers or {})
-    connection.request(method, path, body=payload, headers=request_headers)
-    response = connection.getresponse()
-    data = response.read()
-    result_headers = {name.casefold(): value for name, value in response.getheaders()}
-    connection.close()
-    return response.status, result_headers, data
+    try:
+        connection.request(method, path, body=payload, headers=request_headers)
+        response = connection.getresponse()
+        data = response.read()
+        result_headers = {name.casefold(): value for name, value in response.getheaders()}
+        return response.status, result_headers, data
+    finally:
+        connection.close()
 
 
 def _gateway(project: str) -> str:
@@ -162,8 +161,8 @@ def _gateway(project: str) -> str:
     raise RuntimeError("TLS E2E cannot resolve web default route gateway")
 
 
-def _render_and_restart_web(project: str, mode: str, cidrs: str) -> None:
-    content = render(mode, cidrs)
+def _restart_web(project: str, web_port: int, content: str) -> None:
+    """切换代理配置后，经同一回环入口确认 Nginx 就绪。只轮询无凭据的静态页。"""
     target = Path(
         os.environ.get(
             "SMS_TRUSTED_PROXY_CONF",
@@ -177,6 +176,23 @@ def _render_and_restart_web(project: str, mode: str, cidrs: str) -> None:
         check=True,
         capture_output=True,
     )
+    # G2 回环转发器在 Web 重启期间仍接受 TCP 连接，须读到真正的 HTTP 响应。
+    deadline = time.monotonic() + 15
+    while (remaining := deadline - time.monotonic()) > 0:
+        connection = http.client.HTTPConnection("127.0.0.1", web_port, timeout=min(1, remaining))
+        try:
+            connection.request("HEAD", "/")
+            status = connection.getresponse().status
+        except (ConnectionError, TimeoutError):
+            pass
+        else:
+            if status != 200:
+                raise RuntimeError(f"TLS E2E Web readiness failed: {status}")
+            return
+        finally:
+            connection.close()
+        time.sleep(min(0.2, max(0, deadline - time.monotonic())))
+    raise RuntimeError("TLS E2E Web readiness timeout")
 
 
 def _access_log_tail(project: str, lines: int = 80) -> str:
@@ -197,15 +213,16 @@ def main() -> int:
     )
     arguments = parser.parse_args()
     web_port = arguments.web_port
-    mock_password = Path(arguments.mock_password_file).read_text(
-        encoding="utf-8"
-    ).strip()
+    mock_password = Path(arguments.mock_password_file).read_text(encoding="utf-8").strip()
     gateway = _gateway(arguments.project)
-    proxy_thread: threading.Thread | None = None
-    proxy_port = 0
+    trusted = render("1", f"{gateway}/32")
+    canonical = subprocess.check_output(
+        ["git", "show", "HEAD:deploy/trusted-proxies.conf"], text=True
+    )
+    proxy: http.server.ThreadingHTTPServer | None = None
     try:
-        _render_and_restart_web(arguments.project, "1", f"{gateway}/32")
-        proxy_thread, proxy_port = _start_proxy(web_port)
+        _restart_web(arguments.project, web_port, trusted)
+        proxy, proxy_port = _start_proxy(web_port)
         login_headers = {
             "X-Simulated-Client": SIMULATED_CLIENTS[0],
             "Origin": f"https://smslocal:{proxy_port}",
@@ -224,7 +241,7 @@ def main() -> int:
             headers=login_headers,
         )
         if status != 200:
-            raise RuntimeError(f"TLS E2E login failed: {status} {body!r}")
+            raise RuntimeError(f"TLS E2E login failed: {status}")
         set_cookie = headers.get("set-cookie", "")
         if "Secure" not in set_cookie:
             raise RuntimeError("TLS E2E refresh cookie missing Secure")
@@ -238,7 +255,7 @@ def main() -> int:
             "Origin": f"https://smslocal:{proxy_port}",
             "Cookie": set_cookie.split(";", maxsplit=1)[0],
         }
-        status, _headers, body = _https_request(
+        status, _headers, _body = _https_request(
             proxy_port,
             "POST",
             "/api/v1/web/auth/refresh",
@@ -246,9 +263,9 @@ def main() -> int:
             headers=refresh_headers,
         )
         if status != 200:
-            raise RuntimeError(f"TLS E2E refresh failed: {status} {body!r}")
+            raise RuntimeError(f"TLS E2E refresh failed: {status}")
 
-        status, _headers, body = _https_request(
+        status, _headers, _body = _https_request(
             proxy_port,
             "POST",
             "/api/v1/web/auth/logout",
@@ -259,7 +276,7 @@ def main() -> int:
             },
         )
         if status != 200:
-            raise RuntimeError(f"TLS E2E logout failed: {status} {body!r}")
+            raise RuntimeError(f"TLS E2E logout failed: {status}")
 
         log_tail = _access_log_tail(arguments.project)
         for simulated in SIMULATED_CLIENTS:
@@ -267,34 +284,15 @@ def main() -> int:
                 raise RuntimeError(
                     f"TLS E2E real client IP not restored: missing {simulated} in nginx access log"
                 )
-        print("TLS termination E2E passed: real client IP restored, https canonical origin ok")
-        return 0
     finally:
-        if proxy_thread is not None:
-            proxy_thread.join(timeout=1)
         try:
-            target = Path(
-                os.environ.get(
-                    "SMS_TRUSTED_PROXY_CONF",
-                    "/usr/local/share/sms-platform/trusted-proxies.conf",
-                )
-            )
-            canonical = subprocess.check_output(
-                ["git", "show", "HEAD:deploy/trusted-proxies.conf"],
-                text=True,
-            )
-            ensure_output_parent(target.parent)
-            target.write_text(canonical, encoding="utf-8")
-            subprocess.run(
-                ["docker", "restart", f"{arguments.project}-web-1"],
-                check=True,
-                capture_output=True,
-            )
-        except Exception:
-            print(
-                "TLS E2E cleanup failed to restore trusted proxy config",
-                file=sys.stderr,
-            )
+            if proxy is not None:
+                proxy.shutdown()
+                proxy.server_close()
+        finally:
+            _restart_web(arguments.project, web_port, canonical)
+    print("TLS termination E2E passed: real client IP restored, https canonical origin ok")
+    return 0
 
 
 if __name__ == "__main__":

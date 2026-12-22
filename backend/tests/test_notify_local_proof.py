@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import http.client
 import importlib
 import io
 import socket
 import threading
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -170,6 +173,109 @@ def test_loopback_uses_only_fixed_targets_and_forwards_both_directions(topology,
     pipe.receive(io.BytesIO(mod.HEADER.pack(3, 0, mod.OPEN)), remote=True)
     assert output.getvalue().endswith(mod.HEADER.pack(3, 0, mod.CLOSE))
     pipe.receive(io.BytesIO(mod.HEADER.pack(3, 0, mod.CLOSE)), remote=False)
+
+
+@pytest.fixture
+def tls_link(topology, tmp_path: Path, monkeypatch):
+    """保留 TLS 验收主流程，仅替换本地转发、容器和凭据输入。"""
+    _, _, env, project, _ = topology
+    tls = importlib.import_module("verify_tls_termination_e2e")
+    empty = tmp_path / "empty"
+    empty.touch()
+    config = tmp_path / "trusted.conf"
+    monkeypatch.setenv("SMS_TRUSTED_PROXY_CONF", str(config))
+    args = ["--project", project, "--web-port", env["WEB_PORT"], "--mock-password-file", str(empty)]
+    monkeypatch.setattr(tls.sys, "argv", ["tls", *args])
+    monkeypatch.setattr(tls, "_gateway", lambda _: "172.27.3.4")
+    commands = Mock()
+    commands.check_output.return_value = "direct"
+    monkeypatch.setattr(tls, "subprocess", commands)
+    monkeypatch.setattr(tls, "_start_proxy", Mock(return_value=(Mock(), 1234)))
+    monkeypatch.setattr(tls, "_access_log_tail", lambda _: " ".join(tls.SIMULATED_CLIENTS))
+    auth = Mock(return_value=(200, {"set-cookie": "test=; Secure"}, b'{"token":"mock"}'))
+    monkeypatch.setattr(tls, "_https_request", auth)
+    probe = Mock()
+    probe.attach_mock(auth, "auth")
+    monkeypatch.setattr(http.client, "HTTPConnection", Mock(return_value=probe))
+    return tls, probe, auth, config
+
+
+def test_tls_loopback_waits_before_login_and_after_restore(tls_link):
+    tls, probe, auth, config = tls_link
+    ok = SimpleNamespace(status=200)
+    probe.getresponse.side_effect = [
+        http.client.RemoteDisconnected(),
+        ok,
+        ConnectionRefusedError(),
+        ok,
+    ]
+    assert tls.main() == 0
+    assert probe.request.call_args_list == [call("HEAD", "/")] * 4
+    assert all(c.args == ("127.0.0.1", 12802) for c in http.client.HTTPConnection.call_args_list)
+    assert probe.close.call_count == 4
+    order = [c[0] for c in probe.mock_calls if c[0] in ("request", "auth")]
+    assert order == ["request"] * 2 + ["auth"] * 3 + ["request"] * 2
+    assert [c.args[2].split("/")[-1] for c in auth.call_args_list] == ["login", "refresh", "logout"]
+    proxy, _ = tls._start_proxy.return_value
+    proxy.shutdown.assert_called_once()
+    proxy.server_close.assert_called_once()
+    assert config.read_text() == "direct"
+
+
+def test_tls_loopback_rejects_http_errors_before_login(tls_link):
+    tls, probe, auth, config = tls_link
+    probe.getresponse.side_effect = [SimpleNamespace(status=503), SimpleNamespace(status=200)]
+    with pytest.raises(RuntimeError, match="503"):
+        tls.main()
+    auth.assert_not_called()
+    assert probe.request.call_count == 2 and config.read_text() == "direct"
+
+
+def test_tls_loopback_has_bounded_wait(tls_link, monkeypatch):
+    tls, probe, auth, config = tls_link
+    clock = Mock()
+    clock.monotonic.return_value = 0
+    monkeypatch.setattr(tls, "time", clock, raising=False)
+
+    def reply():
+        if config.read_text() == "direct":
+            return SimpleNamespace(status=200)
+        clock.monotonic.return_value += 1
+        raise http.client.RemoteDisconnected()
+
+    probe.getresponse.side_effect = reply
+    with pytest.raises(RuntimeError, match="timeout"):
+        tls.main()
+    auth.assert_not_called()
+    assert probe.request.call_count == 16 and config.read_text() == "direct"
+
+
+def test_tls_loopback_never_replays_auth(tls_link):
+    tls, probe, auth, config = tls_link
+    probe.getresponse.return_value.status = 200
+    auth.side_effect = http.client.RemoteDisconnected()
+    with pytest.raises(http.client.RemoteDisconnected):
+        tls.main()
+    auth.assert_called_once()
+    assert probe.request.call_count == 2 and config.read_text() == "direct"
+
+
+def test_tls_loopback_restore_failure_fails_gate(tls_link, capsys):
+    tls, probe, _, _ = tls_link
+    probe.getresponse.side_effect = [SimpleNamespace(status=200), SimpleNamespace(status=403)]
+    with pytest.raises(RuntimeError, match="403"):
+        tls.main()
+    assert "TLS termination E2E passed" not in capsys.readouterr().out
+
+
+def test_tls_loopback_requires_restore_config_before_modifying_web(tls_link):
+    tls, _, auth, config = tls_link
+    tls.subprocess.check_output.side_effect = OSError("direct config unavailable")
+    with pytest.raises(OSError, match="direct config"):
+        tls.main()
+    tls.subprocess.run.assert_not_called()
+    auth.assert_not_called()
+    assert not config.exists()
 
 
 def test_pacing_parser_requires_a_complete_raw_clock_trace(monkeypatch):
