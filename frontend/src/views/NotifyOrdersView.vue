@@ -9,7 +9,7 @@ import { useMobileLayout } from "../composables/useMobileLayout"
 import { formatNumber } from "../lib/format"
 import { CATEGORY_LABELS, NOTIFY_CHANNEL, NOTIFY_REASON, NOTIFY_STRATEGY, STATUS_LABELS } from "../lib/labels"
 import { formatDateTime, formatHms } from "../lib/time"
-import { fallbackNote, smsEstimate, useNotifyOrders } from "./approval/useNotifyOrders"
+import { fallbackNote, notifyAttention, smsEstimate, useNotifyOrders } from "./approval/useNotifyOrders"
 
 const {
   group,
@@ -18,6 +18,7 @@ const {
   changed,
   rows,
   selected,
+  attention,
   total,
   page,
   updated,
@@ -110,7 +111,7 @@ const tabs: { label: string; value: NotifyGroup }[] = [
         ><template #default="{ row }">{{ formatDateTime(row.expires_at) }}</template></el-table-column
       >
       <el-table-column label="状态" width="128" fixed="right"
-        ><template #default="{ row }"><StatusTag :status="row.status" /></template
+        ><template #default="{ row }"><StatusTag :status="notifyAttention(row) ?? row.status" /></template
       ></el-table-column>
       <el-table-column label="操作" width="66" fixed="right"
         ><template #default="{ row }"
@@ -132,7 +133,7 @@ const tabs: { label: string; value: NotifyGroup }[] = [
         <span
           ><strong>{{ row.application }}</strong> · {{ row.principal }}</span
         >
-        <StatusTag :status="row.status" />
+        <StatusTag :status="notifyAttention(row) ?? row.status" />
         <code>{{ row.order_no }}</code>
         <span class="notify-card-plan"
           >{{ CATEGORY_LABELS[row.category] }} · {{ NOTIFY_STRATEGY[row.strategy] }} ·
@@ -161,13 +162,27 @@ const tabs: { label: string; value: NotifyGroup }[] = [
   <el-drawer v-model="drawer" title="通知详情" size="min(560px, 94vw)" :teleported="false" @close="close">
     <template v-if="selected">
       <div class="notify-summary">
-        <StatusTag :status="selected.status" /><code>{{ selected.order_no }}</code>
+        <StatusTag :status="attention ?? selected.status" /><code>{{ selected.order_no }}</code>
         <el-button link type="primary" @click="void copyOrderNo()">复制单号</el-button>
       </div>
+      <el-alert
+        v-if="attention"
+        class="notify-help"
+        type="warning"
+        :closable="false"
+        :title="
+          attention === 'balance_blocked'
+            ? '短信因余额不足暂停，请联系管理员处理原批次。'
+            : '投递结果待核实，请按原通知单号跟踪，请勿重发。'
+        "
+      />
       <p v-if="selected.reason_code" class="notify-help">{{
         NOTIFY_REASON[selected.reason_code] || selected.reason_code
       }}</p>
       <dl class="notify-facts">
+        <template v-if="attention"
+          ><dt>订单状态</dt><dd>{{ STATUS_LABELS[selected.status] }}</dd></template
+        >
         <dt>应用</dt><dd>{{ selected.application }}</dd> <dt>调用主体</dt><dd>{{ selected.principal }}</dd>
         <dt>投递计划</dt
         ><dd
@@ -208,8 +223,8 @@ const tabs: { label: string; value: NotifyGroup }[] = [
           <StatusTag :status="leg.status" />
         </li>
       </ol>
-      <p class="notify-help">审批仅确认当前投递计划。有效授权、额度和期限会在投递前重新核验。</p>
       <template v-if="selected.approval_status === 'pending'">
+        <p class="notify-help">审批仅确认当前投递计划。有效授权、额度和期限会在投递前重新核验。</p>
         <p v-if="expired" role="status">通知已过期，请刷新查看结案结果。</p>
         <p v-else-if="selected.excluded_self" role="status">您是负责人或发起人，须回避审批。</p>
         <p v-else-if="outdated" role="status">授权已到期，续签后才能通过。</p>

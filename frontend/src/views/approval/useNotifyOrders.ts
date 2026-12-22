@@ -26,7 +26,14 @@ import { DEFAULT_PAGE_SIZE } from "../../lib/labels"
 type Action = Decision["action"]
 const titles: Record<Action, string> = { approve: "通过并投递", reject: "驳回通知", cancel: "取消通知" }
 const orderPattern = /^[a-z0-9]{32}$/
+const attentionStates = ["bridge_commit_unknown", "unknown_pending", "balance_blocked"] as const
 export const fallbackNote = "仅当企微明确拒绝且复核通过时，才会使用备用短信。结果未知时不会切换。"
+
+/** 在途订单优先提示待处置通道，保留原订单状态供核对。 */
+export function notifyAttention(row: NotifyItem) {
+  if (row.status !== "queued" && row.status !== "dispatching") return undefined
+  return attentionStates.find((state) => row.legs.some((leg) => leg.status === state))
+}
 
 export function smsEstimate(row: NotifyItem): string {
   if (!row.sms_segments) return "不含短信"
@@ -40,6 +47,7 @@ export function useNotifyOrders() {
   const applied = ref("")
   const rows = ref<NotifyItem[]>([])
   const selected = ref<NotifyItem | null>(null)
+  const attention = computed(() => (selected.value ? notifyAttention(selected.value) : undefined))
   const total = ref(0)
   const page = ref(1)
   const now = ref(Date.now())
@@ -234,6 +242,7 @@ export function useNotifyOrders() {
     changed,
     rows,
     selected,
+    attention,
     total,
     page,
     updated,

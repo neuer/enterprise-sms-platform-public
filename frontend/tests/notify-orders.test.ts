@@ -3,7 +3,7 @@ import { createApp, h, nextTick, type App } from "vue"
 
 import type { NotifyItem } from "../src/api/notifyOrders"
 import { SESSION_CLEARING_EVENT } from "../src/api/sessionEvents"
-import { useNotifyOrders } from "../src/views/approval/useNotifyOrders"
+import { notifyAttention, useNotifyOrders } from "../src/views/approval/useNotifyOrders"
 
 const api = vi.hoisted(() => ({ getNotifyOrders: vi.fn(), decideNotifyOrder: vi.fn() }))
 const confirm = vi.hoisted(() => ({ confirmAuditedAction: vi.fn() }))
@@ -57,6 +57,36 @@ describe("通知追踪和审批", () => {
     vm.open(vm.rows.value[0]!)
   })
   afterEach(() => app.unmount())
+
+  it.each([
+    ["queued", "unknown_pending", "unknown_pending"],
+    ["dispatching", "bridge_commit_unknown", "bridge_commit_unknown"],
+    ["queued", "balance_blocked", "balance_blocked"],
+    ["queued", "ready", undefined],
+    ["pending_approval", "blocked_approval", undefined],
+    ["completed_unknown", "unknown_terminal", undefined],
+    ["delivered", "delivered", undefined],
+  ] as const)("订单 %s 遇到通道 %s 时显示处置提示且保留原状态", (status, legStatus, expected) => {
+    const row = item({ status })
+    row.legs[0]!.status = legStatus
+    expect(notifyAttention(row)).toBe(expected)
+    expect(row.status).toBe(status)
+    expect(row.legs[0]!.status).toBe(legStatus)
+  })
+
+  it("主通道结果不明时，已取消的备用腿不遮盖警示，刷新结案后清除提示", async () => {
+    const row = item({ status: "queued", strategy: "fallback", approval_status: "approved", can_decide: false })
+    row.legs[0]!.status = "unknown_pending"
+    row.legs.push({ ...row.legs[0]!, ordinal: 2, channel: "sms", status: "cancelled" })
+    vm.open(row)
+    expect(vm.attention.value).toBe("unknown_pending")
+    await vm.decide("approve")
+    expect(api.decideNotifyOrder).not.toHaveBeenCalled()
+    api.getNotifyOrders.mockResolvedValue({ items: [{ ...row, status: "completed_unknown" }], total: 1 })
+    await vm.load(true)
+    expect(vm.attention.value).toBeUndefined()
+    expect(vm.selected.value?.status).toBe("completed_unknown")
+  })
 
   it("绑定确认代次与摘要，重复提交只写一次", async () => {
     const row = vm.selected.value!
