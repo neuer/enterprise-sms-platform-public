@@ -55,7 +55,7 @@ env_value() {
 ensure_dev_env() {
   if [[ ! -f "$ENV_FILE" ]]; then
     install -m 0600 "$ROOT/deploy/.env.example" "$ENV_FILE"
-    printf '已创建本地开发配置：%s\n' "$ENV_FILE"
+    printf '已创建本地开发配置\n'
   fi
   chmod 0600 "$ENV_FILE"
 }

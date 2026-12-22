@@ -41,39 +41,79 @@ done
 
 umask 077
 tmpdir="$(mktemp -d)"
-suffix="$(date +%s)-$$"
+trap 'rm -rf "$tmpdir"' EXIT
+smoke_id="$(openssl rand -hex 16)"
+[[ -n "$smoke_id" ]] || exit 1
+labels=(--label "org.sms.image-smoke=$smoke_id")
+if [[ -n "${G2_DISPOSABLE_RUN:-}" ]]; then
+  labels+=(--label "org.sms.g2.run=$G2_DISPOSABLE_RUN")
+fi
+suffix="$(date +%s)-$$-$smoke_id"
 postgres_container="sms-pg-image-smoke-${suffix}"
 redis_container="sms-redis-image-smoke-${suffix}"
 postgres_volume="sms-pg-image-smoke-${suffix}"
 postgres_secret_volume="sms-pg-image-smoke-secrets-${suffix}"
 redis_volume="sms-redis-image-smoke-${suffix}"
 
+containers=("$postgres_container" "$redis_container")
+volumes=("$postgres_volume" "$postgres_secret_volume" "$redis_volume")
+
+owned_smoke_resource() {
+  local kind="$1" name="$2" format
+  case "$kind" in
+    container) format='{{index .Config.Labels "org.sms.image-smoke"}}' ;;
+    volume) format='{{index .Labels "org.sms.image-smoke"}}' ;;
+    *) return 2 ;;
+  esac
+  [[ "$(docker "$kind" inspect --format "$format" "$name" 2>/dev/null)" == "$smoke_id" ]]
+}
+
 cleanup() {
   status=$?
   trap - EXIT
   set +e
-  if [ "$status" -ne 0 ]; then
-    for container in "$postgres_container" "$redis_container"; do
-      if docker inspect "$container" >/dev/null 2>&1; then
-        echo "--- $container logs ---" >&2
-        docker logs "$container" >&2
-      fi
-    done
-  fi
-  docker rm -f "$postgres_container" "$redis_container" >/dev/null 2>&1
-  docker volume rm -f \
-    "$postgres_volume" "$postgres_secret_volume" "$redis_volume" >/dev/null 2>&1
+  for name in "${containers[@]}"; do
+    if owned_smoke_resource container "$name"; then
+      if [ "$status" -ne 0 ]; then docker logs "$name" >&2; fi
+      docker rm -f "$name" >/dev/null || status=1
+    elif [ "$status" -eq 0 ]; then
+      status=1
+    fi
+  done
+  for name in "${volumes[@]}"; do
+    if owned_smoke_resource volume "$name"; then
+      docker volume rm "$name" >/dev/null || status=1
+    elif [ "$status" -eq 0 ]; then
+      status=1
+    fi
+  done
   rm -rf "$tmpdir"
+  if [[ "$status" != 0 && -n "$report_path" ]]; then rm -f -- "$report_path"; fi
   exit "$status"
 }
+
+# 所有名称均先查重。Docker 对已有卷执行 create 可能成功，因此挂载前还要核对独占标签。
+known_containers="$(docker container ls -a --format '{{.Names}}')"
+known_volumes="$(docker volume ls --format '{{.Name}}')"
+for name in "${containers[@]}"; do
+  if grep -Fqx -- "$name" <<<"$known_containers"; then
+    echo "容器已存在，无法确认资源归属" >&2; exit 1
+  fi
+done
+for name in "${volumes[@]}"; do
+  if grep -Fqx -- "$name" <<<"$known_volumes"; then
+    echo "卷已存在，无法确认资源归属" >&2; exit 1
+  fi
+done
+
 trap cleanup EXIT
-
 openssl rand -hex 32 >"$tmpdir/db_owner_password"
-docker volume create "$postgres_volume" >/dev/null
-docker volume create "$postgres_secret_volume" >/dev/null
-docker volume create "$redis_volume" >/dev/null
+for name in "${volumes[@]}"; do
+  docker volume create "${labels[@]}" "$name" >/dev/null
+  owned_smoke_resource volume "$name" || { echo "无法确认数据卷资源归属" >&2; exit 1; }
+done
 
-docker run --rm \
+docker run --rm --network none --pull=never "${labels[@]}" \
   --user 0:0 \
   --entrypoint sh \
   --mount "type=bind,source=${tmpdir},target=/source,readonly" \
@@ -85,7 +125,7 @@ docker run --rm \
   '
 
 start_postgres() {
-  docker run -d \
+  docker run -d --network none --pull=never "${labels[@]}" \
     --name "$postgres_container" \
     --mount "type=volume,source=${postgres_volume},target=/var/lib/postgresql/data" \
     --mount "type=volume,source=${postgres_secret_volume},target=/run/secrets,readonly" \
@@ -113,7 +153,7 @@ wait_postgres() {
 }
 
 start_redis() {
-  docker run -d \
+  docker run -d --network none --pull=never "${labels[@]}" \
     --name "$redis_container" \
     --mount "type=volume,source=${redis_volume},target=/data" \
     "$redis_image" redis-server --appendonly yes --appendfsync always >/dev/null
@@ -131,14 +171,16 @@ wait_redis() {
 }
 
 start_postgres
+owned_smoke_resource container "$postgres_container"
 wait_postgres
 postgres_version_output="$(docker exec "$postgres_container" postgres --version)"
 role_flags="$(
   docker exec "$postgres_container" psql -U sms_owner -d sms_image_smoke -Atc \
-    "SELECT count(*)||'|'||bool_and(NOT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolinherit)
-     FROM pg_roles WHERE rolname IN ('sms_auth','sms_accept','sms_send','sms_callback','sms_export','sms_scheduler','sms_metrics')"
+    "SELECT count(*)||'|'||bool_and(NOT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolinherit AND NOT rolbypassrls)
+     FROM pg_roles WHERE rolname IN ('sms_auth','sms_accept','sms_send','sms_callback','sms_export','sms_scheduler','sms_metrics',
+       'sms_channel','sms_channel_definer','sms_channel_auth_verifier','sms_notify_writer')"
 )"
-if [ "$role_flags" != "7|true" ]; then
+if [ "$role_flags" != "11|true" ]; then
   echo "数据库运行角色占位属性异常: $role_flags" >&2
   exit 1
 fi
@@ -150,10 +192,13 @@ docker exec "$postgres_container" psql -U sms_owner -d sms_image_smoke -v ON_ERR
   >/dev/null
 docker exec "$postgres_container" psql -U sms_owner -d sms_image_smoke -v ON_ERROR_STOP=1 -c \
   "SET ROLE sms_accept; SELECT value FROM image_smoke WHERE value = 'persisted';" >/dev/null
+owned_smoke_resource container "$postgres_container"
 docker stop "$postgres_container" >/dev/null
+owned_smoke_resource container "$postgres_container"
 docker rm "$postgres_container" >/dev/null
 
 start_postgres
+owned_smoke_resource container "$postgres_container"
 wait_postgres
 postgres_marker="$(
   docker exec "$postgres_container" psql -U sms_owner -d sms_image_smoke -Atc \
@@ -165,13 +210,17 @@ if [ "$postgres_marker" != "persisted" ]; then
 fi
 
 start_redis
+owned_smoke_resource container "$redis_container"
 wait_redis
 redis_version_output="$(docker exec "$redis_container" redis-server --version)"
 docker exec "$redis_container" redis-cli SET image_smoke persisted >/dev/null
+owned_smoke_resource container "$redis_container"
 docker stop "$redis_container" >/dev/null
+owned_smoke_resource container "$redis_container"
 docker rm "$redis_container" >/dev/null
 
 start_redis
+owned_smoke_resource container "$redis_container"
 wait_redis
 redis_marker="$(docker exec "$redis_container" redis-cli GET image_smoke)"
 if [ "$redis_marker" != "persisted" ]; then

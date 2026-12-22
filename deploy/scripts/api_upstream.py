@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import os
 import stat
 import tempfile
@@ -12,6 +13,32 @@ from pathlib import Path
 
 FILE = "active-api.conf"
 SLOTS = {name: f"server {name}:8000;\n" for name in ("api", "api-next")}
+
+
+# 发布器和隔离演练都按重载前的真实进程集合确认排空。
+READ_WORKERS = 'pid=$(cat /tmp/nginx.pid); cat "/proc/$pid/task/$pid/children"'
+DRAIN_WORKERS = (
+    'for n in $(seq 1 150); do left=0; for pid in "$@"; do '
+    'if test -d "/proc/$pid"; then left=1; fi; done; '
+    'test "$left" = 1 || exit 0; sleep .5; done; exit 1'
+)
+
+
+def mount_probe(slot: str) -> tuple[str, str, str, str]:
+    """只读挂载连续两次呈现预期长度和内容后，才能运行 nginx -t。"""
+    if slot not in SLOTS:
+        raise ValueError("invalid upstream choice")
+    body = SLOTS[slot].encode()
+    return (
+        'f="$1"; ok=0; for n in $(seq 1 30); do '
+        'if [ ! -L "$f" ] && [ -f "$f" ] && [ "$(stat -c %s "$f")" = "$2" ] '
+        '&& [ "$(sha256sum "$f" | cut -d" " -f1)" = "$3" ]; then '
+        'ok=$((ok+1)); [ "$ok" -lt 2 ] || exit 0; else ok=0; fi; '
+        "sleep .1; done; exit 1",
+        "/etc/nginx/runtime-upstreams/" + FILE,
+        str(len(body)),
+        hashlib.sha256(body).hexdigest(),
+    )
 
 
 def _directory(directory: Path) -> None:

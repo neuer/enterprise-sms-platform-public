@@ -553,23 +553,25 @@ class _UatClientMixin:
         大批通知可能仍受恢复预算限制。必须等 TTL 过期后再 persist 一次。
         """
 
-        def open_fresh() -> bool:
-            marker = self._probe().psql_value(
-                "SELECT CASE WHEN state='open' AND valid_until > now() "
-                "THEN 'ready' ELSE 'wait' END "
-                "FROM send_admission_state WHERE scope='send'"
+        def readiness() -> str:
+            # OPEN 的数据库有效期也会走完。起点不足 5.1s 缓存期和探针开销时，
+            # 先用普通 verify 刷新，不能在等待中跨过过期点触发下一轮恢复。
+            return self._probe().psql_value(
+                "SELECT CASE WHEN state='open' AND valid_until > now() + interval '8 seconds' "
+                "THEN 'ready' WHEN state='open' AND valid_until > now() THEN 'short' "
+                "ELSE 'wait' END FROM send_admission_state WHERE scope='send'"
             )
-            return marker == "ready"
 
-        started_open = open_fresh()
-        if not started_open:
+        initial = readiness()
+        if initial not in {"ready", "short"}:
             self._seed_completed_admission_hold()
         nonce = 0
-        open_since = self.clock() if started_open else None
+        open_since = self.clock() if initial == "ready" else None
 
         def persist_until_open() -> bool | None:
             nonlocal nonce, open_since
-            if open_fresh():
+            current = readiness()
+            if current == "ready" or (current == "short" and open_since is not None):
                 if open_since is None:
                     open_since = self.clock()
                     return None
@@ -577,7 +579,7 @@ class _UatClientMixin:
                     return None
                 self._refresh_admission_snapshot(case_id, nonce)
                 nonce += 1
-                return True if open_fresh() else None
+                return True if readiness() == "ready" else None
             open_since = None
             self._refresh_admission_snapshot(case_id, nonce)
             nonce += 1

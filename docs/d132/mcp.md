@@ -1,6 +1,6 @@
 # 顶层通知工具接口
 
-D132 协议版本为 `2026-07-28`。本地以 Uvicorn 加载 `app.main:gateway`，应用工厂仍返回 FastAPI。只有 0004、非生产、已批准的 `mcp` 开关与目标清单同时满足时才允许工具调用。运行时从 `backend/app/mcp/tools.json` 读取五个中文工具、十份封闭 Schema。已用独立模拟客户端测试，未接通真实宿主。
+D132 协议版本为 `2026-07-28`。本地以 Uvicorn 加载 `app.main:app`，应用工厂仍返回 FastAPI。只有 0004、非生产、已批准的 `mcp` 开关与目标清单同时满足时才允许工具调用。运行时从 `backend/app/mcp/tools.json` 读取五个中文工具、十份封闭 Schema。已用独立模拟客户端测试，未接通真实宿主。
 
 隔离部署用 `NOTIFY_MCP_HOSTS` 列出客户端实际使用的 Host，含非默认端口。若客户端发 Origin，另用 `NOTIFY_MCP_ORIGINS` 注册带协议的完整来源。以逗号分隔，默认空集，禁止通配。凭据为通知域有效期不超过 900 秒的短期 Bearer，拒绝 v1 凭据、混合头和隐式授权。签名输入遵循[宿主协议](host.md)。FastAPI 的原有 Web 鉴权不经过该入口。
 

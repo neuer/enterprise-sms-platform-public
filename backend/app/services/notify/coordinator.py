@@ -25,6 +25,7 @@ from app.core.errors import ApiError
 from app.notify.admission import Slots, require_active
 from app.notify.bridge import Bridge, Disposition, acquire
 from app.notify.results import aggregate
+from app.services.notify import fallback
 from app.services.notify.sms_material import read_slot
 from app.services.notify.sms_pipeline import BridgeLedger, deliver_sms
 from app.settings import Settings
@@ -33,9 +34,16 @@ _LOG = logging.getLogger(__name__)
 _DEFER = (OSError, RedisError, SQLAlchemyError, RuntimeError, ValueError, InvalidTag)
 _APP = ", ".join("a." + x.strip() for x in APP_SEND_POLICY_COLUMNS.split(","))
 _DUE = text("""
-    SELECT o.order_no,l.leg_id,l.order_id FROM notify_leg l JOIN notify_order o USING(order_id)
+    SELECT o.order_no,l.leg_id,l.order_id,l.fallback_from,o.app_id,a.name,a.dept
+     FROM notify_leg l JOIN notify_order o USING(order_id)
+     JOIN app a ON a.id=o.app_id
+     LEFT JOIN notify_leg m ON m.order_id=l.order_id AND m.leg_id=l.fallback_from
      WHERE l.channel='sms' AND o.overall_status IN ('queued','dispatching')
-       AND ((l.status='ready' AND (CAST(:number AS text) IS NOT NULL
+       AND ((l.status='blocked_dependency' AND l.fallback_from IS NOT NULL
+              AND (m.status IN ('unknown_pending','unknown_terminal','failed','expired',
+                    'rejected_policy','rejected_safe','cancelled','delivered','accepted_by_provider')
+                 OR l.hard_expires_at<=clock_timestamp() OR NOT :paid))
+          OR (l.status='ready' AND (CAST(:number AS text) IS NOT NULL
                   OR l.created_at<clock_timestamp()-interval '5 seconds'))
          OR (l.status='bridging' AND l.lease_until<=clock_timestamp()))
        AND (CAST(:number AS text) IS NULL OR o.order_no=:number)
@@ -176,15 +184,37 @@ async def handoff(settings: Settings, number: str | None = None) -> bool:
     """仅在提交后调用。任何不确定结果都保留可查询原单，决不创建第二张单。"""
     if settings.is_production or not settings.notify_flags.get("sms_bridge"):
         return False
+    ref: Bridge | None = None
+    permitted = False
     try:
         async with notify_pool("accept").begin() as db:
-            picked = (await db.execute(_DUE, {"number": number})).one_or_none()
+            picked = (
+                await db.execute(
+                    _DUE,
+                    {"number": number, "paid": settings.notify_flags.get("paid_fallback") is True},
+                )
+            ).one_or_none()
             if picked is None:
                 return False
-            ref = await acquire(db, picked.leg_id)
-        if ref is None:
-            return False
-        await _process(settings, ref)
+            if picked.fallback_from is None:
+                ref = await acquire(db, picked.leg_id)
+                if ref is None:
+                    return False
+                permitted = True
+        if picked.fallback_from is not None:
+            # 只使用已落库的订单主体。连接在事务开始时签入审计上下文。
+            principal = ApplicationPrincipal(picked.app_id, picked.name, picked.dept)
+            with audit_principal_scope(principal), correlation_scope():
+                async with notify_pool("accept").begin() as db:
+                    decision = await fallback.decide(db, settings, picked.order_id, picked.leg_id)
+                    if decision is None:
+                        return False
+                    ref, permitted = decision.ref, decision.permitted
+        if ref is not None:
+            if permitted:
+                await _process(settings, ref)
+            else:
+                await _exclude(BridgeLedger(settings, ref), "release")
         await _aggregate(picked.order_id, settings)
         return True
     except _DEFER as err:

@@ -4,24 +4,28 @@
 
 - `sms_owner`：PostgreSQL 初始化超级用户和所有对象 owner；仅 `migrate`、备份恢复和经审批的生命周期维护使用。
 - 运行态按 `sms_auth`、`sms_accept`、`sms_send`、`sms_callback`、`sms_export`、
-  `sms_scheduler`、`sms_metrics` 七个职责隔离；完整矩阵见
+  `sms_scheduler`、`sms_metrics`、`sms_channel` 八个职责隔离。完整矩阵见
   [database-roles.md](database-roles.md)。
-- owner 与七个运行密码分别存放在独立 Docker secret 文件；容器只读取 UID
+- owner 与八个运行密码分别存放在独立 Docker secret 文件；容器只读取 UID
   隔离的 0400 运行副本。不得出现在 URL、环境变量、日志或命令历史。
 
 首次空卷由 init 脚本创建 NOLOGIN 占位角色，`db-role-provision` 设置独立 LOGIN
-密码。已有数据库升级时，DBA 必须确认七角色属性与旧角色停用状态：
+密码。已有数据库升级时，DBA 必须确认八个登录角色、三个受限函数属主和旧角色的属性：
 
 ```sql
-SELECT rolname, rolsuper, rolcreatedb, rolcreaterole
+SELECT rolname, rolcanlogin, rolsuper, rolcreatedb, rolcreaterole,
+       rolinherit, rolreplication, rolbypassrls
 FROM pg_roles
 WHERE rolname IN (
   'sms_owner','sms_auth','sms_accept','sms_send','sms_callback',
-  'sms_export','sms_scheduler','sms_metrics','sms_app'
+  'sms_export','sms_scheduler','sms_metrics','sms_channel','sms_app',
+  'sms_channel_definer','sms_channel_auth_verifier','sms_notify_writer'
 );
 ```
 
-七个运行角色不得拥有超级用户、建库或建角色能力；`sms_app` 必须 NOLOGIN 且无授权。
+八个运行角色完成制备后可登录。`sms_channel_definer`、`sms_channel_auth_verifier` 和
+`sms_notify_writer` 必须保持 NOLOGIN。以上十一者都不得有超级用户、建库、建角色、继承、复制
+或绕过行级安全的能力。`sms_app` 必须 NOLOGIN 且无授权。
 
 ## 审计只增验证
 
@@ -34,11 +38,12 @@ SELECT r.rolname,
        has_table_privilege(r.rolname, 'public.audit_log', 'DELETE') AS can_delete,
        has_table_privilege(r.rolname, 'public.audit_log', 'TRUNCATE') AS can_truncate
 FROM pg_roles r
-WHERE r.rolname IN ('sms_auth','sms_accept','sms_send','sms_callback','sms_export','sms_scheduler','sms_metrics')
+WHERE r.rolname IN ('sms_auth','sms_accept','sms_send','sms_callback','sms_export','sms_scheduler',
+                    'sms_metrics','sms_channel')
 ORDER BY r.rolname;
 ```
 
-六个写角色仅 `can_insert=true`，其余均为 `false`；`sms_metrics` 四项全为 `false`。任何角色执行 `UPDATE/DELETE/TRUNCATE audit_log` 均须立即报权限错误，且不得为“清理测试”扩大任何运行角色权限。
+六个写角色仅 `can_insert=true`，其余均为 `false`；`sms_metrics` 和 `sms_channel` 四项全为 `false`。任何角色执行 `UPDATE/DELETE/TRUNCATE audit_log` 均须立即报权限错误，且不得为“清理测试”扩大任何运行角色权限。
 
 ## 默认权限
 
@@ -55,7 +60,7 @@ Docker secret 只在首次 initdb 用于设置角色密码；替换权威源文�
 
 1. 在维护窗前准备经审批的待用材料，保持目录 0700、文件 0600；不得把密码作为
    环境变量、命令行参数、SQL 文本或 shell substitution。
-2. `db-role-provision` 使用 owner 凭据连接并设置七个运行角色的密码；它是 Compose 中 `migrate` 的依赖。生产包装器不允许将该服务直接作为 `up` 或 `run` 目标，当前没有独立的生产轮换命令可以保证只重建 provision 和受影响客户端。
+2. `db-role-provision` 使用 owner 凭据连接并设置八个运行角色的密码；它是 Compose 中 `migrate` 的依赖。生产包装器不允许将该服务直接作为 `up` 或 `run` 目标，当前没有独立的生产轮换命令可以保证只重建 provision 和受影响客户端。
 3. 已初始化的 PostgreSQL 不会因更换 `db_owner_password` 文件或重建容器而修改数据库中的 owner 密码。受控 SQL 侧变更、凭据切换与失败恢复方案尚未就绪时，暂停轮换，保留当前有效凭据。先按变更单在同版本隔离环境验证完整顺序，避免单独替换文件导致连接中断。
 4. 获批轮换完成后重新执行角色矩阵与连接健康核验，只记录时间、文件名、mode、UID/GID 与结果。
 

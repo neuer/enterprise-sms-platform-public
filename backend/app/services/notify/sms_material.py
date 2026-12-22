@@ -56,9 +56,12 @@ async def balance(db: AsyncConnection, actor: Subject) -> int:
         if actor.daily_cap is None
         else min(actor.daily_segments, actor.daily_cap)
     )
-    available = await db.scalar(
-        _BUDGET, {"aid": actor.app.app_id, "pid": actor.principal_id, "cap": limit}
-    )
+    return await remaining(db, actor.app.app_id, actor.principal_id, limit)
+
+
+async def remaining(db: AsyncConnection, app_id: int, principal_id: UUID, limit: int) -> int:
+    """在应用预算锁下读取同日两类额度，包含已扣和结果未明的受保护占用。"""
+    available = await db.scalar(_BUDGET, {"aid": app_id, "pid": principal_id, "cap": limit})
     return max(0, int(available or 0))
 
 

@@ -55,6 +55,7 @@ class Supervisor:
             child is None
             or child.process.pid != expected.pid
             or child.identity != expected
+            or not expected.started
             or child.process.poll() is not None
         ):
             return False
@@ -118,10 +119,12 @@ class Supervisor:
                 left.close()
                 raise
         pid = process.pid
-        child = Peer(process, left, Identity(pid, start_id(pid), "", None))
+        # Popen 成功即占槽。读取内核启动标识也可能失败，未核身时只能关管道并等待。
+        child = Peer(process, left, Identity(pid, "", "", None))
         self.peer = child
-        self.event("spawn", child.identity)
         try:
+            child.identity = Identity(pid, start_id(pid), "", None)
+            self.event("spawn", child.identity)
             hello = read(left, min(until, monotonic() + PROBE))
             if (
                 len(hello) != 5
@@ -135,7 +138,12 @@ class Supervisor:
             self.event("ready", child.identity)
             return child
         except (OSError, EOFError, ValueError, RuntimeError):
-            self._terminate(child.identity)
+            with suppress(OSError):
+                child.stream.shutdown(socket.SHUT_RDWR)
+            if child.identity.started:
+                self._terminate(child.identity)
+            else:
+                self._join(child.identity, min(until, monotonic() + PROBE))
             raise
 
     def _quarantine(self, identity: Identity, until: float) -> None:
@@ -158,7 +166,8 @@ class Supervisor:
             if self.peer is not None:
                 if self.peer.process.poll() is not None:
                     self._join(self.peer.identity, monotonic())
-                elif self.peer.identity.attempt is not None:
+                elif not self.peer.identity.nonce or self.peer.identity.attempt is not None:
+                    # 未完成握手或旧尝试未回收，不能发业务帧，也不能创建替身。
                     return UNKNOWN
             child = self.peer or self._start(permit.expires)
             nonce = child.identity.nonce

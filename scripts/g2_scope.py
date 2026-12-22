@@ -12,6 +12,19 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+_PRIVATE_NETWORKS = tuple(
+    ipaddress.IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+)
+
+
+def usable_host(network: ipaddress.IPv4Network, address: ipaddress.IPv4Address) -> bool:
+    """仅接受本轮 RFC 1918 子网内可分配的单播主机地址。"""
+    return (
+        any(network.subnet_of(block) for block in _PRIVATE_NETWORKS)
+        and address in network
+        and address not in {network.network_address, network.broadcast_address}
+    )
+
 
 def check_environment(env: Mapping[str, str]) -> tuple[str, str]:
     """核实本轮命名、Mock 标志、回环端口、数据目录和网络。"""
@@ -37,7 +50,7 @@ def check_environment(env: Mapping[str, str]) -> tuple[str, str]:
     net = ipaddress.IPv4Network(env["SMS_INGRESS_SUBNET"])
     hosts = {ipaddress.IPv4Address(env[f"SMS_{svc}_INGRESS_IPV4"]) for svc in ("API", "WEB")}
     ports = {int(env[p]) for p in ("API_PORT", "WEB_PORT", "MOCK_VENDOR_PORT")}
-    if len(hosts) != 2 or not net.is_private or not all(ip in net for ip in hosts):
+    if len(hosts) != 2 or not all(usable_host(net, ip) for ip in hosts):
         raise ValueError("invalid isolated network")
     if len(ports) != 3 or not all(1024 <= p <= 65535 for p in ports):
         raise ValueError("invalid isolated ports")

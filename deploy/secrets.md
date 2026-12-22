@@ -1,7 +1,7 @@
 # 生产运行 secrets 手册
 
 > **V1 固定 OS 权威路径（优先于本文后续 checkout 相对路径）：**
-> 生产 26 件基础凭据和 10 件通知凭据 的根目录是 `/etc/sms-platform/secrets`，必须由独立
+> 生产 26 件基础凭据和 10 件通知凭据的根目录是 `/etc/sms-platform/secrets`，必须由独立
 > OS 变更预建为 `root:root 0700`，规范清单中的每个普通单链接文件为
 > `root:root 0600`；非密钥平台环境文件固定为
 > `/etc/sms-platform/platform.env` (`root:root 0600`)。生产包装器优先使用上述环境文件和权威凭据目录，其中任一缺失时回退到 checkout 的对应位置。
@@ -30,7 +30,7 @@
 
 generation 与四个服务目录均只允许 root 遍历。Compose 的 source 可以使用内部别名，但容器内 target 始终保持 `/run/secrets/<权威名称>`；运行态后端绝不能看到 `db_owner_password`，API 绝不能看到 broker 密码，worker-callback 绝不能看到 auth 密码。旧 generation 至少保留到新容器健康确认，只有受控清理才可删除。
 
-## 26 件清单与挂载矩阵
+## 26 件基础凭据清单与挂载矩阵
 
 | secret 名 | 内容格式与生产来源 | Compose 挂载服务 | 轮换后动作 |
 |---|---|---|---|
@@ -97,7 +97,7 @@ recovery-crypto bundle 和备份口令由生产主机之外的受控保管介质
 取回演练。只要 35 天保留期内仍有 snapshot 引用某 ID，就不得销毁该代次；若轮换，旧代次须
 保留到所有引用快照过期并完成销毁读回。灾后恢复只取回 manifest 绑定的上述密码学材料；厂商、
 DB/Redis 密码、JWT、LDAP、metrics 与 Redis TLS 使用恢复时当前获批 generation，禁止复活整套
-已吊销的旧 26 件凭据。旧 JWT 会话一律失效，告警/外部凭据按变更单重新验收。
+已吊销的任何旧凭据。旧 JWT 会话一律失效，告警/外部凭据按变更单重新验收。
 
 ## 上线前只读检查
 

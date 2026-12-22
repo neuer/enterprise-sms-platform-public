@@ -154,6 +154,26 @@ def test_g2_uses_optional_buildkit_cache_without_losing_cold_build_path() -> Non
     assert "bash scripts/build_g2_images.sh" in stage_five
     assert "compose up -d\n" in stage_five
     assert "compose up -d --build" in stage_five
+    assert "compose up -d --build --pull never" in stage_five
+    assert "compose up -d --pull never" in stage_five
+    assert "G2_KEEP_BACKEND_EVIDENCE:-0" in all_gate
+
+
+def test_disposable_images_bind_the_same_metadata_as_the_browser() -> None:
+    script = (ROOT / "scripts/verify_all.sh").read_text(encoding="utf-8")
+    config = (ROOT / "deploy/docker-compose.development-api.yml").read_text(encoding="utf-8")
+    assert "git status --porcelain --untracked-files=normal" in script
+    assert 'G2_BUILD_SHA="$(git rev-parse --verify HEAD)"' in script
+    assert '"$SMS_GATE_SHA" != "$G2_BUILD_SHA"' in script
+    assert 'scripts/release_metadata.py --root "$ROOT"' in script
+    assert config.count("args: *g2-build-args") == config.count("    build:") > 0
+    for arg, variable in (
+        ("GIT_SHA", "G2_BUILD_SHA"),
+        ("APP_VERSION", "G2_BUILD_APP_VERSION"),
+        ("SCHEMA_REVISION", "G2_BUILD_SCHEMA"),
+    ):
+        assert f"VITE_{arg}=${variable}" in script
+        assert f'{arg}: "${{{variable}:-development}}"' in config
 
 
 def test_g2_frontend_gate_isolates_container_node_modules_from_host() -> None:
@@ -164,6 +184,12 @@ def test_g2_frontend_gate_isolates_container_node_modules_from_host() -> None:
     assert "$G2_NPM_CACHE_DIR:/root/.npm" in frontend_gate
     assert "npm_config_cache=/root/.npm" in frontend_gate
     assert "-v /app/node_modules" in frontend_gate
+    assert 'local node_image="node:24-alpine"' in frontend_gate
+    assert "G2_DISPOSABLE_RUN:-" in frontend_gate
+    assert "frontend/Dockerfile" in frontend_gate
+    assert "^node:24-alpine@sha256:[0-9a-f]{64}$" in frontend_gate
+    assert '--pull=never --label "org.sms.g2.run=$G2_DISPOSABLE_RUN"' in frontend_gate
+    assert 'docker "${docker_args[@]}" "$node_image"' in frontend_gate
     for command in (
         "npm ci --silent",
         "npm run build:g2",
@@ -181,6 +207,9 @@ def test_g2_frontend_checks_run_concurrently_after_npm_ci() -> None:
     for command in ("npm run build:g2 &", "npm run typecheck &", "npm test &"):
         assert install_index < frontend_gate.index(command)
     assert frontend_gate.count('wait "$') == 3
+    assert "npm test -- --maxWorkers=3 &" in frontend_gate
+    assert "--testTimeout" not in frontend_gate
+    assert frontend_gate.index("test_pid=$!") < frontend_gate.index('wait "$test_pid"')
 
 
 def test_g2_bundle_command_avoids_duplicate_typecheck_without_weakening_build() -> None:
@@ -505,6 +534,12 @@ def test_data_image_smoke_checks_roles_and_restart_persistence() -> None:
     for token in (
         "sms_accept",
         "sms_metrics",
+        "sms_channel",
+        "sms_channel_definer",
+        "sms_channel_auth_verifier",
+        "sms_notify_writer",
+        "rolbypassrls",
+        "11|true",
         "rolsuper",
         "rolcreatedb",
         "rolcreaterole",
@@ -805,6 +840,13 @@ fi
 if [ "$1" = "inspect" ]; then
   exit 1
 fi
+if [[ "$1" =~ ^(volume|container)$ && "$2" = inspect ]]; then
+  printf '%s\\n' "${SMOKE_OWNER:-opaque-test-material}"
+  exit 0
+fi
+if [[ -n "${SMOKE_ACTIONS:-}" && "$*" =~ ^(rm|run|logs|stop|volume[[:space:]]rm) ]]; then
+  printf '%s\\n' "$1" >> "$SMOKE_ACTIONS"
+fi
 if [ "$1" = "exec" ]; then
   case "$*" in
     *"postgres --version"*)
@@ -817,7 +859,7 @@ if [ "$1" = "exec" ]; then
     *"redis-server --version"*)
       printf '%s\\n' 'Redis server v=7.4.2 sha=00000000:0 malloc=x bits=64 build=abcdef12'
       ;;
-    *rolsuper*) printf '%s\\n' '7|true' ;;
+    *rolsuper*) printf '%s\\n' "${ROLE_FLAGS:-11|true}" ;;
     *"FROM pg_roles WHERE rolname = 'sms_accept'"*) printf '%s\\n' 1 ;;
     *"SELECT value FROM image_smoke"*) printf '%s\\n' persisted ;;
     *"redis-cli ping"*) printf '%s\\n' PONG ;;
@@ -1447,3 +1489,33 @@ def test_mypy_targets_cover_all_scripts_and_release_gate_handles_misconfig_statu
     assert fail_res.returncode != 0
     assert "blocking Trivy Misconfigurations finding" in fail_res.stderr
 
+
+@pytest.mark.parametrize(
+    ("fault", "value"),
+    [("SMOKE_OWNER", "foreign"), ("ROLE_FLAGS", "7|true"), ("ROLE_FLAGS", "11|false")],
+)
+def test_data_image_smoke_rejects_unowned_or_incomplete_roles(
+    tmp_path: Path, fault: str, value: str
+) -> None:
+    """归属错误不创建或清理容器，旧的七角色检查也不能证明新数据库已就绪。"""
+    tools = _write_fake_gate_tools(tmp_path)
+    log = tmp_path / "actions"
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/verify_data_images.sh")],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "PATH": f"{tools}:{os.environ['PATH']}",
+            "REPO_ROOT": str(ROOT),
+            "SMOKE_ACTIONS": str(log),
+            fault: value,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    if fault == "SMOKE_OWNER":
+        assert "资源归属" in result.stderr and not log.exists()
+    else:
+        assert "占位属性异常" in result.stderr and log.is_file()

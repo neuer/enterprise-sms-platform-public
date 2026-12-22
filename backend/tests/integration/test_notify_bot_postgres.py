@@ -154,7 +154,22 @@ async def test_three_claims_one_queued_order_and_replay(
     assert await run.delivery.run(ref) == "skip"
     assert run.wire.operations == ["robot"]
     await snapshot(run, 0, rebuild=True)
-    assert await send(request(expiry)) != numbers[0]
+
+    # 本测试没有运行采样器。先证明旧心跳过期后关闭入口，再以真实心跳开始下一次受理。
+    followup = request(expiry)
+    async with run.lab.db.begin() as db:
+        expired = await db.scalar(
+            text("""UPDATE send_runtime_heartbeat SET lease_until=clock_timestamp()
+                    WHERE component='notify-control-accept' RETURNING component""")
+        )
+        assert expired == "notify-control-accept"
+    with pytest.raises(ApiError) as blocked:
+        await send(followup)
+    assert (blocked.value.status_code, blocked.value.code) == (503, "NOTIFY_BACKPRESSURE")
+    await snapshot(run, 0)
+    assert run.wire.operations == ["robot"]
+    await refresh_leases(run.lab)
+    assert await send(followup) != numbers[0]
     await snapshot(run, 1)
 
 
@@ -179,6 +194,7 @@ async def test_policy_alias_body_ttl_and_bucket_boundaries(
             numbers.append((await orders.send(actor, data)).order_no)
         assert len(set(numbers)) == 5
         await snapshot(run, 5)
+        await refresh_leases(run.lab)
         with pytest.raises(ApiError) as exc:
             await orders.send(
                 actor, request((datetime.now(UTC) + timedelta(seconds=4)).isoformat())
@@ -195,6 +211,7 @@ async def test_policy_alias_body_ttl_and_bucket_boundaries(
             "policy.advance",
             **run.lab.proposal(version=3, owner_generation=1, channels=["wecom_bot"]),
         )
+        await refresh_leases(run.lab)
         assert (
             await orders.send(await run.lab.auth(), request(expiry, "second"))
         ).order_no not in numbers

@@ -115,6 +115,13 @@ def create_lifespan(
                     extra={"error_type": type(error).__name__},
                 )
             heartbeat = create_default_heartbeat_service()
+            if any(selected.notify_flags.values()) and not selected.is_production:
+                from app.services.notify.shadow import Watch
+
+                heartbeat.notify_inspector = Watch(
+                    check_heartbeats=selected.notify_flags["publisher"]
+                    and (selected.notify_flags["rest_v2"] or selected.notify_flags["mcp"])
+                ).scan
             runtime_monitor = create_runtime_monitor()
             policy_runtime = get_auth_session_policy_runtime(selected)
             session_policy = policy_runtime.reconciler
@@ -286,5 +293,8 @@ def wrap_fastapi_with_exact_mcp(application: FastAPI) -> ASGIApp:
     return gateway_for(application, settings, application.state.notify_slots)
 
 
-app = create_app()
-gateway = wrap_fastapi_with_exact_mcp(app)
+# 滚动回退复用当前 Compose，旧镜像只识别 app.main:app。
+# 协议包装必须绑定在同一入口，避免旧命令启动新镜像时漏装 MCP。
+http_app = create_app()
+gateway = wrap_fastapi_with_exact_mcp(http_app)
+app = gateway

@@ -261,9 +261,14 @@ async def test_six_operations_and_raw_body(lab: Lab, channel_keys: X25519Private
         assert bad.status_code == 401 and secret not in bad.text
 
 
+@pytest.mark.parametrize("recovery_down", [False, True])
 @pytest.mark.parametrize("committed", [False, True])
 async def test_commit_unknown_only_looks_up(
-    lab: Lab, channel_keys: X25519PrivateKey, monkeypatch: pytest.MonkeyPatch, committed: bool
+    lab: Lab,
+    channel_keys: X25519PrivateKey,
+    monkeypatch: pytest.MonkeyPatch,
+    committed: bool,
+    recovery_down: bool,
 ) -> None:
     from contextlib import asynccontextmanager
 
@@ -283,6 +288,8 @@ async def test_commit_unknown_only_looks_up(
                 if not committed:
                     raise ConnectionResetError()
             raise ConnectionResetError()
+        if recovery_down:
+            raise ConnectionResetError()
         async with begin() as db:
             yield db
 
@@ -291,7 +298,7 @@ async def test_commit_unknown_only_looks_up(
         actor = await lab.auth()
         body = NotifySend.model_validate(payload())
         before = await counts(lab)
-        if committed:
+        if committed and not recovery_down:
             result = await orders.send(actor, body)
             assert result.order_no and result.overall_status == "queued"
         else:
@@ -299,6 +306,10 @@ async def test_commit_unknown_only_looks_up(
                 await orders.send(actor, body)
             assert err.value.code == "ACCEPTANCE_UNKNOWN"
         assert calls == 2
+        monkeypatch.setattr(pool, "begin", begin)
+        if committed and recovery_down:
+            found = await orders.query(actor, biz_id=body.biz_id)
+            assert found.order_no and found.overall_status == "queued"
         final = await counts(lab)
         assert final["notify_order"] - before["notify_order"] == int(committed)
         assert final["notify_outbox"] - before["notify_outbox"] == int(committed)

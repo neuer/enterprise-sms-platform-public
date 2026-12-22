@@ -16,5 +16,5 @@
 按 `(created_at, id)` 索引选取过期行并 `FOR UPDATE SKIP LOCKED` 有界删除；临时被其他事务锁定的明细由后续运行恢复，
 不为清理强制取消业务事务。`sms_worker_lease_events` 统计表内尚未清理的全部租约明细，历史记录清理后数值可以下降。`sms_send_db_failures` 读取按维度持久累加的故障数。
 
-七个运行角色不能直接修改或删除观测记录。仅 `sms_send` 对固定 `SECURITY DEFINER` 函数拥有 EXECUTE；
+所有运行角色不能直接修改或删除观测记录。仅 `sms_send` 对固定 `SECURITY DEFINER` 函数拥有 EXECUTE；
 `sms_metrics` 只有必要聚合列 SELECT。本入口不处理 `audit_log`、短信状态、配额、Outbox 或 raw 重放事实。

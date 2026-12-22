@@ -4809,6 +4809,7 @@ components:
           enum:
           - single
           - parallel
+          - fallback
           title: Mode
         ordered_channels:
           items:

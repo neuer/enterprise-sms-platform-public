@@ -2,7 +2,7 @@
 
 ## 适用范围与职责
 
-本手册适用于主节点日常全量备份、发布前回退点和隔离恢复演练。仅 DBA 可使用 `sms_owner` 执行；七个运行角色均不得备份、恢复或创建数据库。数据库内手机号虽已加密，备份仍属于高敏资产，必须二次加密、0600 保存、限权传输并按审批周期销毁。
+本手册适用于主节点日常全量备份、发布前回退点和隔离恢复演练。仅 DBA 可使用 `sms_owner` 执行；所有运行角色均不得备份、恢复或创建数据库。数据库内手机号虽已加密，备份仍属于高敏资产，必须二次加密、0600 保存、限权传输并按审批周期销毁。
 
 备份口令不是平台运行 secrets 清单的一部分，由备份保管流程独立托管。Phase 0 固定从
 持久路径 `/etc/sms-platform/backup-secrets/sms-backup-passphrase` 读取：父目录 `root:root 0700`、
@@ -127,7 +127,12 @@ sudo /usr/bin/env \
 
 ## 隔离恢复验收
 
-报告必须与生产侧同一 snapshot ID、manifest SHA-256 和数据库密文 SHA-256 匹配。脚本在临时库中运行迁移，记录迁移后的 Alembic revision、`sms_batch`、`sms_message`、`audit_log` 三个表的计数与恢复耗时。SQL 检查七个运行角色的审计更新、删除、截断权限，metrics 的审计插入权限，以及角色的超级用户、建库、建角色属性。DBA 另按[角色矩阵](database-roles.md)核对完整授权（含旧账号停用）与指定候选的迁移头。快照 manifest 不记录迁移头，演练脚本也不执行 `sms_accept` 身份的业务查询；这些验收项需要独立证据。
+恢复到 0004 时须另按[通知恢复步骤](../docs/d132/compatible-rollout.md)执行
+`drill-notify`。`backend/scripts_support/notification_recovery.py` 校验八个登录角色、三个
+NOLOGIN 属主和 `sms_channel` 的审计隔离，在受限恢复库重放擦除并验证密钥用途。
+基础快照恢复报告与这份演练回执须分别留存。
+
+报告必须与生产侧同一 snapshot ID、manifest SHA-256 和数据库密文 SHA-256 匹配。脚本在临时库中运行迁移，记录迁移后的 Alembic revision、`sms_batch`、`sms_message`、`audit_log` 三个表的计数与恢复耗时。基础 SQL 检查原七个运行角色的审计更新、删除、截断权限，metrics 的审计插入权限，以及角色的超级用户、建库、建角色属性。DBA 另按[角色矩阵](database-roles.md)核对完整授权（含旧账号停用）与指定候选的迁移头。快照 manifest 不记录迁移头，演练脚本也不执行 `sms_accept` 身份的业务查询；这些验收项需要独立证据。
 
 密码学探针在流式恢复完成后、任何 migrate/密钥表回填前首先以只读
 事务执行，迁移后再执行一次。恢复报告固定为 schema v2，并携带

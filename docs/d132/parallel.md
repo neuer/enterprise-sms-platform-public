@@ -10,7 +10,7 @@
 
 NOTIFY_CHANNEL_TARGETS 是非秘密部署许可表，缺省为空数组。每条含应用编号 app_id、通道 channel、别名 alias_id、整数 alias_version、共享账号 account。Webhook 另含 host、prefix 和 path。三个字段分别保存小写 A-label 域名、批准的目录范围和固定的绝对路径，路径段只允许 ASCII 字母、数字、下划线与连字符。不能在这些字段中放口令、凭证或客户标识。相同底层目标使用同一账号。API 与通道端部署同一版本。
 
-模板投递还必须命中 template.create 中同名、同版本、同账号的 aliases。受限正文的机器人和 Webhook 也需要应用级部署登记。入参只传别名。目标摘要进入密封材料，调用前再次匹配部署登记，配置变更不能把旧订单改送新地址。Webhook 仅向原域名经核准 IP 发 HTTPS 443 POST。载荷只有 version 为 1 和 text 字段。仅接受 HTTP 200 与单字段对象 §${"accepted":true}`，成功表示供应商已受理。与应用回调的签名密钥、网段和重试策略完全隔离。
+模板投递还必须命中 template.create 中同名、同版本、同账号的 aliases。受限正文的机器人和 Webhook 也需要应用级部署登记。入参只传别名。目标摘要进入密封材料，调用前再次匹配部署登记，配置变更不能把旧订单改送新地址。Webhook 仅向原域名经核准 IP 发 HTTPS 443 POST。载荷只有 version 为 1 和 text 字段。仅接受 HTTP 200 与单字段对象 `{"accepted":true}`，成功表示供应商已受理。与应用回调的签名密钥、网段和重试策略完全隔离。
 
 ## Inline 的六项检查
 

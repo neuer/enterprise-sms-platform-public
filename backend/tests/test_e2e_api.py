@@ -1247,3 +1247,31 @@ def test_web_send_fixture_biz_id_cannot_collide_with_phone_detection(
     assert isinstance(payload, dict)
     assert len(payload["biz_id"]) <= 32
     reject_phone_business_id(payload["biz_id"], field_name="biz_id")
+
+
+def test_volume_refreshes_short_open_before_waiting_for_process_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """快到期的 OPEN 先走普通发送刷新，不能先等缓存、写入 hold 或跳过末次复查。"""
+    waits = _install_recording_wait(monkeypatch)
+    ticks = iter([0.0, 3.0, 5.2])
+    api = FakeHttp([HttpResponse(200, {}), HttpResponse(200, {})])
+    probe = RecordingProbe(values=["short", "short", "ready", "ready", "short", "ready"])
+    suite = UatSuite(
+        api,
+        None,
+        {"app-iam": "iam-key"},
+        probe=cast(ComposeProbe, probe),
+        run_id="fixed-run",
+        clock=lambda: next(ticks),
+    )
+    suite._wait_admission_ready_for_volume("12")
+    assert waits == [("12", 75, 0.5)]
+    assert not probe.executed
+    assert len(probe.value_calls) == 6
+    assert "valid_until > now() + interval '8 seconds'" in probe.value_calls[0][0]
+    assert len(api.calls) == 2
+    for index, call in enumerate(api.calls):
+        request = cast(dict[str, object], call[1]["payload"])
+        assert request["category"] == "verify"
+        assert request["mobiles"] == [suite.phone(12, 900 + index)]

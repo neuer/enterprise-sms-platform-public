@@ -72,3 +72,16 @@ python3 scripts/security_acceptance.py \
 脚本输出 SEC 编号和检查摘要；不会输出 JWT、API Key、手机号、数据库命中载荷或 secret 值。它验证
 viewer 无管理权限、SQL 元字符不能绕过参数化查询、loopback callback 保存前被拒、audit
 无手机号载荷、verify OTP 已打码、全栈日志无手机号和已知凭据。
+
+## 通知网关
+
+本地验证还要设置 `CHANNEL_MOCK=1`，使用独立数据库、三域 Redis、合成身份及模拟接收端。
+沿用上面的 G2 与发布控制验收，另按[功能边界](d132/README.md)保留以下证据。
+
+| 能力 | 可执行入口 | 必须验证 |
+|---|---|---|
+| 旧约与发布恢复 | `scripts/qingluan_baseline.py`、`test_notify_rolling.py`、`test_notify_recovery.py` | 旧契约无漂移，0003 可用，0004 逐步恢复，故障回退后复核全部开关和擦除 |
+| 协议与审批 | `test_notify_ingress.py`、`test_notify_mcp_postgres.py`、`test_notify_review_postgres.py` | 同一业务号只建一单，签名与权限独立复核，拒绝越权审批并经真实浏览器复核 |
+| 五通道和限流 | `test_notify_parallel_postgres.py`、`scripts/notify_pacing.py`、`scripts/notify_capacity.py` | 按[容量验证](PERFORMANCE.md)测双区占满时的 v1 实际发送、物理桶窗口、隔离进程峰值和恢复 |
+| 一对一备用 | `test_notify_fallback_postgres.py`、`test_notify_bridge_postgres.py` | 仅明确安全拒绝且预授权有效时激活一次。未知、撤权或并行均不触发 |
+| 日切核账 | `test_notify_observation_postgres.py`、`test_notify_shadow_postgres.py` | 合成七日逐日勾稽，注入错账冻结扩量。真实观察与告警送达另行验收 |

@@ -20,7 +20,11 @@
 
 ---
 
-## 2. 26 件权威 Secret 零泄漏引导
+## 2. 权威凭据的引导与交接
+
+引导器管理原 26 件基础凭据。目标为 D132 时，另由受控密钥系统按
+[通知凭据表](../../deploy/secrets.md#通知网关的十个独立源文件)提供十件独立源文件。
+`init-internal` 和 `import-external` 均不会生成这十件。禁用开发用的合成密钥。
 
 引导器锁文件固定位于 `/etc/sms-platform/.authority-secrets-bootstrap.lock`，不会污染 `/etc/sms-platform/secrets` 目录清单。任何 CLI 输出、错误消息与状态文件均不包含明文、长度、前缀、哈希或摘要。
 
@@ -49,6 +53,9 @@ sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/bootstrap_authority_secre
 ```
 
 ### 2.3 生产契约完整性校验
+
+旧版离线兼容检查允许只存在基础凭据。下列校验通过后，D132 仍需核实 36 个源文件齐备，
+并对照新包装器的运行副本与挂载矩阵逐项签收。
 
 ```bash
 sudo /usr/bin/python3 /opt/sms-platform/deploy/scripts/bootstrap_authority_secrets.py verify

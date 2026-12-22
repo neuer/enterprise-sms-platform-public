@@ -60,7 +60,7 @@ CI、G2、故障注入、魔法号、Mock Send 计数和本文其余 Mock 用例
 - 真实短信网关发送、生产流量和真实送达率（非生产真实联调已按 D128 下线）；
 - HTTPS/TLS/HSTS、生产域名和 WAF；
 - 24 小时十万条长稳压测、真实主备切换和生产 RTO；
-- 生产 26 件 secrets、正式告警渠道和发布审批。
+- 生产 36 件 secrets、正式告警渠道和发布审批。
 
 真实厂商只允许在获批的 production 配置下联调。其他环境专项按交接手册单独验收。
 
@@ -881,7 +881,7 @@ python3 scripts/security_acceptance.py \
 - SEC-02：viewer 无管理权限；
 - SEC-03：登录与筛选中的 SQL 元字符不能越过参数化和数据范围边界；
 - SEC-04：loopback/private callback URL 未在白名单时于保存边界拒绝；出站前 DNS rebinding 双检由单元/集成测试另行覆盖；
-- SEC-05：audit 载荷无手机号；七个运行角色的 audit_log 非 INSERT 权限在数据专项另行验证；
+- SEC-05：audit 载荷无手机号；所有运行角色的 audit_log 非 INSERT 权限在数据专项另行验证；
 - SEC-06：verify OTP 持久化打码；
 - SEC-07：全栈日志无手机号和已知凭据。
 
@@ -891,11 +891,11 @@ python3 scripts/security_acceptance.py \
 
 由 DBA/运维执行只返回计数或布尔值的安全查询：
 
-- 七个职责角色均不是 owner/超级用户，且无 DDL 权限；
-- 七角色对 audit_log 的 UPDATE/DELETE/TRUNCATE 被拒，metrics 连 INSERT 也被拒；
+- 0004 的八个运行角色均无对象所有权、超级用户和 DDL 权限，三个受限函数属主均为 NOLOGIN；
+- 所有运行角色对 audit_log 的 UPDATE/DELETE/TRUNCATE 均被拒，metrics 和 channel 也没有 INSERT 权限；
 - raw_vendor_log 保存加密 payload 和无手机号 custom_ids 索引；
 - callback_task 无 phone/body 持久化；
-- 七个运行角色无旧号码包表授权，迁移前置条件和旧资产处理见[发送功能下线手册](runbooks/send-retirement.md)；
+- 所有运行角色无旧号码包表授权，迁移前置条件和旧资产处理见[发送功能下线手册](runbooks/send-retirement.md)；
 - 剔除清单只有 phone_mask 和原因；
 - decrypted 导出磁盘文件无法检索出符合手机号规则的连续数字；
 - 全量日志在本轮时间窗内无符合手机号规则的连续数字；

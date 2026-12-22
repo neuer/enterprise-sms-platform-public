@@ -80,6 +80,16 @@ def test_otp_invalid_input(value: object) -> None:
         {"sms": "x"},
         None,
     ],
+    ids=(
+        "short",
+        "country-prefix",
+        "full-width",
+        "bad-prefix",
+        "long",
+        "trailing-newline",
+        "mapping",
+        "null",
+    ),
 )
 def test_exact_target(target: object) -> None:
     body = verification()

@@ -1,6 +1,6 @@
 # 机器人授权、合并和节拍
 
-服务只提交已授权的 wecom_bot 别名。使用 template.create 为同一应用的模板登记 aliases，元素含 alias_id、alias_version、account。相同版本禁止换绑。模板摘要覆盖别名表。account 是部署选择的唯一底层机器人标识，映射在仅 worker-channel 可读的 channel_wecom_credentials 内。一个标识对应 bots 中的一个密钥，重复密钥拒绝整表。禁止把地址、密钥、群标识放入公开名称。Mock 文件只接受 §${"mock":true}`。
+服务只提交已授权的 wecom_bot 别名。使用 template.create 为同一应用的模板登记 aliases，元素含 alias_id、alias_version、account。相同版本禁止换绑。模板摘要覆盖别名表。account 是部署选择的唯一底层机器人标识，映射在仅 worker-channel 可读的 channel_wecom_credentials 内。一个标识对应 bots 中的一个密钥，重复密钥拒绝整表。禁止把地址、密钥、群标识放入公开名称。Mock 文件只接受 `{"mock":true}`。
 
 业务出口仅发文本，拒绝广播和外部地址。请求使用固定路径 `/cgi-bin/webhook/send` 和 `key` 参数，格式参见腾讯云开发者社区的机器人请求示例（文章 2128347）。只有受控成功响应计为供应商受理，网络错误、异常内容和不确定结果绝不触发切换。当前不提供独立外呼探针。所有投递入口共用账号桶和 PG 状态机。
 

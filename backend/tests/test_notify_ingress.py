@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import json
+import runpy
+import shlex
 from itertools import product
 from pathlib import Path
 
 import httpx
 import pytest
+import yaml
 from starlette.routing import Mount
 
+from app import main, settings
 from app.api.auth import bearer_scheme
 from app.api.notify import scheme
-from app.main import create_app, get_settings, wrap_fastapi_with_exact_mcp
+from app.main import create_app, get_settings
 from app.notify.release import disabled_flags
 from tests.test_route_auth_contract import (
     AUTHENTICATORS,
@@ -42,7 +47,9 @@ def check_boundary(app) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("rest", "review", "mcp"), list(product((False, True), repeat=3)))
-async def test_switch_matrix_routes_and_top_level_auth(rest: bool, review: bool, mcp: bool) -> None:
+async def test_switch_matrix_routes_and_top_level_auth(
+    rest: bool, review: bool, mcp: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     flags = disabled_flags()
     flags.update(rest_v2=rest, approval=review, mcp=mcp)
     cfg = get_settings().model_copy(
@@ -53,8 +60,13 @@ async def test_switch_matrix_routes_and_top_level_auth(rest: bool, review: bool,
             "trusted_hosts": "testserver",
         }
     )
-    app = create_app(cfg)
-    entry = wrap_fastapi_with_exact_mcp(app)
+    # 每种开关组合独立加载容器入口，避免只测试手动包装而漏掉实际启动命令。
+    with monkeypatch.context() as patch:
+        patch.setattr(settings, "get_settings", lambda: cfg)
+        loaded = runpy.run_path(main.__file__)
+    app = loaded["http_app"]
+    entry = loaded["app"]
+    assert loaded["gateway"] is entry
     assert (entry is not app) == mcp
     check_boundary(app)
     paths = [r.path for r in _api_routes(app)]
@@ -78,14 +90,21 @@ async def test_switch_matrix_routes_and_top_level_auth(rest: bool, review: bool,
         check_boundary(app)
 
 
-def test_container_entry_and_closed_schemas_match_manifest() -> None:
-    import json
+def test_rolling_command_can_start_previous_and_current_api() -> None:
+    """旧镜像不提供 gateway。主端和克隆候选的启动命令须兼容旧版。"""
+    root = Path(__file__).resolve().parents[2]
+    compose = yaml.safe_load((root / "deploy/docker-compose.yml").read_text())
+    command = shlex.split(compose["services"]["api"]["command"])
+    dockerfile = (root / "backend/Dockerfile").read_text()
+    default = json.loads(dockerfile.rsplit("\nCMD ", 1)[1])
+    assert command[:2] == default[:2] == ["uvicorn", "app.main:app"]
+    assert main.app is main.gateway is main.http_app
 
+
+def test_container_entry_and_closed_schemas_match_manifest() -> None:
     from app.mcp.wire import TOOLS
 
     root = Path(__file__).resolve().parents[2]
-    assert "app.main:gateway" in (root / "backend/Dockerfile").read_text()
-    assert "app.main:gateway" in (root / "deploy/docker-compose.yml").read_text()
     canonical = json.loads((root / "docs/d132/original/mcp/tools.json").read_text())
     assert canonical == TOOLS and len(TOOLS) == 5
     for spec in TOOLS.values():

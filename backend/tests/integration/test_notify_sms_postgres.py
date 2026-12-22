@@ -11,6 +11,7 @@ from sqlalchemy import text
 
 from app.core.auth.notify import notify_pool
 from app.core.errors import ApiError
+from app.notify.admission import Slots
 from app.notify.plan import digest
 from app.services.billing import calculate_segments
 from app.services.content_protection import decrypt_batch_display_content
@@ -305,3 +306,40 @@ async def test_reject_expired_otp(lab: Lab, monkeypatch: pytest.MonkeyPatch) -> 
         await fake.send(
             fake.request(otp_expires_at=(datetime.now(UTC) - timedelta(seconds=1)).isoformat())
         )
+
+
+@pytest.mark.parametrize("fault", [ValueError, RuntimeError])
+async def test_refresh_cannot_reject_committed_sms(lab: Lab, monkeypatch, caplog, fault) -> None:
+    """受理事务的回执有效，桥接后的只读投影故障不能吞单。"""
+    fake = await sms_lab(lab, monkeypatch)
+    data = fake.request()
+    actor = await lab.auth()
+    captured = []
+
+    async def observe(db, receipt):
+        if captured:
+            raise fault("projection-private-data")
+        captured.append(receipt)
+
+    await refresh_leases(lab)
+    original = await orders.send(actor, data, settings=lab.settings, slots=Slots(), observe=observe)
+    assert captured == [original] and original.legs[0].status == "ready"
+    assert "notification receipt refresh deferred" in caplog.text
+    assert "projection-private-data" not in caplog.text
+    updated = await fake.send(data)
+    assert updated.order_no == original.order_no and updated.legs[0].status == "dispatched_sms"
+    async with lab.db.begin() as db:
+        row = (
+            await db.execute(
+                text("""
+                SELECT count(*),count(DISTINCT r.id),count(DISTINCT b.id)
+                FROM notify_order o JOIN notify_leg l USING (order_id)
+                JOIN notify_sms_bridge_map m ON m.leg_id=l.leg_id
+                JOIN sms_batch b ON b.id=m.sms_batch_id
+                JOIN usage_reservation r ON r.id=b.usage_reservation_id
+                WHERE o.app_id=:aid
+            """),
+                {"aid": lab.aid},
+            )
+        ).one()
+        assert tuple(row) == (1, 1, 1)

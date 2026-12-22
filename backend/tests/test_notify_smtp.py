@@ -218,3 +218,74 @@ mail_child.main()
     finally:
         job.close()
     assert job.peer is None
+
+
+@pytest.mark.parametrize("reaped", [False, True])
+def test_failed_start_id_owns_slot_until_reaped(monkeypatch, reaped: bool) -> None:
+    """进程对象创建成功，读取启动标识失败。禁止误杀、发帧或提前替换。"""
+    import subprocess
+
+    pending = []
+
+    class Unidentified:
+        def __init__(self, *args, **kwargs) -> None:
+            self.pid = 2**30 + len(pending)
+            self.finished = reaped
+            pending.append(self)
+
+        def poll(self) -> int | None:
+            return 1 if self.finished else None
+
+        def wait(self, *, timeout: float) -> int:
+            if not self.finished:
+                raise subprocess.TimeoutExpired("fixture", timeout)
+            return 1
+
+        def kill(self) -> None:
+            pytest.fail("unverified identity")
+
+    def missing(pid):
+        raise FileNotFoundError()
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("unverified process used")
+
+    monkeypatch.setattr(parent.subprocess, "Popen", Unidentified)
+    monkeypatch.setattr(parent, "start_id", missing)
+    monkeypatch.setattr(parent, "write", forbidden)
+    monkeypatch.setattr(parent.os, "pidfd_open", forbidden, raising=False)
+    job = parent.Supervisor()
+    try:
+        for _ in range(2):
+            token = permit(channel="email", bucket=mail.BUCKET)
+            assert job.issue(token, Material(TO, "合成内容"), True) is parent.UNKNOWN
+        assert len(pending) == (2 if reaped else 1)
+        if reaped:
+            assert job.peer is None
+        else:
+            assert job.peer is not None and job.peer.process is pending[0]
+            assert not job.peer.identity.nonce
+            with pytest.raises(RuntimeError, match="identity mismatch"):
+                job._terminate(job.peer.identity)
+            assert job.peer is not None
+    finally:
+        for process in pending:
+            process.finished = True
+        job.close()
+    assert job.peer is None
+
+
+def test_linux_start_id_validates_kernel_record(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from app.channels import mail_pipe
+
+    monkeypatch.setattr(mail_pipe, "sys", SimpleNamespace(platform="linux"))
+    raw = "142 (name) with spaces) S " + "0 " * 18 + "394 0 0"
+    monkeypatch.setattr(mail_pipe, "Path", lambda _: SimpleNamespace(read_text=lambda **_: raw))
+    assert mail_pipe.start_id(142) == "394"
+    for broken in (raw.replace("394", "x"), raw.replace("142", "143"), "142 (name) S", "142 ("):
+        entry = SimpleNamespace(read_text=lambda payload=broken, **_: payload)
+        monkeypatch.setattr(mail_pipe, "Path", lambda _, value=entry: value)
+        with pytest.raises(ValueError, match="unverified"):
+            mail_pipe.start_id(142)

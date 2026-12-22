@@ -81,7 +81,9 @@ class Probe:
         result = self.exec("redis-cli --raw -s /run/redis/admin.sock 2>&1", body.encode())
         lines = [line for line in result.splitlines() if line]
         if denied:
-            check(bool(lines) and "WRONGPASS" in lines[0], "retired user accepted")
+            check(
+                bool(lines) and lines[0].partition(" ")[0] == "WRONGPASS", "retired user accepted"
+            )
             return []
         check(bool(lines) and lines[0] == "OK", "auth " + user)
         return lines[1:]
@@ -92,7 +94,8 @@ class Probe:
         for (command, expected), result in zip(cases.items(), results, strict=True):
             label = user + " " + command.split()[0]
             check(
-                result == expected or (expected in {"NOSCRIPT", "NOPERM"} and expected in result),
+                result == expected
+                or (expected in {"NOSCRIPT", "NOPERM"} and result.partition(" ")[0] == expected),
                 label + " expected " + expected,
             )
             print("ACL PASS", label, command.split()[1][:16], expected)

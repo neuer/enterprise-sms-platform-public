@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import ipaddress
 import json
 import re
@@ -11,7 +10,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from api_upstream import FILE, SLOTS, read_slot, replace_checked
+from api_upstream import (
+    DRAIN_WORKERS,
+    READ_WORKERS,
+    SLOTS,
+    mount_probe,
+    read_slot,
+    replace_checked,
+)
 from release_contract import DIGEST, HASH, ReleaseError
 
 
@@ -313,23 +319,11 @@ class DockerRuntime:
         """容器看到的长度和内容都须与宿主预期一致，语法检查失败不重试。"""
         if slot not in SLOTS:
             raise ReleaseError("invalid config target")
-        body = SLOTS[slot].encode()
-        self._web(
-            'f="$1"; ok=0; for n in $(seq 1 30); do '
-            'if [ ! -L "$f" ] && [ -f "$f" ] && [ "$(stat -c %s "$f")" = "$2" ] '
-            '&& [ "$(sha256sum "$f" | cut -d" " -f1)" = "$3" ]; then '
-            'ok=$((ok+1)); [ "$ok" -lt 2 ] || exit 0; else ok=0; fi; '
-            "sleep .1; done; exit 1",
-            "/etc/nginx/runtime-upstreams/" + FILE,
-            str(len(body)),
-            hashlib.sha256(body).hexdigest(),
-        )
+        self._web(*mount_probe(slot))
         self._web("nginx -t")
 
     def reload(self) -> str:
-        workers = self._web(
-            'pid=$(cat /tmp/nginx.pid); cat "/proc/$pid/task/$pid/children"; nginx -s reload'
-        ).strip()
+        workers = self._web(READ_WORKERS + "; nginx -s reload").strip()
         if not re.fullmatch(r"[0-9]+(?:\s+[0-9]+)*", workers):
             raise ReleaseError("proxy generation unavailable")
         return workers
@@ -359,13 +353,7 @@ class DockerRuntime:
     def drain(self, workers: str) -> None:
         if not re.fullmatch(r"[0-9]+(?:\s+[0-9]+)*", workers):
             raise ReleaseError("missing worker set")
-        self._web(
-            'for n in $(seq 1 150); do left=0; for pid in "$@"; do '
-            'if test -d "/proc/$pid"; then left=1; fi; done; '
-            'test "$left" = 1 || exit 0; sleep .5; done; exit 1',
-            *workers.split(),
-            timeout=85,
-        )
+        self._web(DRAIN_WORKERS, *workers.split(), timeout=85)
 
     def remove(self, cid: str) -> None:
         candidate = self.current("api-next")

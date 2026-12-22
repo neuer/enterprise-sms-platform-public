@@ -21,7 +21,16 @@ def start_id(pid: int) -> str:
     if not sys.platform.startswith("linux"):
         return "portable"
     raw = Path(f"/proc/{pid}/stat").read_text(encoding="ascii")
-    return raw.rsplit(")", 1)[-1].split()[19]
+    _, separator, tail = raw.rpartition(")")
+    fields = tail.split()
+    if (
+        not raw.startswith(f"{pid} (")
+        or not separator
+        or len(fields) <= 19
+        or not fields[19].isdigit()
+    ):
+        raise ValueError("unverified process identity")
+    return fields[19]
 
 
 def delay(limit: float | None) -> float | None:

@@ -24,6 +24,8 @@ _LEASE = text("""
    FROM notify_order o
    WHERE l.leg_id=:leg AND l.order_id=o.order_id
      AND l.channel='sms' AND l.payload_erased_at IS NULL
+     AND (:activated AND l.fallback_from IS NOT NULL AND o.strategy_mode='fallback'
+           OR NOT :activated AND l.fallback_from IS NULL AND o.strategy_mode<>'fallback')
      AND o.overall_status IN ('queued','dispatching') AND o.payload_erased_at IS NULL
      AND (l.status='ready' OR (l.status='bridging' AND l.lease_until<=clock_timestamp()))
      AND NOT EXISTS(SELECT FROM notify_sms_bridge_map m WHERE m.leg_id=l.leg_id)
@@ -124,14 +126,20 @@ async def acquire(db: AsyncConnection, leg: UUID) -> Bridge | None:
     """先锁授权和订单再取腿。旧租约过期后仍沿用同一激活代次和原预占。"""
     if not isinstance(leg, UUID) or not leg.int:
         raise ValueError("invalid leg")
-    lease = uuid4()
-    args = {"leg": leg, "lease": lease}
+    args = {"leg": leg}
     await db.execute(text("SELECT public.lock_notify_authority(:leg)"), args)
     await db.execute(
         text("""SELECT o.order_id FROM notify_order o
          JOIN notify_leg l USING(order_id) WHERE l.leg_id=:leg FOR UPDATE OF o"""),
         args,
     )
+    return await lease_locked(db, leg, activated=False)
+
+
+async def lease_locked(db: AsyncConnection, leg: UUID, *, activated: bool) -> Bridge | None:
+    """仅供持有授权和父单锁的普通申请、备用决策事务共用。"""
+    lease = uuid4()
+    args = {"leg": leg, "lease": lease, "activated": activated}
     row = (await db.execute(_LEASE, args)).one_or_none()
     if not row:
         return None

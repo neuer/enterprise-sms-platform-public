@@ -73,3 +73,13 @@ class StatsAggregationService:
         for stat_date in await self.repository.list_scope_backfill_dates():
             total += await self.repository.aggregate_day(stat_date)
         return total
+
+
+def notification_business_total(orders: int, batches: int, bridges: int) -> int:
+    """通知按父单计业务次数，原生批次只计独立来源，桥接物理消耗不在此扣减。"""
+    if any(type(value) is not int or value < 0 for value in (orders, batches, bridges)):
+        raise ValueError("invalid volume")
+    if bridges > batches:
+        raise ValueError("inconsistent SMS source")
+    # 父单与真实扣费可能跨上海自然日，桥接批次仅与同日物理批次相抵。
+    return orders + batches - bridges

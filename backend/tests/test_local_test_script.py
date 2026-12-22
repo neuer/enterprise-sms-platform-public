@@ -114,8 +114,11 @@ def test_prepare_creates_only_dev_configuration_and_secrets(tmp_path: Path) -> N
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
-    env_file = tmp_path / ".env"
-    secrets_dir = tmp_path / "secrets"
+    # 临时目录可能与开发占位值同名。确认消息不要回显调用方提供的路径。
+    workspace = tmp_path / "mock"
+    workspace.mkdir()
+    env_file = workspace / ".env"
+    secrets_dir = workspace / "secrets"
 
     result = run_script(
         "prepare",
@@ -126,6 +129,7 @@ def test_prepare_creates_only_dev_configuration_and_secrets(tmp_path: Path) -> N
     )
 
     assert result.returncode == 0, result.stderr
+    assert str(workspace) not in result.stdout + result.stderr
     assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
     assert (
         "METRICS_ALLOWED_CIDRS=127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"

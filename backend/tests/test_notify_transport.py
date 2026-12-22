@@ -211,7 +211,11 @@ async def test_whole_answer_set_and_no_network(config, addr):
     assert not wire.operations and result.outcome not in ("accepted_by_provider", "rejected_safe")
 
 
-@pytest.mark.parametrize("value", ["@all", "ab|cd", "a,b", "a;b", "a\nb", "a" * 65, "1" * 11])
+@pytest.mark.parametrize(
+    "value",
+    ["@all", "ab|cd", "a,b", "a;b", "a\nb", "a" * 65, "1" * 11],
+    ids=("broadcast", "pipe", "comma", "semicolon", "newline", "too-long", "phone"),
+)
 @pytest.mark.asyncio
 async def test_post_decrypt_check_precedes_socket(config, value):
     wire = MockWire()

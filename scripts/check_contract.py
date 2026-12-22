@@ -143,7 +143,8 @@ def main() -> int:
     args = parser.parse_args()
 
     expected_doc = yaml.safe_load(args.spec.read_text(encoding="utf-8"))
-    app = load_symbol(args.app or "app.main:app")
+    # MCP 开启时顶层入口是 ASGI 协议分流器，OpenAPI 仍取自同一个 FastAPI 实例。
+    app = load_symbol(args.app or "app.main:http_app")
     actual_doc = app.openapi()
 
     if args.app is None and any(p.startswith("/api/v2/") for p in expected_doc["paths"]):

@@ -45,9 +45,7 @@ class Pipe:
                 conn.shutdown(socket.SHUT_RDWR)
             conn.close()
 
-    def attach(
-        self, key: int, conn: socket.socket, endpoint: int | None = None
-    ) -> None:
+    def attach(self, key: int, conn: socket.socket, endpoint: int | None = None) -> None:
         with self.lock:
             if key in self.connections or len(self.connections) >= 256:
                 conn.close()
@@ -72,6 +70,8 @@ class Pipe:
 
     def receive(self, source: IO[bytes], *, remote: bool) -> None:
         while header := source.read(HEADER.size):
+            if len(header) != HEADER.size:
+                raise EOFError("incomplete frame header")
             key, size, op = HEADER.unpack(header)
             if size > CHUNK or (op != DATA and size):
                 raise ValueError("invalid frame")
@@ -90,9 +90,7 @@ class Pipe:
                         self.close(key)
             elif remote and OPEN <= op < OPEN + len(TARGETS):
                 try:
-                    self.attach(
-                        key, socket.create_connection(TARGETS[op - OPEN], timeout=3)
-                    )
+                    self.attach(key, socket.create_connection(TARGETS[op - OPEN], timeout=3))
                 except OSError:
                     self.emit(key, CLOSE)
             else:
@@ -105,7 +103,7 @@ def _docker(*args: str) -> str:
 
 def ingress_address(project: str, *, second: bool = False) -> str:
     """TLS 终结实验只信任本轮测试转发器的精确入口地址。"""
-    from g2_scope import check_environment
+    from g2_scope import check_environment, usable_host
 
     expected, run = check_environment(os.environ)
     if project != expected:
@@ -121,9 +119,9 @@ def ingress_address(project: str, *, second: bool = False) -> str:
         fmt,
         project + ("-g2-origin" if second else "-g2-link"),
     ).split()
-    if owner != run or ipaddress.ip_address(ip) not in ipaddress.ip_network(
-        os.environ["SMS_INGRESS_SUBNET"]
-    ):
+    network = ipaddress.IPv4Network(os.environ["SMS_INGRESS_SUBNET"])
+    reserved = {os.environ[f"SMS_{svc}_INGRESS_IPV4"] for svc in ("API", "WEB")}
+    if owner != run or ip in reserved or not usable_host(network, ipaddress.IPv4Address(ip)):
         raise ValueError("unowned link")
     return ip
 
@@ -188,9 +186,7 @@ def host(directory: Path, *, second: bool = False) -> None:
         listener.bind(("127.0.0.1", 0 if second else int(os.environ[name])))
         listener.listen(128)
         listeners.append(listener)
-    with subprocess.Popen(
-        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE
-    ) as proc:
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         if proc.stdin is None or proc.stdout is None:
             raise RuntimeError("missing docker pipe")
         target = Pipe(proc.stdin)

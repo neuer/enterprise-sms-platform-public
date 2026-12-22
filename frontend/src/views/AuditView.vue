@@ -361,7 +361,7 @@ onMounted(() => {
     <div
       ><span>不可变账本</span
       ><p
-        >审计事件 append-only：七个运行角色均无 UPDATE/DELETE/TRUNCATE 权限；保留 36 个月，到期清理由 DBA
+        >审计事件 append-only：所有运行角色均无 UPDATE/DELETE/TRUNCATE 权限；保留 36 个月，到期清理由 DBA
         变更单驱动。</p
       ></div
     >

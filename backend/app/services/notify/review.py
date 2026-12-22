@@ -21,6 +21,7 @@ from app.notify.admission import require_active
 from app.notify.backlog import admit
 from app.notify.pressure import require_capacity
 from app.notify.results import aggregate
+from app.services.notify import fallback
 from app.services.notify.config import Strict, Version
 from app.services.notify.contracts import OrderNumber
 from app.services.notify.orders import conflict, local_time, unavailable
@@ -214,6 +215,8 @@ async def list_orders(
 
 async def _activate(db: AsyncConnection, row: RowMapping, settings: Settings) -> None:
     """草稿已转 ready 但仍未提交，任何准入或预算失败会连同审批和工作全部撤销。"""
+    if row["strategy_mode"] == "fallback" and not fallback.enabled(settings, row["app_id"]):
+        raise denied()
     await require_capacity(db)
     legs = (await db.execute(_LEGS, {"ids": [row["order_id"]]})).mappings().all()
     for leg in sorted(legs, key=lambda x: (x["provider_bucket_id"], str(x["leg_id"]))):

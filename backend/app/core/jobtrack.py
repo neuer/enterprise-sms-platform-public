@@ -505,6 +505,7 @@ class JobHeartbeatService:
     ) -> None:
         if scan_interval_s <= 0:
             raise ValueError("scan_interval_s must be positive")
+        self.notify_inspector: Callable[[], Awaitable[None]] | None = None
         self.monitor = monitor
         self.scan_interval_s = scan_interval_s
         self.lease = lease
@@ -529,6 +530,8 @@ class JobHeartbeatService:
         if self.lease is not None and not await self.lease.try_acquire():
             return False
         await self.monitor.inspect_once()
+        if self.notify_inspector is not None:
+            await self.notify_inspector()
         return True
 
     async def _run(self) -> None:

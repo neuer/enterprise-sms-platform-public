@@ -31,7 +31,7 @@ Phase 0 选择 `isolated-standalone`：在承载 Core 与 PostgreSQL 的同一�
 `redis_tls_server_key` 只进入 `current/redis`，不得进入 backend。客户端仍只读取 CA 和三域
 各自密码，使用 `rediss://` 并校验证书链与主机名。
 
-不得把此单机形态写成 `managed`。精确最终 SHA 的 settings 校验、Compose 展开、26 件 secret
+不得把此单机形态写成 `managed`。精确最终 SHA 的 settings 校验、Compose 展开、36 件 secret
 inventory、ACL/TLS/持久化测试、整 VM 故障演练和正式 release evidence 任一缺失，均为发布
 **No-Go**。文档契约测试只证明风险和决策被记录，不证明运行态已经满足该拓扑。
 

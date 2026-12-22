@@ -27,7 +27,7 @@
 
 - 生产通过 VPN 访问；VPN、TLS 终结、精确入口网段和主节点固定厂商出口的真实连通证据
   属于 `[HANDOVER]`。配置文本、截图或文档契约测试不能替代网络侧读回。
-- 生产从空库初始化；测试数据库、数据、API Key、26 件 canonical secrets（含 Redis ACL 密码）、备份
+- 生产从空库初始化；测试数据库、数据、API Key、36 件 canonical secrets（含 Redis ACL 密码）、备份
   口令和运行目录不得复制或复用。缺少逐项独立生成和权限复核记录即 No-Go。
 - 每日加密备份必须保留 35 天。生产 bootstrap 后、初始化管理员/API Key/T0 前，必须生成首份
   生产加密快照并在从预生产资源池按需创建的一次性空白隔离恢复机完成 full restore；记录恢复
@@ -64,7 +64,7 @@
    recovery-crypto bundle：数据 AES/HMAC keyring、API Key pepper 与四个审计 keyring，以及需要读取历史告警配置
    时的 alert keypair；另按独立 ID 取回 backup passphrase。厂商、DB/Redis 密码、JWT、LDAP、
    metrics 和 Redis TLS 使用恢复时**当前获批**的运行 generation，禁止为恢复复活已吊销的整套
-   旧的 26 件权威凭据；旧 JWT 会话视为失效，外部凭据重新验收。执行人可为唯一技术管理员；
+   旧的 36 件权威凭据；旧 JWT 会话视为失效，外部凭据重新验收。执行人可为唯一技术管理员；
    第二名具名的业务负责人或变更审批人以独立身份复核 ID、文件名、属主与 `0600`
    权限，不要求其持有平台管理员账号，也不得共享凭据。两个 ID 必须对应两名真实
    人员；无第二人可复核即恢复 No-Go，禁止同人使用两个 ID。复核不读取值、长度、
@@ -81,7 +81,7 @@ Phase 0 的唯一生产备份链是 `sms-backup.timer` 与生命周期账本。�
 1. 只选择生命周期账本中 `integrity_verified=true`、`restore_verified=true`、
    `available=true` 的既有密文快照；不得直接选择名称为 `current` 的目录或刚生成但未演练的文件。
 2. 只复制该快照、manifest、`SHA256SUMS`、恢复报告、精确内部 Git 归档和无 secret 配置；禁止
-   再次导出数据库，禁止传输 26 件 secrets、备份口令、运行态 Redis AOF 或任何明文中间物。
+   再次导出数据库，禁止传输 36 件 secrets、备份口令、运行态 Redis AOF 或任何明文中间物。
 3. 源和目标都必须位于受控备份/冷备存储，不得占用 OS、Docker 或 PostgreSQL VMDK；目标先写
    不可见临时代次，逐文件核对大小和 SHA-256 后再原子发布 generation。
 4. 复制结果回写同一 lifecycle state，保留快照 ID、备份时点、传输时点、目标代次、结果和
@@ -137,7 +137,7 @@ sudo systemctl disable --now \
 告警配置时，同一 bundle 还必须提供 `alert_credential_public_key` 与
 `alert_credential_private_key`。其余材料（包括不需读历史告警时的 alert pair）使用恢复
 时**当前获批**的运行凭据。最终必须一次性安装 [secrets.md](secrets.md) 的完整
-26 件 canonical 清单，不得只换 ID、只安装七/九件恢复密钥或复活已吊销的整套旧凭据：
+36 件 canonical 清单，不得只换 ID、只安装七/九件恢复密钥或复活已吊销的整套旧凭据：
 
 generation ID 只是非敏感标签，不是 bundle 内容的摘要、MAC 或密码学绑定；代码与报告只能
 比较 manifest/主机 ID 字符串，无法证明 escrow provenance。Phase 0 上线 No-Go 要求 escrow

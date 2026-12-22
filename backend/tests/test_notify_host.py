@@ -78,9 +78,9 @@ def test_signed_clock(issuer: Host, iat: int, exp: int, now: int, valid: bool) -
     [
         ("iss", "other"),
         ("app_id", "43"),
-        ("principal_id", str(uuid4())),
+        pytest.param("principal_id", str(uuid4()), id="wrong-principal"),
         ("aud", "other"),
-        ("credential_id", str(uuid4())),
+        pytest.param("credential_id", str(uuid4()), id="wrong-credential"),
         ("purpose", "verification"),
         ("iat", True),
         ("exp", 1001.0),

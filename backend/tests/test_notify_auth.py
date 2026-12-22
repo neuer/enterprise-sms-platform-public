@@ -65,6 +65,17 @@ def test_protocol_partition(kind, protocol, monkeypatch):
         b"ql2_usr_" + b"a" * 64,
         b"legacy",
     ],
+    ids=(
+        "empty",
+        "prefix-only",
+        "dotted",
+        "short",
+        "long",
+        "uppercase",
+        "not-hex",
+        "unknown-role",
+        "legacy",
+    ),
 )
 @pytest.mark.parametrize("protocol", ["rest", "mcp"])
 def test_no_other_credentials(raw, protocol):

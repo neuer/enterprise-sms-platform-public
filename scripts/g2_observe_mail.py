@@ -7,6 +7,8 @@ import json
 import os
 import re
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from time import monotonic_ns
 from unittest.mock import patch
 
@@ -24,12 +26,12 @@ mail_child.main()
 """
 
 
-def install() -> None:
+@contextmanager
+def install() -> Iterator[None]:
     """记录身份摘要、PID 和单调时刻，不采集地址、消息和任何令牌。"""
     from app.channels import mail_supervisor as parent
 
     launch = patch.object(parent, "_ARGV", (sys.executable, "-B", "-c", _STUCK))
-    launch.start()
 
     def observe(self: parent.Supervisor, phase: str, identity: parent.Identity) -> None:
         if phase == "armed":
@@ -42,10 +44,20 @@ def install() -> None:
             "nonce": hashlib.sha256(identity.nonce.encode()).hexdigest()[:16],
             "attempt": None if not identity.attempt else identity.attempt.hex,
         }
-        line = "G2_SMTP_EVENT=" + json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n"
+        line = (
+            "G2_SMTP_EVENT="
+            + json.dumps(event, sort_keys=True, separators=(",", ":"))
+            + "\n"
+        )
         os.write(1, line.encode("ascii"))
 
-    patch.object(parent.Supervisor, "event", observe).start()
+    # 只在首个会话前使用无响应进程。启动中断也必须撤销进程内替换。
+    launch.start()
+    try:
+        with patch.object(parent.Supervisor, "event", observe):
+            yield
+    finally:
+        launch.stop()
 
 
 def main() -> None:
@@ -58,11 +70,13 @@ def main() -> None:
         or not cfg.channel_mock
         or not cfg.vendor_mock
         or cfg.environment not in ("test", "development")
-        or not re.fullmatch("[a-z][a-z0-9-]{10,62}", os.environ.get("G2_DISPOSABLE_RUN", ""))
+        or not re.fullmatch(
+            "[a-z][a-z0-9-]{10,62}", os.environ.get("G2_DISPOSABLE_RUN", "")
+        )
     ):
         raise RuntimeError("isolated Mock required")
-    install()
-    worker.main()
+    with install():
+        worker.main()
 
 
 if __name__ == "__main__":

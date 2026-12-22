@@ -20,11 +20,11 @@ Celery beat 的 PersistentScheduler 状态只保存可重建的调度元数据�
 
 ## 权威手册
 
-- [secrets.md](secrets.md)：生产 26 件权威源 `0700/0600`、UID 专属 `0400` 运行副本、挂载矩阵与轮换检查。
-- [database-roles.md](database-roles.md)：七个运行职责、显式授权与 fail-closed 回滚。
+- [secrets.md](secrets.md)：生产 26 件基础及 10 件通知权威源 `0700/0600`、UID 专属 `0400` 运行副本、挂载矩阵与轮换检查。
+- [database-roles.md](database-roles.md)：八个运行职责和三个 NOLOGIN 属主、显式授权与 fail-closed 回滚。
 - [dba.md](dba.md)：`sms_owner` 边界、审计不可变与分区生命周期。
 - [storage.md](storage.md)：单台 12 vCPU/48 GiB 生产 VM 的五块固定 VMDK、七个 bind-backed named volume、70/80/90 阈值与在线扩容。
-- [host-iac-provisioning.md](../docs/runbooks/host-iac-provisioning.md)：26 件权威 Secret 零泄漏引导、单盘标准存储可选初始化与原生声明式宿主防火墙/TLS 基线编排。
+- [host-iac-provisioning.md](../docs/runbooks/host-iac-provisioning.md)：26 件基础凭据引导与 10 件通知凭据交接、单盘标准存储可选初始化与原生声明式宿主防火墙/TLS 基线编排。
 - [production-resource-responsibility-freeze.md](../docs/runbooks/production-resource-responsibility-freeze.md)：Ubuntu 24.04.4、VMware/磁盘/网络/制品/PKI/监控资源冻结，RACI、宿主只读预检与安全初始化顺序。
 - [backup-restore.md](backup-restore.md)：无明文落盘的加密备份、校验与隔离恢复。
 - [vendor-egress.md](vendor-egress.md)：Phase 0 主出口报备、后续备出口启用条件、QPS 与错误码 1010 验证。
@@ -120,7 +120,7 @@ Callback 同样实行双层边界：生产平台环境文件的 `CALLBACK_EGRESS
 
 认证、API Key、加密、幂等、短信发送任务、会话面、迁移、部署和 CI workflow 属于安全敏感边界。目录默认由 `deploy/scripts/protected_path_policy.py` 定义，并与 `.github/CODEOWNERS` 一致。评审要求以实际生效的 GitHub 分支保护和 ruleset 为准，项目不额外要求独立评审或逐提交的口头确认；仓库不提供 owner 自动合并 workflow，已配置的 required reviews 与 ruleset 不得被旁路。
 
-生产主机必须以 root 安装 host-only 配置、包装器链接与 unit。`/etc/sms-platform/compose.env` 只能包含示例中的三个路径/模式变量：项目根、secrets mode 与运行时 secret 根；不得复制项目根 `.env`，也不得出现 26 件 secret 名或值。
+生产主机必须以 root 安装 host-only 配置、包装器链接与 unit。`/etc/sms-platform/compose.env` 只能包含示例中的三个路径/模式变量：项目根、secrets mode 与运行时 secret 根；不得复制项目根 `.env`，也不得出现任何 secret 名或值。
 
 下列安装必须在专用生产主机的 Docker 首次启动前完成，并以 [storage.md](storage.md) 的五块
 VMDK、UUID fstab、七个 Compose bind 源目录加独立备份目录（共八个固定子目录）及
@@ -271,7 +271,7 @@ AD 默认禁用，初始化本地管理员并完成首次改密后，由管理�
 3. **启用配置**：只有当前草稿版本测试成功后才能激活。启用后登录页才显示 AD；登录请求只调用用户明确选择的认证源，失败时不回退本地账号。
 4. **禁用 AD**：立即从登录页移除 AD 入口，但配置与角色映射均保留；再次启用前应按变更后的当前草稿重新测试。
 
-目录组到平台角色的映射也在该区域维护。AD 账号首次成功登录后进入用户台账；登录名若已被本地身份先占用，将拒绝该次 AD 登录并记录来源冲突审计。生产部署仍必须提供 26 件 secrets，其中 LDAP bind 密码固定为 `ldap_bind_password`，CA 为只读受控文件而非 secret；未来 IAM Provider 仅预留扩展能力，本期不配置、不启用。
+目录组到平台角色的映射也在该区域维护。AD 账号首次成功登录后进入用户台账；登录名若已被本地身份先占用，将拒绝该次 AD 登录并记录来源冲突审计。生产部署须提供全部 36 件 secrets，其中 LDAP bind 密码固定为 `ldap_bind_password`，CA 为只读受控文件而非 secret；未来 IAM Provider 仅预留扩展能力，本期不配置、不启用。
 
 ## 四镜像统一发布
 
@@ -411,12 +411,12 @@ OCI 清单摘要、四个 `image@sha256:RepoDigest`、GitHub Release Gate 两份
 `image@sha256:RepoDigest`，由 `release_manager.py` 严格校验后原子写入环境文件，
 不得手改成本地 tag。生成发布证据前，工作流还会对同一候选的数据镜像执行 `bash scripts/verify_data_images.sh`。
 
-该脚本使用临时文件型 secrets 和一次性卷，验证 PostgreSQL 七个 NOLOGIN
-占位角色的最小属性、初始化与重启持久化，以及 Redis AOF 重启持久化；不得改成明文
+该脚本使用临时文件型 secrets 和一次性卷，验证 PostgreSQL 八个运行角色占位符和三个受限函数属主在初始化时
+均为 NOLOGIN 且没有高权限、初始化与重启持久化，以及 Redis AOF 重启持久化；不得改成明文
 密码环境变量。脚本通过不替代备份隔离恢复和 RTO 验证。
 
 1. 冻结发布版本，记录 Git commit、镜像 digest、变更单、执行人和回退决策人。
-2. 按 `secrets.md` 从受控密钥系统落盘恰好 26 件权威源，确认目录 `0700`、文件 `0600`；主体 `audit_context_key` 与 API/realtime/bulk 三个自治审计 key 必须是四个两两独立的 32 字节 base64 key，`api_key_pepper_key` 必须独立于 `data_hmac_key`，企微公私钥必须是匹配的 X25519 对，`redis_tls_server_key` 必须与内部 PKI 的三 SAN 服务端证书配对。不得从聊天、工单或 shell 历史复制值。
+2. 按 `secrets.md` 从受控密钥系统落盘恰好 36 件权威源（原 26 件加 10 件通知凭据），确认目录 `0700`、文件 `0600`；主体 `audit_context_key` 与 API/realtime/bulk 三个自治审计 key 必须是四个两两独立的 32 字节 base64 key，`api_key_pepper_key` 必须独立于 `data_hmac_key`，企微公私钥必须是匹配的 X25519 对，`redis_tls_server_key` 必须与内部 PKI 的三 SAN 服务端证书配对。不得从聊天、工单或 shell 历史复制值。
 3. 按获批生产参数预建 `/etc/sms-platform/platform.env`，设为 `root:root 0600`；仓库 `deploy/.env.example` 含开发默认值；生产必须为 `ENVIRONMENT=production`、`DEBUG=0`、`AUTH_MOCK=0`、`VENDOR_MOCK=0`、`REDIS_HA_MODE=isolated-standalone` 和固定 `METRICS_ALLOWED_CIDRS=172.31.250.1/32`，且不得设置非空 `COMPOSE_PROFILES` 或启用 `dev` profile。Phase 0 先安装可读的系统 CA 文件但保持 `LDAP_ALLOWED_HOSTS` 为空、AD Provider 禁用；AD 地址、CA、bind secret、连接测试和角色映射齐备后再走独立变更。JWT 密钥可使用版本化 keyring；新签发令牌固定带 `kid/iss/aud`，`JWT_ACCEPT_LEGACY` 只用于非生产的旧无 `kid` 令牌观察窗口，**生产必须为 false，禁止观察窗口**。LDAP 服务、DN、过滤器、属性和超时均在系统配置页维护，不得回填为环境变量；任何不在 `LDAP_ALLOWED_HOSTS` 中的目标在读取或使用 Bind Secret 前失败关闭。可信代理地址由 Compose 固定网络契约管理。内部 Nginx 默认丢弃客户端代理头并覆盖为 `$remote_addr`（`X-Real-IP`/`X-Forwarded-For`），`X-Forwarded-Proto` 仅在 `$sms_trusted_proxy=1`（连接来自精确受信 TLS 终结器）时接受 `http|https`。direct 模式强制 `WEB_BIND_IP` 为回环。外部 TLS 终结拓扑必须设置 `SMS_EXTERNAL_TLS_MODE=1`，并在 `SMS_TRUSTED_PROXY_CIDRS` 中逐个枚举 TLS 终结器（IPv4 `/32`、IPv6 `/128`；禁止 `0.0.0.0/0`、整个云 VPC、客户端可达网段或任何多主机网段）；这些精确地址同时控制 Nginx 明文 listener allowlist，非受信来源在进入页面或 API 前返回 444。`sms-compose up` 启动前由 `deploy/scripts/render_trusted_proxy_conf.py` 渲染 `/usr/local/share/sms-platform/trusted-proxies.conf`（Git 工作树之外，目录 0755、文件 0644），配置缺失、非法或非主机前缀时失败关闭。直连模式（`SMS_EXTERNAL_TLS_MODE=0`）保持代理头信任标志为 0，任何客户端代理头都不会被接受。若调整代理地址，必须在同一提交同步修改 Web 静态 IP（`SMS_WEB_INGRESS_IPV4`）、API 的 `--forwarded-allow-ips`（引用同一变量）和部署契约测试。API 直连来源的 X-Forwarded-For 不会被信任。`.env` 不得包含任何密码、Key 或 token。
 4. 按 `vendor-egress.md` 完成固定主出口 IP 报备，取得 QPS、单次号码上限和生效时间的书面回执。备出口待后续建设并在启用前另行报备、验证，不阻断 Phase 0 首发。
 5. 用候选 digest 和隔离测试数据完成加密备份与恢复演练；此时生产库仍必须为空，
@@ -428,7 +428,7 @@ OCI 清单摘要、四个 `image@sha256:RepoDigest`、GitHub Release Gate 两份
    生产 Compose 不发布 API 宿主端口，外部业务流量经 Web/Nginx 入口。
 8. bootstrap 后立即手动启动 `sms-backup.service`，确认 `backup-status` 通过；把首份生产密文
    快照经批准的离线通道送到具备独立 PostgreSQL/VMDK 和 preproduction marker 的恢复主机，
-   按 `failover.md` 先停止该主机的平台与 lifecycle timers，再安装完整 26 件 canonical
+   按 `failover.md` 先停止该主机的平台与 lifecycle timers，再安装完整 36 件 canonical
    secret：其中 data AES/HMAC、独立 `api_key_pepper_key` 与四个审计 key（确需读历史告警时再含 alert pair）
    只能使用离机 escrow 按 manifest 所记 generation ID 原子发放且双人见证的不可变 recovery
    bundle，其余使用当前获批运行凭据；同时安装
@@ -481,7 +481,7 @@ OCI 清单摘要、四个 `image@sha256:RepoDigest`、GitHub Release Gate 两份
 重建→可能回切/恢复链；与 `up`、`down` 或 migrate 并发时也会在任何 Python/Docker 操作前
 失败。无论轮换成功或失败都保留旧 generation，因为未重建的 PostgreSQL 仍可能挂载它。只有
 全栈已停止或全部容器已重建，并用固定 `ps --all -q`/容器挂载证据确认无引用后，才允许受控
-清理旧 generation。任何回退都不删除 26 件权威源、数据库卷或旧 generation。若经独立退役
+清理旧 generation。任何回退都不删除任何权威源、数据库卷或旧 generation。若经独立退役
 变更彻底撤销 systemd 托管，可执行 `sudo systemctl disable --now sms-platform.service`，但不得把
 后续生产操作切回 raw Compose。
 
@@ -555,7 +555,7 @@ secret 文件，不得输出至终端、日志或工单。按既有 secret 安�
 主机已认证的 TLS 连接；连接并发、5 秒总预算、单地址连接预算以及响应头/正文上限由代码
 固定，禁止通过部署参数放宽。
 
-标准生产 26 件 secret 契约不因 callback 默认 HTTPS 改变。私有 CA 或 mTLS 属于可选的独立部署
+标准生产 36 件 secret 契约不因 callback 默认 HTTPS 改变。私有 CA 或 mTLS 属于可选的独立部署
 变更：只有在安全评审同步扩展凭据清单和 Compose 只读挂载、且私钥仅对
 `worker-callback` 可见后，才可在生产 `platform.env` 配置
 `CALLBACK_CA_CERTS_FILE`、`CALLBACK_MTLS_CERT_FILE` 与

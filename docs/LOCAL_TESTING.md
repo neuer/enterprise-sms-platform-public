@@ -16,7 +16,7 @@ scripts/local_test.sh up
 scripts/local_test.sh status
 ```
 
-脚本会创建缺失的开发 `.env` 和 26 件 mock secrets，使用 dev profile 构建全栈，等待 API/mock 健康并执行幂等 `seed-dev`。已有有效随机 secret 会复用；历史固定 Mock 登录口令会轮换，脚本不打印 secret。默认端口为：
+脚本会创建缺失的开发 `.env` 和 36 件 mock secrets，使用 dev profile 构建全栈，等待 API/mock 健康并执行幂等 `seed-dev`。已有有效随机 secret 会复用；历史固定 Mock 登录口令会轮换，脚本不打印 secret。默认端口为：
 
 - Web 登录：<http://localhost:18180/login>
 - API 存活：<http://localhost:18100/livez>
@@ -86,7 +86,7 @@ docker compose -f deploy/docker-compose.yml logs --since=10m api worker-realtime
 
 - 本地脚本只接受 `DEBUG=1`、`AUTH_MOCK=1`、`VENDOR_MOCK=1`、`CHANNEL_MOCK=1` 和 `http://mock-vendor:9028`；检测到其他值会拒绝启动。
 - 测试不会请求真实 LDAP、厂商、企业微信或 SMTP；告警只写 `alert_log` 与结构化日志。
-- `.env`、26 件本地测试 secrets、开发 API Key、数据库卷均是本机测试资产，已被 Git
+- `.env`、36 件本地测试 secrets、开发 API Key、数据库卷均是本机测试资产，已被 Git
   忽略；已有安全随机值会复用，旧式固定开发凭据会自动轮换；仍不得上传、复制到聊天或
   用于生产。
 - 真实 LDAP 的验证条件见 [交接手册](../HANDOVER.md)。真实厂商仅允许在经批准的 production 配置下访问，development/test 始终使用厂商 Mock。

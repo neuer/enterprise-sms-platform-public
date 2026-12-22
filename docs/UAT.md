@@ -39,4 +39,4 @@
 | 28 | 号码时间线 | 对同一测试号发 notice、verify，再用 mock enqueue_reply 注入其回复 | 时间线按时序合并三事件，verify 内容已打码，回复右缩进标"↩ 用户回复"，徽标显示近30日量 | FR-26 |
 | 29 | 应用 IP 白名单 | admin 将测试应用 allowed_ips 设为仅办公室出口 CIDR；分别从白名单内/外来源调用 API 发送，再清空恢复 | 白名单内 200；白名单外 403 IP_NOT_ALLOWED 且不消耗限流/配额；清空后任意来源 200 | FR-18 |
 
-附加抽查（29 项业务用例之外的 DB/存储/日志检查）：七个运行角色均非 owner/超级用户，均无 audit_log 的 UPDATE/DELETE/TRUNCATE 权限，metrics 也无 INSERT 权限，callback/metrics 越权写入被拒，旧 sms_app 停用；raw_vendor_log 以 payload_enc 保存报文并以不含手机号的 custom_ids 建索引；callback_task 无 phone/body；旧号码包表对运行角色不可读写；decrypted 导出磁盘文件不可 grep 出 11 位号码；全量日志无 11 位连续手机号；stat_daily 的受理计费条与同一上海自然日、同一维度及测试范围内的消息数乘所属批次 segments 的总和一致。
+附加抽查（29 项业务用例之外的 DB/存储/日志检查）：所有运行角色均非 owner/超级用户，均无 audit_log 的 UPDATE/DELETE/TRUNCATE 权限，metrics 和 0004 的 channel 也无 INSERT 权限，callback/metrics 越权写入被拒，旧 sms_app 停用；raw_vendor_log 以 payload_enc 保存报文并以不含手机号的 custom_ids 建索引；callback_task 无 phone/body；旧号码包表对运行角色不可读写；decrypted 导出磁盘文件不可 grep 出 11 位号码；全量日志无 11 位连续手机号；stat_daily 的受理计费条与同一上海自然日、同一维度及测试范围内的消息数乘所属批次 segments 的总和一致。

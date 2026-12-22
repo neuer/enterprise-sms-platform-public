@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -42,6 +43,8 @@ from app.services.notify.planning import (
 )
 from app.services.notify.sms_material import check_budget, save_slot, slot_params
 from app.settings import Settings, get_settings
+
+_LOG = logging.getLogger(__name__)
 
 type Observe = Callable[[AsyncConnection, NotifyReceipt], Awaitable[None]]
 
@@ -241,9 +244,9 @@ _WORK = tuple(
         """INSERT INTO notify_leg(leg_id,order_id,leg_ordinal,channel,provider_bucket_id,
            recipient_ref,
         template_id,template_kind,template_version,template_digest,queued_bytes,status,
-           hard_expires_at,reconcile_until)
+           hard_expires_at,reconcile_until,fallback_from)
         VALUES(:lid,:oid,:ordinal,:channel,:bucket,:ref,:tid,:kind,:tv,:checksum,:size,:initial,
-           :hard,:reconcile)""",
+           :hard,:reconcile,:dependency)""",
         """INSERT INTO notify_leg_target_secret(leg_id,recipient_ref,enc_key_version,key_id,
            target_nonce,
         target_ciphertext,wrapped_target_dek)
@@ -439,9 +442,25 @@ async def _persist(
     if p.sms:
         await check_budget(db, actor, p.sms.segments)
     jobs = []
+    summaries = []
     for item in work:
         body = item.params(params)
+        body["dependency"] = None
+        if data.strategy.mode == "fallback" and item.slot is not None:
+            if (
+                len(work) != 2
+                or item.ordinal != 2
+                or work[0].leg.channel != "wecom_app"
+                or work[0].leg.ref != item.leg.ref
+            ):
+                raise invalid()
+            body.update(dependency=work[0].lid, initial="blocked_dependency")
         await db.execute(_WORK[0], body)
+        summaries.append(
+            NotifyLegSummary(
+                leg_ordinal=item.ordinal, channel=item.leg.channel, status=str(body["initial"])
+            )
+        )
         if item.slot is not None:
             await save_slot(db, item.slot)
         else:
@@ -489,10 +508,7 @@ async def _persist(
         state_version=1,
         result_version=0,
         failure_code=None,
-        legs=[
-            NotifyLegSummary(leg_ordinal=w.ordinal, channel=w.leg.channel, status=initial)
-            for w in work
-        ],
+        legs=summaries,
     )
 
 
@@ -570,7 +586,10 @@ async def _recover(
             if observe and receipt:
                 await observe(db, receipt)
     except (SQLAlchemyError, OSError, TimeoutError):
-        raise unavailable() from None
+        if not unknown:
+            raise unavailable() from None
+        # 提交确认丢失后，复核连接再次失败也不能判为未受理。
+        receipt = None
     if receipt:
         return receipt
     if unknown:
@@ -703,6 +722,11 @@ async def send(
             await handoff(selected, receipt.order_no)
             try:
                 return await _recover(actor, data.biz_id, None, unknown=True, observe=observe)
-            except ApiError:
+            except (RuntimeError, ValueError) as err:
+                # 仅此处为确认提交后的可选刷新。原事务内已验证回执和动作，不得二次否决。
+                _LOG.warning(
+                    "notification receipt refresh deferred",
+                    extra={"error_type": type(err).__name__},
+                )
                 return receipt
         return receipt

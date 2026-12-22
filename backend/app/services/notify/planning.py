@@ -22,7 +22,7 @@ from app.core.sensitive_text import PHONE_IN_METADATA
 from app.notify.envelope import mounted_key
 from app.notify.plan import digest, encode, plan_digest
 from app.services.category import CategoryNotAllowed, notification_weight
-from app.services.notify import inline
+from app.services.notify import fallback, inline
 from app.services.notify.config import Alias, Variable
 from app.services.notify.contracts import (
     NotifyContent,
@@ -411,6 +411,8 @@ async def prepare(
         or paid
         and not auth.signature
         and not actor.auto_sms
+        or data.strategy.mode == "fallback"
+        and not fallback.enabled(config, actor.app.app_id)
         or data.strategy.mode == "parallel"
         and not config.notify_flags["parallel"]
     ):
@@ -499,7 +501,7 @@ async def prepare(
         "expires_at": expiry.astimezone(UTC).isoformat().replace("+00:00", "Z"),
         "otp_expires_at": otp.astimezone(UTC).isoformat().replace("+00:00", "Z") if otp else None,
         "incident_ref": data.incident_ref,
-        "fallback_if": None,
+        "fallback_if": "rejected_safe" if data.strategy.mode == "fallback" else None,
         "recipients": recipients,
         "content": [v.binding for v in parts.values()],
     }

@@ -65,7 +65,7 @@ class NotifyHost(Strict):
 
 
 class NotifyStrategy(Strict):
-    mode: Literal["single", "parallel"]
+    mode: Literal["single", "parallel", "fallback"]
     ordered_channels: list[Literal["wecom_app", "wecom_bot", "email", "webhook", "sms"]] = Field(
         min_length=1, max_length=3
     )
@@ -150,6 +150,13 @@ class NotifyPreview(Strict):
         if (
             len(set(channels)) != len(channels)
             or (self.strategy.mode == "single") != (len(channels) == 1)
+            or self.strategy.mode == "fallback"
+            and (
+                channels != ["wecom_app", "sms"]
+                or self.category != "notice"
+                or not isinstance(spec, NotifyMixed)
+                or not isinstance(spec.primary, NotifyContent)
+            )
             or sms != self.strategy.allow_sms
             or sms != (self.strategy.max_sms_segments > 0)
             or mixed != isinstance(spec, NotifyMixed)
