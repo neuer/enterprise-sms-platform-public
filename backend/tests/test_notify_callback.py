@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import runpy
 import secrets
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
@@ -12,9 +15,11 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from sqlalchemy.exc import DBAPIError
 
 from app.channels.reference import CALLBACK_TASK, Reference
 from app.core.broker_authorization import TaskBoundaryError, check_producer, check_task_boundary
+from app.notify import results
 from app.notify.callback import Claim, Mandate, attempt
 from app.notify.callback_wire import REASONS, encode
 from app.services.app_management import CallbackUrlValidator
@@ -185,3 +190,42 @@ async def test_attempt_never_redirects_or_leaks(status: str | int, decision: str
 
     assert await attempt(m, crypt, validator, Transport(), 5) == decision
     assert len(calls) == int(status not in ("wrong", "rebind", "expired"))
+
+
+@pytest.mark.asyncio
+async def test_recovery_lock_wait_is_limited_to_consecutive_conflicts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """仅锁等待超时触发快速探测。恢复成功、其它错误和换队列都重置等待时间。"""
+    waits: list[str] = []
+    sequence = iter(["55P03", "55P03", None, "55P03", "40001", "55P03", None, None])
+
+    class Conflict(Exception):
+        def __init__(self, code: str) -> None:
+            self.sqlstate = code
+
+    class Engine:
+        @asynccontextmanager
+        async def begin(self) -> AsyncIterator[Engine]:
+            yield self
+
+        async def execute(self, statement: object) -> None:
+            waits.append(str(statement))
+
+    async def keys(
+        self: object, engine: Engine, query: object, deadline: float | None
+    ) -> AsyncIterator[UUID]:
+        for _ in range(6 if query is results._CALLBACK_DUE else 2):
+            yield uuid4()
+
+    async def process(*args: object, **kwargs: object) -> None:
+        if code := next(sequence):
+            raise DBAPIError(None, None, Conflict(code))
+
+    monkeypatch.setattr(results.Cursor, "keys", keys)
+    monkeypatch.setattr(results.callback, "apply", process)
+    monkeypatch.setattr(results, "aggregate", process)
+    assert await results.scan(Engine(), asyncio.Event(), callbacks=True) == 8
+    assert waits == [
+        f"SET LOCAL lock_timeout='{ms}ms'" for ms in (100, 1, 1, 100, 1, 100, 100, 100)
+    ]

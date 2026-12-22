@@ -187,6 +187,8 @@ class Slice:
                 for _ in range(5):
                     if stop.is_set() or progress.rows >= 32 or monotonic() >= end:
                         break
+                    if self.next_step in (1, 2) and not reap.has_budget(end):
+                        break
                     step = self.next_step
                     self.next_step = (step + 1) % 5
                     if step == 0:
@@ -199,7 +201,9 @@ class Slice:
                             and progress.rows <= 24
                         ):
                             self.reap_at = monotonic() + 1
-                            progress.rows += await reap.scan(self.engine, stop, self.channel_cursor)
+                            progress.rows += await reap.scan(
+                                self.engine, stop, self.channel_cursor, end
+                            )
                     elif step == 2:
                         if monotonic() >= self.close_at and progress.rows <= 16:
                             self.close_at = monotonic() + 1
@@ -208,6 +212,7 @@ class Slice:
                                 stop,
                                 callbacks=self.settings.notify_flags["callback_v2"],
                                 cursor=self.result_cursor,
+                                deadline=end,
                             )
                     elif step == 3:
                         if monotonic() >= self.alert_at:

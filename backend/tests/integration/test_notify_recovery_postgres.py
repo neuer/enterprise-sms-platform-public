@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from uuid import UUID
 
 import pytest
 from sqlalchemy import text
 
-from app.notify import dispatch, results
+from app.notify import dispatch, reap, results
 from tests.integration.auth_flow_fixtures import SECURITY_SESSION_POSTGRES_MARK
 from tests.integration.auth_flow_fixtures import flow_owner as flow_owner
 from tests.integration.notify_fixtures import lab as lab
@@ -104,7 +105,17 @@ async def test_locked_recovery_page(
             assert await reader.scalar(check, params) == expected
 
     async with run.lab.db.begin() as holder:
-        assert len((await holder.execute(text(lock + " LIMIT 8 FOR UPDATE"), params)).all()) == 8
+        locked = set(await holder.scalars(text(lock + " LIMIT 8 FOR UPDATE"), params))
+        assert len(locked) == 8
+        if stage == "channel":
+            # 同一次 UPDATE 的九条工作同刻到期，单独核对这一组的候选页。
+            due = await holder.scalar(
+                text("SELECT next_check_at FROM notify_outbox WHERE id=:id"), {"id": keys[0]}
+            )
+            cursor = reap.Cursor(after=UUID(int=0), sort_at=due, cutoff=due)
+            page = {k async for k in cursor.keys(run.scheduler, reap._CHANNEL_DUE)}
+            assert not page.intersection(locked)
+            assert page.intersection(keys) == set(keys) - locked
         await scan_until(1)
     await scan_until(9)
     async with run.lab.db.connect() as db:

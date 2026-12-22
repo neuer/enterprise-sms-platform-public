@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import runpy
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace
@@ -184,3 +186,49 @@ async def test_slow_reap_yields_to_publication_and_next_sample(
     runner.reap_at = 0
     await runner.turn(stop)
     assert events == ["sample", "reap", "close", "close", "publish", "sample", "reap"]
+
+
+@pytest.mark.asyncio
+async def test_short_slice_preserves_unstarted_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    """剩余时间不够一次正常锁等待时让出时间片。下一轮从首条未尝试的工作继续。"""
+    clock = 10.0
+    jobs = [uuid4(), uuid4()]
+    seen = []
+    positions = []
+
+    class Engine:
+        @asynccontextmanager
+        async def connect(self) -> AsyncIterator[Engine]:
+            yield self
+
+        async def execute(self, query: object, args: dict[str, object]) -> SimpleNamespace:
+            assert query is dispatch.reap._CHANNEL_DUE
+            positions.append(args["after"])
+            pending = jobs if args["after"] is None else jobs[1:]
+            rows = [SimpleNamespace(item=k, sort_at=1, until_ts=1) for k in pending]
+            return SimpleNamespace(all=lambda: rows)
+
+    async def process(engine: Engine, key: object) -> str:
+        nonlocal clock
+        seen.append(key)
+        clock += 0.24
+        return "republish"
+
+    async def idle(*args: object, **kwargs: object) -> int:
+        return 0
+
+    runner = dispatch.Slice(
+        Engine(), SimpleNamespace(notify_flags={"channel": True, "callback_v2": False})
+    )
+    monkeypatch.setattr(dispatch, "monotonic", lambda: clock)
+    monkeypatch.setattr(dispatch.reap, "monotonic", lambda: clock)
+    monkeypatch.setattr(dispatch.reap, "channel_one", process)
+    monkeypatch.setattr(dispatch.results, "scan", idle)
+    monkeypatch.setattr(dispatch.results, "dead_alert", idle)
+    monkeypatch.setattr(runner.monitor, "poll", idle)
+    stop = asyncio.Event()
+    assert await runner.turn(stop) == 1
+    assert seen == jobs[:1] and runner.channel_cursor.after == jobs[0]
+    clock += 1.0
+    assert await runner.turn(stop) == 1
+    assert seen == jobs and positions == [None, jobs[0]]
