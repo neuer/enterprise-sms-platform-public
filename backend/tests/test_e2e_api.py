@@ -1075,7 +1075,7 @@ def test_volume_case_waits_for_open_or_expired_recovery_hold(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     waits = _install_recording_wait(monkeypatch)
-    ticks = iter([10.0, 12.0, 16.0])
+    ticks = iter([9.0, 10.0, 12.0, 16.0])
     api = FakeHttp(
         [
             HttpResponse(503, {"code": "DEPENDENCY_UNAVAILABLE"}),
@@ -1102,6 +1102,8 @@ def test_volume_case_waits_for_open_or_expired_recovery_hold(
     assert "reason_code='recovery_hold'" in seed_sql
     assert "hold_until=now() - interval '1 second'" in seed_sql
     assert "hold_until IS NULL OR hold_until <= now()" not in seed_sql
+    assert "send_admission_state.hold_until>now()" in seed_sql
+    assert "send_admission_state.valid_until>now()" in seed_sql
     first_refresh = cast(dict[str, object], api.calls[0][1]["payload"])
     second_refresh = cast(dict[str, object], api.calls[1][1]["payload"])
     assert first_refresh["category"] == "verify"
@@ -1316,7 +1318,7 @@ def test_volume_refreshes_short_open_before_waiting_for_process_cache(
 ) -> None:
     """快到期的 OPEN 先走普通发送刷新，不能先等缓存、写入 hold 或跳过末次复查。"""
     waits = _install_recording_wait(monkeypatch)
-    ticks = iter([0.0, 3.0, 5.2])
+    ticks = iter([0.0, 0.5, 1.0, 4.0, 6.2])
     api = FakeHttp([HttpResponse(200, {}), HttpResponse(200, {})])
     probe = RecordingProbe(values=["short", "short", "ready", "ready", "short", "ready"])
     suite = UatSuite(
@@ -1337,3 +1339,98 @@ def test_volume_refreshes_short_open_before_waiting_for_process_cache(
         request = cast(dict[str, object], call[1]["payload"])
         assert request["category"] == "verify"
         assert request["mobiles"] == [suite.phone(12, 900 + index)]
+
+
+def test_volume_does_not_rewrite_or_refresh_active_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    """真实保持期内只读。不得用热启动覆盖期限，也不能用探针不断续租旧的降级快照。"""
+    waits = _install_recording_wait(monkeypatch)
+    api = FakeHttp([])
+    probe = RecordingProbe(values=["hold"] * 9)
+    suite = UatSuite(api, None, {"app-iam": "iam-key"}, probe=cast(ComposeProbe, probe))
+
+    with pytest.raises(UatFailure, match="UAT-13 timeout"):
+        suite.case_13()
+    assert waits == [("13", 75, 0.5)]
+    assert not probe.executed and not api.calls and not probe.redis_keys
+    assert "hold_until > now()" in probe.value_calls[0][0]
+
+
+def test_volume_restarts_open_window_after_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_recording_wait(monkeypatch)
+    ticks = iter([0.0, 4.0, 54.0, 60.5, 61.5, 65.0, 67.0])
+    probe = RecordingProbe(
+        values=["ready", "hold", "hold", "wait", "ready", "ready", "short", "ready"]
+    )
+    api = FakeHttp([HttpResponse(503, {}), HttpResponse(200, {})])
+    suite = UatSuite(
+        api,
+        None,
+        {"app-iam": "iam-key"},
+        probe=cast(ComposeProbe, probe),
+        clock=lambda: next(ticks),
+    )
+    suite._wait_admission_ready_for_volume("13")
+    assert not probe.values and not probe.executed and not api.responses
+    assert len(api.calls) == 2
+
+
+def test_volume_does_not_accept_successful_probe_without_fresh_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_recording_wait(monkeypatch, max_polls=3)
+    ticks = iter([0.0, 5.2, 5.8])
+    probe = RecordingProbe(values=["ready", "short", "hold", "hold"])
+    api = FakeHttp([HttpResponse(200, {})])
+    suite = UatSuite(
+        api,
+        None,
+        {"app-iam": "iam-key"},
+        probe=cast(ComposeProbe, probe),
+        clock=lambda: next(ticks),
+    )
+    with pytest.raises(UatFailure, match="UAT-13 timeout"):
+        suite.case_13()
+    assert len(api.calls) == 1 and not probe.redis_keys and not probe.executed
+
+
+def test_volume_failed_final_read_invalidates_the_previous_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """末次复查时已回到保持期，再看到 OPEN 时不能沿用上一次的缓存计时。"""
+    _install_recording_wait(monkeypatch, max_polls=3)
+    ticks = iter([0.0, 5.2, 10.4])
+    probe = RecordingProbe(values=["ready", "short", "hold", "ready", "ready"])
+    api = FakeHttp([HttpResponse(200, {}), HttpResponse(200, {})])
+    suite = UatSuite(
+        api,
+        None,
+        {"app-iam": "iam-key"},
+        probe=cast(ComposeProbe, probe),
+        clock=lambda: next(ticks),
+    )
+    with pytest.raises(UatFailure, match="UAT-13 timeout"):
+        suite._wait_admission_ready_for_volume("13")
+    assert len(api.calls) == 1 and not probe.executed
+
+
+def test_volume_limits_probes_while_admission_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """按最短轮询周期等待整个窗口也不能用尽专用号码范围或放过大请求。"""
+    _install_recording_wait(monkeypatch, max_polls=150)
+    ticks = iter(i * 0.5 for i in range(150))
+    probe = RecordingProbe(values=["wait"] * 151)
+    api = FakeHttp([HttpResponse(503, {})] * 150)
+    suite = UatSuite(
+        api,
+        None,
+        {"app-iam": "iam-key"},
+        probe=cast(ComposeProbe, probe),
+        clock=lambda: next(ticks),
+    )
+    with pytest.raises(UatFailure, match="UAT-13 timeout"):
+        suite.case_13()
+    assert 1 <= len(api.calls) <= 15 and len(probe.executed) == 1 and not probe.redis_keys
+    for i, (_, kwargs) in enumerate(api.calls):
+        request = cast(dict[str, object], kwargs["payload"])
+        assert request["category"] == "verify" and request["mobiles"] == [suite.phone(13, 900 + i)]
