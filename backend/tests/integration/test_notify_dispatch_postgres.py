@@ -7,6 +7,8 @@ import os
 import secrets
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -14,6 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.core.errors import ApiError
+from app.notify import pressure
 from app.notify.dispatch import acknowledge, claim
 from app.notify.pressure import available, record, require_capacity
 from tests.integration.auth_flow_fixtures import SECURITY_SESSION_POSTGRES_MARK, set_role_login
@@ -76,6 +79,76 @@ async def dispatcher(flow_owner: AsyncEngine) -> AsyncIterator[AsyncEngine]:
                 text("INSERT INTO notify_dispatch_cursor SELECT * FROM ql_dispatch_cursor")
             )
             await c.execute(text("DROP TABLE ql_dispatch_rows,ql_dispatch_cursor"))
+
+
+@pytest.mark.parametrize(
+    "gap", ["expired", "stale_sample", "cancel_info", "cancel_record", "db", "redis"]
+)
+async def test_pressure_rebuilds_streak_after_interruption(
+    dispatcher: AsyncEngine, monkeypatch: pytest.MonkeyPatch, gap: str
+) -> None:
+    """采样失联、被时间片取消或写入失败后，不能沿用中断前的连续低水位。"""
+    now = 100.0
+    monitor = AsyncMock()
+    monitor.execute_command.return_value = {"used_memory": 400, "maxmemory": 1000}
+    cfg = SimpleNamespace(redis_broker_url="isolated")
+    sampler = pressure.Sampler("broker", dispatcher, cfg)
+    monkeypatch.setattr(pressure, "monotonic", lambda: now)
+    monkeypatch.setattr(pressure, "redis_client", lambda _: monitor)
+
+    async def tick(expected: bool) -> None:
+        nonlocal now
+        now += 1
+        calls = monitor.execute_command.await_count
+        assert await sampler.poll() is expected
+        assert await sampler.poll() is expected
+        assert monitor.execute_command.await_count == calls + 1
+        async with dispatcher.begin() as db:
+            await record(db, "control", (True, True))
+            assert await available(db, "publish") is expected
+            assert await available(db, "accept") is expected
+
+    for live in (False, False, True):
+        await tick(live)
+    if gap in ("expired", "stale_sample"):
+        if gap == "expired":
+            now += 3
+        else:
+            now += 1
+
+            async def stale(*args):
+                nonlocal now
+                now += 4
+                return {"used_memory": 400, "maxmemory": 1000}
+
+            with monkeypatch.context() as patch:
+                patch.setattr(monitor, "execute_command", stale)
+                saved = AsyncMock(wraps=record)
+                patch.setattr(pressure, "record", saved)
+                assert not await sampler.poll()
+                saved.assert_not_awaited()
+        async with dispatcher.begin() as db:
+            await db.execute(
+                text("""UPDATE send_runtime_heartbeat SET lease_until=statement_timestamp()
+                    WHERE component IN ('notify-broker-accept','notify-broker-publish')""")
+            )
+            assert not await available(db, "publish")
+    else:
+        now += 1
+        with monkeypatch.context() as patch:
+            error = asyncio.CancelledError if gap.startswith("cancel") else TimeoutError
+            if gap in ("cancel_record", "db"):
+                patch.setattr(pressure, "record", AsyncMock(side_effect=error))
+            else:
+                patch.setattr(monitor, "execute_command", AsyncMock(side_effect=error))
+            if gap.startswith("cancel"):
+                with pytest.raises(asyncio.CancelledError):
+                    await sampler.poll()
+            else:
+                assert not await sampler.poll()
+        assert not await sampler.poll()
+    for live in (False, False, True):
+        await tick(live)
 
 
 async def test_empty_queue(dispatcher: AsyncEngine) -> None:

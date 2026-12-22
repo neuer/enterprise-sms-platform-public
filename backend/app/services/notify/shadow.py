@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.auth.notify import notify_pool
@@ -86,11 +87,14 @@ async def _read_day(db: AsyncConnection, day: date) -> Snapshot:
 
 async def reconcile_day(day: date) -> Snapshot:
     """先锁定一致的只读视图。空日和未决日可观测但不能签发通过。"""
+    if type(day) is not date or day == date.max:
+        raise ValueError("invalid shadow day")
     async with notify_pool("accept").connect() as connection:
         db = await connection.execution_options(
             isolation_level="SERIALIZABLE", postgresql_readonly=True
         )
         async with db.begin():
+            await db.execute(text("SET LOCAL lock_timeout='150ms'"))
             if await db.scalar(
                 text("SHOW transaction_read_only")
             ) != "on" or not await has_bridge_schema(db):
@@ -124,6 +128,7 @@ class Watch:
 
     async def scan(self) -> None:
         async with notify_pool("accept").connect() as db:
+            await db.execute(text("SET LOCAL lock_timeout='150ms'"))
             if not await has_bridge_schema(db):
                 return
             row = (await db.execute(HEALTH)).mappings().one()
@@ -135,14 +140,22 @@ class Watch:
                 row["stale_heartbeats"] if self.check_heartbeats else 0,
             )
             today = row["today"]
+        failed = False
         for problem in sample.problems():
-            await _record(problem, today, {**asdict(sample), "unknown_bps": sample.unknown_bps})
+            try:
+                await _record(problem, today, {**asdict(sample), "unknown_bps": sample.unknown_bps})
+            except (SQLAlchemyError, OSError, ValueError, RuntimeError):
+                # 每条告警各自提交。单次落库失败不能阻断其他信号，也不能把本轮记为成功。
+                LOGGER.error("notify_monitor_record_failed", extra={"condition": problem})
+                failed = True
         if self.next_day != today:
             self.next_day = today
             self.offset = 0
-        if self.offset >= 7:
-            self.offset = 0
-        result = await reconcile_day(today - timedelta(days=self.offset + 1))
+        day = today - timedelta(days=self.offset + 1)
+        # 先推进再查询，异常日下轮循环重试，避免其余日期永远得不到检查。
+        self.offset = (self.offset + 1) % 7
+        result = await reconcile_day(day)
         if result.differences:
             await _record("notify_reconcile", result.day, dict(issues=result.differences))
-        self.offset += 1
+        if failed:
+            raise RuntimeError("notification alert recording failed")

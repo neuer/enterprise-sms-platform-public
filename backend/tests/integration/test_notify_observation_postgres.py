@@ -96,7 +96,9 @@ async def shift(db, row, day, phone):
         "UPDATE notify_sms_bridge_map SET sms_message_created_at=:t WHERE sms_batch_id=:bid",
         "UPDATE notify_auto_hold SET shanghai_date=:day,bridge_usage_key=:req WHERE hold_id=:hid",
         "UPDATE usage_reservation SET usage_date=:day,request_key=:req WHERE id=:uid",
-        "UPDATE usage_quota_entry SET usage_date=:day WHERE reservation_id=:uid",
+        """UPDATE usage_quota_entry SET usage_date=:day,
+           projection_key=left(projection_key,-8)||to_char(CAST(:day AS date),'YYYYMMDD')
+           WHERE reservation_id=:uid""",
         """INSERT INTO report_event_projection(event_key,batch_id,message_id,message_created_at,
                  projection_changed,projected_at)
          VALUES(:key,:bid,:mid,:t,true,:arr)""",

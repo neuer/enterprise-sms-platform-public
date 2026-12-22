@@ -7,6 +7,7 @@ import asyncio
 import json
 import sys
 from datetime import date
+from typing import Never
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -36,12 +37,25 @@ async def check(day: date) -> int:
         await close_runtime_resources()
 
 
+class _DayParser(argparse.ArgumentParser):
+    def error(self, message: str) -> Never:
+        # argparse 默认用 2 表示参数错误，本命令的 2 只留给已取得的快照。
+        raise ValueError("invalid arguments")
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="按上海自然日核对隔离环境通知账务")
-    parser.add_argument("day", type=date.fromisoformat)
-    args = parser.parse_args()
+    parser = _DayParser(description="按上海自然日核对隔离环境通知账务")
+    parser.add_argument("day", metavar="YYYY-MM-DD")
     try:
-        return asyncio.run(check(args.day))
+        raw = parser.parse_args().day
+        day = date.fromisoformat(raw)
+        if day.isoformat() != raw or day == date.max:
+            raise ValueError("invalid day")
+    except ValueError:
+        print("请提供一个有效的上海自然日（YYYY-MM-DD），且须能确定次日零点", file=sys.stderr)
+        return 1
+    try:
+        return asyncio.run(check(day))
     except (SQLAlchemyError, ValueError, OSError, RuntimeError):
         print("隔离环境或快照不可验证，禁止判为核账通过", file=sys.stderr)
         return 1

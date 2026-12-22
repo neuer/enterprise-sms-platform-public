@@ -6,6 +6,7 @@ import asyncio
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from time import monotonic
 from typing import Literal, Protocol, cast
 
@@ -23,6 +24,7 @@ from app.settings import Settings
 type Domain = Literal["broker", "control"]
 type Use = Literal["accept", "publish"]
 LOGGER = logging.getLogger(__name__)
+_LEASE = timedelta(seconds=4)
 
 
 class Monitor(Protocol):
@@ -68,7 +70,8 @@ async def record(db: AsyncConnection, domain: Domain, readiness: tuple[bool, boo
                                              last_success_at,lease_until)
         SELECT name,1,statement_timestamp(),
                CASE WHEN live THEN statement_timestamp() END,
-               statement_timestamp()+CASE WHEN live THEN interval '4 s' ELSE interval '0 s' END
+               statement_timestamp()+CASE WHEN live THEN CAST(:ttl AS interval)
+                                          ELSE interval '0 s' END
         FROM (VALUES (CAST(:a AS varchar),CAST(:allow AS boolean)),
                      (CAST(:p AS varchar),CAST(:publish AS boolean))) x(name,live)
         ORDER BY name
@@ -84,6 +87,7 @@ async def record(db: AsyncConnection, domain: Domain, readiness: tuple[bool, boo
             "p": "notify-" + domain + "-publish",
             "allow": readiness[0],
             "publish": readiness[1],
+            "ttl": _LEASE,
         },
     )
 
@@ -122,14 +126,21 @@ class Sampler:
         self.settings = settings
         self.levels = Levels()
         self.next = 0.0
+        self.valid_until = 0.0
         self.live = False
 
     async def poll(self) -> bool:
         """每进程每秒至多采一次。故障时必须重新建立三次正常样本。"""
-        if monotonic() < self.next:
+        now = monotonic()
+        if now < self.next:
             return self.live
+        if now >= self.valid_until:
+            self.levels = Levels()
+        # 不在采样开始时续期。任一 await 被派发时间片取消，下一轮均从零恢复。
+        self.valid_until = 0.0
         self.live = False
-        self.next = monotonic() + 1.0
+        self.next = now + 1.0
+        deadline = now + _LEASE.total_seconds()
         try:
             url = (
                 self.settings.redis_control_url
@@ -143,15 +154,17 @@ class Sampler:
             bps = 10000
         state = self.levels.observe(bps)
         try:
-            async with self.engine.begin() as db:
+            async with asyncio.timeout(_LEASE.total_seconds()), self.engine.begin() as db:
                 head = (await db.execute(text(release.HEAD_QUERY))).one()
-                if release.unique_revision(head.cnt, head.rev) != release.NEW:
-                    self.levels.observe(10000)
+                if (
+                    release.unique_revision(head.cnt, head.rev) != release.NEW
+                    or monotonic() >= deadline
+                ):
                     return False
                 await record(db, self.domain, state)
+            self.valid_until = deadline
             self.live = state[1]
         except (SQLAlchemyError, OSError, TimeoutError, RuntimeError, ValueError) as exc:
-            self.levels.observe(10000)
             LOGGER.warning(
                 "notification pressure unavailable", extra={"error_type": type(exc).__name__}
             )

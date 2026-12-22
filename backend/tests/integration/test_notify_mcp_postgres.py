@@ -14,10 +14,12 @@ import httpx
 import pytest
 from sqlalchemy import text
 
+from app.channels.reference import Reference
 from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
 from app.core.errors import ApiError
 from app.main import create_app, get_settings, wrap_fastapi_with_exact_mcp
+from app.mcp import actions
 from app.mcp.actions import diagnose, refused
 from app.mcp.wire import CAPABILITIES, DIAGNOSE, PREVIEW, SEND, TEMPLATES, valid
 from app.notify.release import disabled_flags
@@ -28,9 +30,12 @@ from tests.integration.auth_flow_fixtures import flow_owner as flow_owner
 from tests.integration.notify_fixtures import Lab
 from tests.integration.notify_fixtures import lab as lab
 from tests.integration.notify_sms_fixtures import sms_lab
+from tests.integration.test_notify_delivery_postgres import Run
+from tests.integration.test_notify_delivery_postgres import run as run
 from tests.integration.test_notify_host_postgres import facts, setup
 from tests.integration.test_notify_orders_postgres import channel_keys as channel_keys
 from tests.integration.test_notify_orders_postgres import payload, refresh_leases
+from tests.integration.test_notify_parallel_postgres import switches
 from tests.test_notify_mcp import headers, message
 
 pytestmark = [
@@ -202,6 +207,66 @@ async def test_signed_catalog_paging(
                 assert not out["truncated"] and out["next_cursor"] is None
 
 
+@pytest.mark.parametrize("recipients", [15, 20])
+async def test_diagnosis_distinguishes_full_and_capped_third_page(
+    lab: Lab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recipients: int
+) -> None:
+    """第三页不能再翻页，但恰好三十腿和仍有剩余必须可区分。"""
+    switches(lab)
+    await lab.write(
+        "policy.advance",
+        **lab.proposal(
+            version=2,
+            owner_generation=1,
+            channels=["wecom_app", "email"],
+            max_recipients=20,
+            free_limit=0,
+            email_domains=["recipient.invalid"],
+        ),
+    )
+    await lab.write(
+        "template.create",
+        template_id=1,
+        version=1,
+        channel="email",
+        category="notice",
+        source="通知 {1}",
+        variables=[dict(name="code", pos=1, max_len=25, source="validated_id_regex")],
+    )
+    data = payload()
+    data["strategy"].update(mode="parallel", ordered_channels=["wecom_app", "email"])
+    data["auth_envelope"]["service_targets"] = [
+        {
+            "recipient_ref": f"team-{i}",
+            "channel_coords": {"wecom_app": f"member{i}", "email": f"member{i}@recipient.invalid"},
+        }
+        for i in range(recipients)
+    ]
+    await refresh_leases(lab)
+    with audit_principal_scope(), correlation_scope():
+        receipt = await orders.send(
+            await lab.auth(), NotifySend.model_validate(data), settings=lab.settings
+        )
+    assert receipt.overall_status == "pending_approval" and len(receipt.legs) == recipients * 2
+    async with client(lab, tmp_path, monkeypatch) as http:
+        args: dict[str, Any] = {"order_no": receipt.order_no}
+        for page in range(1, 4):
+            result = await invoke(http, lab, DIAGNOSE, args)
+            assert [leg["channel"] for leg in result["legs"]] == ["wecom_app", "email"] * 5
+            assert result["allowed_action"] == "WAIT_HUMAN"
+            assert bool(result["next_cursor"]) == (page < 3)
+            assert result["truncated"] == (page * 10 < len(receipt.legs))
+            args["cursor"] = result["next_cursor"]
+            if page == 1:
+                absent = {"biz_id": "no-such-diagnosis"}
+                missing = await invoke(http, lab, DIAGNOSE, absent)
+                assert missing["query_outcome"] == "NOT_FOUND_NEVER_SEEN"
+                wrong = await invoke(
+                    http, lab, DIAGNOSE, dict(absent, cursor=args["cursor"]), error=True
+                )
+                assert wrong["error_code"] == "INVALID_INPUT"
+
+
 async def due(lab: Lab) -> None:
     async with lab.db.begin() as db:
         await db.execute(
@@ -249,6 +314,102 @@ async def test_query_cas_and_remaining(
             assert {x["remaining_attempts"] for x in results} == {remain}
             assert results[0]["retry_after_s"] == delay
         assert (await query())["allowed_action"] == "STOP"
+
+
+async def _queued_order(sample: Lab) -> str:
+    await sample.write(
+        "policy.advance",
+        **sample.proposal(version=2, owner_generation=1, max_recipients=12, free_limit=12),
+    )
+    data = payload()
+    data["auth_envelope"]["service_targets"] = [
+        {"recipient_ref": f"team-{i}", "channel_coords": {"wecom_app": f"member{i}"}}
+        for i in range(12)
+    ]
+    await refresh_leases(sample)
+    with audit_principal_scope(), correlation_scope():
+        receipt = await orders.send(await sample.auth(), NotifySend.model_validate(data))
+    assert receipt.overall_status == "queued"
+    return receipt.order_no
+
+
+async def test_diagnosis_charges_only_a_consistent_page(
+    run: Run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """父单并发推进。已读父单和明细不一致要回滚扣次，重读后按新版本签发可用游标。"""
+    sample = run.lab
+    args = {"order_no": await _queued_order(sample)}
+    clock = actions._now
+
+    async def advance(db):
+        nonlocal tick
+        tick -= 1
+        if tick == 0:
+            async with sample.db.begin() as writer:
+                await writer.execute(text("SET LOCAL lock_timeout='500ms'"))
+                await writer.execute(
+                    text("""UPDATE notify_order SET state_version=state_version+1
+                            WHERE order_no=:order_no"""),
+                    args,
+                )
+        return await clock(db)
+
+    async with client(sample, tmp_path, monkeypatch) as http:
+        await asyncio.sleep(5.05)
+        with monkeypatch.context() as patch:
+            patch.setattr(actions, "_now", advance)
+            tick = 2
+            failed = await invoke(http, sample, DIAGNOSE, args, error=True)
+            assert tick == 0 and failed["error_code"] == "UNAVAILABLE"
+            tick = 1
+            first = await invoke(http, sample, DIAGNOSE, args)
+            assert tick == -1 and first["remaining_attempts"] == 2
+        second = await invoke(http, sample, DIAGNOSE, dict(args, cursor=first["next_cursor"]))
+        assert len(second["legs"]) == 2 and second["state_version"] == first["state_version"]
+        assert second["remaining_attempts"] == 2
+
+
+async def test_active_diagnosis_tracks_legs_without_parent_version_change(
+    run: Run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """分腿先于父单变化。旧游标不得拼接新快照，下一次到期查询须返回新结果。"""
+    sample = run.lab
+    args = {"order_no": await _queued_order(sample)}
+    async with sample.db.begin() as db:
+        ref = (
+            await db.execute(
+                text("""
+            UPDATE notify_outbox w SET status='published',next_check_at=now()+interval '60 sec'
+              FROM notify_leg l JOIN notify_order o USING(order_id)
+             WHERE w.resource_id=l.leg_id AND o.order_no=:order_no AND l.leg_ordinal=1
+             RETURNING w.id,w.resource_id,w.generation
+        """),
+                args,
+            )
+        ).one()
+    async with client(sample, tmp_path, monkeypatch) as http:
+        await asyncio.sleep(5.05)
+        first = await invoke(http, sample, DIAGNOSE, args)
+        assert first["remaining_attempts"] == 2 and first["legs"][0]["status"] == "ready"
+        continuation = dict(args, cursor=first["next_cursor"])
+        second = await invoke(http, sample, DIAGNOSE, continuation)
+        assert len(second["legs"]) == 2 and second["remaining_attempts"] == 2
+        assert await run.delivery.run(Reference(*ref)) == "accepted_by_provider"
+        with audit_principal_scope(), correlation_scope():
+            changed = await orders.query(await sample.auth("query"), order_no=args["order_no"])
+        assert changed.state_version == first["state_version"]
+        assert changed.legs[0].status == "accepted_by_provider"
+        stale = await invoke(http, sample, DIAGNOSE, continuation, error=True)
+        assert stale["error_code"] == "INVALID_INPUT"
+        early = await invoke(http, sample, DIAGNOSE, args)
+        assert not early["legs"] and early["remaining_attempts"] == 2
+        await due(sample)
+        fresh = await invoke(
+            http, sample, DIAGNOSE, dict(args, known_state_version=changed.state_version)
+        )
+        assert fresh["query_outcome"] == "FOUND" and fresh["remaining_attempts"] == 1
+        assert fresh["legs"][0]["status"] == changed.legs[0].status
+        assert run.wire.operations == ["token", "application"]
 
 
 async def test_one_fix_one_retry_then_order(

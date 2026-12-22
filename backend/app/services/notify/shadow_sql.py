@@ -69,26 +69,40 @@ BRIDGES = text("""
 WITH links AS MATERIALIZED (
  SELECT m.leg_id,m.activation_generation,m.recipient_ref,m.sms_batch_id,
    m.sms_message_id,m.sms_message_created_at,m.quota_cost,o.app_id,o.category,
-   l.status,l.order_id,l.activation_generation AS leg_gen,l.channel
+   o.quota_cost_expected,l.template_id,l.status,l.order_id,l.activation_generation AS leg_gen,
+   l.channel
  FROM notify_sms_bridge_map m JOIN notify_leg l USING(leg_id)
  JOIN notify_order o ON o.order_id=l.order_id
  WHERE m.sms_message_created_at>=:lo AND m.sms_message_created_at<:hi
 ), detail AS (
- SELECT k.*,b.segments,b.quota_cost batch_cost,f.status message_status,
+ SELECT k.*,b.created_at batch_created_at,b.segments,b.quota_cost batch_cost,
+   f.status message_status,
    h.state hold_state,h.cost_segments,h.shanghai_date,
    r.quota_cost usage_cost,r.state usage_state,r.usage_date,
    (b.id IS NULL OR f.id IS NULL OR src.sms_batch_id IS NULL OR k.channel<>'sms'
       OR k.activation_generation<>k.leg_gen OR f.batch_id IS DISTINCT FROM b.id
-      OR (b.app_id,b.category,b.is_test) IS DISTINCT FROM (k.app_id,k.category,false)
+      OR (b.app_id,b.category,b.is_test,b.channel,b.template_id)
+         IS DISTINCT FROM (k.app_id,k.category,false,'api',k.template_id)
       OR b.biz_id IS DISTINCT FROM h.bridge_biz_id OR b.resend_of IS NOT NULL
       OR (SELECT count(*) FROM sms_message x WHERE x.batch_id=k.sms_batch_id)<>1)
     AS bad_link,
    (r.id IS NULL OR r.request_key IS DISTINCT FROM h.bridge_usage_key
-      OR (r.app_id,r.category) IS DISTINCT FROM (k.app_id,k.category)
+      OR r.request_key IS DISTINCT FROM
+          public.notify_usage_key(k.app_id,h.bridge_biz_id,h.shanghai_date)
+      OR (r.app_id,r.category,r.dept,r.subject_kind)
+         IS DISTINCT FROM (k.app_id,k.category,b.dept,'api_app')
+      OR k.quota_cost_expected IS DISTINCT FROM k.quota_cost
       OR NOT EXISTS (
       SELECT FROM usage_quota_entry q WHERE q.reservation_id=r.id
         GROUP BY q.reservation_id HAVING count(*)=3 AND bool_and(q.usage_date=r.usage_date
-            AND q.amount=k.quota_cost))) AS bad_reservation,
+            AND q.amount=k.quota_cost
+            AND q.dimension_value=CASE q.dimension_kind
+                WHEN 'app' THEN k.app_id::text WHEN 'dept' THEN b.dept
+                WHEN 'volume' THEN k.app_id::text||':'||k.category END
+            AND q.projection_key='quota:'||CASE q.dimension_kind
+                WHEN 'volume' THEN 'volume:app' ELSE q.dimension_kind END
+                ||':'||q.dimension_value||':'||to_char(q.usage_date,'YYYYMMDD'))))
+    AS bad_reservation,
    (f.status IN ('delivered','failed') AND (k.status IS DISTINCT FROM f.status OR
       ro.outcome_status IS DISTINCT FROM f.status))
      OR (k.status IN ('delivered','failed') AND k.status IS DISTINCT FROM f.status)
@@ -146,7 +160,8 @@ SELECT count(*) AS sms_legs,coalesce(sum(quota_cost),0)::bigint AS billed,
     OR quota_cost IS DISTINCT FROM segments OR quota_cost IS DISTINCT FROM batch_cost
     OR quota_cost IS DISTINCT FROM usage_cost OR quota_cost IS DISTINCT FROM cost_segments)
     AS ledger_mismatch,
- count(*) FILTER(WHERE usage_date IS DISTINCT FROM :day OR shanghai_date IS DISTINCT FROM :day)
+ count(*) FILTER(WHERE usage_date IS DISTINCT FROM :day OR shanghai_date IS DISTINCT FROM :day
+    OR batch_created_at<:lo OR batch_created_at>=:hi)
     AS day_mismatch,
  count(*) FILTER(WHERE uncertain_refund) AS unknown_refund,
  count(*) FILTER(WHERE bad_vendor) AS receipt_mismatch,

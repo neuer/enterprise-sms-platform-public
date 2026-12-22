@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import secrets
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.services.crypto import get_crypto_service
+from app.services.notify import shadow
 from app.services.notify.shadow import Watch, _read_day, _record, reconcile_day
 from app.services.stats import SHANGHAI
 from app.services.stats_repository import AGGREGATE_SQL
@@ -122,6 +125,65 @@ async def test_physical_consumption_without_second_business_order(lab: Lab, monk
     assert (await reconcile_day(day)).counts == check.counts
 
 
+@pytest.mark.usefixtures("channel_keys")
+async def test_bridge_attribution_cannot_be_proved_by_equal_totals(lab: Lab, monkeypatch) -> None:
+    """金额未变仍需核对部门、配额归属、投影键和批次日期。仅在回滚事务中模拟偏差。"""
+    fake = await sms_lab(lab, monkeypatch)
+    receipt = await fake.send()
+    day = datetime.now(SHANGHAI).date()
+    expected = await reconcile_day(day)
+    async with lab.db.connect() as db:
+        batch, reservation = (
+            await db.execute(
+                text("""SELECT b.id,b.usage_reservation_id
+                  FROM notify_order o JOIN notify_leg l USING(order_id)
+                  JOIN notify_sms_bridge_map m USING(leg_id)
+                  JOIN sms_batch b ON b.id=m.sms_batch_id WHERE o.order_no=:no"""),
+                {"no": receipt.order_no},
+            )
+        ).one()
+        # 应用后来变更部门，不应据此推翻发送当时的历史归属。
+        moved = await db.execute(
+            text("UPDATE app SET dept='after-transfer' WHERE id=:aid"), {"aid": lab.aid}
+        )
+        assert moved.rowcount == 1
+        assert (await _read_day(db, day)).counts == expected.counts
+        changes = [
+            (
+                kind,
+                "UPDATE usage_quota_entry SET dimension_value='other' "
+                "WHERE reservation_id=:rid AND dimension_kind=:kind",
+            )
+            for kind in ("app", "dept", "volume")
+        ] + [
+            (
+                "key",
+                "UPDATE usage_quota_entry SET projection_key=projection_key||'-stale' "
+                "WHERE reservation_id=:rid AND dimension_kind='dept'",
+            ),
+            ("owner", "UPDATE usage_reservation SET dept='other' WHERE id=:rid"),
+            ("subject", "UPDATE usage_reservation SET subject_kind='system_effect' WHERE id=:rid"),
+            ("day", "UPDATE sms_batch SET created_at=created_at-interval '1 day' WHERE id=:bid"),
+        ]
+        missed = []
+        for kind, statement in changes:
+            point = await db.begin_nested()
+            result = await db.execute(
+                text(statement), {"kind": kind, "rid": reservation, "bid": batch}
+            )
+            assert result.rowcount == 1
+            observed = await _read_day(db, day)
+            assert observed.counts["billed"] == expected.counts["billed"]
+            assert observed.counts["ledger_segments"] == expected.counts["ledger_segments"]
+            issue = "day_mismatch" if kind == "day" else "ledger_mismatch"
+            if observed.counts[issue] != expected.counts[issue] + 1:
+                missed.append(kind)
+            await point.rollback()
+        await db.rollback()
+    assert (await reconcile_day(day)).counts == expected.counts
+    assert not missed
+
+
 async def test_monitor_is_independent_and_deduplicated(lab: Lab) -> None:
     day = datetime.now(SHANGHAI).date() + timedelta(days=150)
     assert not (await reconcile_day(day)).comparable
@@ -143,6 +205,52 @@ async def test_monitor_is_independent_and_deduplicated(lab: Lab) -> None:
     observer = Watch(check_heartbeats=True)
     await observer.scan()
     assert observer.offset == 1
+
+
+async def test_monitor_visits_other_days_after_a_failed_snapshot(lab: Lab, monkeypatch) -> None:
+    """昨天核账不可用时，仍要覆盖其余六天，绕回重试，跨日后从新昨天重新开始。"""
+    observer = Watch(check_heartbeats=False)
+    days = []
+    base = date(2026, 3, 1)
+
+    async def probe(day: date) -> shadow.Snapshot:
+        days.append(day)
+        if len(days) == 1:
+            raise SQLAlchemyError("unavailable")
+        return await reconcile_day(day)
+
+    monkeypatch.setattr(shadow, "reconcile_day", probe)
+    monkeypatch.setattr(shadow, "HEALTH", _sample(base))
+    with pytest.raises(SQLAlchemyError):
+        await observer.scan()
+    for _ in range(7):
+        await observer.scan()
+    monkeypatch.setattr(shadow, "HEALTH", _sample(base + timedelta(days=1)))
+    await observer.scan()
+    assert days == [base - timedelta(days=n) for n in (1, 2, 3, 4, 5, 6, 7, 1, 0)]
+
+
+def _sample(today: date, *, unknown: int = 0):
+    return text("""SELECT CAST(:day AS date) AS today, 1 AS total, CAST(:n AS int) AS unknown,
+          0 AS queue_age, 60 AS scan_seconds, 1 AS stale_heartbeats""").bindparams(
+        day=today, n=unknown
+    )
+
+
+async def test_monitor_keeps_checking_when_one_alert_cannot_be_written(
+    lab: Lab, monkeypatch
+) -> None:
+    """告警落库失败仍继续其余告警和核账，但巡检必须明确报错。"""
+    today = date(2026, 3, 1)
+    monkeypatch.setattr(shadow, "HEALTH", _sample(today, unknown=1))
+    record = AsyncMock(side_effect=[SQLAlchemyError("db-unavailable"), None])
+    probe = AsyncMock(wraps=reconcile_day)
+    monkeypatch.setattr(shadow, "_record", record)
+    monkeypatch.setattr(shadow, "reconcile_day", probe)
+    with pytest.raises(RuntimeError, match="alert recording failed"):
+        await Watch(check_heartbeats=True).scan()
+    assert [c.args[0] for c in record.await_args_list] == ["notify_unknown", "notify_heartbeat"]
+    probe.assert_awaited_once_with(today - timedelta(days=1))
 
 
 @pytest.mark.usefixtures("channel_keys")

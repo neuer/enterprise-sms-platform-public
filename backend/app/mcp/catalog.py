@@ -13,7 +13,7 @@ from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.auth.notify import Subject, lock_subject, notify_pool
-from app.mcp.wire import CAPABILITIES, TEMPLATES, Answer, failure, fits
+from app.mcp.wire import CAPABILITIES, DIAGNOSE, TEMPLATES, Answer, failure, fits
 from app.notify.envelope import mounted_key
 from app.notify.plan import decode, encode
 from app.notify.pressure import available
@@ -109,13 +109,14 @@ def shrink(
     """按含文本副本和请求 ID 的整包重算。缩页只推进到最后实际返回的位置。"""
     width = min(len(rows), limit)
     while width >= int(bool(rows)):
-        more = len(rows) > width and page.number < 3
-        next_cursor = page.following(rows[width - 1][0]) if more else None
+        omitted = len(rows) > width
+        next_cursor = page.following(rows[width - 1][0]) if omitted and page.number < 3 else None
         result = Answer(
             {
                 **base,
                 key: [r for _, r in rows[:width]],
-                "truncated": more,
+                # 目录协议要求截断时必有游标。诊断另需区分第三页已经完整和仍有剩余。
+                "truncated": omitted if tool == DIAGNOSE else next_cursor is not None,
                 "next_cursor": next_cursor,
             }
         )

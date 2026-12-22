@@ -15,8 +15,9 @@ from app.core.auth.notify import Subject, lock_subject, notify_pool
 from app.core.errors import ApiError
 from app.mcp.catalog import Page, shrink
 from app.mcp.wire import CHECKS, DIAGNOSE, SEND, Answer, failure, valid
+from app.notify.plan import digest
 from app.services.notify.contracts import NotifyReceipt, NotifySend, invalid
-from app.services.notify.orders import conflict, local_time
+from app.services.notify.orders import conflict, local_time, unavailable
 
 _TERMINAL = {
     "delivered",
@@ -44,12 +45,13 @@ _GUARD = text("""
            (o.order_no=:number AND g.intent_id=o.intent_id))
     FOR UPDATE OF g
 """)
-_POSITION = text("""
+_DIAGNOSIS = text("""
     SELECT l.leg_ordinal,l.channel,l.status,
         (SELECT reason_code FROM notify_leg_attempt a WHERE a.leg_id=l.leg_id
          ORDER BY a.lease_epoch DESC LIMIT 1) AS reason_code
-    FROM notify_leg l WHERE l.order_id=:oid AND l.leg_ordinal>:ordinal
-    ORDER BY l.leg_ordinal LIMIT 11
+    FROM notify_leg l JOIN notify_order o USING(order_id)
+    WHERE l.order_id=:oid AND o.state_version=:version
+    ORDER BY l.leg_ordinal LIMIT 61
 """)
 # 诊断原因只取协议封闭枚举。上游任意文本不能进入工具输出。
 _SCHEMA = CHECKS[DIAGNOSE, "output"].schema
@@ -265,6 +267,31 @@ async def refused(actor: Subject, data: NotifySend, err: ApiError) -> Answer:
         return _sent(row, now, error=err.code, correct=correction)
 
 
+async def _diagnostic_legs(
+    db: AsyncConnection, row: RowMapping, page: Page
+) -> list[tuple[str, dict[str, object]]]:
+    """一次读出授权订单的可见状态。父单版本不变时，分腿的进展也会让旧游标失效。"""
+    rows = (
+        await db.execute(_DIAGNOSIS, {"oid": row["order_id"], "version": row["state_version"]})
+    ).all()
+    # 最多 20 人各 3 个通道。读取间父单版本变化或投影异常时回滚本次查询扣次。
+    if not 1 <= len(rows) <= 60:
+        raise unavailable()
+    view: dict[str, dict[str, object]] = {
+        str(leg.leg_ordinal): {
+            "channel": leg.channel,
+            "status": leg.status,
+            "reason_code": leg.reason_code if leg.reason_code in _REASONS else None,
+        }
+        for leg in rows
+    }
+    snapshot = digest(view)
+    after, _, previous = page.after.partition(":")
+    if page.after and (previous != snapshot or after not in view):
+        raise invalid()
+    return [(f"{i}:{snapshot}", leg) for i, leg in view.items() if int(i) > int(after or 0)]
+
+
 @audited("notify.lookup")
 async def diagnose(rid: str | int, actor: Subject, args: dict[str, object]) -> Answer:
     """锁定当前主体的意图，先裁定查询预算，再读取同订单允许展示的腿。"""
@@ -276,6 +303,9 @@ async def diagnose(rid: str | int, actor: Subject, args: dict[str, object]) -> A
         row = (await db.execute(_GUARD, keys)).mappings().one_or_none()
         now = await _now(db)
         if row is None or row["acceptance_state"] == "none":
+            # 无记录只适用于首页。带游标改查另一个业务号时不能伪装成一次有效的查无结果。
+            if args.get("cursor") is not None:
+                raise invalid()
             return Answer(
                 dict(
                     order_no=None,
@@ -293,23 +323,27 @@ async def diagnose(rid: str | int, actor: Subject, args: dict[str, object]) -> A
                 )
             )
         keys["i"] = row["intent_id"]
-        page = Page.read(actor, DIAGNOSE, args, now, version=row["state_version"] or 0)
         active = (
             row["overall_status"] in ("queued", "dispatching")
             or row["acceptance_state"] == "unknown"
         )
-        reveal = not active
-        if page.number == 1 and active and row["next_lookup_at"] and now >= row["next_lookup_at"]:
+        reveal = not active or args.get("cursor") is not None
+        if not reveal and row["next_lookup_at"] and now >= row["next_lookup_at"]:
             used = await db.scalar(text("SELECT notify_lookup(:a,:p,:i)"), keys)
             reveal = used is not None
             if reveal:
                 row = (await db.execute(_GUARD, keys)).mappings().one()
                 now = await _now(db)
                 await _audit(db, actor, "notify.lookup")
-        elif page.number > 1:
-            reveal = True
+        # 扣次后父单可能已推进，首页仅按重读的版本签发游标。续页先验签再取明细。
+        page = Page.read(actor, DIAGNOSE, args, now, version=row["state_version"] or 0)
         found = row["acceptance_state"] == "persisted"
-        same = found and args.get("known_state_version") == row["state_version"]
+        # 在途父单的版本不能代表分腿已无变化，扣次成功后仍须给出通道明细。
+        same = (
+            found
+            and args.get("known_state_version") == row["state_version"]
+            and not (active and reveal)
+        )
         advice = _advice(row, now)
         terminal_unknown = advice["allowed_action"] == "STOP_ESCALATE"
         outcome = (
@@ -328,24 +362,7 @@ async def diagnose(rid: str | int, actor: Subject, args: dict[str, object]) -> A
             state_version=row["state_version"],
             **advice,
         )
-        legs = []
-        if found and reveal and not same:
-            ordinal = int(page.after or "0")
-            rows = (
-                await db.execute(_POSITION, dict(oid=row["order_id"], ordinal=ordinal))
-            ).mappings()
-            for leg in rows:
-                reason = leg["reason_code"]
-                legs.append(
-                    (
-                        str(leg["leg_ordinal"]),
-                        dict(
-                            channel=leg["channel"],
-                            status=leg["status"],
-                            reason_code=reason if reason in _REASONS else None,
-                        ),
-                    )
-                )
+        legs = await _diagnostic_legs(db, row, page) if found and reveal and not same else []
         answer = shrink(rid, DIAGNOSE, page, base, "legs", legs, 10)
         if reveal and not answer.error and page.number > row["page_count"]:
             await db.execute(
