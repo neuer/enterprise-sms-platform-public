@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from importlib import import_module
+from itertools import batched
+
 from app.notify.release import CATALOG_SQL, NEW, OLD
 
 from .plan import Plan, Step
 
+_FOUNDATION_BATCH = 6
 DEADLINES = ("SET LOCAL lock_timeout='200ms'", "SET LOCAL statement_timeout='3s'")
 ENTER = """
 DO $d132_lock$
@@ -92,24 +96,32 @@ def _links(plan: Plan) -> str:
 """
 
 
+def _record(step: Step) -> str:
+    return f"""
+    IF ({CATALOG_SQL}) IS DISTINCT FROM '{step.catalog}' THEN
+      RAISE EXCEPTION 'catalog drift after {step.number}';
+    END IF;
+    {step.receipt}
+"""
+
+
 def checked_sql(plan: Plan, step: Step | None) -> str:
-    """先锁再辨识完整前缀。已有合法步骤只核验，最后复核由 Alembic 独占。"""
+    """首步先锁定并核实完整前缀。外键步骤在同一条语句执行，终检由 Alembic 独占。"""
     if step is None:
         action = f"""
     IF progress<>51 THEN RAISE EXCEPTION 'incomplete foundation'; END IF;
     {_links(plan)}
 """
+    elif not 1 <= step.number <= len(plan.steps) or step != plan.steps[step.number - 1]:
+        raise RuntimeError("untrusted step")
+    elif step.number == 1:
+        action = ""
     else:
-        if step != plan.steps[step.number - 1]:
-            raise RuntimeError("untrusted step")
         action = f"""
     IF progress>={step.number} THEN RETURN; END IF;
     IF progress<>{step.number - 1} THEN RAISE EXCEPTION 'substep gap'; END IF;
     EXECUTE $d132_ddl${step.ddl}$d132_ddl$;
-    IF ({CATALOG_SQL}) IS DISTINCT FROM '{step.catalog}' THEN
-      RAISE EXCEPTION 'catalog drift after {step.number}';
-    END IF;
-    {step.receipt}
+    {_record(step)}
 """
     return f"""
 DO $d132_control$
@@ -126,5 +138,30 @@ END $d132_control$
 """
 
 
+def _on_fresh_install(action: str) -> str:
+    """前缀检查已锁住非空进度表。表不存在或为空仅可能是本事务正在首次建库。"""
+    return f"""
+DO $d132_control$
+BEGIN
+    IF to_regclass('public.notify_migration_substeps') IS NOT NULL THEN
+      IF EXISTS (SELECT FROM public.notify_migration_substeps) THEN RETURN; END IF;
+    END IF;
+    {action}
+END $d132_control$
+"""
+
+
 def transaction(plan: Plan, step: Step) -> tuple[str, ...]:
-    return ("BEGIN", *DEADLINES, checked_sql(plan, step), "COMMIT")
+    """一条回执对应一个事务。首步按顶层语句分组限时，任一组失败都回滚至首步开始。"""
+    start = ("BEGIN", *DEADLINES, checked_sql(plan, step))
+    if step.number != 1:
+        return (*start, "COMMIT")
+    baseline = import_module("migrations.versions.0001_schema_v16")
+    statements: tuple[str, ...] = baseline.split_sql_statements(step.ddl)
+    if not statements or "".join(statements) != step.ddl:
+        raise RuntimeError("foundation statement drift")
+    groups = (
+        _on_fresh_install(f"EXECUTE $d132_ddl${''.join(batch)}$d132_ddl$;")
+        for batch in batched(statements, _FOUNDATION_BATCH)
+    )
+    return (*start, *groups, _on_fresh_install(_record(step)), "COMMIT")

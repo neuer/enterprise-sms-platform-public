@@ -98,14 +98,37 @@ def check_scenarios(output: str) -> None:
 
 
 def offline_guard(artifact: str) -> None:
-    """离线输出必须包含逐步提交和唯一的版本写入。"""
+    """逐字比对 51 个事务、终检和唯一的版本写入，不能只数 DDL 次数。"""
+    from migrations.d132.plan import verified
+    from migrations.d132.sql import DEADLINES, ENTER, LEAVE, checked_sql, transaction
+
+    plan = verified()
+    transactions = [";\n".join(transaction(plan, step)) + ";" for step in plan.steps]
+    expected = "\n\n".join(
+        [
+            "BEGIN;",
+            "SET LOCAL lock_timeout='5s';",
+            "SET LOCAL statement_timeout='30s';",
+            f"-- Running upgrade {OLD} -> {NEW}",
+            "COMMIT;",
+            ENTER + ";",
+            *transactions,
+            LEAVE + ";",
+            "BEGIN;",
+            *(deadline + ";" for deadline in DEADLINES),
+            checked_sql(plan, None).strip() + ";",
+            f"UPDATE alembic_version SET version_num='{NEW}' "
+            f"WHERE alembic_version.version_num = '{OLD}';",
+            "COMMIT;",
+        ]
+    )
     if (
-        artifact.count("EXECUTE $d132_ddl$") != 51
+        artifact.rstrip() != expected
         or artifact.count("SET LOCAL lock_timeout='200ms'") != 52
         or artifact.count("SET LOCAL statement_timeout='3s'") != 52
         or artifact.count("UPDATE alembic_version SET") != 1
-        or OLD not in artifact
-        or NEW not in artifact
+        or artifact.count("BEGIN;") != 53
+        or artifact.count("COMMIT;") != 53
         or "foreign key drift" not in artifact
     ):
         raise RuntimeError("invalid offline migration")
