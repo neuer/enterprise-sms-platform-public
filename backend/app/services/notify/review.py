@@ -239,7 +239,7 @@ async def list_orders(
                     total=int(total or 0),
                     items=[_summary(r, grouped[r["order_id"]], user) for r in rows],
                 )
-    except SQLAlchemyError:
+    except (SQLAlchemyError, OSError):
         raise unavailable() from None
 
 
@@ -353,7 +353,7 @@ async def decide(
         if code in ("P0002", "22023", "23514", "40001", "P6008"):
             raise conflict() from None
         raise unavailable() from None
-    except SQLAlchemyError:
+    except (SQLAlchemyError, OSError):
         raise unavailable() from None
 
 

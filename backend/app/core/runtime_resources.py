@@ -12,11 +12,13 @@ from time import monotonic
 from types import TracebackType
 from typing import TYPE_CHECKING, Literal, Protocol, cast, overload
 
+from asyncpg import exceptions as pg  # type: ignore[import-untyped]
 from redis.asyncio import Redis
 from redis.asyncio.client import Pipeline
 from redis.asyncio.lock import Lock as RedisLock
 from sqlalchemy import event, text
 from sqlalchemy.engine import URL, Connection
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as SqlAlchemyTimeoutError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.pool import Pool
@@ -35,6 +37,7 @@ if TYPE_CHECKING:
     from app.settings import Settings
 
 DatabaseUrl = str | URL
+ASYNCPG_ERRORS = (pg.PostgresError, pg.InterfaceError, pg.InternalClientError)
 DATABASE_COMPONENTS = ("api", "worker", "beat", "metrics", "background")
 LOGGER = logging.getLogger(__name__)
 
@@ -119,6 +122,12 @@ class _MeasuredConnectionContext(AbstractAsyncContextManager[AsyncConnection]):
         except (SqlAlchemyTimeoutError, TimeoutError):
             _record_acquisition(self.component, monotonic() - started, timed_out=True)
             raise
+        except ASYNCPG_ERRORS:
+            # asyncpg 建连失败时尚无 SQLAlchemy 连接来转换异常。只处理通知池的借用阶段，
+            # 不重试事务，也不改变原短信连接池及业务 SQL 的错误语义。
+            if self.component not in _NOTIFY_POOLS:
+                raise
+            raise SQLAlchemyError("notification database connection unavailable") from None
         _record_acquisition(self.component, monotonic() - started, timed_out=False)
         return value
 

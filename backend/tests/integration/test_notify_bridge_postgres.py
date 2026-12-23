@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
+from asyncpg.exceptions import CannotConnectNowError
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.auth.accounts import ApplicationPrincipal
 from app.core.auth.notify import notify_pool
@@ -18,7 +23,7 @@ from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
 from app.notify.bridge import Bridge
 from app.services.idempotency import IdempotencyConflict
-from app.services.pipeline.contracts import BatchCommand, StoredBatch
+from app.services.pipeline.contracts import AcceptCommitUnknown, BatchCommand, StoredBatch
 from app.services.pipeline_repository import SqlPipelineStore
 from tests.integration.auth_flow_fixtures import SECURITY_SESSION_POSTGRES_MARK
 from tests.integration.auth_flow_fixtures import flow_owner as flow_owner
@@ -26,6 +31,7 @@ from tests.integration.notify_bridge_fixtures import Budget, Marker, paid
 from tests.integration.notify_fixtures import Lab
 from tests.integration.notify_fixtures import lab as lab
 from tests.integration.test_inflight_ambiguous_commit_postgres import _command
+from tests.test_notify_connections import refusing_pool
 
 pytestmark = [SECURITY_SESSION_POSTGRES_MARK, pytest.mark.asyncio]
 
@@ -303,4 +309,37 @@ async def test_missing_final_commit_response_only_checks_mapping(
     result = await ready.save()
     assert result.idempotent and result.batch_no == ready.command.batch_no
     assert simulated.writes == simulated.reads == 1
+    assert await ready.count() == (1,) * 8
+
+
+@pytest.mark.fault_injection
+@pytest.mark.idempotency
+async def test_lost_commit_and_unavailable_lookup_preserve_one_sms(
+    ready: Ready, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """真实提交后丢响应，另借连接也被拒绝。只允许后续按原映射确认。"""
+    engine = ready.store._engine()
+    writes = 0
+
+    @asynccontextmanager
+    async def lose_reply() -> AsyncIterator[AsyncConnection]:
+        nonlocal writes
+        writes += 1
+        async with engine.begin() as db:
+            yield db
+        raise ConnectionResetError("lost commit reply")
+
+    async with refusing_pool(CannotConnectNowError) as down:
+        read = Mock(wraps=down.connect)
+        lost = SimpleNamespace(begin=lose_reply, connect=read)
+        with monkeypatch.context() as patch:
+            patch.setattr(ready.store, "_engine", lambda: lost)
+            with pytest.raises(AcceptCommitUnknown, match="bridge lookup unavailable"):
+                await ready.save()
+    assert writes == 1
+    read.assert_called_once_with()
+    assert await ready.count() == (1,) * 8
+    assert await ready.b.counts() == (0, 0, 1, 1, 1, 0)
+    confirmed = await ready.save()
+    assert confirmed.idempotent and confirmed.batch_no == ready.command.batch_no
     assert await ready.count() == (1,) * 8

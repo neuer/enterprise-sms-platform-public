@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.jobtrack import JOB_SPECS, JobSpec, tracked_job
 from app.core.runtime_resources import (
+    ASYNCPG_ERRORS,
     ManagedAsyncEngine,
     close_runtime_resources,
     database_engine,
@@ -143,7 +144,7 @@ async def _serve(interval: int, stop: threading.Event) -> None:
             wake = time.monotonic() + interval
             try:
                 await maintain(sweep, stop)
-            except (OSError, TimeoutError, RuntimeError, SQLAlchemyError) as exc:
+            except (OSError, RuntimeError, SQLAlchemyError, *ASYNCPG_ERRORS) as exc:
                 _LOG.error(
                     "notification maintenance deferred", extra={"error_type": type(exc).__name__}
                 )
