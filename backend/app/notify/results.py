@@ -52,7 +52,7 @@ async def aggregate(db: AsyncConnection, oid: UUID, *, callbacks: bool) -> int:
 
 @dataclass(slots=True)
 class ResultCursor:
-    """回调和父单各自翻页。若某项耗完时间片，下次先给另一项处理机会。"""
+    """回调和父单各自翻页，每次实际开始扫描时轮换先查的队列。"""
 
     callbacks: Cursor = field(default_factory=Cursor)
     orders: Cursor = field(default_factory=Cursor)
@@ -73,10 +73,12 @@ async def scan(
     queues = [(_CALLBACK_DUE, cursor.callbacks), (_TERMINAL, cursor.orders)]
     if cursor.orders_first:
         queues.reverse()
-    for statement, position in queues:
+    for index, (statement, position) in enumerate(queues):
         if stop.is_set() or not has_budget(deadline):
             break
-        cursor.orders_first = statement is _CALLBACK_DUE
+        if index == 0:
+            # 第二页也可能刚读完就耗尽时间片。不能让它下轮仍排在慢查询之后。
+            cursor.orders_first = not cursor.orders_first
         async for key in position.keys(engine, statement, deadline):
             if stop.is_set():
                 return served

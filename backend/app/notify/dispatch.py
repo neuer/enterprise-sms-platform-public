@@ -135,6 +135,11 @@ class _Round:
     rows: int = 0
 
 
+_SAMPLE, _REAP, _RESULTS, _ALERT, _PUBLISH = range(5)
+_NORMAL = (_SAMPLE, _REAP, _RESULTS, _ALERT, _PUBLISH)
+_PUBLISH_FIRST = (_SAMPLE, _PUBLISH, _ALERT, _REAP, _RESULTS)
+
+
 class Slice:
     def __init__(
         self, engine: ManagedAsyncEngine, settings: Settings, publisher: Publisher | None = None
@@ -145,7 +150,9 @@ class Slice:
         self.monitor = pressure.Sampler("broker", engine, settings)
         self.callback_first = False
         self.allowed = False
-        self.next_step = 0
+        self._steps: tuple[int, ...] = _NORMAL
+        self._orders_first_on_full_turn = False
+        self._priority: list[int] = []
         self.channel_cursor = reap.Cursor()
         self.result_cursor = results.ResultCursor()
         self.reap_at = self.close_at = self.alert_at = 0.0
@@ -177,51 +184,92 @@ class Slice:
             await acknowledge(self.engine, lease)
             streams.append(queue)
 
+    def _next_steps(self, last: int, limited: bool, sampled: bool) -> tuple[int, ...]:
+        """首次中断先续跑。未得到完整时间片的巡检与采样发布轮流先行。"""
+        if _SAMPLE not in self._steps:
+            # 只有排到第一位却尚未到期的巡检要保留机会。其他工作允许使用发布后的余量。
+            first = self._steps[0]
+            if first in self._priority:
+                return tuple(step for step in _PUBLISH_FIRST if step != first)
+            return _PUBLISH_FIRST
+        if self._priority:
+            return tuple(self._priority)
+        if not limited and self._steps in (_NORMAL, _PUBLISH_FIRST):
+            return _NORMAL
+        if self._steps == _NORMAL and last != _PUBLISH:
+            pos = _NORMAL.index(last) + 1
+            return _NORMAL[pos:] + _NORMAL[:pos]
+
+        # 续跑也可能在轮到采样之前又被中断，不能连续跳过采样。
+        self._priority.append(_RESULTS)
+        if self.settings.notify_flags["channel"]:
+            self._priority.append(_REAP)
+        if monotonic() >= self.alert_at:
+            self._priority.append(_ALERT)
+        return tuple(self._priority) if sampled else _PUBLISH_FIRST
+
+    def _due(self, step: int, rows: int) -> bool:
+        """行数要留够整页。未到巡检时间时保留该项下一轮优先的机会。"""
+        if step == _REAP:
+            return rows <= 24 and monotonic() >= self.reap_at
+        if step == _RESULTS:
+            return rows <= 16 and monotonic() >= self.close_at
+        return True
+
     async def turn(self, stop: asyncio.Event) -> int:
-        """原生心跳后最多 32 行或 300ms。超时从下一项继续，避免慢扫描饿死采样。"""
+        """原生心跳后最多 32 行或 300ms。每个步骤在同一轮最多执行一次。"""
         end = monotonic() + 0.300
         progress = _Round()
         step = -1
+        limited = True
+        sampled = False
         try:
             async with asyncio.timeout(0.300):
-                for _ in range(5):
+                for candidate in self._steps:
                     if stop.is_set() or progress.rows >= 32 or monotonic() >= end:
                         break
-                    if self.next_step in (1, 2) and not reap.has_budget(end):
+                    if candidate in (_REAP, _RESULTS) and not reap.has_budget(end):
                         break
-                    step = self.next_step
-                    self.next_step = (step + 1) % 5
-                    if step == 0:
+                    step = candidate
+                    if not self._due(step, progress.rows):
+                        continue
+                    if self._priority and step == self._steps[0] == self._priority[0]:
+                        self._priority.pop(0)
+                    if step == _SAMPLE:
                         self.allowed = False
                         self.allowed = await self.monitor.poll()
-                    elif step == 1:
-                        if (
-                            self.settings.notify_flags["channel"]
-                            and monotonic() >= self.reap_at
-                            and progress.rows <= 24
-                        ):
+                        sampled = True
+                    elif step == _REAP:
+                        if self.settings.notify_flags["channel"]:
                             self.reap_at = monotonic() + 1
                             progress.rows += await reap.scan(
                                 self.engine, stop, self.channel_cursor, end
                             )
-                    elif step == 2:
-                        if monotonic() >= self.close_at and progress.rows <= 16:
-                            self.close_at = monotonic() + 1
-                            progress.rows += await results.scan(
-                                self.engine,
-                                stop,
-                                callbacks=self.settings.notify_flags["callback_v2"],
-                                cursor=self.result_cursor,
-                                deadline=end,
-                            )
-                    elif step == 3:
+                    elif step == _RESULTS:
+                        if self._steps[0] == _RESULTS:
+                            # 单独轮换完整时间片的机会，不能被中途的短扫描抵消。
+                            self.result_cursor.orders_first = self._orders_first_on_full_turn
+                            self._orders_first_on_full_turn = not self._orders_first_on_full_turn
+                        self.close_at = monotonic() + 1
+                        progress.rows += await results.scan(
+                            self.engine,
+                            stop,
+                            callbacks=self.settings.notify_flags["callback_v2"],
+                            cursor=self.result_cursor,
+                            deadline=end,
+                        )
+                    elif step == _ALERT:
                         if monotonic() >= self.alert_at:
                             await results.dead_alert(self.engine, self.settings)
                             self.alert_at = monotonic() + 30
                     else:
                         await self._publish(stop, end, progress)
+                else:
+                    limited = not reap.has_budget(end)
         except (TimeoutError, SQLAlchemyError, OSError, RuntimeError, ValueError) as exc:
             LOGGER.warning(
                 "notification dispatch deferred step=%d type=%s", step, type(exc).__name__
             )
+        if step >= 0 and not stop.is_set():
+            self._steps = self._next_steps(step, limited, sampled)
         return progress.rows

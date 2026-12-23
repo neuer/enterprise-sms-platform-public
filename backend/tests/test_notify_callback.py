@@ -8,10 +8,11 @@ import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import httpx
@@ -20,11 +21,13 @@ from sqlalchemy.exc import DBAPIError
 
 from app.channels.reference import CALLBACK_TASK, Reference
 from app.core.broker_authorization import TaskBoundaryError, check_producer, check_task_boundary
-from app.notify import reap, results
+from app.core.runtime_resources import ManagedAsyncEngine
+from app.notify import callback, dispatch, reap, results
 from app.notify.callback import Claim, Mandate, attempt
 from app.notify.callback_wire import REASONS, encode
 from app.services.app_management import CallbackUrlValidator
 from app.services.crypto import CryptoService, EncryptionContext
+from app.settings import Settings
 
 
 def ticket(n: int = 1) -> dict[str, Any]:
@@ -223,10 +226,11 @@ async def test_recovery_lock_wait_is_limited_to_consecutive_conflicts(
         if code := next(sequence):
             raise DBAPIError(None, None, Conflict(code))
 
-    monkeypatch.setattr(results.Cursor, "keys", keys)
-    monkeypatch.setattr(results.callback, "apply", process)
+    monkeypatch.setattr(reap.Cursor, "keys", keys)
+    monkeypatch.setattr(callback, "apply", process)
     monkeypatch.setattr(results, "aggregate", process)
-    assert await results.scan(Engine(), asyncio.Event(), callbacks=True) == 8
+    engine = cast(ManagedAsyncEngine, Engine())
+    assert await results.scan(engine, asyncio.Event(), callbacks=True) == 8
     assert waits == [
         f"SET LOCAL lock_timeout='{ms}ms'" for ms in (100, 1, 1, 100, 1, 100, 100, 100)
     ]
@@ -239,6 +243,10 @@ class _RecoveryPages:
         self.jobs = jobs
         self.waits: list[str] = []
         self.pages: list[tuple[bool, object]] = []
+
+    def as_engine(self) -> ManagedAsyncEngine:
+        """只在巡检入口把内存替身用作数据库连接池。"""
+        return cast(ManagedAsyncEngine, self)
 
     @asynccontextmanager
     async def connect(self) -> AsyncIterator[_RecoveryPages]:
@@ -276,13 +284,17 @@ async def test_locked_page_wait_survives_a_short_dispatch_slice(
         raise DBAPIError(None, None, Locked())
 
     monkeypatch.setattr(reap, "monotonic", lambda: clock)
-    monkeypatch.setattr(results.callback, "apply", locked)
+    monkeypatch.setattr(callback, "apply", locked)
     monkeypatch.setattr(results, "aggregate", locked)
     cursor = results.ResultCursor()
     for _ in range(6):
         assert (
             await results.scan(
-                engine, asyncio.Event(), callbacks=True, cursor=cursor, deadline=clock + 0.3
+                engine.as_engine(),
+                asyncio.Event(),
+                callbacks=True,
+                cursor=cursor,
+                deadline=clock + 0.3,
             )
             == 1
         )
@@ -313,8 +325,8 @@ async def test_cancelled_recovery_tail_gets_one_fresh_start(
     monkeypatch.setattr(reap, "monotonic", lambda: 10.0)
     for _ in range(2):
         with pytest.raises(asyncio.CancelledError):
-            await reap.scan(engine, asyncio.Event(), cursor, 10.3)
-    assert await reap.scan(engine, asyncio.Event(), cursor, 10.3) == 1
+            await reap.scan(engine.as_engine(), asyncio.Event(), cursor, 10.3)
+    assert await reap.scan(engine.as_engine(), asyncio.Event(), cursor, 10.3) == 1
     assert seen == [first, slow, slow, last]
     assert [after for _, after in engine.pages] == [None, first, slow]
     assert cursor.after is None
@@ -337,5 +349,291 @@ async def test_channel_recovery_consecutive_related_locks(
 
     engine = Engine([uuid4() for _ in range(4)])
     monkeypatch.setattr(reap, "monotonic", lambda: 10.0)
-    assert await reap.scan(engine, asyncio.Event(), reap.Cursor(), 10.3) == 4
+    assert await reap.scan(engine.as_engine(), asyncio.Event(), reap.Cursor(), 10.3) == 4
     assert engine.waits == [f"SET LOCAL lock_timeout='{ms}ms'" for ms in (100, 1, 1, 100)]
+
+
+class _TimedPages(_RecoveryPages):
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, target: object) -> None:
+        super().__init__([])
+        self.key = uuid4()
+        self.seen: list[UUID] = []
+        self.target = target
+        self.clock = 10.0
+        self.cancel_next = False
+        self.delays: dict[object, float] = {}
+        monkeypatch.setattr(dispatch, "monotonic", lambda: self.clock)
+        monkeypatch.setattr(reap, "monotonic", lambda: self.clock)
+        monkeypatch.setattr(callback, "apply", self.process)
+        monkeypatch.setattr(results, "aggregate", self.process)
+
+    async def execute(
+        self, query: object, args: dict[str, object] | None = None
+    ) -> SimpleNamespace:
+        if args is not None:
+            self.clock += self.delays.get(query, 0.005)
+            self.jobs = [self.key] if query is self.target else []
+            if self.jobs and self.cancel_next:
+                self.cancel_next = False
+                raise asyncio.CancelledError
+        return await super().execute(query, args)
+
+    async def scalar(self, query: object, args: dict[str, UUID]) -> str:
+        self.seen.append(args["item"])
+        return "republish"
+
+    def runner(self, monkeypatch: pytest.MonkeyPatch, *, callbacks: bool = False) -> dispatch.Slice:
+        async def no_alert(*args: object) -> None:
+            return None
+
+        monkeypatch.setattr(results, "dead_alert", no_alert)
+        settings = Settings.model_construct(
+            notify_flags={"channel": True, "callback_v2": callbacks}
+        )
+        return dispatch.Slice(self.as_engine(), settings)
+
+    async def process(self, db: object, *args: object, **kwargs: object) -> None:
+        key = args[-1]
+        assert isinstance(key, UUID)
+        self.seen.append(key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("orders_first", [False, True])
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_deferred_second_queue_gets_a_fresh_turn(
+    monkeypatch: pytest.MonkeyPatch, orders_first: bool, cancelled: bool
+) -> None:
+    """先读空页后，第二队列虽有工作却已不足一次正常锁等待，不能轮轮排在尾部。"""
+    target = results._CALLBACK_DUE if orders_first else results._TERMINAL
+    cursor = results.ResultCursor(orders_first=orders_first)
+    engine = _TimedPages(monkeypatch, target)
+    engine.delays = {results._CALLBACK_DUE: 0.105, results._TERMINAL: 0.105}
+    engine.cancel_next = cancelled
+
+    async def scan(budget: float = 0.3) -> int:
+        return await results.scan(
+            engine.as_engine(),
+            asyncio.Event(),
+            callbacks=True,
+            cursor=cursor,
+            deadline=engine.clock + budget,
+        )
+
+    assert await scan(0.05) == 0 and not engine.pages
+    if cancelled:
+        with pytest.raises(asyncio.CancelledError):
+            await scan()
+    else:
+        assert await scan() == 0
+    assert not engine.seen and not engine.waits
+    engine.clock += 1
+    assert await scan() == 1
+    assert engine.seen == [engine.key] and engine.waits == ["SET LOCAL lock_timeout='100ms'"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("work", ["channel", "callback", "order"])
+async def test_dispatch_recovery_can_start_before_other_slow_pages(
+    monkeypatch: pytest.MonkeyPatch, work: str
+) -> None:
+    """模拟单独处理来得及、固定排在前序查询之后就一直来不及的三类工作。"""
+    target = {
+        "channel": reap._CHANNEL_DUE,
+        "callback": results._CALLBACK_DUE,
+        "order": results._TERMINAL,
+    }[work]
+    engine = _TimedPages(monkeypatch, target)
+    engine.delays = {reap._CHANNEL_DUE: 0.11, target: 0.11}
+    events: list[str] = []
+
+    async def poll() -> bool:
+        if work == "channel":
+            engine.clock += 0.11
+        events.append("sample")
+        return True
+
+    async def pick(*args: object) -> None:
+        assert events[-1] == "sample"
+        events.append("publish")
+
+    runner = engine.runner(monkeypatch)
+    monkeypatch.setattr(runner.monitor, "poll", poll)
+    monkeypatch.setattr(dispatch, "claim", pick)
+    for _ in range(3):
+        assert await runner.turn(asyncio.Event()) == len(engine.seen)
+        if engine.seen:
+            break
+        engine.clock += 1
+    assert engine.seen == [engine.key] and "publish" in events
+
+
+@pytest.mark.asyncio
+async def test_cancelled_only_row_wraps_to_the_same_item(monkeypatch: pytest.MonkeyPatch) -> None:
+    """仅有末行执行被取消时，下一轮直接重查，不把完整的时间片花在空页上。"""
+    engine = _TimedPages(monkeypatch, reap._CHANNEL_DUE)
+    cursor = reap.Cursor()
+
+    async def cancel(*args: object, **kwargs: object) -> str:
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as fault:
+        fault.setattr(reap, "channel_one", cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await reap.scan(engine.as_engine(), asyncio.Event(), cursor, engine.clock + 0.3)
+    assert not engine.seen
+    assert await reap.scan(engine.as_engine(), asyncio.Event(), cursor, engine.clock + 0.3) == 1
+    assert engine.seen == [engine.key]
+    assert [after for _, after in engine.pages] == [None, None]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("orders", [False, True])
+async def test_due_scan_keeps_its_priority_across_early_wakeups(
+    monkeypatch: pytest.MonkeyPatch, orders: bool
+) -> None:
+    """短轮询不应以逾时的半页查询反复挤占下一次到期的巡检。"""
+    target = results._TERMINAL if orders else results._CALLBACK_DUE
+    engine = _TimedPages(monkeypatch, target)
+    engine.delays = {
+        reap._CHANNEL_DUE: 0.06,
+        results._CALLBACK_DUE: 0.04,
+        results._TERMINAL: 0.04,
+        target: 0.125,
+    }
+    runner = engine.runner(monkeypatch)
+    scans: list[float] = []
+
+    async def poll() -> bool:
+        engine.clock += 0.04
+        return True
+
+    async def pick(*args: object) -> None:
+        engine.clock += 0.08
+        if engine.clock >= end:
+            engine.clock = end
+            raise TimeoutError
+
+    scan = results.scan
+
+    async def observe(*args: Any, **kwargs: Any) -> int:
+        scans.append(engine.clock)
+        return await scan(*args, **kwargs)
+
+    monkeypatch.setattr(runner.monitor, "poll", poll)
+    monkeypatch.setattr(dispatch, "claim", pick)
+    monkeypatch.setattr(results, "scan", observe)
+    for _ in range(8):
+        end = engine.clock + 0.3
+        assert await runner.turn(asyncio.Event()) == len(engine.seen)
+        if engine.seen:
+            break
+        engine.clock += 0.15
+    assert engine.seen == [engine.key]
+    assert len(scans) >= 2
+    assert all(b - a >= 1 for a, b in pairwise(scans))
+
+
+@pytest.mark.asyncio
+async def test_timed_out_claim_gets_an_earlier_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """采样和三次读页耗去 245ms，75ms 的领取需要在新一轮提到前面。"""
+    engine = _TimedPages(monkeypatch, object())
+    engine.delays = dict.fromkeys(
+        (reap._CHANNEL_DUE, results._CALLBACK_DUE, results._TERMINAL), 0.065
+    )
+    runner = engine.runner(monkeypatch, callbacks=True)
+    seen: list[dispatch.Stream] = []
+    timeouts = 0
+
+    async def poll() -> bool:
+        engine.clock += 0.05
+        return True
+
+    async def pick(db: object, stream: dispatch.Stream) -> None:
+        nonlocal timeouts
+        engine.clock += 0.075
+        if engine.clock >= end:
+            engine.clock = end
+            timeouts += 1
+            raise TimeoutError
+        seen.append(stream)
+
+    monkeypatch.setattr(runner.monitor, "poll", poll)
+    monkeypatch.setattr(dispatch, "claim", pick)
+    for _ in range(4):
+        end = engine.clock + 0.3
+        assert await runner.turn(asyncio.Event()) == 0
+        if len(seen) == 2:
+            break
+        engine.clock += 1
+    assert timeouts == 1
+    assert seen == ["callback", "channel"]
+
+
+@pytest.mark.asyncio
+async def test_failed_sample_prevents_publication_during_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """续跑或重新排队时不能沿用采样失败前的本地许可。"""
+    engine = _TimedPages(monkeypatch, object())
+    runner = engine.runner(monkeypatch, callbacks=True)
+    samples = 0
+    claims: list[int] = []
+
+    async def poll() -> bool:
+        nonlocal samples
+        samples += 1
+        if samples == 1:
+            return True
+        if samples == 2:
+            raise OSError
+        return False
+
+    async def pick(*args: object) -> None:
+        claims.append(samples)
+
+    monkeypatch.setattr(runner.monitor, "poll", poll)
+    monkeypatch.setattr(dispatch, "claim", pick)
+    for _ in range(10):
+        assert await runner.turn(asyncio.Event()) == 0
+        engine.clock += 1
+    assert samples >= 3
+    assert claims == [1, 1] and not runner.allowed
+
+
+@pytest.mark.asyncio
+async def test_spare_time_after_sampling_processes_due_channel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """每轮够处理一条，采样后不能因为后面排着优先巡检就空转一轮。"""
+    clock = 10.0
+    jobs = [uuid4() for _ in range(4)]
+    engine = _RecoveryPages(jobs)
+    runner = dispatch.Slice(
+        engine.as_engine(),
+        Settings.model_construct(notify_flags={"channel": True, "callback_v2": False}),
+    )
+    seen: list[UUID] = []
+
+    async def recover(engine: object, key: UUID, *, cursor: reap.Cursor) -> str:
+        nonlocal clock
+        clock += 0.21
+        seen.append(key)
+        return "republish"
+
+    async def pause() -> bool:
+        return False
+
+    async def idle(*args: object, **kwargs: object) -> int:
+        return 0
+
+    monkeypatch.setattr(dispatch, "monotonic", lambda: clock)
+    monkeypatch.setattr(reap, "monotonic", lambda: clock)
+    monkeypatch.setattr(reap, "channel_one", recover)
+    monkeypatch.setattr(runner.monitor, "poll", pause)
+    monkeypatch.setattr(results, "scan", idle)
+    monkeypatch.setattr(results, "dead_alert", idle)
+    for _ in jobs:
+        assert await runner.turn(asyncio.Event()) == 1
+        clock += 1
+    assert seen == jobs

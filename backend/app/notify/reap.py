@@ -82,7 +82,10 @@ class Cursor:
             # 首行先推进，以免单行持续超时挡住整页。其余行在调用方处理后推进，
             # 这样页中途被取消时，下轮会从数据库重新选取未完成的行。
             position = row.item, row.sort_at, row.until_ts
-            if index == 0:
+            if len(rows) == 1:
+                # 首行就是末行时，即使执行被取消也可直接回头，不空耗下一轮查尾页。
+                self.after = self.sort_at = self.cutoff = None
+            elif index == 0:
                 self.after, self.sort_at, self.cutoff = position
             yield row.item
             self.after, self.sort_at, self.cutoff = position
