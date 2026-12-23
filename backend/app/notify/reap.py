@@ -111,15 +111,22 @@ _CHANNEL_DUE = due_page(
     skip_locked_work=True,
 )
 
+# 每条工作按分腿主键复核多表授权。限制显式 JOIN 的重排范围，避免规划耗尽回收时间片。
+# FROM 中的 set_config 先于回收函数执行，不增加往返。仅本事务生效，保留更严格的会话设置。
+_CHANNEL_REAP = text("""
+    SELECT public.reap_channel_attempt(:item,false)
+    FROM pg_catalog.set_config(
+        'join_collapse_limit', least(current_setting('join_collapse_limit')::int,4)::text, true
+    )
+""")
+
 
 async def channel_one(
     engine: ManagedAsyncEngine, work: UUID, *, cursor: Cursor | None = None
 ) -> str:
     """失联时固定等待完整隔离时间。拒绝任何外部形式的提前释放指令。"""
     async with (cursor or Cursor()).transaction(engine) as db:
-        result = await db.scalar(
-            text("SELECT public.reap_channel_attempt(:item,false)"), {"item": work}
-        )
+        result = await db.scalar(_CHANNEL_REAP, {"item": work})
     return str(result)
 
 

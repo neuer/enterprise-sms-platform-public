@@ -14,7 +14,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from app.channels import pacer
 from app.channels.delivery import Delivery
@@ -23,7 +23,8 @@ from app.channels.reference import Reference
 from app.channels.transport import MockWire
 from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
-from app.notify.reap import channel_one
+from app.core.runtime_resources import ManagedAsyncEngine
+from app.notify.reap import Cursor, channel_one
 from app.notify.release import disabled_flags
 from app.services.notify import orders
 from app.services.notify.contracts import NotifySend
@@ -213,6 +214,45 @@ async def test_case_a_unclaimed(run: Run) -> None:
     run.ref = Reference(work, run.ref.resource_id, 2)
     assert await run.reap() == "closed_unclaimed"
     assert await run.state() == ("expired", "expired", False, [])
+    assert not run.wire.operations
+
+
+@pytest.mark.parametrize(
+    ("initial", "expected", "abort"), [("8", "4", False), ("2", "2", False), ("8", "4", True)]
+)
+async def test_channel_reap_planning_is_local(
+    run: Run, initial: str, expected: str, abort: bool
+) -> None:
+    """真实回收只在当前事务收窄规划范围。提交和回滚后复用同一条连接。"""
+    setting = text("SELECT pg_backend_pid(),current_setting('join_collapse_limit')")
+    async with run.scheduler.connect() as db:
+        previous = (await db.execute(setting)).one()
+
+    class AbortReap(Exception):
+        pass
+
+    class Probe(Cursor):
+        @asynccontextmanager
+        async def transaction(self, engine: ManagedAsyncEngine) -> AsyncIterator[AsyncConnection]:
+            async with super().transaction(engine) as db:
+                await db.execute(
+                    text("SELECT set_config('join_collapse_limit',:value,true)"), {"value": initial}
+                )
+                yield db
+                assert (await db.execute(setting)).one() == (previous[0], expected)
+                assert await db.scalar(text("SHOW lock_timeout")) == "100ms"
+                if abort:
+                    raise AbortReap
+
+    await run.work("UPDATE notify_outbox SET next_check_at=now() WHERE id=:id")
+    if abort:
+        with pytest.raises(AbortReap):
+            await channel_one(run.scheduler, run.ref.id, cursor=Probe())
+    else:
+        assert await channel_one(run.scheduler, run.ref.id, cursor=Probe()) == "republish"
+    async with run.scheduler.connect() as db:
+        assert (await db.execute(setting)).one() == previous
+    assert await run.state() == ("ready", "published" if abort else "ready", False, [])
     assert not run.wire.operations
 
 
