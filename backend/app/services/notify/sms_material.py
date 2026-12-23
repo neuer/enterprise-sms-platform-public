@@ -27,7 +27,8 @@ _BUDGET = text("""
        SELECT COALESCE(sum(cost_segments),0) AS app_used,
               COALESCE(sum(cost_segments) FILTER(WHERE principal_id=:pid),0) AS principal_used
          FROM notify_auto_hold
-        WHERE app_id=:aid AND shanghai_date=(clock_timestamp() AT TIME ZONE 'Asia/Shanghai')::date
+        WHERE app_id=:aid
+          AND shanghai_date=(statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date
           AND state IN ('held','committed','committed_unknown')
     )
     SELECT least(p.daily_auto_sms_limit-u.app_used, CAST(:cap AS bigint)-u.principal_used)

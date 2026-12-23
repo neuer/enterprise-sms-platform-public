@@ -23,6 +23,7 @@ async def test_lifespan_drains_timed_out_thread_before_closing_redis(
 
     events: list[str] = []
     thread_finished = Event()
+    expiry = asyncio.Event()
 
     class Background:
         def start(self) -> None:
@@ -34,9 +35,20 @@ async def test_lifespan_drains_timed_out_thread_before_closing_redis(
     async def noop() -> None:
         pass
 
+    async def watch_expiry(settings: Settings) -> None:
+        # 默认关闭全部入口时仍需回收已有草稿，资源释放前必须等待巡检退出。
+        assert not any(settings.notify_flags.values())
+        expiry.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            expiry.clear()
+
     async def close_resources() -> None:
+        assert not expiry.is_set()
         events.append("redis_closed")
 
+    monkeypatch.setattr("app.services.notify.review.watch", watch_expiry)
     monkeypatch.setattr(main, "configure_runtime_resources", lambda *a, **kw: None)
     monkeypatch.setattr(main, "register_task_modules", lambda: None)
     monkeypatch.setattr(main, "create_default_heartbeat_service", Background)
@@ -44,7 +56,8 @@ async def test_lifespan_drains_timed_out_thread_before_closing_redis(
     monkeypatch.setattr(main, "get_admission_policy_runtime", lambda _: Background())
     monkeypatch.setattr(main, "create_auth_transition_reconciler", lambda _: Background())
     monkeypatch.setattr(
-        main, "get_auth_session_policy_runtime",
+        main,
+        "get_auth_session_policy_runtime",
         lambda _: SimpleNamespace(reconciler=Background()),
     )
     monkeypatch.setattr(main, "close_runtime_resources", close_resources)
@@ -78,6 +91,7 @@ async def test_lifespan_drains_timed_out_thread_before_closing_redis(
         with bounded_work_scope() as work, pytest.raises(TimeoutError):
             await run_bounded(slow_bind, timeout_s=0.01, pool="ldap")
         await admission.release_work(reservation, work)
+        assert expiry.is_set()
         assert admission._finishing and events == []
     assert events == ["released", "redis_closed"]
     assert not admission._finishing

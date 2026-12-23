@@ -26,7 +26,7 @@ from tests.integration.test_notify_delivery_postgres import Run
 from tests.integration.test_notify_delivery_postgres import run as run
 from tests.integration.test_notify_orders_postgres import channel_keys as channel_keys
 from tests.integration.test_notify_orders_postgres import counts, payload, refresh_leases
-from tests.integration.test_notify_review_postgres import act
+from tests.integration.test_notify_review_postgres import act, quota, work
 from tests.test_notify_parallel import APPROVED
 
 pytestmark = [
@@ -333,6 +333,18 @@ async def test_mixed_rechecks_both_templates_and_admits_one_sms(lab: Lab, monkey
     approver = lab.people[2]
     draft = (await review.list_orders(approver, number=receipt.order_no)).items[0]
     assert draft.recipient_cost == 1
+    # 审批前降额，连非短信腿的激活、Outbox、审计及草稿返还都要回滚。
+    before = await quota(lab)
+    assert draft.sms_segments > 1
+    await lab.write("budget.advance", version=2, daily_segments=draft.sms_segments - 1)
+    await refresh_leases(lab)
+    with pytest.raises(ApiError) as denied:
+        await act(lab, draft, approver)
+    assert denied.value.status_code == 403
+    assert await work(lab) == (0, 0) and await quota(lab) == before
+    assert (await review.list_orders(approver, number=receipt.order_no)).items == [draft]
+    await lab.write("budget.advance", version=3, daily_segments=draft.sms_segments)
+    await refresh_leases(lab)
     approved = await act(lab, draft, approver)
     assert [leg.status for leg in approved.legs] == ["ready", "ready"]
     with audit_principal_scope(), correlation_scope():

@@ -141,7 +141,8 @@ def create_lifespan(
                 from app.notify.pressure import control_monitor
 
                 pressure_watch = asyncio.create_task(control_monitor(selected))
-            if selected.notify_flags["approval"] and not selected.is_production:
+            # 入口停用后仍要释放历史草稿占用。巡检自行核对旧库和迁移完整性。
+            if not selected.is_production:
                 from app.services.notify.review import watch
 
                 approval_watch = asyncio.create_task(watch(selected))

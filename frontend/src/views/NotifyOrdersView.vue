@@ -26,6 +26,7 @@ const {
   inputError,
   pending,
   saving,
+  decisionNotice,
   actionBusy,
   drawer,
   expired,
@@ -79,6 +80,14 @@ const tabs: { label: string; value: NotifyGroup }[] = [
   </div>
   <p v-if="inputError" id="notify-number-error" role="alert" class="notify-input-error">{{ inputError }}</p>
   <p v-else-if="changed" role="status" class="notify-help">单号已更改，查询后更新列表。</p>
+  <el-alert
+    v-if="decisionNotice"
+    class="notify-help"
+    :type="decisionNotice.type"
+    :title="decisionNotice.text"
+    :closable="false"
+    show-icon
+  />
   <LoadErrorAlert v-if="error" :message="error" @retry="void load()" />
   <section v-else v-loading="pending" class="notify-panel" aria-label="通知列表" :aria-busy="pending">
     <el-table v-if="rows.length && !compact" :data="rows" row-key="order_no" @row-click="open">

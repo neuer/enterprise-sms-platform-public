@@ -168,3 +168,48 @@ async def test_pre_auth_compatibility_rejects_unknown_head_without_new_sql(monke
     with pytest.raises(ApiError) as err:
         await admission.require_active(active(), "rest_v2")
     assert err.value.status_code == 503 and visited == [release.HEAD_QUERY]
+
+
+@pytest.mark.asyncio
+async def test_dark_expiry_requires_complete_foundation(monkeypatch):
+    """关闭全部入口时不允许读旧库的新表，也不能跳过迁移完整性检查。"""
+    from app.services.notify import review
+
+    revision = release.OLD
+    visited = []
+
+    class Fake:
+        @asynccontextmanager
+        async def connect(self):
+            yield self
+
+        async def execute(self, sql, *args):
+            visited.append(str(sql))
+            if str(sql) == release.HEAD_QUERY:
+                return SimpleNamespace(one=lambda: SimpleNamespace(cnt=1, rev=revision))
+            assert str(sql) == release.STEPS_QUERY
+            return SimpleNamespace(mappings=lambda: [])
+
+    async def stop(seconds):
+        raise asyncio.CancelledError
+
+    async def unexpected(*args):
+        pytest.fail("unverified foundation must not process drafts")
+
+    monkeypatch.setattr(admission, "notify_pool", lambda _: Fake())
+    monkeypatch.setattr(review, "asyncio", SimpleNamespace(sleep=stop))
+    monkeypatch.setattr(review, "expire", unexpected)
+    settings = active().model_copy(
+        update={"notify_flags": release.disabled_flags(), "notify_approved_flags": frozenset()}
+    )
+    with pytest.raises(ApiError) as error:
+        await admission.require_active(settings, "approval")
+    assert error.value.status_code == 404 and not visited
+    with pytest.raises(asyncio.CancelledError):
+        await review.watch(settings)
+    assert visited == [release.HEAD_QUERY]
+    visited.clear()
+    revision = release.NEW
+    with pytest.raises(asyncio.CancelledError):
+        await review.watch(settings)
+    assert visited == [release.HEAD_QUERY, release.STEPS_QUERY]

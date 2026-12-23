@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createApp, h, nextTick, type App } from "vue"
 
+import { ApiRequestError } from "../src/api/client"
 import type { NotifyItem } from "../src/api/notifyOrders"
 import { SESSION_CLEARING_EVENT } from "../src/api/sessionEvents"
 import { notifyAttention, useNotifyOrders } from "../src/views/approval/useNotifyOrders"
@@ -45,6 +46,7 @@ describe("通知追踪和审批", () => {
   beforeEach(async () => {
     vi.resetAllMocks()
     api.getNotifyOrders.mockResolvedValue({ items: [item()], total: 1 })
+    api.decideNotifyOrder.mockResolvedValue(item({ status: "queued", approval_status: "approved" }))
     confirm.confirmAuditedAction.mockResolvedValue(true)
     app = createApp({
       setup() {
@@ -100,6 +102,131 @@ describe("通知追踪和审批", () => {
     })
     expect(vm.drawer.value).toBe(false)
     expect(api.getNotifyOrders).toHaveBeenCalledTimes(2)
+    expect(api.getNotifyOrders).toHaveBeenLastCalledWith("pending", "", 1, expect.any(AbortSignal))
+  })
+  it.each([
+    [new TypeError("Failed to fetch"), "approved", "已通过"],
+    [new ApiRequestError(409, "STATE_CONFLICT", "审批已处理"), "rejected", "已驳回"],
+    [new ApiRequestError(503, "UNAVAILABLE", "请稍后核对"), "cancelled", "已取消"],
+    [new DOMException("请求超时", "TimeoutError"), "expired", "已过期"],
+  ] as const)("无法确认提交时跨范围只读核对原单 %#", async (failure, status, label) => {
+    const prior = vm.selected.value!
+    vm.page.value = 3
+    api.decideNotifyOrder.mockRejectedValueOnce(failure)
+    api.getNotifyOrders.mockResolvedValueOnce({
+      items: [item({ status: status === "approved" ? "queued" : status, approval_status: status, can_decide: false })],
+      total: 1,
+    })
+    await vm.decide("approve")
+    await nextTick()
+    expect(api.decideNotifyOrder).toHaveBeenCalledTimes(1)
+    expect(api.getNotifyOrders).toHaveBeenCalledTimes(2)
+    expect(api.getNotifyOrders).toHaveBeenLastCalledWith("all", prior.order_no, 1, expect.any(AbortSignal))
+    expect(vm.applied.value).toBe(prior.order_no)
+    expect(vm.group.value).toBe("all")
+    expect(vm.drawer.value).toBe(false)
+    expect(vm.decisionNotice.value?.text).toContain(label)
+    expect(vm.decisionNotice.value?.text).not.toContain("您已")
+    vm.clearNumber()
+    expect(vm.decisionNotice.value).toBeNull()
+  })
+  it.each([
+    undefined,
+    item({ order_no: "e".repeat(32), approval_status: "approved" }),
+    item({ generation: 3, approval_status: "approved" }),
+    item({ plan_digest: "c".repeat(64), approval_status: "approved" }),
+    item({ approval_status: "rejected" }),
+  ])("决策回包缺失或与本次计划不符，不能直接报成功 %#", async (reply) => {
+    api.decideNotifyOrder.mockResolvedValueOnce(reply)
+    await vm.decide("approve")
+    await nextTick()
+    expect(api.getNotifyOrders).toHaveBeenLastCalledWith("all", item().order_no, 1, expect.any(AbortSignal))
+    expect(vm.decisionNotice.value?.text).toContain("仍待审批")
+    expect(vm.decisionNotice.value?.type).toBe("warning")
+    expect(api.decideNotifyOrder).toHaveBeenCalledTimes(1)
+  })
+  it("复核读数不属于原计划时标明未确认，清理会话后不再保留提示", async () => {
+    api.decideNotifyOrder.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    api.getNotifyOrders.mockResolvedValueOnce({
+      items: [item({ approval_status: "approved", generation: 3 })],
+      total: 1,
+    })
+    await vm.decide("approve")
+    await nextTick()
+    expect(vm.decisionNotice.value?.text).toContain("未能确认")
+    expect(vm.decisionNotice.value?.text).not.toContain("已通过")
+    clear()
+    expect(vm.decisionNotice.value).toBeNull()
+    expect(vm.number.value).toBe("")
+  })
+  it("明确拒绝保留当前筛选，不误报结果未知", async () => {
+    api.decideNotifyOrder.mockRejectedValueOnce(new ApiRequestError(403, "FORBIDDEN", "当前短信额度不足"))
+    await vm.decide("approve")
+    expect(api.getNotifyOrders).toHaveBeenLastCalledWith("pending", "", 1, expect.any(AbortSignal))
+    expect(vm.decisionNotice.value).toBeNull()
+  })
+  it.each([
+    ["reject", "rejected"],
+    ["cancel", "cancelled"],
+  ] as const)("收到对应的%s回执时只刷新原列表", async (action, status) => {
+    vm.open(item({ can_decide: action === "reject", can_cancel: action === "cancel" }))
+    api.decideNotifyOrder.mockResolvedValueOnce(item({ status, approval_status: status }))
+    await vm.decide(action)
+    expect(api.decideNotifyOrder).toHaveBeenCalledTimes(1)
+    expect(api.getNotifyOrders).toHaveBeenLastCalledWith("pending", "", 1, expect.any(AbortSignal))
+    expect(vm.decisionNotice.value).toBeNull()
+  })
+  it("提交后切换会话，迟到的请求失败不能用新身份查旧单", async () => {
+    let fail!: (error: Error) => void
+    api.decideNotifyOrder.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = reject
+      }),
+    )
+    const result = vm.decide("approve")
+    await nextTick()
+    expect(api.decideNotifyOrder).toHaveBeenCalledTimes(1)
+    clear()
+    fail(new Error("请求超时"))
+    await result
+    expect(api.getNotifyOrders).toHaveBeenCalledTimes(1)
+    expect(vm.decisionNotice.value).toBeNull()
+    expect(vm.rows.value).toHaveLength(0)
+  })
+  it("切换筛选后迟到的读回结果不会再提示", async () => {
+    let finish!: (value: unknown) => void
+    api.decideNotifyOrder.mockRejectedValueOnce(new Error("请求超时"))
+    api.getNotifyOrders.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    )
+    await vm.decide("approve")
+    const signal = api.getNotifyOrders.mock.lastCall?.[3] as AbortSignal
+    expect(vm.decisionNotice.value?.text).toContain("正在")
+    vm.number.value = ""
+    vm.search("pending")
+    expect(signal.aborted).toBe(true)
+    finish({ items: [item({ approval_status: "approved", status: "queued" })], total: 1 })
+    await nextTick()
+    expect(vm.decisionNotice.value).toBeNull()
+    expect(vm.rows.value[0]?.status).toBe("pending_approval")
+  })
+  it("核对读失败后可重查，始终不自动重提决策", async () => {
+    api.decideNotifyOrder.mockRejectedValueOnce(new Error("请求超时"))
+    api.getNotifyOrders.mockRejectedValueOnce(new Error("查询失败"))
+    await vm.decide("approve")
+    await nextTick()
+    expect(vm.error.value).toContain("查询失败")
+    expect(vm.decisionNotice.value?.text).toContain("未能确认")
+    expect(vm.rows.value).toHaveLength(0)
+    api.getNotifyOrders.mockResolvedValueOnce({
+      items: [item({ approval_status: "rejected", status: "rejected" })],
+      total: 1,
+    })
+    await vm.load()
+    expect(vm.decisionNotice.value?.text).toContain("已驳回")
+    expect(api.decideNotifyOrder).toHaveBeenCalledTimes(1)
   })
   it.each([
     { can_decide: false, can_cancel: true, excluded_self: true },

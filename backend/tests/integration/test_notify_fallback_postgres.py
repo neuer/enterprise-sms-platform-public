@@ -24,7 +24,7 @@ from tests.integration.test_notify_delivery_postgres import Run
 from tests.integration.test_notify_delivery_postgres import run as run
 from tests.integration.test_notify_orders_postgres import channel_keys as channel_keys
 from tests.integration.test_notify_orders_postgres import refresh_leases
-from tests.integration.test_notify_review_postgres import act
+from tests.integration.test_notify_review_postgres import act, quota, work
 from tests.test_notify_fallback import configure, mixed
 
 pytestmark = [SECURITY_SESSION_POSTGRES_MARK, pytest.mark.asyncio]
@@ -65,6 +65,19 @@ async def arrange(run, monkeypatch, free=1):
         with pytest.raises(ApiError):
             await act(sample, draft, user)
         configure(cfg, sample.aid)
+        before = await quota(sample)
+        # run 夹具已为主通道创建了另一笔独立工作。
+        baseline = await work(sample)
+        assert baseline == (1, 0)
+        assert draft.sms_segments > 1
+        await sample.write("budget.advance", version=2, daily_segments=draft.sms_segments - 1)
+        await refresh_leases(sample)
+        with pytest.raises(ApiError) as exc:
+            await act(sample, draft, user)
+        assert exc.value.status_code == 403
+        assert await quota(sample) == before and await work(sample) == baseline
+        assert (await review.list_orders(user, number=draft.order_no)).items == [draft]
+        await sample.write("budget.advance", version=3, daily_segments=draft.sms_segments)
         await refresh_leases(sample)
         approved = await act(sample, draft, user)
         assert [leg.status for leg in approved.legs] == ["ready", "blocked_dependency"]

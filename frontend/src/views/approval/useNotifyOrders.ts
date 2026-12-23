@@ -21,13 +21,19 @@ import { copyText } from "../../lib/clipboard"
 import { useConfirmActions } from "../../lib/confirm"
 import { errorText } from "../../lib/error"
 import { formatNumber } from "../../lib/format"
-import { DEFAULT_PAGE_SIZE } from "../../lib/labels"
+import { DEFAULT_PAGE_SIZE, STATUS_LABELS } from "../../lib/labels"
 
 type Action = Decision["action"]
+type ReviewRef = Pick<NotifyItem, "order_no" | "generation" | "plan_digest">
 const titles: Record<Action, string> = { approve: "通过并投递", reject: "驳回通知", cancel: "取消通知" }
+const outcomes: Record<Action, string> = { approve: "approved", reject: "rejected", cancel: "cancelled" }
 const orderPattern = /^[a-z0-9]{32}$/
 const attentionStates = ["bridge_commit_unknown", "unknown_pending", "balance_blocked"] as const
 export const fallbackNote = "仅当企微明确拒绝且复核通过时，才会使用备用短信。结果未知时不会切换。"
+
+function matchesPlan(ref: ReviewRef, item?: NotifyItem | null): item is NotifyItem {
+  return item?.order_no === ref.order_no && item.generation === ref.generation && item.plan_digest === ref.plan_digest
+}
 
 /** 在途订单优先提示待处置通道，保留原订单状态供核对。 */
 export function notifyAttention(row: NotifyItem) {
@@ -56,6 +62,20 @@ export function useNotifyOrders() {
   const inputError = ref("")
   const pending = ref(false)
   const saving = ref<Action | null>(null)
+  const checking = ref<ReviewRef | null>(null)
+  const decisionNotice = computed<{ type: "warning" | "info"; text: string } | null>(() => {
+    if (!checking.value) return null
+    if (pending.value) return { type: "info", text: "提交结果待确认，正在按原单号核对…" }
+    const item = rows.value[0]
+    const status = matchesPlan(checking.value, item) ? item.approval_status : null
+    if (status === "pending") {
+      return { type: "warning", text: "原单仍待审批，提交结果尚未确认。请先刷新核对，避免重复操作。" }
+    }
+    if (status && ["approved", "rejected", "expired", "cancelled"].includes(status)) {
+      return { type: "info", text: `已按原单号核对，当前审批状态为“${STATUS_LABELS[status]}”。` }
+    }
+    return { type: "warning", text: "未能确认原审批结果，请刷新核对原单，避免重复操作。" }
+  })
   const drawer = ref(false)
   const disabled = ref(false)
   const confirmation = useSessionActionGuard()
@@ -123,6 +143,10 @@ export function useNotifyOrders() {
       return
     }
     if (saving.value) return
+    applyFilter(next, value)
+  }
+  function applyFilter(next: NotifyGroup, value: string, check: ReviewRef | null = null) {
+    checking.value = check
     inputError.value = ""
     number.value = value
     applied.value = value
@@ -154,9 +178,7 @@ export function useNotifyOrders() {
       confirmation.isCurrent(token) &&
       !pending.value &&
       drawer.value &&
-      selected.value?.order_no === row.order_no &&
-      selected.value.generation === row.generation &&
-      selected.value.plan_digest === row.plan_digest &&
+      matchesPlan(row, selected.value) &&
       selected.value.status === "pending_approval" &&
       selected.value.approval_status === "pending" &&
       (action === "cancel" ? selected.value.can_cancel : selected.value.can_decide) &&
@@ -181,24 +203,39 @@ export function useNotifyOrders() {
       confirmation.finish(token)
     }
     saving.value = action
+    checking.value = null
     read.cancel()
     pending.value = false
+    let verify = false
     try {
-      await decideNotifyOrder(row.order_no, {
+      const receipt = await decideNotifyOrder(row.order_no, {
         action,
         expected_generation: row.generation,
         expected_plan_digest: row.plan_digest,
       })
       if (!current()) return
-      ElMessage.success("通知决策已提交，操作已记入审计")
+      verify = !matchesPlan(row, receipt) || receipt.approval_status !== outcomes[action]
+      if (!verify) ElMessage.success("通知决策已提交，操作已记入审计")
     } catch (cause) {
-      if (!current() || isSessionAbortError(cause)) return
-      ElMessage.error(errorText(cause, "未能确认决策结果，请刷新核实后再操作"))
+      if (!current()) return
+      if (cause instanceof ApiRequestError && [400, 401, 403, 404, 413, 422, 429].includes(cause.status)) {
+        ElMessage.error(errorText(cause, "通知决策未获受理"))
+      } else {
+        verify = true
+      }
     } finally {
       if (current()) {
         saving.value = null
-        if (selected.value?.order_no === row.order_no) close()
-        void load()
+        if (verify) {
+          // 审批可能已经提交，待审列表里消失不能证明结果。仅重查原单，不重试写入。
+          const { order_no, generation, plan_digest } = row
+          rows.value = []
+          total.value = updated.value = 0
+          applyFilter("all", order_no, { order_no, generation, plan_digest })
+        } else {
+          if (selected.value?.order_no === row.order_no) close()
+          void load()
+        }
       }
     }
   }
@@ -229,6 +266,7 @@ export function useNotifyOrders() {
       inputError.value = ""
       disabled.value = false
       saving.value = null
+      checking.value = null
       error.value = ""
       pending.value = false
       updated.value = 0
@@ -250,6 +288,7 @@ export function useNotifyOrders() {
     inputError,
     pending,
     saving,
+    decisionNotice,
     actionBusy,
     drawer,
     expired,

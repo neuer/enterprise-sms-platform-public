@@ -41,10 +41,8 @@ class Slots:
             sem.release()
 
 
-async def require_active(settings: Settings, slot: Slot | Literal["approval"]) -> None:
-    """鉴权前先验证当前库版本，旧头或迁移未结束不得查询通知身份表。"""
-    if settings.notify_flags.get(slot) is not True:
-        raise ApiError(404, "NOT_FOUND", "接口未开放", None)
+async def checked_mode(settings: Settings) -> release.ReleaseMode:
+    """复核当前库和开关集合。旧头只查版本，暗态也必须验证完整底座才可收尾。"""
     try:
         async with notify_pool("accept").connect() as db:
             head = (await db.execute(text(release.HEAD_QUERY))).one()
@@ -55,8 +53,16 @@ async def require_active(settings: Settings, slot: Slot | Literal["approval"]) -
                 settings.notify_approved_flags,
                 settings.is_production,
             )
-            if mode != "active" or revision != release.NEW:
-                raise RuntimeError("inactive")
-            await release.verify_foundation(db)
+            if revision == release.NEW:
+                await release.verify_foundation(db)
+            return mode
     except (ValueError, RuntimeError, SQLAlchemyError, TimeoutError, OSError):
         raise ApiError(503, "UNAVAILABLE", "通知服务尚未就绪", None) from None
+
+
+async def require_active(settings: Settings, slot: Slot | Literal["approval"]) -> None:
+    """鉴权前先验证当前库版本，旧头或迁移未结束不得查询通知身份表。"""
+    if settings.notify_flags.get(slot) is not True:
+        raise ApiError(404, "NOT_FOUND", "接口未开放", None)
+    if await checked_mode(settings) != "active":
+        raise ApiError(503, "UNAVAILABLE", "通知服务尚未就绪", None)

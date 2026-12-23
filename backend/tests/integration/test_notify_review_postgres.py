@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Literal
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
@@ -260,6 +262,136 @@ async def test_approved_sms_recovers_after_restart(
         assert await coordinator.handoff(lab.settings, item.order_no)
         assert not await coordinator.handoff(lab.settings, item.order_no)
     assert fake.admission.estimates == [item.sms_segments]
+
+
+@pytest.mark.parametrize("change", ["budget", "department"])
+async def test_sms_draft_rechecks_live_terms_before_approval(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """待审期间预算缩减或模板移出本部门，审批不能生成工作或释放草稿配额。"""
+    fake = await sms_lab(lab, monkeypatch, category="notice", free=0)
+    with audit_principal_scope(), correlation_scope():
+        receipt = await fake.send()
+    approver = lab.people[2]
+    item = (await review.list_orders(approver, number=receipt.order_no)).items[0]
+    assert item.sms_segments > 1 and item.can_decide
+    before = await quota(lab)
+    if change == "budget":
+        await lab.write("budget.advance", version=2, daily_segments=item.sms_segments - 1)
+    else:
+        async with lab.db.begin() as db:
+            await db.execute(
+                text("UPDATE sms_template SET dept='其他部门' WHERE id=:tid"), {"tid": fake.tid}
+            )
+    await refresh_leases(lab)
+    with pytest.raises(ApiError) as exc:
+        await act(lab, item, approver)
+    assert exc.value.status_code == 403
+    assert ("短信额度不足" in exc.value.message) == (change == "budget")
+    assert await quota(lab) == before and await work(lab) == (0, 0)
+    pending = (await review.list_orders(approver, number=receipt.order_no)).items[0]
+    assert pending.legs[0].status == "blocked_approval"
+    assert not await coordinator.handoff(lab.settings, item.order_no)
+    assert not fake.admission.estimates
+    if change == "budget":
+        await lab.write("budget.advance", version=3, daily_segments=item.sms_segments)
+        await refresh_leases(lab)
+        assert (await act(lab, item, approver)).legs[0].status == "ready"
+    else:
+        assert (await act(lab, item, approver, "reject")).status == "rejected"
+    assert (await quota(lab))[-1][:3] == (0, 0, 0)
+
+
+@pytest.mark.parametrize("limit", ["app", "principal", "credential"])
+async def test_sms_draft_rechecks_spent_segments(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, limit: str
+) -> None:
+    """两单先后待审，第一单的真实桥接消耗必须计入第二单的可用额度。"""
+    fake = await sms_lab(lab, monkeypatch, category="notice", free=0)
+    if limit == "app":
+        await lab.write("budget.advance", version=2, daily_segments=3)
+    elif limit == "principal":
+        await lab.write(
+            "policy.advance",
+            **lab.proposal(
+                version=3,
+                owner_generation=1,
+                channels=["sms"],
+                auto_sms=True,
+                daily_segments=3,
+                free_limit=0,
+            ),
+        )
+    else:
+        key = await lab.write(
+            "credential.create",
+            **lab.bound(),
+            credential_id=str(uuid4()),
+            scopes=["send", "query"],
+            ttl_seconds=900,
+            daily_cap=3,
+        )
+        assert key is not None
+        lab.key = key
+    with audit_principal_scope(), correlation_scope():
+        first, second = await fake.send(), await fake.send()
+    approver = lab.people[2]
+    a = (await review.list_orders(approver, number=first.order_no)).items[0]
+    b = (await review.list_orders(approver, number=second.order_no)).items[0]
+    assert a.sms_segments == b.sms_segments == 2
+    await refresh_leases(lab)
+    await act(lab, a, approver)
+    with audit_principal_scope(), correlation_scope():
+        assert await coordinator.handoff(lab.settings, a.order_no)
+    assert fake.admission.estimates == [2]
+    before = await quota(lab)
+    await refresh_leases(lab)
+    with pytest.raises(ApiError) as exc:
+        await act(lab, b, approver)
+    assert exc.value.status_code == 403
+    assert await quota(lab) == before and await work(lab) == (0, 1)
+    assert not await coordinator.handoff(lab.settings, b.order_no)
+    assert fake.admission.estimates == [2]
+    assert (await act(lab, b, lab.people[0], "cancel")).status == "cancelled"
+
+
+@pytest.mark.parametrize("rest", [False, True])
+async def test_expiry_keeps_running_when_approval_closes(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, rest: bool
+) -> None:
+    """关闭审批后旧草稿仍按数据库时间结案，不接受决策或新草稿。"""
+    await policy(lab)
+    item = await draft(lab, ttl=3)
+    before = await quota(lab)
+    lab.settings.notify_flags = {**disabled_flags(), "rest_v2": rest}
+    lab.settings.notify_approved_flags = frozenset({"rest_v2"} if rest else ())
+    with pytest.raises(ApiError) as exc:
+        await act(lab, item, lab.people[2])
+    assert exc.value.status_code == 403
+    assert await quota(lab) == before
+    await asyncio.sleep(3.05)
+
+    async def stop_after_round(seconds: float) -> None:
+        assert seconds == 5
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(review, "asyncio", SimpleNamespace(sleep=stop_after_round))
+    for _ in range(2):
+        with pytest.raises(asyncio.CancelledError):
+            await review.watch(lab.settings)
+        assert (await quota(lab))[-1] == (0, 0, 0, 1)
+        assert await work(lab) == (0, 0)
+    async with lab.db.connect() as db:
+        row = (
+            await db.execute(
+                text("""SELECT o.overall_status,o.terminal_at IS NOT NULL,v.status,
+                    v.quota_released,l.status FROM notify_order o
+                    JOIN notify_approval v USING(order_id) JOIN notify_leg l USING(order_id)
+                    WHERE o.order_no=:number"""),
+                {"number": item.order_no},
+            )
+        ).one()
+        assert tuple(row) == ("expired", True, "expired", True, "expired")
 
 
 @pytest.mark.parametrize("batch_size", [1, 8])

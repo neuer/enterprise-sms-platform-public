@@ -21,7 +21,7 @@ from app.core.auth.jwt import JwtClaims
 from app.core.auth.notify import denied, notify_pool
 from app.core.auth.principal_context import audit_principal_scope
 from app.core.errors import ApiError
-from app.notify.admission import require_active
+from app.notify.admission import checked_mode
 from app.notify.backlog import Demand, admit
 from app.notify.pressure import require_capacity
 from app.notify.results import aggregate
@@ -29,6 +29,7 @@ from app.services.notify import fallback
 from app.services.notify.config import Strict, Version
 from app.services.notify.contracts import OrderNumber
 from app.services.notify.orders import conflict, local_time, unavailable
+from app.services.notify.sms_material import remaining
 from app.settings import Settings
 
 type Group = Literal["pending", "closed", "all"]
@@ -106,6 +107,21 @@ _LEGS = text("""
 """)
 _DECISION = text("""
  SELECT notify_draft(:oid,:approval,:generation,:action,:actor)
+""")
+_SMS_TERMS = text("""
+ SELECT o.app_id,o.principal_id,o.quota_cost_expected AS cost,
+        least(p.principal_auto_sms_daily_segments,c.credential_daily_sms_cap) AS cap
+ FROM notify_leg l JOIN notify_order o USING(order_id)
+ JOIN app a ON a.id=o.app_id
+ JOIN notify_credential_policy p ON (p.app_id,p.policy_id,p.version)=
+       (o.app_id,o.policy_id,o.policy_version)
+ JOIN notify_credential c ON c.credential_id=o.credential_id
+ JOIN notify_app_template_grant g ON (g.app_id,g.channel,g.template_kind,g.template_id,g.version)=
+       (o.app_id,l.channel,l.template_kind,l.template_id,l.template_version)
+ JOIN sms_template t ON t.id=g.template_id JOIN sms_sign s ON s.id=g.sign_id
+ WHERE l.leg_id=:id AND l.channel='sms' AND t.dept=a.dept
+   AND t.vendor_state='approved' AND s.vendor_state='approved'
+ FOR SHARE OF t,s
 """)
 _DUE = text("""
  SELECT order_id,approval_id,generation,expires_at FROM notify_approval
@@ -237,20 +253,13 @@ async def _activate(db: AsyncConnection, row: RowMapping, settings: Settings) ->
         if leg["channel"] == "sms":
             if not settings.notify_flags["sms_bridge"]:
                 raise denied()
-            ok = await db.scalar(
-                text("""
-              SELECT EXISTS(SELECT FROM notify_leg l JOIN notify_order o USING(order_id)
-                JOIN notify_app_template_grant g ON (g.app_id,g.channel,g.template_kind,
-                     g.template_id,g.version)
-                     =(o.app_id,l.channel,l.template_kind,l.template_id,l.template_version)
-                JOIN sms_template t ON t.id=g.template_id JOIN sms_sign s ON s.id=g.sign_id
-               WHERE l.leg_id=:id AND t.vendor_state='approved' AND s.vendor_state='approved'
-               FOR SHARE OF t,s)
-            """),
-                {"id": leg["leg_id"]},
-            )
-            if not ok:
+            # notify_draft 已持有应用预算、策略和凭据锁。备用腿也需复核，
+            # 审批不抢占额度，实际桥接仍按当日余额原子预占。
+            terms = (await db.execute(_SMS_TERMS, {"id": leg["leg_id"]})).one_or_none()
+            if terms is None or terms.cost <= 0:
                 raise denied()
+            if terms.cost > await remaining(db, terms.app_id, terms.principal_id, terms.cap):
+                raise ApiError(403, "FORBIDDEN", "当前短信额度不足，通知仍待审批", None)
         elif leg["status"] == "ready":
             if not settings.notify_flags["channel"] or not settings.notify_flags["publisher"]:
                 raise denied()
@@ -393,11 +402,12 @@ async def expire(settings: Settings, cursor: ExpiryCursor | None = None) -> int:
 
 
 async def watch(settings: Settings) -> None:
+    """关闭入口只停止接单和人工决策，已存草稿仍需到期结案并释放占用。"""
     cursor = ExpiryCursor()
     while True:
         try:
-            await require_active(settings, "approval")
-            await expire(settings, cursor)
+            if await checked_mode(settings) != "v1_only":
+                await expire(settings, cursor)
         except (SQLAlchemyError, RuntimeError, TimeoutError, OSError) as err:
             _LOG.warning(
                 "notification approval scan deferred", extra={"error_type": type(err).__name__}
