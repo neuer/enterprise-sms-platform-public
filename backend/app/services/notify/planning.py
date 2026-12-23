@@ -120,6 +120,17 @@ def _channels(actor: Subject, config: Settings, notice: bool, verify: bool) -> l
     return result
 
 
+def plan_features_enabled(settings: Settings, app_id: int, mode: str, *, uses_inline: bool) -> bool:
+    """预览、受理和审批激活共用投递方式开关，已存草稿不能沿用旧开关。"""
+    if uses_inline and settings.notify_flags["inline"] is not True:
+        return False
+    if mode == "parallel":
+        return settings.notify_flags["parallel"] is True
+    if mode == "fallback":
+        return fallback.enabled(settings, app_id)
+    return mode == "single"
+
+
 def delivery_capabilities(actor: Subject, settings: Settings | None = None) -> NotifyCapabilities:
     """REST、工具目录和受理共用可达的通道、类别、车道与人数上限。"""
     config = settings or get_settings()
@@ -442,10 +453,12 @@ async def prepare(
         or paid
         and not auth.signature
         and not actor.auto_sms
-        or data.strategy.mode == "fallback"
-        and not fallback.enabled(config, actor.app.app_id)
-        or data.strategy.mode == "parallel"
-        and not config.notify_flags["parallel"]
+        or not plan_features_enabled(
+            config,
+            aid,
+            data.strategy.mode,
+            uses_inline=any(isinstance(data.part(c), NotifyInline) for c in channels),
+        )
     ):
         raise denied()
     pending = data.category == "notice" and (actor.host_required or len(refs) > actor.free_limit)
@@ -466,7 +479,6 @@ async def prepare(
                 or actor.kind != "standard_service"
                 or actor.host_required
                 or data.category != "notice"
-                or not config.notify_flags["inline"]
                 or actor.inline.get(c) is not True
             ):
                 raise denied()

@@ -25,10 +25,10 @@ from app.notify.admission import checked_mode
 from app.notify.backlog import Demand, admit
 from app.notify.pressure import require_capacity
 from app.notify.results import aggregate
-from app.services.notify import fallback
 from app.services.notify.config import Strict, Version
 from app.services.notify.contracts import OrderNumber
 from app.services.notify.orders import conflict, local_time, unavailable
+from app.services.notify.planning import plan_features_enabled
 from app.services.notify.sms_material import remaining
 from app.settings import Settings
 
@@ -245,9 +245,14 @@ async def list_orders(
 
 async def _activate(db: AsyncConnection, row: RowMapping, settings: Settings) -> None:
     """草稿已转 ready 但仍未提交，任何准入或预算失败会连同审批和工作全部撤销。"""
-    if row["strategy_mode"] == "fallback" and not fallback.enabled(settings, row["app_id"]):
-        raise denied()
     legs = (await db.execute(_LEGS, {"ids": [row["order_id"]]})).mappings().all()
+    if not plan_features_enabled(
+        settings,
+        row["app_id"],
+        row["strategy_mode"],
+        uses_inline=any(leg["template_id"] is None for leg in legs),
+    ):
+        raise ApiError(403, "FORBIDDEN", "当前投递方式已停用，通知仍待审批", None)
     entries = []
     for leg in legs:
         if leg["channel"] == "sms":

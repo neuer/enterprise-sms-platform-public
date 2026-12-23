@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 import pytest
 from sqlalchemy import text
@@ -285,6 +286,57 @@ async def test_inline_twenty_recipients_and_rejections(lab: Lab):
         )
 
 
+async def assert_paused(
+    lab: Lab, item: review.NotifyReviewItem, feature: Literal["inline", "parallel"]
+) -> None:
+    """核实开关关闭后仍是同一张待审单，无投递工作和已提交的决策审计。"""
+    reviewer = lab.people[2]
+    before = await quota(lab)
+    lab.settings.notify_flags[feature] = False
+    lab.settings.notify_approved_flags -= {feature}
+    await refresh_leases(lab)
+    with pytest.raises(ApiError) as denied:
+        await act(lab, item, reviewer)
+    assert denied.value.status_code == 403 and "投递方式已停用" in denied.value.message
+    assert await work(lab) == (0, 0) and await quota(lab) == before
+    assert (await review.list_orders(reviewer, number=item.order_no)).items == [item]
+
+
+@pytest.mark.parametrize("action", ["reject", "cancel"])
+async def test_inline_draft_rechecks_switch_but_allows_closure(
+    lab: Lab, action: Literal["reject", "cancel"]
+) -> None:
+    """停用受限正文不得激活已有草稿，仍可驳回或取消并释放占用。"""
+    switches(lab)
+    await lab.write(
+        "policy.advance",
+        **lab.proposal(
+            version=2,
+            owner_generation=1,
+            channels=["wecom_app"],
+            free_limit=0,
+            inline={"wecom_app": True},
+        ),
+    )
+    request = NotifySend.model_validate(
+        payload(
+            content_spec={"kind": "inline_ast", "subject": "告警", "inline_markdown": "检查状态"}
+        )
+    )
+    await refresh_leases(lab)
+    with audit_principal_scope(), correlation_scope():
+        receipt = await orders.send(await lab.auth(), request, settings=lab.settings)
+    reviewer = lab.people[2]
+    item = (await review.list_orders(reviewer, number=receipt.order_no)).items[0]
+    assert item.can_decide and item.legs[0].template_id is None
+    await assert_paused(lab, item, "inline")
+    actor = lab.people[0] if action == "cancel" else reviewer
+    closed = await act(lab, item, actor, action)
+    assert closed.approval_status == ("cancelled" if action == "cancel" else "rejected")
+    assert await work(lab) == (0, 1)
+    assert all(row[:3] == (0, 0, 0) for row in await quota(lab))
+
+
 async def test_mixed_rechecks_both_templates_and_admits_one_sms(lab: Lab, monkeypatch):
     fake = await sms_lab(lab, monkeypatch, category="notice", free=0)
     switches(lab)
@@ -344,6 +396,9 @@ async def test_mixed_rechecks_both_templates_and_admits_one_sms(lab: Lab, monkey
     assert await work(lab) == (0, 0) and await quota(lab) == before
     assert (await review.list_orders(approver, number=receipt.order_no)).items == [draft]
     await lab.write("budget.advance", version=3, daily_segments=draft.sms_segments)
+    # 余额恢复也不能绕过已关闭的并行开关，恢复后仍应能批准原计划。
+    await assert_paused(lab, draft, "parallel")
+    switches(lab)
     await refresh_leases(lab)
     approved = await act(lab, draft, approver)
     assert [leg.status for leg in approved.legs] == ["ready", "ready"]
