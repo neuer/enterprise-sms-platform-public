@@ -10,7 +10,9 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.core.audit import AuditEvent
 from app.core.auth.jwt import JwtClaims
 from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
@@ -166,9 +168,13 @@ async def test_return_without_work(lab: Lab, action: Literal["reject", "cancel",
     await policy(lab)
     item = await draft(lab, 2 if action == "expire" else 1800)
     if action == "expire":
+        before = await quota(lab)
         await asyncio.sleep(2.05)
-        with pytest.raises(ApiError):
-            await act(lab, item, lab.people[2])
+        for op, actor in (("approve", 2), ("reject", 2), ("cancel", 0)):
+            with pytest.raises(ApiError) as exc:
+                await act(lab, item, lab.people[actor], op)
+            assert (exc.value.status_code, exc.value.code) == (409, "STATE_CONFLICT")
+        assert await quota(lab) == before and await work(lab) == (0, 0)
         await review.expire(lab.settings)
         assert await review.expire(lab.settings) == 0
     else:
@@ -183,6 +189,38 @@ async def test_return_without_work(lab: Lab, action: Literal["reject", "cancel",
     )
     assert await work(lab) == (0, int(action != "expire"))
     assert (await quota(lab))[-1] == (0, 0, 0, 1)
+
+
+async def test_cancel_crossing_deadline_rolls_back_decision_and_audit(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """初查时尚有效，写入审计后跨过期限，不能抢先把过期单标成取消。"""
+    await policy(lab)
+    item = await draft(lab, ttl=5)
+    before = await quota(lab)
+    deadline = datetime.fromisoformat(item.expires_at)
+    insert = review.insert_audit
+    crossed = False
+
+    async def wait_after_audit(db: AsyncConnection, event: AuditEvent) -> None:
+        nonlocal crossed
+        await insert(db, event)
+        now = await db.scalar(text("SELECT clock_timestamp()"))
+        await asyncio.sleep(max(0.0, (deadline - now).total_seconds()) + 0.05)
+        crossed = await db.scalar(text("SELECT clock_timestamp()")) >= deadline
+
+    monkeypatch.setattr(review, "insert_audit", wait_after_audit)
+    with pytest.raises(ApiError) as exc:
+        await act(lab, item, lab.people[0], "cancel")
+    assert crossed and (exc.value.status_code, exc.value.code) == (409, "STATE_CONFLICT")
+    assert await quota(lab) == before and await work(lab) == (0, 0)
+    pending = (await review.list_orders(lab.people[0], "pending", item.order_no)).items[0]
+    assert not pending.can_cancel and pending.legs[0].status == "blocked_approval"
+    await review.expire(lab.settings)
+    assert await review.expire(lab.settings) == 0
+    done = (await review.list_orders(lab.people[0], "closed", item.order_no)).items[0]
+    assert done.status == done.approval_status == done.legs[0].status == "expired"
+    assert (await quota(lab))[-1] == (0, 0, 0, 1) and await work(lab) == (0, 0)
 
 
 @pytest.mark.parametrize("change", ["actor", "revoke", "handover", "capacity"])

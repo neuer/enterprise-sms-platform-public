@@ -69,6 +69,9 @@ export function useNotifyOrders() {
     const item = rows.value[0]
     const status = matchesPlan(checking.value, item) ? item.approval_status : null
     if (status === "pending") {
+      if (item && !item.can_decide && !item.can_cancel && Date.parse(item.expires_at) <= now.value) {
+        return { type: "warning", text: "通知有效期已到，正在等待结案。请刷新核对最终状态。" }
+      }
       return { type: "warning", text: "原单仍待审批，提交结果尚未确认。请先刷新核对，避免重复操作。" }
     }
     if (status && ["approved", "rejected", "expired", "cancelled"].includes(status)) {
@@ -193,6 +196,7 @@ export function useNotifyOrders() {
       const confirmed = await confirmAuditedAction({
         title: titles[action],
         confirmText: titles[action],
+        cancelText: action === "cancel" ? "返回详情" : "取消",
         isCurrent: fresh,
         body: `通知单 ${row.order_no}。${consequence}`,
         auditNote: "本次决策、操作人和通知单号将写入审计日志。",

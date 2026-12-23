@@ -306,6 +306,7 @@ async def decide(
                     raise ApiError(404, "NOT_FOUND", "未找到通知订单", None)
                 if (
                     row["status"] != "pending"
+                    or row["now_ts"] >= row["expires_at"]
                     or row["generation"] != change.expected_generation
                     or row["plan_digest"] != change.expected_plan_digest
                 ):
@@ -344,6 +345,10 @@ async def decide(
                 if action == "approved":
                     await _activate(db, row, settings)
                 final = (await db.execute(_ROWS, params)).mappings().one()
+                # 取消在等待行锁时也可能跨过截止时间。以库内实际决策时刻为准，
+                # 迟到则连同审计和占用变更一起回滚，留给到期巡检结案。
+                if final["decided_at"] is None or final["decided_at"] >= final["expires_at"]:
+                    raise conflict()
                 legs = (await db.execute(_LEGS, {"ids": [row["order_id"]]})).mappings().all()
                 return _summary(final, list(legs), user)
     except DBAPIError as err:

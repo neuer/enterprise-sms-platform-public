@@ -145,6 +145,26 @@ describe("通知追踪和审批", () => {
     expect(vm.decisionNotice.value?.type).toBe("warning")
     expect(api.decideNotifyOrder).toHaveBeenCalledTimes(1)
   })
+  it("截止后决策冲突只读复查，区分等待结案和已经过期", async () => {
+    api.decideNotifyOrder.mockRejectedValueOnce(new ApiRequestError(409, "STATE_CONFLICT", "通知请求冲突"))
+    const ended = item({ expires_at: new Date(0).toISOString(), can_decide: false })
+    api.getNotifyOrders.mockResolvedValueOnce({ items: [ended], total: 1 })
+    await vm.decide("reject")
+    await nextTick()
+    expect(vm.decisionNotice.value?.type).toBe("warning")
+    expect(vm.decisionNotice.value?.text).toContain("等待结案")
+    expect(api.getNotifyOrders).toHaveBeenLastCalledWith("all", ended.order_no, 1, expect.any(AbortSignal))
+    vm.open(vm.rows.value[0]!)
+    await vm.decide("reject")
+    api.getNotifyOrders.mockResolvedValueOnce({
+      items: [{ ...ended, status: "expired", approval_status: "expired" }],
+      total: 1,
+    })
+    await vm.load(true)
+    expect(vm.decisionNotice.value?.text).toContain("已过期")
+    expect(vm.decisionNotice.value?.type).toBe("info")
+    expect(api.decideNotifyOrder).toHaveBeenCalledTimes(1)
+  })
   it("复核读数不属于原计划时标明未确认，清理会话后不再保留提示", async () => {
     api.decideNotifyOrder.mockRejectedValueOnce(new TypeError("Failed to fetch"))
     api.getNotifyOrders.mockResolvedValueOnce({
@@ -350,7 +370,11 @@ describe("通知追踪和审批", () => {
     vm.open(item({ can_decide: false, can_cancel: true, excluded_self: true }))
     confirm.confirmAuditedAction.mockResolvedValueOnce(false)
     await vm.decide("cancel")
+    expect(confirm.confirmAuditedAction).toHaveBeenCalledWith(
+      expect.objectContaining({ confirmText: "取消通知", cancelText: "返回详情" }),
+    )
     expect(api.decideNotifyOrder).not.toHaveBeenCalled()
+    expect(vm.drawer.value).toBe(true)
     await vm.decide("cancel")
     expect(api.decideNotifyOrder).toHaveBeenCalledWith(item().order_no, expect.objectContaining({ action: "cancel" }))
   })
