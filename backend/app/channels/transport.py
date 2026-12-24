@@ -280,8 +280,15 @@ async def webhook(
 def mail_tls_context() -> ssl.SSLContext:
     """沿用系统信任链。最低版本为 TLS 1.2，保留系统更严格的版本限制。"""
     context = ssl.create_default_context()
-    if context.minimum_version < ssl.TLSVersion.TLSv1_2:
+    if context.minimum_version <= ssl.TLSVersion.TLSv1_2:
         context.minimum_version = ssl.TLSVersion.TLSv1_2
+    elif context.minimum_version == ssl.TLSVersion.TLSv1_3:
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+    else:
+        raise PolicyError()
+    maximum = context.maximum_version
+    if maximum != ssl.TLSVersion.MAXIMUM_SUPPORTED and maximum < context.minimum_version:
+        raise PolicyError()
     return context
 
 

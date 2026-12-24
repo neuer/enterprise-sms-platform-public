@@ -118,6 +118,7 @@ def test_reply_size_and_codes():
     ("initial", "expected"),
     [
         (ssl.TLSVersion.MINIMUM_SUPPORTED, ssl.TLSVersion.TLSv1_2),
+        (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_2),
         (ssl.TLSVersion.TLSv1_3, ssl.TLSVersion.TLSv1_3),
     ],
 )
@@ -130,12 +131,23 @@ def test_mail_tls_floor_keeps_stricter_defaults(monkeypatch, initial, expected):
     assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
 
 
-@pytest.mark.parametrize("mode", ["ok", "name", "ca", "insecure", "legacy", "drop"])
+def test_mail_tls_refuses_conflicting_limits(monkeypatch):
+    client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client.minimum_version = ssl.TLSVersion.TLSv1_3
+    client.maximum_version = ssl.TLSVersion.TLSv1_2
+    monkeypatch.setattr(ssl, "create_default_context", lambda: client)
+    with pytest.raises(PolicyError):
+        mail_tls_context()
+
+
+@pytest.mark.parametrize("mode", ["ok", "floor", "name", "ca", "insecure", "legacy", "drop"])
 def test_tls_socketpair_no_plaintext_fallback(tmp_path: Path, mode: str):
     ca, cert, key, *_ = _write_test_certificate_chain(tmp_path)
     server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     server.load_cert_chain(cert, key)
     client = mail_tls_context()
+    if mode == "floor":
+        server.maximum_version = client.minimum_version
     if mode != "ca":
         client.load_verify_locations(cafile=str(ca))
     if mode == "insecure":
@@ -146,6 +158,7 @@ def test_tls_socketpair_no_plaintext_fallback(tmp_path: Path, mode: str):
     left, right = socket.socketpair()
     observed = []
     errors = []
+    handshake_expected = mode in ("ok", "floor", "drop")
 
     def serve():
         try:
@@ -173,7 +186,7 @@ def test_tls_socketpair_no_plaintext_fallback(tmp_path: Path, mode: str):
                     if mode != "drop":
                         sock.sendall(b"250 accepted\r\n")
         except OSError:
-            if mode in ("ok", "drop"):
+            if handshake_expected:
                 errors.append("server failure")
         except AssertionError:
             errors.append("protocol")
@@ -182,8 +195,16 @@ def test_tls_socketpair_no_plaintext_fallback(tmp_path: Path, mode: str):
     thread = Thread(target=serve, daemon=True)
     thread.start()
     try:
-        if mode in ("ok", "drop"):
+        if handshake_expected:
             tls = clock.secure(left, client, hostname)
+            if mode == "floor":
+                assert (
+                    tls.version()
+                    == {
+                        ssl.TLSVersion.TLSv1_2: "TLSv1.2",
+                        ssl.TLSVersion.TLSv1_3: "TLSv1.3",
+                    }[client.minimum_version]
+                )
             if mode == "drop":
                 with pytest.raises((Unconfirmed, OSError)):
                     smtp.transaction(tls, clock, RELAY, TO, "单个地址")
@@ -197,9 +218,7 @@ def test_tls_socketpair_no_plaintext_fallback(tmp_path: Path, mode: str):
         thread.join(5)
     assert not thread.is_alive() and not errors
     assert observed == (
-        ["handshake", "EHLO", "AUTH", "MAIL", "RCPT", "DATA", "end"]
-        if mode in ("ok", "drop")
-        else []
+        ["handshake", "EHLO", "AUTH", "MAIL", "RCPT", "DATA", "end"] if handshake_expected else []
     )
 
 
