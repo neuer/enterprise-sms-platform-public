@@ -12,11 +12,13 @@ from time import monotonic
 from types import TracebackType
 from typing import TYPE_CHECKING, Literal, Protocol, cast, overload
 
+from asyncpg import exceptions as pg  # type: ignore[import-untyped]
 from redis.asyncio import Redis
 from redis.asyncio.client import Pipeline
 from redis.asyncio.lock import Lock as RedisLock
 from sqlalchemy import event, text
 from sqlalchemy.engine import URL, Connection
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as SqlAlchemyTimeoutError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.pool import Pool
@@ -29,11 +31,13 @@ from app.core.audit_context import (
 from app.core.auth.principal_context import current_audit_principal
 from app.core.correlation import current_correlation_id
 from app.core.redis_eval import RedisArg, RedisEval
+from app.request_connections import borrow
 
 if TYPE_CHECKING:
     from app.settings import Settings
 
 DatabaseUrl = str | URL
+ASYNCPG_ERRORS = (pg.PostgresError, pg.InterfaceError, pg.InternalClientError)
 DATABASE_COMPONENTS = ("api", "worker", "beat", "metrics", "background")
 LOGGER = logging.getLogger(__name__)
 
@@ -58,6 +62,13 @@ class DatabasePoolBudget:
         if not 100 <= self.statement_timeout_ms <= 120_000:
             raise ValueError("database statement timeout is outside the safe range")
 
+
+# v2 两个身份绝不共用同一 PostgreSQL 会话。每进程常驻 1 + 1，受理最多多借 1。
+_NOTIFY_POOLS = {
+    "notify-channel": DatabasePoolBudget(1, 0, 1.5, 1.5, 3000),
+    "notify-auth": DatabasePoolBudget(1, 0, 1.5, 1.5, 3000),
+    "notify-accept": DatabasePoolBudget(1, 1, 1.5, 1.5, 5000),
+}
 
 DEFAULT_BUDGETS = {
     "api": DatabasePoolBudget(8, 2, 3.0, 3.0, 15_000),
@@ -111,6 +122,12 @@ class _MeasuredConnectionContext(AbstractAsyncContextManager[AsyncConnection]):
         except (SqlAlchemyTimeoutError, TimeoutError):
             _record_acquisition(self.component, monotonic() - started, timed_out=True)
             raise
+        except ASYNCPG_ERRORS:
+            # asyncpg 建连失败时尚无 SQLAlchemy 连接来转换异常。只处理通知池的借用阶段，
+            # 不重试事务，也不改变原短信连接池及业务 SQL 的错误语义。
+            if self.component not in _NOTIFY_POOLS:
+                raise
+            raise SQLAlchemyError("notification database connection unavailable") from None
         _record_acquisition(self.component, monotonic() - started, timed_out=False)
         return value
 
@@ -133,14 +150,20 @@ class ManagedAsyncEngine:
     def pool(self) -> Pool:
         return self._engine.pool
 
-    def connect(self) -> _MeasuredConnectionContext:
-        return _MeasuredConnectionContext(
-            self._engine.connect(),
-            self.component,
-        )
+    @property
+    def accept_role(self)->bool:
+        return self._engine.url.username=="sms_accept"
 
-    def begin(self) -> _MeasuredConnectionContext:
-        return _MeasuredConnectionContext(self._engine.begin(), self.component)
+    def checkout(self,write:bool)->_MeasuredConnectionContext:
+        """每次实际新借连接均使用既有预检、资源预算和获取计量。"""
+        return _MeasuredConnectionContext(
+            self._engine.begin() if write else self._engine.connect(), self.component)
+
+    def connect(self)->AbstractAsyncContextManager[AsyncConnection]:
+        return borrow(self,False)
+
+    def begin(self)->AbstractAsyncContextManager[AsyncConnection]:
+        return borrow(self,True)
 
     async def close(self) -> None:
         await self._engine.dispose()
@@ -437,13 +460,13 @@ def database_engine(
     """按组件与 DSN 复用有界池；同一进程绝不按请求重复创建 engine。"""
 
     selected = (component or _RUNTIME_COMPONENT).strip().casefold()
-    if selected not in DATABASE_COMPONENTS:
+    if selected not in DATABASE_COMPONENTS and selected not in _NOTIFY_POOLS:
         raise ValueError("invalid database component")
     key = (selected, database_url)
     with _RESOURCE_LOCK:
         managed = _DATABASE_ENGINES.get(key)
         if managed is None:
-            budget = _BUDGETS[selected]
+            budget = _NOTIFY_POOLS.get(selected) or _BUDGETS[selected]
             engine = create_async_engine(
                 database_url,
                 hide_parameters=True,

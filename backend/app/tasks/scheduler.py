@@ -14,6 +14,7 @@ from app.core.runtime_resources import (
     configure_runtime_resources,
     database_engine,
 )
+from app.notify.release import HEAD_QUERY, NEW, unique_revision
 from app.settings import get_settings
 
 STARTUP_SCHEDULE_ENV = "SMS_BEAT_SCHEDULE_JSON"
@@ -174,7 +175,22 @@ def apply_job_interval_overrides(schedule: BeatSchedule) -> None:
 async def load_and_apply_job_intervals() -> None:
     """API 启动时读取一次；运行期间不热更。"""
 
-    apply_job_interval_overrides(await load_beat_schedule())
+    schedule = await load_beat_schedule()
+    apply_job_interval_overrides(schedule)
+    await _configure_maintenance(schedule)
+
+
+async def _configure_maintenance(schedule: BeatSchedule) -> None:
+    """0003 无通知查询或监控。新版本复用本地超时扫描间隔，在启动快照内固定。"""
+    engine = database_engine(get_settings().database_url)
+    async with engine.connect() as connection:
+        row = (await connection.execute(text(HEAD_QUERY))).one()
+    if unique_revision(row.cnt, row.rev) != NEW:
+        JOB_SPECS.pop("notify_maintenance", None)
+        return
+    from app.tasks.notify_maintenance import configure
+
+    configure(schedule["expire-report-timeouts"]["schedule"])
 
 
 async def load_beat_schedule() -> BeatSchedule:
@@ -226,7 +242,9 @@ def load_startup_schedule() -> BeatSchedule:
     async def load_and_close() -> BeatSchedule:
         configure_runtime_resources(get_settings(), component="beat")
         try:
-            return await load_beat_schedule()
+            snapshot = await load_beat_schedule()
+            await _configure_maintenance(snapshot)
+            return snapshot
         finally:
             await close_runtime_resources()
 

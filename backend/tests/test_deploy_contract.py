@@ -210,7 +210,16 @@ def test_root_build_context_excludes_credentials_and_local_artifacts() -> None:
 def test_runtime_services_never_mount_owner_password() -> None:
     compose = load_compose()
     services = compose["services"]
-    runtime_roles = ("auth", "accept", "send", "callback", "export", "scheduler", "metrics")
+    runtime_roles = (
+        "auth",
+        "accept",
+        "send",
+        "callback",
+        "export",
+        "scheduler",
+        "metrics",
+        "channel",
+    )
 
     assert services["postgres"]["secrets"] == [
         {"source": "postgres_db_owner_password", "target": "db_owner_password"}
@@ -243,6 +252,7 @@ def test_runtime_services_never_mount_owner_password() -> None:
         "worker-report": "send",
         "worker-bulk": "send",
         "worker-callback": "callback",
+        "worker-channel": "channel",
         "outbox-dispatcher": "scheduler",
         "beat": "scheduler",
     }
@@ -291,7 +301,15 @@ def test_backend_services_mount_only_role_required_secrets() -> None:
         return {item["target"] for item in services[service_name]["secrets"]}
 
     assert "secrets" not in compose["x-backend"]
+    assert targets("channel-loader") == {"redis_control_password"}
+    assert targets("worker-channel") == {
+        "db_channel_password","redis_control_password","redis_broker_password",
+        "channel_endpoint_private_key","channel_smtp_credentials","channel_wecom_credentials",
+    }
     assert targets("api") == {
+        "host_intent_verify_pubkeys","api_host_ingress_private_key",
+        "channel_endpoint_public_key","notify_credential_pepper","notify_plan_binding_key",
+        "notify_cursor_key",
         "data_aes_key",
         "data_hmac_key",
         "api_key_pepper_key",
@@ -420,8 +438,16 @@ def test_nginx_serves_spa_and_proxies_api() -> None:
     assert "proxy_read_timeout 3s;" in health_block
     assert "location /api/" in config
     assert "/api/v1/web/messages/import" not in config
-    assert config.count("proxy_pass http://api:8000;") == 2
-    assert "proxy_pass http://api:8000/;" not in config
+    loopback, public = config.split("listen 8080;", 1)
+    assert "listen 127.0.0.1:18081;" in loopback
+    assert "X-Sms-Route $upstream_addr;" in loopback
+    assert "X-Sms-Route" not in public
+    assert loopback.count("proxy_pass http://sms_active;") == 1
+    assert public.count("proxy_pass http://sms_active;") == 4
+    assert "proxy_pass http://sms_active/;" not in config
+    assert "proxy_pass http://sms_active;" in health_block
+    assert read_repo_text("deploy/runtime-upstreams/active-api.conf") == "server api:8000;\n"
+    assert "proxy_pass http://api:8000" not in config
 
 
 def test_nginx_bounds_pre_authentication_body_storage() -> None:
@@ -620,6 +646,8 @@ def test_production_restart_overlay_disables_daemon_restart_for_every_runtime_se
         "worker-report",
         "worker-bulk",
         "worker-callback",
+        "worker-channel",
+        "channel-loader",
         "outbox-dispatcher",
         "beat",
         "web",

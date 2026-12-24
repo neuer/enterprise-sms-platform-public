@@ -47,6 +47,8 @@ PREPRODUCTION_MARKER_CONTENT = "preproduction-restore-host-v1\n"
 CLEANUP_TIMEOUT_SECONDS = 30.0
 CRYPTO_PROBE_AUDIT_KEYS = 4
 CRYPTO_PROBE_COLUMNS = 15
+NOTIFY_PROBE_COLUMNS = 19
+NOTIFY_HEAD = "0004_qingluan_v2_foundation"
 
 
 class CommandFailure(RuntimeError):
@@ -422,6 +424,36 @@ class RestoreResult:
     crypto_probe_receipts: dict[str, object]
 
 
+def notification_receipt(raw: str, db: str, digest: str) -> dict[str, object]:
+    """仅接纳与恢复库及快照对应的合成探针结果，不能把缺清单当作零行。"""
+    def parse_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        items = dict(pairs)
+        if len(items) != len(pairs):
+            raise ValueError("duplicate verification field")
+        return items
+
+    result = json.loads(raw, object_pairs_hook=parse_fields)
+    if (
+        not isinstance(result, dict)
+        or set(result) != {
+            "database", "snapshot_sha256", "inventory", "erased", "absent",
+            "roles", "owners", "private_open", "public_denied",
+        }
+        or result["database"] != validate_drill_database(db)
+        or not re.fullmatch(r"[a-f0-9]{64}", digest)
+        or result["snapshot_sha256"] != digest
+        or any(
+            type(result[k]) is not int or result[k] < 0
+            for k in ("inventory", "erased", "absent", "roles", "owners")
+        )
+        or result["inventory"] < result["erased"] + result["absent"]
+        or (result["roles"], result["owners"]) != (8, 3)
+        or result["private_open"] is not True or result["public_denied"] is not True
+    ):
+        raise RestoreCommandFailure("isolated notification recovery not verified")
+    return result
+
+
 class RestoreService:
     """单机隔离恢复演练服务。"""
 
@@ -431,13 +463,14 @@ class RestoreService:
     def _compose_cmd(self, *args: str) -> list[str]:
         return [str(self.config.platform_root / "deploy" / "sms-compose"), *args]
 
-    def _parse_probe_receipt(self, raw: str) -> dict[str, object]:
+    def _parse_probe_receipt(self, raw: str, *, notify: bool = False) -> dict[str, object]:
         data = json.loads(raw)
         if not isinstance(data, dict):
             raise ValueError("crypto probe receipt must be a JSON object")
         counts, status = data.get("counts"), data.get("status")
-        if not isinstance(counts, dict) or counts.get("encrypted_columns") != CRYPTO_PROBE_COLUMNS:
-            raise ValueError("crypto probe encrypted_columns must equal 15")
+        expected = NOTIFY_PROBE_COLUMNS if notify else CRYPTO_PROBE_COLUMNS
+        if not isinstance(counts, dict) or counts.get("encrypted_columns") != expected:
+            raise ValueError(f"crypto probe encrypted_columns must equal {expected}")
         if counts.get("audit_context_keys") != CRYPTO_PROBE_AUDIT_KEYS:
             raise ValueError("crypto probe audit_context_keys must equal 4")
         if status not in {"performed", "not_applicable_empty"}:
@@ -488,7 +521,7 @@ class RestoreService:
             "'sms_export','sms_scheduler','sms_metrics']"
         )
         audit_sql = (
-            "SELECT version_num FROM alembic_version LIMIT 1;"
+            "SELECT version_num FROM alembic_version;"
             "SELECT COUNT(*) FROM sms_batch;SELECT COUNT(*) FROM sms_message;"
             "SELECT COUNT(*) FROM audit_log;"
             f"SELECT (BOOL_OR(has_table_privilege(r, 'audit_log', p))"
@@ -516,24 +549,23 @@ class RestoreService:
                 cfg.snapshot_path, dec_args, pg_restore_args, timeout_seconds=remaining()
             )
             identity = manifest.get("release")
-            if isinstance(identity, dict):
-                revision = self.runner.run(
-                    self._compose_cmd(
-                        "db-lifecycle", "psql-admin", drill_db,
-                        "SELECT version_num FROM public.alembic_version;",
-                    ), timeout_seconds=remaining(),
-                )
-                if revision.strip() != identity["schema_revision"]:
-                    raise RestoreCommandFailure("restored revision differs from release")
+            revision = self.runner.run(
+                self._compose_cmd(
+                    "db-lifecycle", "psql-admin", drill_db,
+                    "SELECT version_num FROM public.alembic_version;",
+                ), timeout_seconds=remaining(),
+            ).strip()
+            if not re.fullmatch(r"[a-zA-Z0-9_]{1,64}",revision):
+                raise RestoreCommandFailure("restored revision missing or ambiguous")
+            if isinstance(identity,dict) and revision != identity["schema_revision"]:
+                raise RestoreCommandFailure("restored revision differs from release")
             probe_cmd = self._compose_cmd("db-lifecycle", "drill-crypto-probe", drill_db)
             pre_raw = self.runner.run(probe_cmd, timeout_seconds=remaining())
-            pre_receipt = self._parse_probe_receipt(pre_raw)
+            pre_receipt = self._parse_probe_receipt(pre_raw, notify=revision==NOTIFY_HEAD)
             self.runner.run(
                 self._compose_cmd("db-lifecycle", "drill-migrate", drill_db),
                 timeout_seconds=remaining(),
             )
-            post_raw = self.runner.run(probe_cmd, timeout_seconds=remaining())
-            post_receipt = self._parse_probe_receipt(post_raw)
             sql_out = self.runner.run(
                 self._compose_cmd("db-lifecycle", "psql-admin", drill_db, audit_sql),
                 timeout_seconds=remaining(),
@@ -541,6 +573,17 @@ class RestoreService:
             lines = [ln.strip() for ln in sql_out.splitlines() if ln.strip()]
             if len(lines) != 5 or lines[4] != "f":
                 raise RestoreCommandFailure("post-restore schema or audit_log privilege failed")
+            extra_checks: dict[str, object] = {}
+            if lines[0] == "0004_qingluan_v2_foundation":
+                raw = self.runner.run(
+                    self._compose_cmd("db-lifecycle", "drill-notify", drill_db, db_sha),
+                    timeout_seconds=remaining(),
+                )
+                extra_checks["notification"] = notification_receipt(raw, drill_db, db_sha)
+            elif revision == NOTIFY_HEAD:
+                raise RestoreCommandFailure("notification revision changed during restore")
+            post_raw = self.runner.run(probe_cmd, timeout_seconds=remaining())
+            post_receipt = self._parse_probe_receipt(post_raw, notify=lines[0]==NOTIFY_HEAD)
             if (elapsed := round(time.monotonic() - started, 3)) > cfg.max_restore_seconds:
                 raise DeadlineExceeded("restore drill exceeded max_restore_seconds")
             counts = {
@@ -559,6 +602,7 @@ class RestoreService:
                 elapsed,
                 counts,
                 {
+                    **extra_checks,
                     "audit_append_only": True,
                     "historical_ciphertext_validation": pre_receipt["status"],
                     "runtime_roles_least_privilege": True,

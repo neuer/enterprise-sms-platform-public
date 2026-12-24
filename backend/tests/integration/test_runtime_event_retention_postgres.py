@@ -47,7 +47,7 @@ ROLES = (
     "sms_metrics",
 )
 BASELINE_REVISION = "0001_schema_v16"
-HEAD_REVISION = "0003_retire_import_test_market"
+HEAD_REVISION = "0004_qingluan_v2_foundation"
 BACKEND = Path(__file__).resolve().parents[2]
 
 
@@ -704,15 +704,19 @@ async def test_real_alembic_baseline_creates_runtime_tables_and_rejects_downgrad
                 "lease_rows": (
                     await connection.execute(text("SELECT count(*) FROM worker_lease_event"))
                 ).scalar_one(),
+                "d132_steps": (await connection.execute(text(
+                    "SELECT * FROM notify_migration_substeps ORDER BY step_no"
+                ))).all(),
                 "lease_totals": await lease_totals(connection),
                 "failure_totals": await failure_totals(connection),
             }
 
     before = await snapshot()
     assert before["version"] == HEAD_REVISION
+    assert len(before["d132_steps"]) == 51
     assert before["lease_rows"] == 2
     assert before["failure_totals"] == {("finalize", "db_deadlock"): 2}
-    with pytest.raises(RuntimeError, match="baseline downgrade is intentionally disabled"):
+    with pytest.raises(RuntimeError, match="D132 downgrade forbidden"):
         await asyncio.to_thread(command.downgrade, config, "base")
     assert await snapshot() == before
 

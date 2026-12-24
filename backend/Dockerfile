@@ -52,6 +52,9 @@ WORKDIR /app
 
 COPY --from=builder /app/.venv ./.venv
 
+# 多进程预热时避免各子进程重复编译依赖。运行时保持只读，不向应用目录写入。
+RUN python -m compileall -q -j 1 /app/.venv/lib/python3.12/site-packages
+
 COPY backend/app ./app
 COPY backend/alembic.ini ./alembic.ini
 COPY backend/migrations ./migrations
@@ -62,7 +65,8 @@ COPY VERSION ./VERSION
 # The release build context is materialized with private directory modes.  The
 # runtime user still needs to traverse the application package and migration
 # trees, so normalize only those copied runtime trees before dropping root.
-RUN find /app/app /app/migrations /app/scripts_support \
+RUN python -m compileall -q -j 1 /app/app /app/migrations /app/scripts_support \
+    && find /app/app /app/migrations /app/scripts_support \
       -type d -exec chmod 0755 {} + \
     && find /app/app /app/migrations /app/scripts_support \
       -type f -exec chmod 0644 {} +

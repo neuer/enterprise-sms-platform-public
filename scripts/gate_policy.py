@@ -23,6 +23,9 @@ UNIT_COSTLY_NODES = frozenset({
 POSTGRES_COSTLY_MODULES = frozenset({"tests/integration/test_idempotency_claim_lease_postgres.py"})
 FRONTEND_CONTRACT_TESTS = ("tests/test_frontend_contract.py",)
 GATE_CONTRACT_TESTS = (
+    "tests/test_notify_compat.py",
+    "tests/test_notify_gates.py",
+    "tests/test_notify_foundation.py",
     *FRONTEND_CONTRACT_TESTS,
     "tests/test_ci_workflows.py",
     "tests/test_ci_change_classifier.py",

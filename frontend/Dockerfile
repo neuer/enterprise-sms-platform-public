@@ -30,6 +30,7 @@ LABEL org.opencontainers.image.version="${APP_VERSION}" \
 COPY --from=build /app/dist /usr/share/nginx/html
 COPY deploy/nginx-security-headers.conf /etc/nginx/browser-security-headers.conf
 COPY deploy/nginx.conf /etc/nginx/nginx.conf
+COPY deploy/runtime-upstreams/active-api.conf /etc/nginx/runtime-upstreams/active-api.conf
 COPY deploy/trusted-proxies.conf /etc/nginx/trusted-proxies.conf
 
 EXPOSE 8080

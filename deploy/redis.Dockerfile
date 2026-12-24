@@ -15,6 +15,8 @@ LABEL org.opencontainers.image.version="${APP_VERSION}" \
 COPY --chmod=0555 deploy/redis-domain-entrypoint.sh /usr/local/bin/redis-domain-entrypoint
 COPY --chmod=0555 deploy/redis-domain-healthcheck.sh /usr/local/bin/redis-domain-healthcheck
 
+COPY --chmod=0555 deploy/redis-acl-apply.sh /usr/local/bin/redis-acl-apply
+
 USER 999:1000
 ENTRYPOINT ["redis-domain-entrypoint"]
 CMD ["broker"]

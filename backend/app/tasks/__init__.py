@@ -24,6 +24,7 @@ from kombu.exceptions import (  # type: ignore[import-untyped]
 from redis.exceptions import RedisError
 from sqlalchemy.exc import OperationalError as DatabaseOperationalError
 
+from app.channels.reference import QUEUE as CHANNEL_QUEUE
 from app.core.bounded_executor import close_bounded_executor
 from app.core.broker_authorization import WORKER_QUEUES, BrokerTask, broker_transport_options
 from app.core.correlation import (
@@ -41,7 +42,7 @@ from app.core.worker_runtime import close_worker_runtime, start_worker_runtime
 from app.settings import get_settings
 
 settings = get_settings()
-TASK_MODULES = (
+TASK_MODULES: tuple[str, ...] = (
     "app.tasks.send",
     "app.tasks.poll_report",
     "app.tasks.expire_report_timeouts",
@@ -64,12 +65,22 @@ TASK_MODULES = (
     "app.tasks.usage_projection",
     "app.tasks.worker_probe",
 )
+if (
+    settings.sms_component == "worker"
+    and settings.redis_broker_role == "callback"
+    and settings.notify_flags["callback_v2"]
+):
+    TASK_MODULES += ("app.tasks.notify",)
 broker_url = (
     settings.redis_broker_url
     if settings.sms_component in {"worker", "beat", "background"}
     else None
 )
 redis_ssl_options = settings.redis_tls_options if broker_url is not None else None
+# 通道消费者另起专用应用，不加载既有任务、探针与信号处理器。只有派发器声明新生产队列。
+publisher_queues = tuple(WORKER_QUEUES.values())
+if settings.sms_component == "background" and settings.redis_broker_role == "dispatcher":
+    publisher_queues += (CHANNEL_QUEUE,)
 app = Celery("sms_platform", broker=broker_url, backend=broker_url, task_cls=BrokerTask)
 app.conf.update(
     timezone="Asia/Shanghai",
@@ -96,9 +107,7 @@ app.conf.update(
     result_backend_transport_options={
         "global_keyprefix": f"result:{settings.redis_broker_role or 'unconfigured'}:",
     },
-    task_queues=tuple(
-        Queue(name, Exchange(name), routing_key=name) for name in WORKER_QUEUES.values()
-    ),
+    task_queues=tuple(Queue(name, Exchange(name), routing_key=name) for name in publisher_queues),
     task_default_queue="realtime",
     task_default_exchange="realtime",
     task_default_routing_key="realtime",

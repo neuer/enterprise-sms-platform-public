@@ -207,6 +207,9 @@ def test_prepare_creates_service_specific_0400_copies(
         "redis_broker_callback_password",
         "redis_broker_beat_password",
         "redis_broker_dispatcher_password",
+        "redis_broker_channel_password",
+        "redis_control_channel_ctrl_password",
+        "redis_control_channel_loader_password",
         "redis_auth_password",
         "redis_control_password",
     }
@@ -229,6 +232,10 @@ def test_prepare_creates_service_specific_0400_copies(
     }
     assert {path.name for path in (current / "redis").iterdir()} == {
         "redis_broker_users.acl",
+        "redis_control_channel.acl",
+        "redis_auth_reload.acl",
+        "redis_control_reload.acl",
+        "redis_broker_reload.acl",
         "redis_broker_password",
         "redis_auth_password",
         "redis_control_password",
@@ -1041,7 +1048,7 @@ def test_broker_material_is_domain_separated_and_has_no_plaintext_in_acl(
     seed = b"synthetic-broker-seed-not-a-real-credential-0001"
     values = module.broker_runtime_material(seed)
     passwords = [values[f"redis_broker_{role}_password"] for role in module.BROKER_ROLES]
-    assert len(set(passwords)) == 6
+    assert len(set(passwords)) == 7
     assert all(len(value) == 64 for value in passwords)
     assert module.broker_runtime_material(seed + b"\r\n") == values
     assert module.broker_runtime_material(seed + b"2") != values
@@ -1093,31 +1100,37 @@ def test_pairwise_password_keypair_owner_and_cli_policy_guards(
                 source_dir=source, postgres_owner=(uid, gid), migrate_owner=(uid, gid),
                 require_root=False, **{"runtime_root": tmp_path / "rt", **kwargs},
             )
-    monkeypatch.setattr(module.os, "geteuid", lambda: 501)
-    for rev_mode, rev_owner, req_root in (
-        ("production", (uid, gid), False),
-        ("development", (-1, gid), False),
-        ("development", (uid, gid), True),
-    ):
-        with pytest.raises(module.RuntimeSecretsError):
-            module.revoke_vendor(
-                source_dir=source, runtime_root=tmp_path / "rt-rev", mode=rev_mode,
-                backend_owner=rev_owner, postgres_owner=(uid, gid), migrate_owner=(uid, gid),
-                require_root=req_root,
-            )
+    # 仅在权限拒绝断言内模拟非 root。后续维护凭据副本要按进程的真实身份落盘。
+    with monkeypatch.context() as unprivileged:
+        unprivileged.setattr(module.os, "geteuid", lambda: uid + 1)
+        for rev_mode, rev_owner, req_root in (
+            ("production", (uid, gid), False),
+            ("development", (-1, gid), False),
+            ("development", (uid, gid), True),
+        ):
+            with pytest.raises(module.RuntimeSecretsError):
+                module.revoke_vendor(
+                    source_dir=source, runtime_root=tmp_path / "rt-rev", mode=rev_mode,
+                    backend_owner=rev_owner, postgres_owner=(uid, gid), migrate_owner=(uid, gid),
+                    require_root=req_root,
+                )
 
     # Rollback after switch failure on both initial and subsequent prepare.
     runtime = tmp_path / "runtime-rollback"
     real_fsync_dir = module.fsync_directory
+    switched = False
 
     def fail_runtime_fsync(path: Path) -> None:
+        nonlocal switched
         if path == runtime and (runtime / "current").is_symlink():
+            switched = True
             raise OSError("injected post-switch fsync failure")
         real_fsync_dir(path)
 
     monkeypatch.setattr(module, "fsync_directory", fail_runtime_fsync)
     with pytest.raises(module.RuntimeSecretsError):
         prepare_portably(module, source, runtime)
+    assert switched
     assert not (runtime / "current").exists()
 
     monkeypatch.setattr(module, "fsync_directory", real_fsync_dir)
@@ -1136,6 +1149,7 @@ def test_pairwise_password_keypair_owner_and_cli_policy_guards(
     monkeypatch.setattr(module, "fsync_directory", fail_second_switch_fsync)
     with pytest.raises(module.RuntimeSecretsError):
         prepare_portably(module, source, runtime)
+    assert switched_calls == 1
     assert os.readlink(runtime / "current") == baseline
     monkeypatch.setattr(module, "fsync_directory", real_fsync_dir)
 
@@ -1177,16 +1191,96 @@ def test_pairwise_password_keypair_owner_and_cli_policy_guards(
     ):
         with pytest.raises(module.RuntimeSecretsError, match="metadata is invalid"):
             module._validate_redis_tls_public_metadata(raw_meta)
-    for r_root, r_owner, req_root in (
-        (runtime, (uid, gid), True),
-        (runtime, (-1, 0), False),
-        (empty_rt, (uid, gid), False),
-    ):
-        with pytest.raises(module.RuntimeSecretsError):
-            module.verify_ordinary_redis_tls_rotation(
-                source_dir=source,
-                runtime_root=r_root,
-                baseline_target=baseline,
-                expected_redis_owner=r_owner,
-                require_root=req_root,
-            )
+    with monkeypatch.context() as unprivileged:
+        unprivileged.setattr(module.os, "geteuid", lambda: uid + 1)
+        for r_root, r_owner, req_root in (
+            (runtime, (uid, gid), True),
+            (runtime, (-1, 0), False),
+            (empty_rt, (uid, gid), False),
+        ):
+            with pytest.raises(module.RuntimeSecretsError):
+                module.verify_ordinary_redis_tls_rotation(
+                    source_dir=source,
+                    runtime_root=r_root,
+                    baseline_target=baseline,
+                    expected_redis_owner=r_owner,
+                    require_root=req_root,
+                )
+
+
+def _add_notification_slots(source: Path) -> None:
+    """构造独立合成材料，保持原始 26 槽的测试覆盖。"""
+    private = X25519PrivateKey.generate()
+    keys = {
+        "api_host_ingress_private_key": base64.b64encode(os.urandom(32)),
+        "channel_endpoint_private_key": base64.b64encode(private.private_bytes_raw()),
+        "channel_endpoint_public_key": base64.b64encode(private.public_key().public_bytes_raw()),
+        "db_channel_password": base64.b64encode(os.urandom(32)),
+        "notify_plan_binding_key": base64.b64encode(os.urandom(32)),
+        "notify_cursor_key": base64.b64encode(os.urandom(32)),
+        "notify_credential_pepper": base64.b64encode(os.urandom(32)),
+        "channel_wecom_credentials": b'{"mock":true}',
+        "channel_smtp_credentials": b'{"mock":true}',
+        "host_intent_verify_pubkeys": b"{}",
+    }
+    for name, value in keys.items():
+        (source / name).write_bytes(value + b"\n")
+        (source / name).chmod(0o600)
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "incomplete",
+        "real-channel",
+        "duplicate",
+        "bad-pair",
+        "reused",
+        "db-alias",
+        "bad-pubkey",
+        "symlink",
+        "hardlink",
+        "world-readable",
+    ],
+)
+def test_notification_source_corruption_rejected(
+    module: ModuleType, tmp_path: Path, defect: str
+) -> None:
+    source, old = make_source(tmp_path)
+    _add_notification_slots(source)
+    runtime = tmp_path / "runtime"
+    revoke_portably(module, source, runtime)
+    active = (runtime / "current").resolve(strict=True)
+    for key in module.NOTIFY_SOURCE_SLOTS:
+        target = active / "backend" / key
+        assert target.stat().st_mode & 0o777 == 0o400
+    assert (active / "postgres/db_channel_password").read_bytes() == (
+        source / "db_channel_password"
+    ).read_bytes()
+    path = source / "notify_cursor_key"
+    if defect == "incomplete":
+        path.unlink()
+    elif defect == "real-channel":
+        (source / "channel_smtp_credentials").write_bytes(b'{"mock":false}')
+    elif defect == "duplicate":
+        (source / "channel_wecom_credentials").write_bytes(b'{"mock":false,"mock":true}')
+    elif defect == "bad-pair":
+        (source / "channel_endpoint_private_key").write_bytes(base64.b64encode(os.urandom(32)))
+    elif defect == "reused":
+        path.write_bytes(old["audit_context_key"] + b"\n")
+    elif defect == "db-alias":
+        (source / "db_channel_password").write_bytes(old["db_accept_password"] + b"\n")
+    elif defect == "bad-pubkey":
+        (source / "host_intent_verify_pubkeys").write_bytes(b'{"key":"invalid"}')
+    elif defect in ("symlink", "hardlink"):
+        alt = tmp_path / "alternate"
+        path.rename(alt)
+        if defect == "symlink":
+            path.symlink_to(alt)
+        else:
+            path.hardlink_to(alt)
+    else:
+        path.chmod(0o644)
+    with pytest.raises(module.RuntimeSecretsError):
+        revoke_portably(module, source, runtime)
+    assert (runtime / "current").resolve(strict=True) == active

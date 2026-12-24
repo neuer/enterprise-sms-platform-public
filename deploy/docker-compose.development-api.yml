@@ -1,4 +1,115 @@
 # 仅由受控入口在显式 SMS_DEV_API_PORT=1 且 ENVIRONMENT=development 时加载。
+# 由独占 G2 从本次代码与迁移图派生。普通开发保留本地标记。
+x-g2-build-args: &g2-build-args
+  APP_VERSION: "${G2_BUILD_APP_VERSION:-development}"
+  GIT_SHA: "${G2_BUILD_SHA:-development}"
+  SCHEMA_REVISION: "${G2_BUILD_SCHEMA:-development}"
 services:
   api:
+    build:
+      args: *g2-build-args
+      labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
     ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
+# G2 isolation
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  beat:
+    build:
+      args: *g2-build-args
+      labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  db-role-provision:
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  migrate:
+    build:
+      args: *g2-build-args
+      labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  mock-vendor:
+    build:
+      args: *g2-build-args
+      labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  outbox-dispatcher:
+    build:
+      args: *g2-build-args
+      labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  postgres:
+    build:
+      args: *g2-build-args
+      labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  redis:
+    build:
+      args: *g2-build-args
+      labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  redis-auth:
+    build:
+      args: *g2-build-args
+      labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  redis-control:
+    build:
+      args: *g2-build-args
+      labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  web:
+    build:
+      args: *g2-build-args
+      labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  worker-bulk:
+    build:
+      args: *g2-build-args
+      labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  channel-loader:
+    build:
+      args: *g2-build-args
+      labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  worker-channel:
+    build:
+      args: *g2-build-args
+      labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  worker-callback:
+    build:
+      args: *g2-build-args
+      labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  worker-realtime:
+    build:
+      args: *g2-build-args
+      labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  worker-report:
+    build:
+      args: *g2-build-args
+      labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+volumes:
+  pgdata:
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  redisdata:
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  redisauthdata:
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  rediscontroldata:
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  exportdata:
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  rawspill:
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  beatdata:
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  mock-vendor-catalog:
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+networks:
+  default:
+    internal: ${SMS_DEV_ISOLATE:-false}
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }
+  ingress:
+    internal: ${SMS_DEV_ISOLATE:-false}
+    labels: { org.sms.g2.run: "${G2_DISPOSABLE_RUN:-local}" }

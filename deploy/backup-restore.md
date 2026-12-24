@@ -2,7 +2,7 @@
 
 ## 适用范围与职责
 
-本手册适用于主节点日常全量备份、发布前回退点和隔离恢复演练。仅 DBA 可使用 `sms_owner` 执行；七个运行角色均不得备份、恢复或创建数据库。数据库内手机号虽已加密，备份仍属于高敏资产，必须二次加密、0600 保存、限权传输并按审批周期销毁。
+本手册适用于主节点日常全量备份、发布前回退点和隔离恢复演练。仅 DBA 可使用 `sms_owner` 执行；所有运行角色均不得备份、恢复或创建数据库。数据库内手机号虽已加密，备份仍属于高敏资产，必须二次加密、0600 保存、限权传输并按审批周期销毁。
 
 备份口令不是平台运行 secrets 清单的一部分，由备份保管流程独立托管。Phase 0 固定从
 持久路径 `/etc/sms-platform/backup-secrets/sms-backup-passphrase` 读取：父目录 `root:root 0700`、
@@ -127,17 +127,21 @@ sudo /usr/bin/env \
 
 ## 隔离恢复验收
 
-报告必须与生产侧同一 snapshot ID、manifest SHA-256 和数据库密文 SHA-256 匹配。脚本在临时库中运行迁移，记录迁移后的 Alembic revision、`sms_batch`、`sms_message`、`audit_log` 三个表的计数与恢复耗时。SQL 检查七个运行角色的审计更新、删除、截断权限，metrics 的审计插入权限，以及角色的超级用户、建库、建角色属性。DBA 另按[角色矩阵](database-roles.md)核对完整授权（含旧账号停用）与指定候选的迁移头。快照 manifest 不记录迁移头，演练脚本也不执行 `sms_accept` 身份的业务查询；这些验收项需要独立证据。
+恢复到 0004 时须另按[通知恢复步骤](../docs/d132/compatible-rollout.md)执行
+`drill-notify`。`backend/scripts_support/notification_recovery.py` 校验八个登录角色、三个
+NOLOGIN 属主和 `sms_channel` 的审计隔离，在受限恢复库重放擦除并验证密钥用途。
+基础快照恢复报告与这份演练回执须分别留存。
+
+报告必须与生产侧同一 snapshot ID、manifest SHA-256 和数据库密文 SHA-256 匹配。脚本在临时库中运行迁移，记录迁移后的 Alembic revision、`sms_batch`、`sms_message`、`audit_log` 三个表的计数与恢复耗时。基础 SQL 检查原七个运行角色的审计更新、删除、截断权限，metrics 的审计插入权限，以及角色的超级用户、建库、建角色属性。DBA 另按[角色矩阵](database-roles.md)核对完整授权（含旧账号停用）与指定候选的迁移头。快照 manifest 不记录迁移头，演练脚本也不执行 `sms_accept` 身份的业务查询；这些验收项需要独立证据。
 
 密码学探针在流式恢复完成后、任何 migrate/密钥表回填前首先以只读
 事务执行，迁移后再执行一次。恢复报告固定为 schema v2，并携带
 `crypto_probe_receipts.pre_migration`/`post_migration`；数据库探针生成的每份 receipt 包含
 `schema_version`、`status`、`counts`、`coverage` 四个顶层字段。它把 snapshot 中
 `audit_context_signing_key` 的主体、API、realtime、bulk 共四个审计 key 与 recovery
-bundle 精确比对，扫描 public schema 的全部 `*_key_version` 引用并要求每个引用代次
-存在于 data AES/HMAC keyring。
+bundle 精确比对，扫描 public schema 的全部 `*_key_version` 引用。数据密钥代次须在 data AES/HMAC keyring 内。回调配置和目标信封代次独立校验。
 
-`coverage` 必须精确等于 schema 中 15 个持久密文字段的闭集，不能多也不能少：
+`coverage` 按迁移前、后各自的数据库版本校验封闭清单。0003 有以下 15 个字段。
 `app.callback_secret_enc`、`blacklist.phone_enc`、`callback_task.callback_secret_enc`、
 `import_phone.phone_enc`、`raw_vendor_log.payload_enc`、`reply_event.content_enc`、
 `reply_event.phone_enc`、`report_event.phone_enc`、
@@ -145,17 +149,35 @@ bundle 精确比对，扫描 public schema 的全部 `*_key_version` 引用并�
 `sms_batch.send_content_enc`、`sms_message.phone_enc`、`sms_reply.phone_enc`、
 `sms_template.content_enc`、`sms_template.name_enc`、`unmatched_report.phone_enc`。探针对每个非空字段的每个实际密钥版本抽取一条，
 按该字段的真实认证上下文解密；phone 字段另复核 HMAC，raw payload 另复核明文
-SHA-256。`counts.encrypted_rows` 是这 15 个字段的总行数，`coverage` 的每项固定为
+SHA-256。`counts.encrypted_rows` 是当前版本全部受检字段的非空行数之和，`coverage` 的每项固定为
 `rows`/`key_versions_verified`。
 
-该结果只证明闭集、全部被引用代次和逐字段逐版本样本，不得外推为 15 个字段的
+该结果只证明闭集、全部被引用代次和逐字段逐版本样本，不得外推为这些字段的
 所有历史行、历史告警密文/alert keypair 或 `audit_log` MAC 已验证。
 `checks.historical_ciphertext_validation` 绑定 pre-migration receipt；pre/post 是两份
 独立 receipt，迁移造成数据变化时状态可以不同。
 
+0004 要求 19 列。增加 `notify_sms_slot.phone_enc`、`notify_sms_slot.render_material_enc`、
+`notify_app_template_grant.template_source_enc`，并要求保留列 `notify_leg_target_secret.template_vars_enc`
+无值。短信材料绑定订单、腿、槽位和收件人引用摘要。模板绑定应用、类型、标识、版本、通道、
+类别与内容摘要。新增密文不得使用旧版无上下文解密路径。
+
+### 通知擦除重放
+
+恢复工具仅允许在专用演练环境中使用 `sms_restore_drill_` 前缀的新库。恢复时保留受限函数属主。
+在独立快照中从源端读取已擦除订单标识与策略版本，按顺序通过标准输入传给受理角色。
+清单绑定目标库和加密快照 SHA-256，带首尾计数。源库不可用、缺清单、逆序、缺项、
+保留令未解除或重放后仍有目标载荷即失败。目标库尚无的订单单独计数。旧版源端须明确证实唯一旧头。
+本机演练要求源端同时可读，现场异地恢复需预备同样可信且最新的源端擦除记录。
+
+API 仅用通道公钥封装随机探针，通道进程用本职责私钥解封，双方都通过实际登录核对数据库、
+八个登录角色与三个受限属主。报告 `checks.notification` 记录目标库、快照摘要、清单数、
+重放数、快照中不存在数及密钥边界结果。此探针只证明挂载密钥配对和恢复流程，不解封客户收件人。
+禁止将明细、密钥或探针原文放入报告。清单有问题时先处理源端和保留策略，禁止编造空清单。
+
 首份 pre-T0 空库恢复除 `table_counts.sms_message=0` 外，还必须在两份 receipt 中看到
-`counts.encrypted_columns=15`、`counts.encrypted_rows=0`、15 项 `coverage.rows` 全为 0，
-且 pre/post 与绑定 pre 的汇总状态均为 `not_applicable_empty`；这表示全部 15 个密文字段
+`counts.encrypted_columns` 与版本匹配（0003 为 15，0004 为 19）、`counts.encrypted_rows=0`、全部 `coverage.rows` 为 0，
+且 pre/post 与绑定 pre 的汇总状态均为 `not_applicable_empty`；这表示受检密文字段
 为空，只能作为初始化前门禁。首批最小 notice 后、3 天观察期内必须对新生产快照使用
 新的一次性恢复机复验；报告必须为 `table_counts.sms_message>0`，两份 receipt 的
 `status=performed` 且绑定检查均为 `performed`，否则不得扩大到更多应用或 verify。

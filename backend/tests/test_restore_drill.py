@@ -117,6 +117,8 @@ class FakeRestoreRunner(rd.CommandRunner):
                     "status": self.probe_status,
                 }
             )
+        if "SELECT version_num FROM public.alembic_version;" in joined:
+            return "0032_head\n"
         if "alembic_version" in joined:
             return f"0032_head\n2\n15\n4\n{self.audit_flag}\n"
         return ""
@@ -344,7 +346,8 @@ def test_restore_service_success_cleanup_and_cli(
     assert res.checks["audit_append_only"] is True
     assert res.checks["runtime_roles_least_privilege"] is True
     sql_queries = [c[-1] for c in runner.calls if "alembic_version" in c[-1]]
-    assert len(sql_queries) == 1
+    assert len(sql_queries) == 2
+    assert sql_queries.pop(0) == "SELECT version_num FROM public.alembic_version;"
     assert "has_table_privilege('sms_metrics', 'audit_log', 'INSERT')" in sql_queries[0]
     assert "rolsuper OR rolcreatedb OR rolcreaterole" in sql_queries[0]
     assert json.loads(report.read_text("utf-8"))["snapshot_id"] == res.snapshot_id

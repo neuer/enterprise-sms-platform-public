@@ -62,7 +62,8 @@ SELECT row_value FROM (
   WHERE ns.nspname='public' AND rel.relkind IN ('r','p','v','m','f')
     AND rel.relname <> 'alembic_version'
     AND role.rolname IN ('sms_auth','sms_accept','sms_send','sms_callback',
-                         'sms_export','sms_scheduler','sms_metrics')
+                         'sms_export','sms_scheduler','sms_metrics','sms_channel',
+                         'sms_channel_definer','sms_channel_auth_verifier','sms_notify_writer')
     AND has_table_privilege(role.oid,rel.oid,priv.name)
 
   UNION ALL
@@ -74,7 +75,8 @@ SELECT row_value FROM (
   WHERE ns.nspname='public' AND rel.relkind IN ('r','p','v','m','f')
     AND rel.relname <> 'alembic_version'
     AND role.rolname IN ('sms_auth','sms_accept','sms_send','sms_callback',
-                         'sms_export','sms_scheduler','sms_metrics')
+                         'sms_export','sms_scheduler','sms_metrics','sms_channel',
+                         'sms_channel_definer','sms_channel_auth_verifier','sms_notify_writer')
     AND has_column_privilege(role.oid,rel.oid,col.attnum,priv.name)
 
   UNION ALL
@@ -84,7 +86,8 @@ SELECT row_value FROM (
   CROSS JOIN (VALUES ('USAGE'),('SELECT'),('UPDATE')) priv(name)
   WHERE ns.nspname='public' AND rel.relkind='S'
     AND role.rolname IN ('sms_auth','sms_accept','sms_send','sms_callback',
-                         'sms_export','sms_scheduler','sms_metrics')
+                         'sms_export','sms_scheduler','sms_metrics','sms_channel',
+                         'sms_channel_definer','sms_channel_auth_verifier','sms_notify_writer')
     AND has_sequence_privilege(role.oid,rel.oid,priv.name)
 
   UNION ALL
@@ -93,12 +96,13 @@ SELECT row_value FROM (
   JOIN pg_namespace ns ON ns.oid=proc.pronamespace
   WHERE ns.nspname='public'
     AND role.rolname IN ('sms_auth','sms_accept','sms_send','sms_callback',
-                         'sms_export','sms_scheduler','sms_metrics')
+                         'sms_export','sms_scheduler','sms_metrics','sms_channel',
+                         'sms_channel_definer','sms_channel_auth_verifier','sms_notify_writer')
     AND has_function_privilege(role.oid,proc.oid,'EXECUTE')
 
   UNION ALL
   SELECT concat_ws('|','F',proc.proname,pg_get_function_identity_arguments(proc.oid),
-    proc.prosecdef::text,proc.provolatile::text,proc.proconfig::text,
+    pg_get_userbyid(proc.proowner),proc.prosecdef::text,proc.provolatile::text,proc.proconfig::text,
     regexp_replace(pg_get_functiondef(proc.oid), '\s+', ' ', 'g'))
   FROM pg_proc proc JOIN pg_namespace ns ON ns.oid=proc.pronamespace
   WHERE ns.nspname='public' AND proc.prokind IN ('f','p')
@@ -121,6 +125,13 @@ SELECT row_value FROM (
                    array_to_string(roles,','),cmd,coalesce(qual,''),coalesce(with_check,''))
   FROM pg_policies
   WHERE schemaname='public'
+  UNION ALL
+  SELECT concat_ws('|','V',c.relname,pg_get_userbyid(c.relowner),c.reloptions::text,
+                   regexp_replace(pg_get_viewdef(c.oid), '\s+', ' ', 'g'))
+    FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind='v'
+  UNION ALL
+  SELECT concat_ws('|','PART',c.relname,pg_get_partkeydef(c.oid))
+    FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind='p'
 ) catalog
 ORDER BY row_value;
 """
@@ -223,7 +234,7 @@ def wait_for_postgres(container: str) -> None:
     raise RuntimeError(f"temporary PostgreSQL did not become ready ({state_output}):\n{detail}")
 
 
-def start_postgres(container: str) -> int:
+def start_postgres(container: str, claim: str) -> int:
     """以 secrets 文件启动隔离 PostgreSQL 并返回随机主机端口。"""
 
     for required in (OWNER_SECRET, DATA_AES_SECRET, DATA_HMAC_SECRET, INIT_SCRIPT):
@@ -236,6 +247,14 @@ def start_postgres(container: str) -> int:
             "-d",
             "--name",
             container,
+            "--label",
+            "org.sms.test.claim=" + claim,
+            "--tmpfs",
+            "/var/lib/postgresql/data:rw,nosuid,nodev,size=768m",
+            "--tmpfs",
+            "/run/secrets:rw,nosuid,nodev,noexec,size=1m",
+            "--tmpfs",
+            "/tmp:rw,nosuid,nodev,noexec,size=16m",
             "-p",
             "127.0.0.1::5432",
             "-e",
@@ -273,7 +292,7 @@ def provision_db_roles(container: str, database: str) -> None:
         raise RuntimeError(f"required migration-check asset missing: {PROVISION_SCRIPT}")
     stage_script = """
 set -eu
-for role in auth accept send callback export scheduler metrics; do
+for role in auth accept send callback export scheduler metrics channel; do
   target="/run/secrets/db_${role}_password"
   if [ ! -f "$target" ]; then
     head -c 32 /dev/urandom | base64 | tr -d '\\r\\n' > "$target"
@@ -328,71 +347,121 @@ def expected_head_revision() -> str:
         return BASELINE_REVISION
 
 
-def run_check() -> None:
-    """分别通过 schema.sql 与 Alembic 基线构建两库并比对完整目录结构。"""
+def remove_owned(container: str, claim: str) -> None:
+    """仅允许用新建时随机标签核实后的完整容器 ID 退出并清理。"""
+    probe = run(
+        [
+            "docker",
+            "inspect",
+            "--type",
+            "container",
+            "--format",
+            '{{.Id}} {{index .Config.Labels "org.sms.test.claim"}}',
+            container,
+        ],
+        check=False,
+    )
+    if probe.returncode:
+        if "No such" in probe.stderr:
+            return
+        raise RuntimeError("cannot establish migration-check container ownership")
+    parts = probe.stdout.strip().split()
+    if (
+        len(parts) != 2
+        or parts[1] != claim
+        or len(parts[0]) != 64
+        or not all(c in "0123456789abcdef" for c in parts[0])
+    ):
+        raise RuntimeError("migration-check container ownership mismatch")
+    run(["docker", "rm", "-fv", parts[0]])
+
+
+def check_builds(container: str, port: int) -> None:
+    """对照规范直建、完整新建、0003 存量升级、离线产物以及拒降级前后对象。"""
+    from scripts_support import notify_migration as checks
 
     expected_head = expected_head_revision()
-    container = f"sms-migration-check-{uuid4().hex[:12]}"
-    try:
-        port = start_postgres(container)
-        docker_psql(container, "postgres", "CREATE DATABASE schema_build")
-        docker_psql(container, "postgres", "CREATE DATABASE alembic_build")
+    if expected_head != checks.NEW:
+        raise RuntimeError("unexpected repository head")
+    alembic = shutil.which("alembic")
+    if alembic is None:
+        raise RuntimeError("alembic executable not found; run via uv run")
+    base = [alembic, "-c", str(BACKEND / "alembic.ini")]
+    migration_env = {
+        **os.environ,
+        "ENVIRONMENT": "test",
+        "DEBUG": "1",
+        "AUTH_MOCK": "1",
+        "VENDOR_MOCK": "1",
+        "CHANNEL_MOCK": "1",
+        "DB_HOST": "127.0.0.1",
+        "DB_PORT": str(port),
+        "DB_OWNER_PASSWORD_FILE": str(OWNER_SECRET),
+        "DATA_AES_KEY_FILE": str(DATA_AES_SECRET),
+        "DATA_HMAC_KEY_FILE": str(DATA_HMAC_SECRET),
+    }
 
-        provision_db_roles(container, "schema_build")
-        schema_sql = (ROOT / "schema.sql").read_text(encoding="utf-8")
-        docker_psql(container, "schema_build", "", stdin=schema_sql)
+    def query(name: str, statement: str) -> str:
+        return docker_psql(container, name, statement).strip()
 
-        alembic = shutil.which("alembic")
-        if alembic is None:
-            raise RuntimeError("alembic executable not found; run via uv run")
-        migration_env = dict(os.environ)
-        migration_env.update(
-            {
-                "ENVIRONMENT": "test",
-                "DEBUG": "1",
-                "AUTH_MOCK": "1",
-                "VENDOR_MOCK": "1",
-                "DB_HOST": "127.0.0.1",
-                "DB_PORT": str(port),
-                "DB_NAME": "alembic_build",
-                "DB_OWNER_PASSWORD_FILE": str(OWNER_SECRET),
-                "DATA_AES_KEY_FILE": str(DATA_AES_SECRET),
-                "DATA_HMAC_KEY_FILE": str(DATA_HMAC_SECRET),
-            }
-        )
-        provision_db_roles(container, "alembic_build")
-        run(
-            [alembic, "-c", str(BACKEND / "alembic.ini"), "upgrade", "head"],
+    def run_migration(name: str, *args: str) -> str:
+        return run([*base, *args], cwd=BACKEND, env={**migration_env, "DB_NAME": name}).stdout
+
+    def snapshot(name: str) -> tuple[str, ...]:
+        return checks.verify(lambda sql: query(name, sql), direct=name == "schema_build")
+
+    for name in ("schema_build", "alembic_build", "upgrade_build"):
+        query("postgres", "CREATE DATABASE " + name)
+        provision_db_roles(container, name)
+    docker_psql(
+        container, "schema_build", "", stdin=(ROOT / "schema.sql").read_text(encoding="utf-8")
+    )
+    snapshot("schema_build")
+    expected = catalog(container, "schema_build")
+    run_migration("alembic_build", "upgrade", "head")
+    run_migration("upgrade_build", "upgrade", checks.OLD)
+    if query("upgrade_build", "SELECT version_num FROM alembic_version") != checks.OLD:
+        raise RuntimeError("legacy fixture failed to migrate")
+    query("postgres", "CREATE DATABASE offline_build TEMPLATE upgrade_build")
+    provision_db_roles(container, "offline_build")
+    artifact = run_migration("offline_build", "upgrade", checks.OLD + ":head", "--sql")
+    checks.offline_guard(artifact)
+    docker_psql(container, "offline_build", "", stdin=artifact)
+    run_migration("upgrade_build", "upgrade", "head")
+    for name in ("alembic_build", "upgrade_build", "offline_build"):
+        before = snapshot(name)
+        structural = catalog(container, name)
+        compare_catalogs(expected, structural)
+        rejected = run(
+            [*base, "downgrade", "base"],
             cwd=BACKEND,
-            env=migration_env,
-        )
-        head_revision = docker_psql(
-            container, "alembic_build", "SELECT version_num FROM alembic_version"
-        ).strip()
-        if head_revision != expected_head:
-            raise RuntimeError(f"unexpected alembic head revision: {head_revision}")
-
-        compare_catalogs(catalog(container, "schema_build"), catalog(container, "alembic_build"))
-
-        blocked_downgrade = run(
-            [alembic, "-c", str(BACKEND / "alembic.ini"), "downgrade", "base"],
-            cwd=BACKEND,
-            env=migration_env,
+            env={**migration_env, "DB_NAME": name},
             check=False,
         )
-        downgrade_output = blocked_downgrade.stdout + blocked_downgrade.stderr
         if (
-            blocked_downgrade.returncode == 0
-            or "baseline downgrade is intentionally disabled" not in downgrade_output
+            rejected.returncode == 0
+            or "D132 downgrade forbidden" not in rejected.stdout + rejected.stderr
         ):
-            raise RuntimeError("baseline downgrade was not rejected")
-        retained_revision = docker_psql(
-            container, "alembic_build", "SELECT version_num FROM alembic_version"
-        ).strip()
-        if retained_revision != expected_head:
-            raise RuntimeError("failed baseline downgrade changed the schema revision")
+            raise RuntimeError("D132 downgrade was not rejected")
+        if snapshot(name) != before or catalog(container, name) != structural:
+            raise RuntimeError("downgrade changed the version, objects or substeps")
+    query("postgres", "CREATE DATABASE d132_contract TEMPLATE alembic_build")
+    provision_db_roles(container, "d132_contract")
+    command, scenario = checks.scenario(container)
+    result = run(command, input_text=scenario, check=False)
+    if result.returncode:
+        raise RuntimeError("D132 real-login scenarios failed")
+    checks.check_scenarios(result.stdout)
+
+
+def run_check() -> None:
+    """隔离检查器只清理拥有本次随机标签的数据库容器。"""
+    container = f"sms-migration-check-{uuid4().hex[:12]}"
+    claim = uuid4().hex
+    try:
+        check_builds(container, start_postgres(container, claim))
     finally:
-        run(["docker", "rm", "-f", container], check=False)
+        remove_owned(container, claim)
 
 
 def main() -> int:
@@ -405,7 +474,9 @@ def main() -> int:
     except RuntimeError as exc:
         print(f"迁移一致性检查失败: {exc}", file=sys.stderr)
         return 1
-    print("迁移一致性检查通过: tables/columns/indexes/constraints")
+    print(
+        "迁移一致性检查通过: tables/columns/indexes/constraints, 51 steps, 25 FKs, 4 paths"
+    )
     return 0
 
 

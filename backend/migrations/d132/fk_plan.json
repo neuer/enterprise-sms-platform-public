@@ -1,0 +1,452 @@
+[
+  {
+    "step": 2,
+    "table": "notify_principal",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n01_app",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_principal ADD CONSTRAINT fk_n01_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 3,
+    "table": "notify_principal",
+    "column": "owner_account_id",
+    "parent": "user_account",
+    "name": "fk_n02_user_account",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_principal ADD CONSTRAINT fk_n02_user_account FOREIGN KEY(owner_account_id) REFERENCES public.user_account(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 4,
+    "table": "notify_credential_policy",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n03_app",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_credential_policy ADD CONSTRAINT fk_n03_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 5,
+    "table": "notify_credential_policy",
+    "column": "created_by",
+    "parent": "user_account",
+    "name": "fk_n04_user_account",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_credential_policy ADD CONSTRAINT fk_n04_user_account FOREIGN KEY(created_by) REFERENCES public.user_account(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 6,
+    "table": "notify_policy_active",
+    "column": "updated_by",
+    "parent": "user_account",
+    "name": "fk_n05_user_account",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_policy_active ADD CONSTRAINT fk_n05_user_account FOREIGN KEY(updated_by) REFERENCES public.user_account(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 7,
+    "table": "notify_credential",
+    "column": "created_by",
+    "parent": "user_account",
+    "name": "fk_n06_user_account",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_credential ADD CONSTRAINT fk_n06_user_account FOREIGN KEY(created_by) REFERENCES public.user_account(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 8,
+    "table": "notify_order",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n07_app",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_order ADD CONSTRAINT fk_n07_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 9,
+    "table": "notify_idempotency",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n08_app",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_idempotency ADD CONSTRAINT fk_n08_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 10,
+    "table": "notify_order_jti",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n09_app",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_order_jti ADD CONSTRAINT fk_n09_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 11,
+    "table": "notify_app_budget_policy",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n10_app",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_app_budget_policy ADD CONSTRAINT fk_n10_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 12,
+    "table": "notify_app_budget_policy",
+    "column": "created_by",
+    "parent": "user_account",
+    "name": "fk_n11_user_account",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_app_budget_policy ADD CONSTRAINT fk_n11_user_account FOREIGN KEY(created_by) REFERENCES public.user_account(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 13,
+    "table": "notify_app_budget_active",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n12_app",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_app_budget_active ADD CONSTRAINT fk_n12_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 14,
+    "table": "notify_app_budget_active",
+    "column": "updated_by",
+    "parent": "user_account",
+    "name": "fk_n13_user_account",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_app_budget_active ADD CONSTRAINT fk_n13_user_account FOREIGN KEY(updated_by) REFERENCES public.user_account(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 15,
+    "table": "notify_auto_app_day",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n14_app",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_auto_app_day ADD CONSTRAINT fk_n14_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 16,
+    "table": "notify_bridged_sms_batches",
+    "column": "sms_batch_id",
+    "parent": "sms_batch",
+    "name": "fk_n15_sms_batch",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_bridged_sms_batches ADD CONSTRAINT fk_n15_sms_batch FOREIGN KEY(sms_batch_id) REFERENCES public.sms_batch(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 17,
+    "table": "notify_bridged_sms_batches",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n16_app",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_bridged_sms_batches ADD CONSTRAINT fk_n16_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 18,
+    "table": "notify_app_callback_meta",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n17_app",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_app_callback_meta ADD CONSTRAINT fk_n17_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 19,
+    "table": "notify_callback_task",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n18_app",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_callback_task ADD CONSTRAINT fk_n18_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 20,
+    "table": "notify_intent_guard",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n19_app",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_intent_guard ADD CONSTRAINT fk_n19_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 21,
+    "table": "notify_app_template_grant",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n20_app",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_app_template_grant ADD CONSTRAINT fk_n20_app FOREIGN KEY(app_id) REFERENCES public.app(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 22,
+    "table": "notify_app_template_grant",
+    "column": "sign_id",
+    "parent": "sms_sign",
+    "name": "fk_n21_sms_sign",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_app_template_grant ADD CONSTRAINT fk_n21_sms_sign FOREIGN KEY(sign_id) REFERENCES public.sms_sign(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 23,
+    "table": "notify_app_template_grant",
+    "column": "created_by",
+    "parent": "user_account",
+    "name": "fk_n22_user_account",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_app_template_grant ADD CONSTRAINT fk_n22_user_account FOREIGN KEY(created_by) REFERENCES public.user_account(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 24,
+    "table": "notify_approval",
+    "column": "owner_account_id",
+    "parent": "user_account",
+    "name": "fk_n23_user_account",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_approval ADD CONSTRAINT fk_n23_user_account FOREIGN KEY(owner_account_id) REFERENCES public.user_account(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 25,
+    "table": "notify_approval",
+    "column": "initiator_account_id",
+    "parent": "user_account",
+    "name": "fk_n24_user_account",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_approval ADD CONSTRAINT fk_n24_user_account FOREIGN KEY(initiator_account_id) REFERENCES public.user_account(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 26,
+    "table": "notify_approval",
+    "column": "approver_account_id",
+    "parent": "user_account",
+    "name": "fk_n25_user_account",
+    "validate": false,
+    "sql": "ALTER TABLE public.notify_approval ADD CONSTRAINT fk_n25_user_account FOREIGN KEY(approver_account_id) REFERENCES public.user_account(id) ON DELETE RESTRICT NOT VALID"
+  },
+  {
+    "step": 27,
+    "table": "notify_principal",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n01_app",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_principal VALIDATE CONSTRAINT fk_n01_app"
+  },
+  {
+    "step": 28,
+    "table": "notify_principal",
+    "column": "owner_account_id",
+    "parent": "user_account",
+    "name": "fk_n02_user_account",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_principal VALIDATE CONSTRAINT fk_n02_user_account"
+  },
+  {
+    "step": 29,
+    "table": "notify_credential_policy",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n03_app",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_credential_policy VALIDATE CONSTRAINT fk_n03_app"
+  },
+  {
+    "step": 30,
+    "table": "notify_credential_policy",
+    "column": "created_by",
+    "parent": "user_account",
+    "name": "fk_n04_user_account",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_credential_policy VALIDATE CONSTRAINT fk_n04_user_account"
+  },
+  {
+    "step": 31,
+    "table": "notify_policy_active",
+    "column": "updated_by",
+    "parent": "user_account",
+    "name": "fk_n05_user_account",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_policy_active VALIDATE CONSTRAINT fk_n05_user_account"
+  },
+  {
+    "step": 32,
+    "table": "notify_credential",
+    "column": "created_by",
+    "parent": "user_account",
+    "name": "fk_n06_user_account",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_credential VALIDATE CONSTRAINT fk_n06_user_account"
+  },
+  {
+    "step": 33,
+    "table": "notify_order",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n07_app",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_order VALIDATE CONSTRAINT fk_n07_app"
+  },
+  {
+    "step": 34,
+    "table": "notify_idempotency",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n08_app",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_idempotency VALIDATE CONSTRAINT fk_n08_app"
+  },
+  {
+    "step": 35,
+    "table": "notify_order_jti",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n09_app",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_order_jti VALIDATE CONSTRAINT fk_n09_app"
+  },
+  {
+    "step": 36,
+    "table": "notify_app_budget_policy",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n10_app",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_app_budget_policy VALIDATE CONSTRAINT fk_n10_app"
+  },
+  {
+    "step": 37,
+    "table": "notify_app_budget_policy",
+    "column": "created_by",
+    "parent": "user_account",
+    "name": "fk_n11_user_account",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_app_budget_policy VALIDATE CONSTRAINT fk_n11_user_account"
+  },
+  {
+    "step": 38,
+    "table": "notify_app_budget_active",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n12_app",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_app_budget_active VALIDATE CONSTRAINT fk_n12_app"
+  },
+  {
+    "step": 39,
+    "table": "notify_app_budget_active",
+    "column": "updated_by",
+    "parent": "user_account",
+    "name": "fk_n13_user_account",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_app_budget_active VALIDATE CONSTRAINT fk_n13_user_account"
+  },
+  {
+    "step": 40,
+    "table": "notify_auto_app_day",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n14_app",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_auto_app_day VALIDATE CONSTRAINT fk_n14_app"
+  },
+  {
+    "step": 41,
+    "table": "notify_bridged_sms_batches",
+    "column": "sms_batch_id",
+    "parent": "sms_batch",
+    "name": "fk_n15_sms_batch",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_bridged_sms_batches VALIDATE CONSTRAINT fk_n15_sms_batch"
+  },
+  {
+    "step": 42,
+    "table": "notify_bridged_sms_batches",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n16_app",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_bridged_sms_batches VALIDATE CONSTRAINT fk_n16_app"
+  },
+  {
+    "step": 43,
+    "table": "notify_app_callback_meta",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n17_app",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_app_callback_meta VALIDATE CONSTRAINT fk_n17_app"
+  },
+  {
+    "step": 44,
+    "table": "notify_callback_task",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n18_app",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_callback_task VALIDATE CONSTRAINT fk_n18_app"
+  },
+  {
+    "step": 45,
+    "table": "notify_intent_guard",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n19_app",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_intent_guard VALIDATE CONSTRAINT fk_n19_app"
+  },
+  {
+    "step": 46,
+    "table": "notify_app_template_grant",
+    "column": "app_id",
+    "parent": "app",
+    "name": "fk_n20_app",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_app_template_grant VALIDATE CONSTRAINT fk_n20_app"
+  },
+  {
+    "step": 47,
+    "table": "notify_app_template_grant",
+    "column": "sign_id",
+    "parent": "sms_sign",
+    "name": "fk_n21_sms_sign",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_app_template_grant VALIDATE CONSTRAINT fk_n21_sms_sign"
+  },
+  {
+    "step": 48,
+    "table": "notify_app_template_grant",
+    "column": "created_by",
+    "parent": "user_account",
+    "name": "fk_n22_user_account",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_app_template_grant VALIDATE CONSTRAINT fk_n22_user_account"
+  },
+  {
+    "step": 49,
+    "table": "notify_approval",
+    "column": "owner_account_id",
+    "parent": "user_account",
+    "name": "fk_n23_user_account",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_approval VALIDATE CONSTRAINT fk_n23_user_account"
+  },
+  {
+    "step": 50,
+    "table": "notify_approval",
+    "column": "initiator_account_id",
+    "parent": "user_account",
+    "name": "fk_n24_user_account",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_approval VALIDATE CONSTRAINT fk_n24_user_account"
+  },
+  {
+    "step": 51,
+    "table": "notify_approval",
+    "column": "approver_account_id",
+    "parent": "user_account",
+    "name": "fk_n25_user_account",
+    "validate": true,
+    "sql": "ALTER TABLE public.notify_approval VALIDATE CONSTRAINT fk_n25_user_account"
+  }
+]

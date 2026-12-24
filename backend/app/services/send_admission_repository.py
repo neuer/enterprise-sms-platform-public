@@ -393,10 +393,10 @@ class SqlSendAdmissionRepository(SqlRepositoryBase):
                     )
                     SELECT
                       'send_admission',:level,:title,
-                      CAST(:detail AS jsonb),'log-sink',:dedup_key
+                      CAST(:detail AS jsonb),'log-sink',CAST(:dedup_key AS varchar)
                     WHERE NOT EXISTS (
                       SELECT 1 FROM alert_log
-                      WHERE dedup_key=:dedup_key
+                      WHERE dedup_key=CAST(:dedup_key AS varchar)
                         AND created_at>=now()-interval '4 hours'
                     )
                     """

@@ -5,6 +5,7 @@ from __future__ import annotations
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.notify.source import is_bridged
 from app.services.pipeline.contracts import AcceptCommitConflict, BatchCommand, StoredBatch
 
 
@@ -21,6 +22,8 @@ async def lock_supplement(
         or command.scope_id != str(intent_id)
     ):
         raise AcceptCommitConflict("补发意图与幂等作用域不匹配")
+    if await is_bridged(connection, source_batch_id):
+        raise AcceptCommitConflict("补发来源资格已变化")
     result = await connection.execute(
         text("""
         SELECT s.state,s.child_batch_id,trim(b.batch_no) batch_no

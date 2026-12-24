@@ -159,9 +159,7 @@ class FaithfulFailoverStore:
 
     def __post_init__(self) -> None:
         if self.adapter_ids is None:
-            self.adapter_ids = frozenset(
-                item.adapter for item in self.registry if item.adapter
-            )
+            self.adapter_ids = frozenset(item.adapter for item in self.registry if item.adapter)
         self._lock = asyncio.Lock()
         self.batches: dict[int, _Batch] = {}
         self.chunks: dict[int, _Chunk] = {}
@@ -180,9 +178,7 @@ class FaithfulFailoverStore:
         category: str = "notice",
         batch_status: str = "sending",
     ) -> tuple[int, int]:
-        self.batches[batch_id] = _Batch(
-            id=batch_id, status=batch_status, category=category
-        )
+        self.batches[batch_id] = _Batch(id=batch_id, status=batch_status, category=category)
         self.chunks[chunk_id] = _Chunk(
             id=chunk_id,
             batch_id=batch_id,
@@ -254,6 +250,11 @@ class FaithfulFailoverStore:
         self.events.append(("submitting", chunk_id))
         return SubmissionClaim(SubmissionClaimStatus.CLAIMED)
 
+    async def final_invoke_allowed(
+        self, chunk_id: int, vendor_id: str, attempt_id: int | None, generation: int
+    ) -> bool:
+        return True
+
     async def begin_vendor_invoke(
         self,
         chunk_id: int,
@@ -274,11 +275,7 @@ class FaithfulFailoverStore:
                 raise RuntimeError("vendor attempt blocked by terminal chunk")
             if chunk.status != "submitting":
                 raise RuntimeError("vendor attempt not first-invoke")
-            history = [
-                item
-                for item in self.attempts.values()
-                if item.chunk_id == chunk_id
-            ]
+            history = [item for item in self.attempts.values() if item.chunk_id == chunk_id]
             if any(
                 item.outcome in {"submitted", "uncertain", "invoking", "inconsistent"}
                 for item in history
@@ -286,9 +283,7 @@ class FaithfulFailoverStore:
                 raise RuntimeError("vendor attempt already irreversible")
             self.attempt_seq += 1
             generation = max((item.generation for item in history), default=0) + 1
-            row = _Attempt(
-                self.attempt_seq, chunk_id, vendor_id, generation, "invoking"
-            )
+            row = _Attempt(self.attempt_seq, chunk_id, vendor_id, generation, "invoking")
             self.attempts[row.id] = row
             chunk.route_generation = generation
             self.events.append(("begin", (vendor_id, generation)))
@@ -326,16 +321,12 @@ class FaithfulFailoverStore:
                     return FinalizeReport(FinalizeKind.LOST_CAS, result)
                 chunk.status = "submitted"
                 self.batches[chunk.batch_id].message_status = "sent"
-                report = FinalizeReport(
-                    FinalizeKind.APPLIED, result, chunk_status="submitted"
-                )
+                report = FinalizeReport(FinalizeKind.APPLIED, result, chunk_status="submitted")
             elif result == "uncertain":
                 if chunk.status != "submitting":
                     return FinalizeReport(FinalizeKind.LOST_CAS, result)
                 chunk.status = "uncertain"
-                report = FinalizeReport(
-                    FinalizeKind.APPLIED, result, chunk_status="uncertain"
-                )
+                report = FinalizeReport(FinalizeKind.APPLIED, result, chunk_status="uncertain")
             elif result in {"retry_scheduled", "delayed", "paused"}:
                 if chunk.status != "submitting":
                     return FinalizeReport(FinalizeKind.LOST_CAS, result)
@@ -442,14 +433,8 @@ class FaithfulFailoverStore:
             if chunk is None:
                 return InvokeClaim(InvokeClaimKind.DENIED, reason="chunk_missing")
             batch = self.batches[chunk.batch_id]
-            history = [
-                item
-                for item in self.attempts.values()
-                if item.chunk_id == chunk_id
-            ]
-            invoking = next(
-                (item for item in history if item.outcome == "invoking"), None
-            )
+            history = [item for item in self.attempts.values() if item.chunk_id == chunk_id]
+            invoking = next((item for item in history if item.outcome == "invoking"), None)
             handled = already_handled_reason(
                 chunk_status=chunk.status,
                 invoking_vendor=invoking.vendor_id if invoking else None,
@@ -478,18 +463,14 @@ class FaithfulFailoverStore:
                     previous.safe_to_failover,
                     previous.vendor_code,
                 )
-            retry_due = (
-                chunk.retry_not_before is None or chunk.retry_not_before <= self.now
-            )
+            retry_due = chunk.retry_not_before is None or chunk.retry_not_before <= self.now
             denied = claim_denied_reason(
                 chunk_status=chunk.status,
                 batch_status=batch.status,
                 expected_route_generation=expected_route_generation,
                 actual_route_generation=chunk.route_generation,
                 previous_attempt=previous_attempt,
-                previous_attempt_chunk_id=(
-                    previous.chunk_id if previous is not None else None
-                ),
+                previous_attempt_chunk_id=(previous.chunk_id if previous is not None else None),
                 chunk_id=chunk_id,
                 expected_next_vendor=expected_next_vendor,
                 persisted_next_vendor=chunk.next_vendor,
@@ -505,9 +486,7 @@ class FaithfulFailoverStore:
                 return InvokeClaim(InvokeClaimKind.DENIED, reason=denied)
             self.attempt_seq += 1
             generation = expected_route_generation + 1
-            row = _Attempt(
-                self.attempt_seq, chunk_id, expected_next_vendor, generation, "invoking"
-            )
+            row = _Attempt(self.attempt_seq, chunk_id, expected_next_vendor, generation, "invoking")
             self.attempts[row.id] = row
             chunk.status = "submitting"
             chunk.route_generation = generation
@@ -594,14 +573,8 @@ class FaithfulFailoverStore:
         recovered: list[int] = []
         for chunk in list(self.chunks.values()):
             attempts = self._attempts_for(chunk.id)
-            if historical_safe_reject_repairable(
-                chunk_status=chunk.status, attempts=attempts
-            ):
-                last = [
-                    item
-                    for item in self.attempts.values()
-                    if item.chunk_id == chunk.id
-                ][-1]
+            if historical_safe_reject_repairable(chunk_status=chunk.status, attempts=attempts):
+                last = [item for item in self.attempts.values() if item.chunk_id == chunk.id][-1]
                 persisted = next_action_after_safe_reject(
                     attempts=attempts,
                     category=self.batches[chunk.batch_id].category,
@@ -632,8 +605,7 @@ class FaithfulFailoverStore:
                     and last.outcome == "rejected"
                     and last.safe_to_failover
                     and not any(
-                        item.outcome
-                        in {"submitted", "uncertain", "invoking", "inconsistent"}
+                        item.outcome in {"submitted", "uncertain", "invoking", "inconsistent"}
                         for item in attempts
                     )
                 )

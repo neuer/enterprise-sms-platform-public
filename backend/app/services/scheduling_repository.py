@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 
 from app.core.sql_repository import SqlRepositoryBase
+from app.notify.source import native_only
 from app.services.approval_repository import record_pending_approval_alert
 from app.services.batch_query import BatchAccessScope
 from app.services.callback_repository import enqueue_batch_finished
@@ -85,6 +86,7 @@ class SqlSchedulingRepository(SqlRepositoryBase):
         predicate, scope_params = scope.sql()
         engine = self._engine()
         async with engine.begin() as connection:
+            predicate += await native_only(connection)
             result = await connection.execute(
                 text(
                     f"""
@@ -176,6 +178,7 @@ class SqlSchedulingRepository(SqlRepositoryBase):
         predicate, scope_params = scope.sql()
         engine = self._engine()
         async with engine.begin() as connection:
+            predicate += await native_only(connection)
             selected = await connection.execute(
                 text(
                     f"""

@@ -9,6 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.sql_repository import SqlRepositoryBase
+from app.notify.source import is_bridged
 from app.services.report_ingest import ProtectedReport, ReportApplyResult
 from app.services.report_projection import (
     TRUSTED_REPORT_EVIDENCE,
@@ -200,9 +201,10 @@ class _SqlReportApplyMixin(SqlRepositoryBase):
             # 与发送终结保持 chunk → batch → message 的锁顺序。
             # 锁后再读供应商归属，避免锁外快照跨过 failover 转换。
             authority = (
-                await connection.execute(
-                    text(
-                        """
+                (
+                    await connection.execute(
+                        text(
+                            """
                             SELECT COALESCE(c.selected_vendor,'zhihui') selected_vendor,
                               (SELECT coalesce(array_agg(a.vendor_id), '{}')
                                FROM sms_vendor_attempt a WHERE a.chunk_id=c.id
@@ -210,10 +212,13 @@ class _SqlReportApplyMixin(SqlRepositoryBase):
                             FROM sms_chunk c WHERE c.id=:id AND c.batch_id=:batch_id
                             FOR UPDATE OF c
                             """
-                    ),
-                    {"id": row["chunk_id"], "batch_id": row["batch_id"]},
+                        ),
+                        {"id": row["chunk_id"], "batch_id": row["batch_id"]},
+                    )
                 )
-            ).mappings().one_or_none()
+                .mappings()
+                .one_or_none()
+            )
             if authority is None:
                 return None
             raw_vendors = authority.get("irreversible_vendors") or ()
@@ -442,6 +447,8 @@ class _SqlReportApplyMixin(SqlRepositoryBase):
                 ),
                 {"id": row["id"], "created_at": row["created_at"]},
             )
+            if await is_bridged(connection, batch_id):
+                return ReportApplyResult(batch_id, changed=True)
             await _entry.enqueue_message_report(
                 connection,
                 batch_id=batch_id,
@@ -474,6 +481,8 @@ class _SqlReportApplyMixin(SqlRepositoryBase):
                 batch_locked=True,
                 source_report_event_key=str(repaired[-1]["report_event_key"]),
             )
+        if repaired and await is_bridged(connection, batch_id):
+            return True
         for row in repaired:
             event_key = str(row["report_event_key"])
             await _entry.enqueue_message_report(

@@ -37,14 +37,15 @@ from lifecycle_manager import SNAPSHOT_ID_RE, LifecycleConfig
 from release_contract import DIGEST, HASH, ReleaseError, control_digest, private_file
 from release_manager import (
     COMPOSE_WEB_READYZ_URL,
-    MANAGED_SERVICES,
     ReleaseManager,
     _atomic_write,
     _atomic_write_json,
+    services_for,
 )
 from restore_drill import (
     CRYPTO_PROBE_AUDIT_KEYS,
     CRYPTO_PROBE_COLUMNS,
+    NOTIFY_PROBE_COLUMNS,
     read_root_generation_id_file,
     validate_snapshot_bundle,
 )
@@ -219,12 +220,22 @@ def check_restore(raw: bytes, source: Doc, revision: str) -> None:
         and checks["historical_ciphertext_validation"] == "performed",
         "restore_mismatch",
     )
+    if revision == "0004_qingluan_v2_foundation":
+        from restore_drill import notification_receipt
+
+        notification_receipt(
+            json.dumps(checks["notification"]), report["drill_database"], report["database_sha256"]
+        )
     for stage in ("pre_migration", "post_migration"):
         receipt = report["crypto_probe_receipts"][stage]
         counts = receipt["counts"]
         require(
             receipt["status"] == "performed"
-            and counts["encrypted_columns"] == CRYPTO_PROBE_COLUMNS
+            and counts["encrypted_columns"] == (
+                NOTIFY_PROBE_COLUMNS
+                if revision == "0004_qingluan_v2_foundation"
+                else CRYPTO_PROBE_COLUMNS
+            )
             and counts["audit_context_keys"] == CRYPTO_PROBE_AUDIT_KEYS
             and counts["sms_message_rows"] == report["table_counts"]["sms_message"]
             and counts["encrypted_rows"] >= counts["sms_message_rows"]
@@ -450,7 +461,7 @@ class Handover:
         )
         self.legacy_checkout(old)
         legacy.images(old)
-        services = DATA_SERVICES if drained else MANAGED_SERVICES
+        services = DATA_SERVICES if drained else services_for(self.doc["schema_revision"])
         running, volumes = legacy.runtime(old, services)
         legacy.revision(running["postgres"], old.revision, drained=True)
         require(
@@ -504,7 +515,7 @@ class Handover:
         )
         for group in (
             ("web", "api", "beat", "outbox-dispatcher"),
-            tuple(k for k in APP_SERVICES if k.startswith("worker-")),
+            tuple(k for k in services_for(self.doc["schema_revision"]) if k.startswith("worker-")),
         ):
             _run("docker", "stop", "--time", "120", *(running[k] for k in group), timeout=600)
         self.old_stack(drained=True)
@@ -588,12 +599,18 @@ class Handover:
 
     @contextmanager
     def guard_start(self) -> Iterator[None]:
-        """探针或登记失败时尽力停应用，保留数据服务和中断记录。"""
+        """本入口独占旧版交接。在线滚动中断禁止经此路径停应用。"""
+        require(
+            not (legacy.STORE / "pending.json").exists()
+            and not (legacy.STORE / "pending.json").is_symlink(),
+            "rolling_or_release_pending",
+        )
         try:
             yield
         except Exception:
             _verify_held_lock(legacy.RUNTIME, self.fd)
             require(control_digest(legacy.ROOT) == self.doc["control_sha256"], "untrusted_checkout")
+            absent(legacy.STORE / "pending.json")
             self.manager._compose("db-lifecycle", "release-stop")
             raise
 
@@ -611,7 +628,7 @@ class Handover:
     def verify_full(self) -> dict[str, str]:
         self.manager._verify_runtime_health()
         verify_entry(self.entry)
-        live = self.new_stack(MANAGED_SERVICES, drained=False)
+        live = self.new_stack(services_for(self.doc["schema_revision"]), drained=False)
         require(
             all(live[k] == v for k, v in self.record["web_runtime"].items()), "runtime_replaced"
         )
@@ -633,7 +650,9 @@ class Handover:
         require(receipt == self.receipt("commit"), "commit_confirmation_changed")
         self.mark("starting_consumers", commit_sha256=fingerprint(receipt))
         with self.guard_start():
-            self.manager._compose("up", "-d", "--no-deps", *CONSUMERS)
+            consumers = tuple(s for s in services_for(self.doc["schema_revision"])
+                              if s not in WEB and s not in DATA_SERVICES)
+            self.manager._compose("up", "-d", "--no-deps", *consumers)
             live = self.verify_full()
             self.mark("committing", live=live)
             self.register()
@@ -679,7 +698,8 @@ class Handover:
             and fingerprint(state) == self.record["success_sha256"]
             and state["digest"] == self.target
             and self.host._known(state) == self.doc
-            and self.new_stack(MANAGED_SERVICES, drained=False) == self.record["live"],
+            and self.new_stack(services_for(self.doc["schema_revision"]), drained=False)
+            == self.record["live"],
             "sealed_state_changed",
         )
 

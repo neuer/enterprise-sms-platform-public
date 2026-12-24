@@ -244,6 +244,10 @@ class ChunkStore(Protocol):
         balance_blocked: bool = False,
     ) -> FinalizeReport: ...
 
+    async def final_invoke_allowed(
+        self, chunk_id: int, vendor_id: str, attempt_id: int | None, generation: int
+    ) -> bool: ...
+
     async def claim_next_vendor_invoke(
         self,
         chunk_id: int,

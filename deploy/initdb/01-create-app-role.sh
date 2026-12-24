@@ -18,13 +18,14 @@ BEGIN
     'sms_export',
     'sms_scheduler',
     'sms_metrics',
+    'sms_channel','sms_channel_definer','sms_channel_auth_verifier','sms_notify_writer',
     -- 兼容历史迁移中的显式 GRANT；0034 会永久撤权并保持 NOLOGIN。
     'sms_app'
   ]
   LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname=role_name) THEN
       EXECUTE format(
-        'CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT',
+        'CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT NOBYPASSRLS',
         role_name
       );
     END IF;

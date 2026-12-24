@@ -35,7 +35,7 @@ run_contract() {
   bash scripts/local_test.sh prepare
   (
     cd backend
-    ENVIRONMENT=test DEBUG=1 VENDOR_MOCK=1 AUTH_MOCK=1 \
+    ENVIRONMENT=test DEBUG=1 VENDOR_MOCK=1 CHANNEL_MOCK=1 AUTH_MOCK=1 \
       uv run --locked python ../scripts/check_contract.py ../openapi.yaml
   )
 }
@@ -46,13 +46,13 @@ run_backend() {
   (
     cd backend
     python3 ../scripts/check_backend_static.py
-    ENVIRONMENT=test DEBUG=1 VENDOR_MOCK=1 AUTH_MOCK=1 \
+    ENVIRONMENT=test DEBUG=1 VENDOR_MOCK=1 CHANNEL_MOCK=1 AUTH_MOCK=1 \
       uv run --locked python -m pytest -q "${pytest_args[@]}"
   )
 }
 
 run_frontend() {
-  (cd backend; ENVIRONMENT=test DEBUG=1 AUTH_MOCK=1 VENDOR_MOCK=1 \
+  (cd backend; ENVIRONMENT=test DEBUG=1 AUTH_MOCK=1 VENDOR_MOCK=1 CHANNEL_MOCK=1 \
     uv run --locked python -m pytest -q tests/test_frontend_contract.py)
   (
     cd frontend

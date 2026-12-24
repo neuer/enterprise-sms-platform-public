@@ -41,7 +41,7 @@ SOURCE_SECRETS_OVERRIDE_WAS_SET=0
 [[ ${SMS_SOURCE_SECRETS_ROOT+x} ]] && SOURCE_SECRETS_OVERRIDE_WAS_SET=1
 PATH_OVERRIDE_WAS_SET=0
 # 旧版目录覆盖项仍须拒绝，避免透传给旧发布或恢复工具。
-for NAME in SMS_AUTH_POLICY_DIR SMS_SECURITY_REPORT_CONTROL_DIR SMS_SECURITY_REPORT_CONFIG_DIR SMS_SECURITY_REPORT_NGINX_DIR; do
+for NAME in SMS_UPSTREAM_DIR SMS_AUTH_POLICY_DIR SMS_SECURITY_REPORT_CONTROL_DIR SMS_SECURITY_REPORT_CONFIG_DIR SMS_SECURITY_REPORT_NGINX_DIR; do
   [[ ${!NAME+x} ]] && PATH_OVERRIDE_WAS_SET=1
 done
 RELEASE_INTERNAL_ACTIVE=0
@@ -85,7 +85,7 @@ COMPOSE=(docker compose --env-file "$PLATFORM_ENV_FILE" -f "$BASE_COMPOSE_FILE")
 PRODUCTION_REDIS_HA_MODE=""
 EXPECTED_PRODUCTION_METRICS_ALLOWED_CIDRS="172.31.250.1/32"
 ROTATE_WAIT_TIMEOUT=120
-BACKEND_SERVICES=(redis redis-auth redis-control api worker-realtime worker-report worker-bulk worker-callback outbox-dispatcher beat)
+BACKEND_SERVICES=(redis redis-auth redis-control api worker-realtime worker-report worker-bulk worker-callback outbox-dispatcher beat worker-channel)
 export SMS_RUNTIME_SECRETS_DIR="$RUNTIME_ROOT/current"
 
 file_metadata() {
@@ -198,7 +198,7 @@ configure_compose_topology() {
   [[ "$(file_metadata "$env_file")" == "$expected_meta" ]] || { echo "sms-compose: production platform environment must be mode 0600" >&2; return 1; }
 
   while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "$line" =~ ^[[:space:]]*(COMPOSE_FILE|COMPOSE_PROJECT_NAME|SMS_AUTH_POLICY_DIR|SMS_SECURITY_REPORT_CONTROL_DIR|SMS_SECURITY_REPORT_CONFIG_DIR|SMS_SECURITY_REPORT_NGINX_DIR)[[:space:]]*= ]]; then
+    if [[ "$line" =~ ^[[:space:]]*(COMPOSE_FILE|COMPOSE_PROJECT_NAME|SMS_UPSTREAM_DIR|SMS_AUTH_POLICY_DIR|SMS_SECURITY_REPORT_CONTROL_DIR|SMS_SECURITY_REPORT_CONFIG_DIR|SMS_SECURITY_REPORT_NGINX_DIR)[[:space:]]*= ]]; then
       echo "sms-compose: production Compose topology overrides are forbidden" >&2
       return 1
     fi
@@ -271,9 +271,9 @@ load_development_web_transport() {
 
 validate_production_launch() {
   local storage_mode="${1:-startup}" env_file="$PLATFORM_ENV_FILE" line key value shell_value
-  local seen_environment=0 seen_debug=0 seen_auth_mock=0 seen_vendor_mock=0
+  local seen_environment=0 seen_debug=0 seen_auth_mock=0 seen_vendor_mock=0 seen_channel_mock=0
   local seen_compose_profiles=0 seen_web_bind_ip=0 seen_external_tls_mode=0 seen_trusted_proxy_cidrs=0
-  local env_environment='' env_debug='' env_auth_mock='' env_vendor_mock=''
+  local env_environment='' env_debug='' env_auth_mock='' env_vendor_mock='' env_channel_mock=''
   local env_compose_profiles='' env_web_bind_ip='127.0.0.1' env_external_tls_mode='0' env_trusted_proxy_cidrs=''
 
   configure_compose_topology || return $?
@@ -281,12 +281,13 @@ validate_production_launch() {
     if [[ "$line" =~ ^[[:space:]]*(SMS_INGRESS_SUBNET|SMS_API_INGRESS_IPV4|SMS_WEB_INGRESS_IPV4)[[:space:]]*= ]]; then
       echo "sms-compose: production ingress overrides are forbidden" >&2; return 1
     fi
-    if [[ "$line" =~ ^[[:space:]]*(ENVIRONMENT|DEBUG|AUTH_MOCK|VENDOR_MOCK|COMPOSE_PROFILES|WEB_BIND_IP|SMS_EXTERNAL_TLS_MODE|SMS_TRUSTED_PROXY_CIDRS)[[:space:]]*=(.*)$ ]]; then
+    if [[ "$line" =~ ^[[:space:]]*(ENVIRONMENT|DEBUG|AUTH_MOCK|VENDOR_MOCK|CHANNEL_MOCK|COMPOSE_PROFILES|WEB_BIND_IP|SMS_EXTERNAL_TLS_MODE|SMS_TRUSTED_PROXY_CIDRS)[[:space:]]*=(.*)$ ]]; then
       key="${BASH_REMATCH[1]}"; value="$(trim_non_secret_value "${BASH_REMATCH[2]}")"
       case "$key" in
         ENVIRONMENT) [[ "$seen_environment" == 0 ]] || return 1; seen_environment=1; env_environment="$value" ;;
         DEBUG) [[ "$seen_debug" == 0 ]] || return 1; seen_debug=1; env_debug="$value" ;;
         AUTH_MOCK) [[ "$seen_auth_mock" == 0 ]] || return 1; seen_auth_mock=1; env_auth_mock="$value" ;;
+        CHANNEL_MOCK) [[ "$seen_channel_mock" == 0 ]] || return 1; seen_channel_mock=1; env_channel_mock="$value" ;;
         VENDOR_MOCK) [[ "$seen_vendor_mock" == 0 ]] || return 1; seen_vendor_mock=1; env_vendor_mock="$value" ;;
         COMPOSE_PROFILES) [[ "$seen_compose_profiles" == 0 ]] || return 1; seen_compose_profiles=1; env_compose_profiles="$value" ;;
         WEB_BIND_IP) [[ "$seen_web_bind_ip" == 0 ]] || return 1; seen_web_bind_ip=1; env_web_bind_ip="$value" ;;
@@ -299,11 +300,12 @@ validate_production_launch() {
   if [[ "$seen_environment" != 1 || "$env_environment" != production ||
         "$seen_debug" != 1 || "$env_debug" != 0 ||
         "$seen_auth_mock" != 1 || "$env_auth_mock" != 0 ||
-        "$seen_vendor_mock" != 1 || "$env_vendor_mock" != 0 ]]; then
+        "$seen_vendor_mock" != 1 || "$env_vendor_mock" != 0 ||
+        "$seen_channel_mock" != 1 || "$env_channel_mock" != 0 ]]; then
     echo "sms-compose: production requires ENVIRONMENT=production with debug and mocks disabled" >&2
     return 1
   fi
-  for key in ENVIRONMENT DEBUG AUTH_MOCK VENDOR_MOCK; do
+  for key in ENVIRONMENT DEBUG AUTH_MOCK VENDOR_MOCK CHANNEL_MOCK; do
     shell_value="${!key-__UNSET__}"
     if [[ "$shell_value" != __UNSET__ ]]; then
       if [[ "$key" == ENVIRONMENT && "$shell_value" != production ]] || [[ "$key" != ENVIRONMENT && "$shell_value" != 0 ]]; then
@@ -354,7 +356,7 @@ validate_production_up_args() {
     case "$arg" in
       -d | --detach | --remove-orphans | --no-deps | --force-recreate) ;;
       migrate) if harbor_production; then echo "sms-compose: migrations require an approved release" >&2; return 2; fi ;;
-      postgres | redis | redis-auth | redis-control | api | worker-realtime | worker-report | worker-bulk | worker-callback | outbox-dispatcher | beat | web) ;;
+      postgres | redis | redis-auth | redis-control | api | worker-realtime | worker-report | worker-bulk | worker-callback | worker-channel | outbox-dispatcher | beat | web) ;;
       *) echo "sms-compose: unsupported production up argument" >&2; return 2 ;;
     esac
   done
@@ -373,7 +375,14 @@ current_runtime_target() { "${CONTROL_PYTHON[@]}" "$PREPROCESSOR" current-target
 activate_runtime_target() { "${CONTROL_PYTHON[@]}" "$PREPROCESSOR" activate --runtime-root "$RUNTIME_ROOT" --target "$1"; }
 cleanup_runtime_secrets() { "${CONTROL_PYTHON[@]}" "$PREPROCESSOR" cleanup --runtime-root "$RUNTIME_ROOT" --all; }
 
+validate_channel_boundary() {
+  # 只通过管道交付渲染结果。含一次性 loader，不能通过关闭 profile 隐藏越权。
+  "${COMPOSE[@]}" --profile channel-maintenance config --format json |
+    "${CONTROL_PYTHON[@]}" "$ROOT/deploy/scripts/channel_boundary.py"
+}
+
 prepare_runtime_secrets() {
+  validate_channel_boundary || return 1
   local baseline_target='' guard_status=0 subcmd="prepare"
   if [[ "$SECRETS_MODE" == production ]]; then
     if [[ -e "$RUNTIME_ROOT/current" || -L "$RUNTIME_ROOT/current" ]]; then
@@ -386,7 +395,7 @@ prepare_runtime_secrets() {
   else
     subcmd="revoke-vendor"
   fi
-  "${CONTROL_PYTHON[@]}" "$PREPROCESSOR" "$subcmd" \
+  "${CONTROL_PYTHON[@]}" "$PREPROCESSOR" "$subcmd" --require-notify \
     --source-dir "$SOURCE_SECRETS_ROOT" --runtime-root "$RUNTIME_ROOT" --mode "$SECRETS_MODE" || return $?
   if [[ "$SECRETS_MODE" == production && -n "$baseline_target" ]]; then
     "${CONTROL_PYTHON[@]}" "$REDIS_TLS_ROTATION_GUARD" \
@@ -443,7 +452,7 @@ start_verified_stack() {
   done
   if (( ${#data[@]} == 0 && ${#apps[@]} == 0 )); then
     data=(postgres redis redis-auth redis-control)
-    apps=(api worker-realtime worker-report worker-bulk worker-callback outbox-dispatcher beat web)
+    apps=(api worker-realtime worker-report worker-bulk worker-callback outbox-dispatcher beat worker-channel web)
   fi
   if (( ${#data[@]} > 0 )); then
     "${COMPOSE[@]}" up "${flags[@]}" --wait --wait-timeout 180 "${data[@]}" || return $?
@@ -470,12 +479,19 @@ start_stack() {
   fi
   if [[ "$RELEASE_INTERNAL_ACTIVE" == 1 && "$SECRETS_MODE" == production && "$PRODUCTION_SMOKE" != 1 ]]; then
     current_runtime_target >/dev/null || return 1
+    validate_channel_boundary || return 1
     [[ " $* " != *" postgres "* && "${SMS_HANDOVER_INTERNAL:-}" != 1 ]] || build_guard+=(--wait --wait-timeout 180)
   else
     prepare_runtime_secrets
   fi
   "${CONTROL_PYTHON[@]}" "$ROOT/deploy/scripts/render_trusted_proxy_conf.py" \
     --mode "$tls_mode" --cidrs "$proxy_cidrs" --output "$proxy_conf"
+  if [[ "$SECRETS_MODE" == production && "$PRODUCTION_SMOKE" != 1 ]]; then
+    export SMS_UPSTREAM_DIR=/usr/local/share/sms-platform/runtime-upstreams
+  else
+    export SMS_UPSTREAM_DIR="${SMS_UPSTREAM_DIR:-$(dirname -- "$proxy_conf")/runtime-upstreams}"
+  fi
+  "${CONTROL_PYTHON[@]}" "$ROOT/deploy/scripts/api_upstream.py" "$SMS_UPSTREAM_DIR"
   "${COMPOSE[@]}" config --quiet
   if harbor_production && [[ "$RELEASE_INTERNAL_ACTIVE" != 1 ]]; then
     start_verified_stack "$@"
@@ -605,7 +621,7 @@ validate_production_diagnostic_args() {
           --no-color | --timestamps) ;;
           --tail=*) [[ "${arg#--tail=}" =~ ^[1-9][0-9]{0,3}$ ]] || return 2 ;;
           --since=*) [[ "${arg#--since=}" =~ ^[1-9][0-9]{0,3}[smh]$ ]] || return 2 ;;
-          postgres | redis | redis-auth | redis-control | migrate | api | worker-realtime | worker-report | worker-bulk | worker-callback | outbox-dispatcher | beat | web) ;;
+          postgres | redis | redis-auth | redis-control | migrate | api | worker-realtime | worker-report | worker-bulk | worker-callback | worker-channel | outbox-dispatcher | beat | web) ;;
           *) return 2 ;;
         esac
       done ;;
@@ -623,6 +639,48 @@ ensure_drill_runtime_secrets() {
   prepare_runtime_secrets
 }
 
+notify_drill_guard() {
+  local db="$1" fingerprint="$2" head inventory_sql
+  [[ "${DRILL_ENV:-}" == 1 && "$db" =~ ^sms_restore_drill_[a-z0-9_]{6,45}$ && "$fingerprint" =~ ^[a-f0-9]{64}$ ]] || return 2
+  [[ "$SECRETS_MODE" == production ]] && { configure_compose_topology || return $?; }
+  ensure_drill_runtime_secrets >&2 || return 1
+  validate_channel_boundary || return 1
+  local -a inventory=("${COMPOSE[@]}" exec -T postgres psql -X -Atq -U sms_owner -d sms -v ON_ERROR_STOP=1)
+  local -a overlay=("${COMPOSE[@]}" -f "$ROOT/deploy/docker-compose.notify-drill.yml")
+  "${overlay[@]}" --profile channel-maintenance config --format json |
+    "${CONTROL_PYTHON[@]}" "$ROOT/deploy/scripts/channel_boundary.py" || return 1
+  local -a probe=("${overlay[@]}" run --rm -T --no-deps --pull never -e "DB_NAME=$db" -e DRILL_ENV=1)
+  # 恢复库不能充当自己的擦除清单。只在源库读同一快照，不持久化订单明细。
+  head="$("${inventory[@]}" -c 'SELECT version_num FROM public.alembic_version')" || return 1
+  case "$head" in
+    0004_qingluan_v2_foundation)
+      inventory_sql="BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+        SELECT 'd132-v1 $db $fingerprint '||count(*) FROM public.notify_order
+          WHERE payload_erased_at IS NOT NULL;
+        SELECT order_id::text||' '||erase_policy_version::text FROM public.notify_order
+          WHERE payload_erased_at IS NOT NULL ORDER BY order_id;
+        SELECT 'end '||count(*) FROM public.notify_order WHERE payload_erased_at IS NOT NULL;
+        COMMIT;" ;;
+    0003_retire_import_test_market)
+      inventory_sql="SELECT 'd132-v1 $db $fingerprint 0' WHERE
+         (SELECT array_agg(version_num) FROM public.alembic_version) =
+            ARRAY['0003_retire_import_test_market']::varchar[];
+         SELECT 'end 0';" ;;
+    *) return 1 ;;
+  esac
+  "${inventory[@]}" -c "$inventory_sql" |
+    "${probe[@]}" api python -m scripts_support.notification_recovery seal "$fingerprint" |
+    "${probe[@]}" worker-channel python -m scripts_support.notification_recovery open "$fingerprint" || return 1
+  # 业务身份不能直接读通道密文。由隔离恢复的管理连接仅作残留计数。
+  local orphaned
+  orphaned="$("${COMPOSE[@]}" exec -T postgres psql -X -Atq -U sms_owner -d "$db" -v ON_ERROR_STOP=1 -c "
+    SELECT count(*) FROM public.notify_order o JOIN public.notify_leg l USING(order_id)
+      WHERE o.payload_erased_at IS NOT NULL AND (l.payload_erased_at IS NULL
+          OR EXISTS (SELECT FROM public.notify_sms_slot s WHERE s.leg_id=l.leg_id)
+          OR EXISTS (SELECT FROM public.notify_leg_target_secret t WHERE t.leg_id=l.leg_id));")" || return 1
+  [[ "$orphaned" == 0 ]]
+}
+
 run_db_lifecycle_op() {
   local op="${1:-}" db="${2:-}"
   case "$op" in
@@ -635,7 +693,7 @@ run_db_lifecycle_op() {
           -c 'SELECT version_num FROM public.alembic_version'
       else
         "${COMPOSE[@]}" stop --timeout 120 web api beat outbox-dispatcher \
-          worker-realtime worker-report worker-bulk worker-callback
+          worker-realtime worker-report worker-bulk worker-callback worker-channel
       fi ;;
     pg-dump)
       [[ $# -eq 2 && "$db" =~ ^[a-z][a-z0-9_]{0,62}$ ]] || return 2
@@ -648,7 +706,10 @@ run_db_lifecycle_op() {
     pg-restore-drill)
       [[ $# -eq 2 && "$db" != sms && "$db" =~ ^sms_restore_drill_[a-z0-9_]{6,45}$ ]] || return 2
       [[ "$SECRETS_MODE" == production ]] && { configure_compose_topology || return $?; }
-      "${COMPOSE[@]}" exec -T postgres pg_restore -U sms_owner -d "$db" --no-owner --exit-on-error ;;
+      "${COMPOSE[@]}" exec -T postgres pg_restore -U sms_owner -d "$db" --exit-on-error ;;
+    drill-notify)
+      [[ $# -eq 3 ]] || return 2
+      notify_drill_guard "$db" "$3" ;;
     drill-migrate | drill-crypto-probe)
       [[ $# -eq 2 && "$db" != sms && "$db" =~ ^sms_restore_drill_[a-z0-9_]{6,45}$ ]] || return 2
       [[ "$SECRETS_MODE" == production ]] && { configure_compose_topology || return $?; }
@@ -661,6 +722,80 @@ run_db_lifecycle_op() {
         "${COMPOSE[@]}" run --rm --no-deps -e "DB_NAME=$db" migrate python -m scripts_support.recovery_crypto_probe
       fi ;;
     *) return 2 ;;
+  esac
+}
+
+run_pacer_rebuild() {
+  [[ $# -eq 0 ]] || return 2
+  if [[ "$SECRETS_MODE" == production ]]; then validate_production_launch release || return 1; fi
+  current_runtime_target >/dev/null || return 1
+  validate_channel_boundary || return 1
+  local -a loader=("${COMPOSE[@]}" --profile channel-maintenance run --rm -T --no-deps --pull never
+                   channel-loader python -m scripts_support.pacer_rebuild)
+  "${loader[@]}" begin |
+    "${COMPOSE[@]}" exec -T api python -m scripts_support.pacer_rebuild snapshot |
+    "${COMPOSE[@]}" exec -T worker-channel python -m scripts_support.pacer_rebuild project |
+    "${loader[@]}" seal
+}
+
+run_unit_b() {
+  local stage="$1" pair service domain path db_head previous
+  local -a applied=()
+  local pre=0003_retire_import_test_market new=0004_qingluan_v2_foundation
+  if [[ "$SECRETS_MODE" == production ]]; then
+    [[ "$RELEASE_INTERNAL_ACTIVE" == 1 ]] || return 2
+    validate_production_launch release || return 1
+  else
+    [[ -n "${G2_DISPOSABLE_RUN:-}" && "$CHANNEL_MOCK" == 1 && "$VENDOR_MOCK" == 1 ]] || return 2
+    "${CONTROL_PYTHON[@]}" "$ROOT/scripts/g2_scope.py" after || return 1
+  fi
+  current_runtime_target >/dev/null || return 1
+  validate_channel_boundary || return 1
+  db_head="$("${COMPOSE[@]}" exec -T postgres psql -X -U sms_owner -d sms -At -v ON_ERROR_STOP=1 \
+     -c 'SELECT version_num FROM public.alembic_version')" || return 1
+  case "$stage" in
+    roles | acl | migrate) [[ "$db_head" == "$pre" ]] || return 1 ;;
+    verify | worker-realtime | worker-report | worker-bulk | worker-callback | outbox-dispatcher | beat | worker-channel)
+      [[ "$db_head" == "$new" ]] || return 1 ;;
+    *) return 2 ;;
+  esac
+  case "$stage" in
+    roles)
+      "${COMPOSE[@]}" exec -T api python -m scripts_support.notification_ready "$pre" || return 1
+      "${COMPOSE[@]}" run --rm -T --no-deps --pull never db-role-provision ;;
+    acl)
+      # 这些固定操作仅适用于本机隔离实例。托管端点没有容器内 ACL 管理 Socket。
+      [[ "${PRODUCTION_REDIS_HA_MODE:-}" != managed ]] || {
+        echo "sms-compose: managed ACL requires external change evidence" >&2; return 1;
+      }
+      for pair in redis:broker redis-auth:auth redis-control:control; do
+        service="${pair%:*}"
+        domain="${pair#*:}"
+        path="$RUNTIME_ROOT/current/maintenance/redis_${domain}_reload_key"
+        if [[ ! -f "$path" || -L "$path" ]] || ! "${COMPOSE[@]}" exec -T "$service" redis-acl-apply active <"$path"; then
+          for pair in "${applied[@]}"; do
+            path="$RUNTIME_ROOT/current/maintenance/redis_${pair#*:}_reload_key"
+            "${COMPOSE[@]}" exec -T "${pair%:*}" redis-acl-apply rollback <"$path" || {
+              echo "sms-compose: cannot verify ACL rollback" >&2; return 1;
+            }
+          done
+          return 1
+        fi
+        applied+=("$pair")
+      done ;;
+    migrate)
+      "${COMPOSE[@]}" exec -T api python -m scripts_support.notification_ready "$pre" || return 1
+      "${COMPOSE[@]}" run --rm -T --no-deps --pull never migrate python -m migrations.d132.steps || return 1
+      "${COMPOSE[@]}" run --rm -T --no-deps --pull never migrate ;;
+    verify)
+      "${COMPOSE[@]}" exec -T api python -m scripts_support.notification_ready "$new" ;;
+    *)
+      # 向各实例发送正常终止信号，等待原进程自行退出，绝不以强杀模拟排空。
+      previous="$("${COMPOSE[@]}" ps -q "$stage")" || return 1
+      if [[ -n "$previous" ]]; then
+        "${COMPOSE[@]}" stop --timeout -1 "$stage" || return 1
+      fi
+      "${COMPOSE[@]}" up -d --no-build --pull never --no-deps --wait --wait-timeout 180 "$stage" ;;
   esac
 }
 
@@ -686,6 +821,20 @@ run_worker_probes() {
       return 1
     }
   done
+  local revision
+  if [[ "$PRODUCTION_SMOKE" != 1 && "${SMS_RELEASE_SMOKE-}" != 1 ]]; then
+    revision="$("${COMPOSE[@]}" exec -T postgres psql -X -U sms_owner -d sms -At -v ON_ERROR_STOP=1 \
+      -c 'SELECT version_num FROM public.alembic_version')" || return 1
+    case "$revision" in
+      0003_retire_import_test_market) return 0 ;;
+      0004_qingluan_v2_foundation) ;;
+      *) return 1 ;;
+    esac
+  fi
+  "${COMPOSE[@]}" exec -T worker-channel python -m app.core.worker_probe --channel >/dev/null || {
+    echo "sms-compose: channel queue probe failed" >&2
+    return 1
+  }
 }
 
 dispatch_release() {
@@ -806,6 +955,16 @@ run_locked_operation() {
         "${CONTROL_PYTHON[@]}" "$HOST_PYTHON_PREFLIGHT" lifecycle >&2 || return $?
       fi
       SMS_LIFECYCLE_LOCKED=1 SMS_LIFECYCLE_LOCK_FD="$lock_fd" "${CONTROL_PYTHON[@]}" "$LIFECYCLE_MANAGER" --root "$ROOT" "$1" ;;
+    rebuild-channel-pacer) run_pacer_rebuild "$@" ;;
+    release-unit-b)
+      [[ $# -eq 1 ]] || return 2
+      run_unit_b "$1" ;;
+    rolling-api-next)
+      [[ "$SECRETS_MODE" == production && "$RELEASE_INTERNAL_ACTIVE" == 1 && $# -eq 2 ]] || return 2
+      validate_production_launch release || return 1
+      current_runtime_target >/dev/null || return 1
+      validate_channel_boundary || return 1
+      "${CONTROL_PYTHON[@]}" "$ROOT/deploy/scripts/rolling_service.py" "$@" "${COMPOSE[@]}" ;;
     db-lifecycle) run_db_lifecycle_op "$@" ;;
     probe-workers) [[ $# -eq 0 ]] || return 2; run_worker_probes ;;
     probe-web-readyz) [[ $# -eq 0 ]] || return 2; run_web_readyz_probe ;;
@@ -837,7 +996,8 @@ if [[ "$SECRETS_MODE" == production && ( -e "$RELEASE_ROOT/handover.json" || -L 
       [[ "$RELEASE_INTERNAL_ACTIVE" == 1 ]] || exit 2
       case "$*" in
         "-d --no-deps postgres redis redis-auth redis-control" | "-d --no-deps api web" | \
-        "-d --no-deps worker-realtime worker-report worker-bulk worker-callback outbox-dispatcher beat") ;;
+        "-d --no-deps worker-realtime worker-report worker-bulk worker-callback outbox-dispatcher beat" | \
+        "-d --no-deps worker-realtime worker-report worker-bulk worker-callback outbox-dispatcher beat worker-channel") ;;
         *) exit 2 ;;
       esac ;;
     probe-workers | probe-web-readyz) ;;
@@ -872,6 +1032,14 @@ case "$ACTION" in
   host-lifecycle)
     [[ "$SECRETS_MODE" == production && $# -eq 1 && "$1" =~ ^(backup|drill|restore-drill|status|backup-status)$ ]] || { usage; exit 2; }
     run_with_lifecycle_lock host-lifecycle "$1" ;;
+  rebuild-channel-pacer) [[ $# -eq 0 ]] || exit 2; run_with_lifecycle_lock rebuild-channel-pacer ;;
+  release-unit-b)
+    [[ $# -eq 1 ]] || exit 2
+    [[ "$SECRETS_MODE" != production || ( "$RELEASE_INTERNAL_ACTIVE" == 1 && "${SMS_LIFECYCLE_LOCKED:-}" == 1 ) ]] || exit 2
+    run_with_lifecycle_lock release-unit-b "$@" ;;
+  rolling-api-next)
+    [[ "$RELEASE_INTERNAL_ACTIVE" == 1 && "$SECRETS_MODE" == production && $# -eq 2 ]] || exit 2
+    run_with_lifecycle_lock rolling-api-next "$@" ;;
   db-lifecycle)
     [[ "$SECRETS_MODE" != production || ( "${SMS_LIFECYCLE_LOCKED:-}" == 1 && "${SMS_LIFECYCLE_LOCK_FD:-}" =~ ^[0-9]+$ ) ]] || { usage; exit 2; }
     run_with_lifecycle_lock db-lifecycle "$@" ;;

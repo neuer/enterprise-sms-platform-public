@@ -159,3 +159,13 @@ def test_public_license_and_notice_adopt_apache_2_0() -> None:
     assert module.check_repository(ROOT, policy=policy) == []
 
 
+
+
+def test_d132_metaschema_does_not_allow_arbitrary_links() -> None:
+    module = load_script("check_public_readiness")
+    policy = module.load_policy(ROOT / "public-repository.json")
+    meta = "https://json-schema.org/draft/2020-12/schema"
+    assert module._scan_text("test.json", json.dumps({"$schema": meta}), policy) == []
+    for other in (meta + "/more", meta + "?token=invalid"):
+        findings = module._scan_text("test.json", json.dumps({"url": other}), policy)
+        assert any("URL host is not approved" in s for s in findings)

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 import app.services.pipeline.factory as pipeline_factory
 from app.core.auth.accounts import SecurityPrincipal, UncertainEffectPrincipal
 from app.core.sql_repository import SqlRepositoryBase
+from app.notify.source import is_bridged
 from app.services.category import is_retired_send
 from app.services.crypto import CryptoService, EncryptionContext
 from app.services.idempotency import IdempotencyScope, uncertain_resend_biz_id
@@ -310,6 +311,8 @@ class UncertainResolutionService(SqlRepositoryBase):
 
         engine = self._engine()
         async with engine.begin() as connection:
+            if await is_bridged(connection, current.batch_id):
+                raise UncertainResolutionConflict("该来源仅允许核实结果")
             locked, context, app_ctx = await lock_uncertain_resend(
                 connection, _effect_principal(current)
             )

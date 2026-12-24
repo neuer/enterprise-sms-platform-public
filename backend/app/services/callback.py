@@ -145,6 +145,9 @@ class OutboundValidator(Protocol):
     async def validate_for_outbound(self, url: str) -> ApprovedCallbackTarget | str: ...
 
 
+CallbackHttpError = httpx.HTTPError
+
+
 class CallbackTransport(Protocol):
     async def post(
         self,
@@ -172,11 +175,7 @@ class HttpxCallbackTransport:
         max_response_header_bytes: int = 16 * 1024,
         max_response_body_bytes: int = 4 * 1024,
     ) -> None:
-        if (
-            max_connections < 1
-            or max_response_header_bytes < 1
-            or max_response_body_bytes < 1
-        ):
+        if max_connections < 1 or max_response_header_bytes < 1 or max_response_body_bytes < 1:
             raise ValueError("callback transport limits must be positive")
         self.transport = transport
         self.clock = clock
@@ -265,9 +264,7 @@ class HttpxCallbackTransport:
                 remaining_addresses = len(target_ips) - index
                 connect_budget = remaining / remaining_addresses
                 request_url = (
-                    original_url
-                    if target_ip is None
-                    else original_url.copy_with(host=target_ip)
+                    original_url if target_ip is None else original_url.copy_with(host=target_ip)
                 )
                 request_headers = dict(headers)
                 request_headers["Accept-Encoding"] = "identity"

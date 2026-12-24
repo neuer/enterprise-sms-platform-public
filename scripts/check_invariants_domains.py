@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -81,8 +83,9 @@ def check_outbox_invariants(ctx: InvariantContext) -> None:
         "command: python -m app.outbox_dispatcher",
         "migrate: { condition: service_completed_successfully }",
     )
-    dispatcher_section = compose.split("  outbox-dispatcher:", maxsplit=1)[-1].split(
-        "\n  mock-vendor:",
+    dispatcher_section = re.split(
+        r"(?m)^  [a-zA-Z0-9_-]+:\s*$",
+        compose.split("\n  outbox-dispatcher:", maxsplit=1)[-1],
         maxsplit=1,
     )[0]
     if "redis:" in dispatcher_section:
@@ -139,8 +142,7 @@ def check_usage_ledger_invariants(ctx: InvariantContext) -> None:
     realtime = function.split("context_domain='realtime'", maxsplit=1)
     bulk = function.split("context_domain='bulk'", maxsplit=1)
     if actor and (
-        len(realtime) < 2
-        or actor not in realtime[1].split("context_domain='bulk'", maxsplit=1)[0]
+        len(realtime) < 2 or actor not in realtime[1].split("context_domain='bulk'", maxsplit=1)[0]
     ):
         ctx.fail(
             ctx.root / "schema.sql",
@@ -293,9 +295,15 @@ def check_retired_send_invariants(ctx: InvariantContext) -> None:
         (ctx.app / "tasks/scheduler.py", ("dispatch_imports",)),
         (ctx.app / "core/broker_authorization.py", ("process_import", "dispatch_imports")),
         (ctx.app / "services/outbox.py", ("process_import", "dispatch_imports")),
-        (ctx.app / "services/pipeline/contracts.py", (
-            "import_reservation_id", "is_test:", "consent_confirmed:", "market_approval_threshold",
-        )),
+        (
+            ctx.app / "services/pipeline/contracts.py",
+            (
+                "import_reservation_id",
+                "is_test:",
+                "consent_confirmed:",
+                "market_approval_threshold",
+            ),
+        ),
     ):
         if not path.is_file():
             ctx.fail(path, "退役边界文件缺失")
@@ -314,3 +322,58 @@ def check_retired_send_invariants(ctx: InvariantContext) -> None:
         "CONSTRAINT ck_batch_retired_send_terminal",
         "CONSTRAINT ck_sys_config_retired_send",
     )
+
+
+def invalid_http_import(path: Path, text: str) -> bool:
+    """通道 HTTP 统一经 transport，旧短信和回调白名单不扩域。"""
+    if path.as_posix() in {
+        "backend/app/vendor/zhihui.py",
+        "backend/app/services/callback.py",
+        "backend/app/services/alert.py",
+        "backend/app/channels/transport.py",
+    }:
+        return False
+    notify = path.as_posix().startswith(("backend/app/channels/", "backend/app/notify/"))
+    blocked = {"httpx"}
+    if notify:
+        blocked.update(("urllib.request", "http.client", "aiohttp", "requests", "urllib3"))
+    if not any(module.split(".")[0] in text for module in blocked):
+        return False
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Import):
+            modules = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            modules = [node.module, *(f"{node.module}.{alias.name}" for alias in node.names)]
+        else:
+            continue
+        if any(m == b or m.startswith(b + ".") for b in blocked for m in modules):
+            return True
+    return False
+
+
+def phone_table_errors(schema: str) -> list[str]:
+    """检查限定和未限定表名下的实际列，外键名和字符串不能代替列。"""
+    errors: list[str] = []
+    text = re.sub(r"/\*.*?\*/|--[^\n]*", "", schema, flags=re.S)
+    text = re.sub(r"'(?:''|[^'])*'", "''", text)
+    pattern = (
+        r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?"
+        r'(?:"?public"?\s*\.\s*)?"?(\w+)"?\s*\(([^;]+)\)'
+    )
+    for table, body in re.findall(pattern, text, re.I):
+        fields = set(
+            re.findall(
+                r'(?:^|,)\s*"?(phone_enc|phone_hmac|phone_mask|key_version)"?\s+[\w"]',
+                body.lower(),
+            )
+        )
+        expected = {"phone_enc", "phone_hmac", "phone_mask", "key_version"}
+        if table.lower() == "raw_vendor_log":
+            if fields != {"key_version"} or not re.search(r"\bpayload_enc\s+bytea", body, re.I):
+                errors.append("厂商原始响应只允许密文与版本，禁止另存手机号")
+        elif table.lower() == "usage_frequency_alias":
+            if fields != {"phone_hmac", "key_version"}:
+                errors.append("频控 HMAC alias 只能保存不可逆索引与版本")
+        elif (fields or table.lower() == "notify_sms_slot") and fields != expected:
+            errors.append(f"表 {table} 的手机号四列不完整: {sorted(fields)}")
+    return errors

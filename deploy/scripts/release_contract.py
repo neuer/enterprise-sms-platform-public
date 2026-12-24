@@ -68,7 +68,11 @@ def data_revisions(root: Path) -> dict[str, str]:
         ]
         if role == "redis":
             paths.extend(
-                ["deploy/redis-domain-entrypoint.sh", "deploy/redis-domain-healthcheck.sh"]
+                [
+                    "deploy/redis-domain-entrypoint.sh",
+                    "deploy/redis-domain-healthcheck.sh",
+                    "deploy/redis-acl-apply.sh",
+                ]
             )
         result[role] = "sha256:" + _file_set(root, paths)
     return result
@@ -210,3 +214,31 @@ def check_image(
         or labels.get("com.sms-platform.schema-revision") != source["schema_revision"]
     ):
         raise ReleaseError("Harbor image identity mismatch")
+
+ROLLING = "compatible_rolling"
+PRE_NOTIFY = "0003_retire_import_test_market"
+NOTIFY = "0004_qingluan_v2_foundation"
+
+
+def require_rolling_pair(
+    previous: Mapping[str, Any] | None,
+    candidate: Mapping[str, Any],
+    approval: Mapping[str, Any],
+) -> None:
+    """先验清单、数据库与独立 W/R 窗口。绝不隐式升级数据镜像。"""
+    if previous is None or approval.get("rollback_compatible") is not True:
+        raise ReleaseError("confirmed rollback compatibility required")
+    revision = previous["schema_revision"]
+    if (
+        revision not in {PRE_NOTIFY, NOTIFY}
+        or revision not in candidate["migration_revisions"]
+        or candidate["schema_revision"] not in candidate["migration_revisions"]
+        or (candidate["schema_revision"] != revision
+            and (revision, candidate["schema_revision"]) != (PRE_NOTIFY, NOTIFY))
+        or any(
+            previous["images"][role] != candidate["images"][role]
+            for role in ("redis", "postgres", "web")
+        )
+        or previous["images"]["api"] == candidate["images"]["api"]
+    ):
+        raise ReleaseError("rolling requires compatible API and completed W/R windows")

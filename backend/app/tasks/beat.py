@@ -17,6 +17,7 @@ from uuid import uuid4
 from redis import Redis
 from redis.exceptions import RedisError
 
+from app.core.jobtrack import JOB_SPECS
 from app.settings import get_settings
 from app.tasks.scheduler import STARTUP_SCHEDULE_ENV, load_startup_schedule
 
@@ -116,6 +117,7 @@ def run_beat(
     process_factory: Callable[[list[str]], BeatProcess] = _start_process,
     wait: Callable[[float], None] = time.sleep,
     stop_requested: Callable[[], bool] = lambda: False,
+    maintenance: Callable[[], tuple[threading.Event, threading.Thread]] | None = None,
 ) -> int:
     """竞争锁后运行 beat；锁丢失时立即终止调度进程。"""
 
@@ -125,11 +127,21 @@ def run_beat(
         return 75
 
     process: BeatProcess | None = None
+    worker: tuple[threading.Event, threading.Thread] | None = None
     try:
         process = process_factory(BEAT_COMMAND)
+        if maintenance is not None:
+            try:
+                worker = maintenance()
+            except Exception:
+                process.terminate()
+                process.wait(timeout=10)
+                raise
         while process.poll() is None:
             wait(LOCK_TTL_S / 3)
             if stop_requested():
+                if worker is not None:
+                    worker[0].set()
                 process.terminate()
                 try:
                     process.wait(timeout=10)
@@ -137,9 +149,11 @@ def run_beat(
                     LOGGER.critical("celery beat child did not stop before lock release")
                     return 1
                 return 0
-            if lock.renew():
+            if (worker is None or worker[1].is_alive()) and lock.renew():
                 continue
-            LOGGER.critical("celery beat lock lease was lost; stopping scheduler")
+            if worker is not None:
+                worker[0].set()
+            LOGGER.critical("celery beat lock or local scheduler lost; stopping scheduler")
             process.terminate()
             try:
                 process.wait(timeout=10)
@@ -148,6 +162,9 @@ def run_beat(
             return 1
         return process.returncode or 0
     finally:
+        if worker is not None:
+            worker[0].set()
+            worker[1].join(timeout=3)
         with suppress(Exception):
             lock.release()
 
@@ -178,7 +195,14 @@ def main() -> int:
     try:
         for signum in managed_signals:
             signal.signal(signum, request_stop)
-        return run_beat(client, wait=wait_for_stop, stop_requested=stopped.is_set)
+        maintenance = None
+        if "notify_maintenance" in JOB_SPECS:
+            from app.tasks.notify_maintenance import start
+
+            maintenance = start
+        return run_beat(
+            client, wait=wait_for_stop, stop_requested=stopped.is_set, maintenance=maintenance
+        )
     finally:
         for signum in managed_signals:
             signal.signal(signum, previous_handlers[signum])

@@ -36,6 +36,13 @@ MANAGED_SERVICES: tuple[str, ...] = (
 )
 
 
+def services_for(revision: str) -> tuple[str, ...]:
+    """既有发布逐一核对旧服务。新头额外核对唯一通道消费者。"""
+    if revision == "0004_qingluan_v2_foundation":
+        return (*MANAGED_SERVICES, "worker-channel")
+    return MANAGED_SERVICES
+
+
 class ReleaseState(StrEnum):
     PREPARED = "prepared"
     ACTIVATING = "activating"
@@ -132,7 +139,8 @@ def validate_manifest(manifest_path: Path) -> dict[str, object]:
         normalized[role] = ref
     return {
         "app_version": str(raw.get("app_version", "")), "git_sha": git_sha,
-        "images": normalized, "managed_services": list(MANAGED_SERVICES),
+        "images": normalized,
+        "managed_services": list(services_for(str(raw.get("schema_revision", "")))),
         "release_id": rel_id, "schema_revision": str(raw.get("schema_revision", "")),
     }
 
@@ -261,6 +269,15 @@ class ReleaseManager:
         out.extend(f"{k}={ref}" for k, ref in targets.items() if k not in seen)
         _atomic_write(self.environment_file, ("\n".join(out) + "\n").encode("utf-8"))
         return prev
+
+    def _roll_primary(self, ref: str) -> None:
+        """只替换已从 Nginx 排空的 API。失败保留当前候选，交发布日志恢复。"""
+        if self.mode != "production" or not re.fullmatch(
+            r"[a-z0-9._:/-]+@sha256:[a-f0-9]{64}", ref
+        ):
+            raise ReleaseError("invalid rolling image")
+        self._update_env_images({"api": ref})
+        self._compose("up", "-d", "--no-deps", "api")
 
     def _compose(self, *args: str) -> None:
         self.compose_runner([str(self.platform_root / "deploy" / "sms-compose"), *args])

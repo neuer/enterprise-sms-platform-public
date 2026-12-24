@@ -25,6 +25,10 @@ def _setup_sandbox_root(tmp_path: Path, *, prod: bool = False) -> tuple[Path, di
     proj = tmp_path / "platform"
     (proj / "deploy" / "scripts").mkdir(parents=True)
     (proj / "scripts").mkdir(parents=True)
+    shutil.copy2(ROOT / "deploy/scripts/api_upstream.py", proj / "deploy/scripts")
+    _write_exec(proj / "deploy/scripts/channel_boundary.py",
+                "import os,sys\nsys.stdin.read()\n"
+                "sys.exit(int(os.environ.get('DENY_CHANNEL_BOUNDARY','0')))\n")
     shutil.copy2(WRAPPER, proj / "deploy" / "sms-compose")
     shutil.copy2(LOCK_RUNNER, proj / "deploy" / "scripts" / "run_with_lifecycle_lock.py")
     shutil.copy2(
@@ -123,6 +127,9 @@ if "ps" in args and "-q" in args:
 if "recovery_crypto_probe" in " ".join(args):
     print('{"counts":{"audit_context_keys":4,"encrypted_columns":15,"encrypted_rows":0},"status":"not_applicable_empty"}')
     raise SystemExit(0)
+if "SELECT version_num FROM public.alembic_version;" in " ".join(args):
+    print("0032_head")
+    raise SystemExit(0)
 if "alembic_version" in " ".join(args):
     print("0032_head\\n0\\n0\\n0\\nf")
     raise SystemExit(0)
@@ -156,14 +163,14 @@ if os.environ.get("FAIL_RECREATE") == "1" and "--force-recreate" in args:
     env_file = proj / ".env"
     if prod:
         env_file.write_text(
-            "ENVIRONMENT=production\nDEBUG=0\nAUTH_MOCK=0\nVENDOR_MOCK=0\n"
+            "ENVIRONMENT=production\nDEBUG=0\nAUTH_MOCK=0\nVENDOR_MOCK=0\nCHANNEL_MOCK=0\n"
             "REDIS_HA_MODE=isolated-standalone\nMETRICS_ALLOWED_CIDRS=172.31.250.1/32\n"
             "SMS_EXTERNAL_TLS_MODE=0\nWEB_BIND_IP=127.0.0.1\n",
             encoding="utf-8",
         )
     else:
         env_file.write_text(
-            "ENVIRONMENT=development\nDEBUG=1\nAUTH_MOCK=1\nVENDOR_MOCK=1\n"
+            "ENVIRONMENT=development\nDEBUG=1\nAUTH_MOCK=1\nVENDOR_MOCK=1\nCHANNEL_MOCK=1\n"
             "SMS_EXTERNAL_TLS_MODE=0\n",
             encoding="utf-8",
         )
@@ -524,7 +531,7 @@ def test_standalone_restore_drill_cli_and_external_tls_quoted_env(tmp_path: Path
     # Quoted .env values with SMS_EXTERNAL_TLS_MODE="1" use container-internal web readyz probe!
     call_log.write_text("", encoding="utf-8")
     (proj / ".env").write_text(
-        'ENVIRONMENT="production"\nDEBUG="0"\nAUTH_MOCK=\'0\'\nVENDOR_MOCK="0"\n'
+        'ENVIRONMENT="production"\nDEBUG="0"\nAUTH_MOCK=\'0\'\nVENDOR_MOCK="0"\nCHANNEL_MOCK="0"\n'
         "REDIS_HA_MODE=isolated-standalone\nMETRICS_ALLOWED_CIDRS=172.31.250.1/32\n"
         'SMS_EXTERNAL_TLS_MODE="1"\nSMS_TRUSTED_PROXY_CIDRS="172.31.250.1/32"\n'
         'WEB_BIND_IP="127.0.0.1"\n',
@@ -588,7 +595,7 @@ with open(os.environ["CALL_LOG"], "a", encoding="utf-8") as fh:
     wrapper_text = wrapper_text.replace("/usr/bin/python3", sys.executable)
     wrapper_copy.write_text(wrapper_text, encoding="utf-8")
     (proj / ".env").write_text(
-        "ENVIRONMENT=production\nDEBUG=0\nAUTH_MOCK=0\nVENDOR_MOCK=0\n"
+        "ENVIRONMENT=production\nDEBUG=0\nAUTH_MOCK=0\nVENDOR_MOCK=0\nCHANNEL_MOCK=0\n"
         "REDIS_HA_MODE=isolated-standalone\nMETRICS_ALLOWED_CIDRS=172.31.250.1/32\n"
         "SMS_EXTERNAL_TLS_MODE=0\nWEB_BIND_IP=127.0.0.1\nWEB_PORT=18080\n",
         encoding="utf-8",
@@ -648,3 +655,11 @@ print(json.dumps({"status":"healthy","latest_backup":{"integrity_verified":True}
     failed = _run(proj, {**env, "FAIL_PREFLIGHT": "1"}, "host-lifecycle", "backup-status")
     assert failed.returncode == 7
     assert not failed.stdout
+
+def test_channel_mount_violation_aborts_before_preparation(tmp_path: Path) -> None:
+    proj, env, log = _setup_sandbox_root(tmp_path)
+    result = _run(proj, dict(env, DENY_CHANNEL_BOUNDARY="1"), "up", "-d")
+    assert result.returncode
+    calls = log.read_text()
+    assert "--profile channel-maintenance config --format json" in calls
+    assert "revoke-vendor" not in calls and " up -d" not in calls

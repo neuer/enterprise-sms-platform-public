@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.notify.source import is_bridged, native_only
 from app.services.category import is_retired_send
 from app.services.pipeline.contracts import AcceptCommitConflict, FailedSourceReference
 
@@ -131,6 +132,7 @@ async def read_coverage(
 ) -> ResendCoverage | None:
     """读取当前权限内的重发资格。批次不存在时返回 None。"""
 
+    predicate += await native_only(connection)
     result = await connection.execute(
         text(COVERAGE_SQL.format(predicate=predicate)),
         {"batch_no": batch_no, **params},
@@ -153,6 +155,8 @@ async def read_coverage(
 async def reject_open_receipts(connection: AsyncConnection, batch_id: int, status: str) -> None:
     """源批次行锁内拒绝未完成回执。调用方不得在此之前插入子批次。"""
 
+    if await is_bridged(connection, batch_id):
+        raise ResendBlocked("source_terminated")
     if status in {"cancelled", "rejected", "expired"}:
         raise ResendBlocked("source_terminated")
     if status not in TERMINAL_RESEND_STATUSES:

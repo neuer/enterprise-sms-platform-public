@@ -5,17 +5,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
-from contextlib import suppress
 from time import monotonic
 
 from app.core.runtime_resources import (
     close_runtime_resources,
     configure_runtime_resources,
 )
+from app.core.sql_repository import SqlRepositoryBase
 from app.services.alert_repository import SqlAlertService
 from app.services.outbox import OUTBOX_BACKLOG_ALERT_SECONDS, OutboxDispatcher
 from app.services.outbox_queue import CeleryOutboxPublisher
 from app.services.outbox_repository import SqlOutboxRepository
+from app.services.outbox_wakeup import idle, wakeup
 from app.settings import get_settings
 
 LOGGER = logging.getLogger(__name__)
@@ -30,9 +31,32 @@ async def dispatch_forever(*, stop: asyncio.Event, idle_seconds: float = 1.0) ->
         SqlOutboxRepository(),
         CeleryOutboxPublisher(),
     )
+    if isinstance(dispatcher.repository, SqlRepositoryBase):
+        async with wakeup(dispatcher.repository._engine()) as wake:
+            await _poll(dispatcher, stop, idle_seconds, wake)
+    else:
+        await _poll(dispatcher, stop, idle_seconds, None)
+
+
+async def _poll(
+    dispatcher: OutboxDispatcher,
+    stop: asyncio.Event,
+    idle_seconds: float,
+    wake: asyncio.Event | None,
+) -> None:
+    """每轮按原有租约领取，提示本身不包含事件标识也不能触发发布。"""
     repository = dispatcher.repository
+    # 批次任务会异步生成分片任务。成功派发后短暂加快空轮询，避免两次整秒等待。
+    # 连续空闲或数据库错误均退回原有周期，不对故障循环加压。
+    followups = 0
+    extra = None
+    if isinstance(repository, SqlRepositoryBase) and repository.settings.notify_flags["publisher"]:
+        from app.notify.dispatch import Slice
+
+        extra = Slice(repository._engine(), repository.settings)
     next_monitor_at = monotonic()
     while not stop.is_set():
+        failed = False
         try:
             published = await dispatcher.dispatch_once(stop=stop)
         except Exception as exc:
@@ -41,6 +65,8 @@ async def dispatch_forever(*, stop: asyncio.Event, idle_seconds: float = 1.0) ->
                 extra={"error_type": type(exc).__name__},
             )
             published = 0
+            failed = True
+            followups = 0
         if stop.is_set():
             break
         now = monotonic()
@@ -68,9 +94,21 @@ async def dispatch_forever(*, stop: asyncio.Event, idle_seconds: float = 1.0) ->
                     "outbox monitor iteration failed",
                     extra={"error_type": type(exc).__name__},
                 )
-        if published == 0:
-            with suppress(TimeoutError):
-                await asyncio.wait_for(stop.wait(), timeout=idle_seconds)
+        if extra and not failed and not stop.is_set():
+            try:
+                await extra.turn(stop)
+            except Exception as exc:
+                LOGGER.error(
+                    "notification dispatch unavailable", extra={"error_type": type(exc).__name__}
+                )
+        if published:
+            followups = 2
+            continue
+        interval = idle_seconds
+        if followups:
+            interval = min(idle_seconds, 0.15 if followups == 2 else 0.3)
+            followups -= 1
+        await idle(stop, None if failed else wake, interval)
 
 
 async def _run() -> None:

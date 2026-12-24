@@ -44,8 +44,9 @@ case "$domain" in
     ;;
   control)
     maxmemory='192mb'
+    replay='(~ch_rl:* +zadd +zremrangebyscore +pexpireat +del) (~ch_tok:* +set +del +pexpireat) (~ch_script:v1 +set)'
     key_rules='~acceptance:* ~admission:* ~alert:* ~anomaly:* ~app:* ~approval:* ~batch:* ~blacklist:* ~callback:* ~dept:* ~freq:* ~idem:* ~lock:* ~queue:paused:* ~quota:* ~ratelimit:* ~scheduled:* ~sms-platform:* ~uat:* ~usage:* ~vuat:*'
-    command_rules='+ping +get +set +del +mget +exists +incr +incrby +expire +pexpire +pexpireat +ttl +pttl +hget +hset +hincrby +hdel +hgetall +hlen +hmget +type +sadd +srem +smembers +smismember +zadd +zcard +zrange +zrem +zremrangebyscore +time +eval +evalsha +script|load +multi +exec +discard +watch +unwatch +scan'
+    command_rules='+ping +info|memory +get +set +del +mget +exists +incr +incrby +expire +pexpire +pexpireat +ttl +pttl +hget +hset +hincrby +hdel +hgetall +hlen +hmget +type +sadd +srem +smembers +smismember +zadd +zcard +zrange +zrem +zremrangebyscore +time +eval +evalsha +script|load +multi +exec +discard +watch +unwatch +scan'
     ;;
 esac
 
@@ -63,16 +64,37 @@ else
   {
     # Redis 7 的 AOF 内部客户端使用 default 执行事务回放。保持禁用且无密码，
     # 仅授予本故障域已有权限及 AOF 规范化命令，避免重启静默丢失事务写入。
-    printf 'user default reset off %s %s +select +multi +exec +pexpireat\n' \
-      "$key_rules" "$command_rules"
-    printf 'user %s on >%s %s &* %s\n' \
-      "$username" "$password" "$key_rules" "$command_rules"
+    printf 'user default reset off %s %s +select +multi +exec +pexpireat %s\n' \
+      "$key_rules" "$command_rules" "${replay:-}"
+    printf 'user %s reset on #%s %s &* %s\n' \
+      "$username" "$(printf '%s' "$password" | sha256sum | cut -d ' ' -f1)" "$key_rules" "$command_rules"
   } >"$acl_file"
 fi
 unset password key_rules command_rules
+append_acl() {
+  test -s "$1" && test -f "$1" && test ! -L "$1" || exit 1
+  cat "$1" >>"$acl_file"
+}
+if [ "$domain" = control ]; then
+  append_acl /run/secrets/redis_control_channel.acl
+fi
+append_acl /run/secrets/redis_reload.acl
+cp "$acl_file" /run/redis/active.acl
+# 回切去掉增量身份和派发权，但保留 default 的 AOF 回放选择器。
+sed -e 's/ +info|memory / /g' -e '/^user channel_ctrl /d' -e '/^user channel_loader /d' \
+    -e '/^user sms_broker_channel /d' \
+    -e '/^user sms_broker_dispatcher /s/ ~channel / /g' \
+    -e '/^user sms_broker_dispatcher /s/ ~_kombu\.binding\.channel / /g' \
+    /run/redis/active.acl >/run/redis/rollback.acl
+case "${REDIS_CHANNEL_ACL_MODE:-active}" in
+  active) ;;
+  rollback) cp /run/redis/rollback.acl "$acl_file" ;;
+  *) exit 2 ;;
+esac
 
 set -- \
   --aclfile "$acl_file" \
+  --unixsocket /run/redis/admin.sock --unixsocketperm 600 \
   --appendonly yes \
   --appendfsync everysec \
   --maxmemory "$maxmemory" \

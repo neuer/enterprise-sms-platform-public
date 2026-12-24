@@ -22,6 +22,7 @@ from app.core.errors import ApiError
 from app.core.query_bounds import PAGE_MAX
 from app.core.runtime_resources import redis_client as redis_client
 from app.core.sensitive_text import reject_phone_business_id
+from app.request_connections import accept_checkout
 from app.services.app_ratelimit import (
     ApplicationRateLimitExceeded,
     ControlPlaneUnavailable,
@@ -472,47 +473,48 @@ async def send_message(
     app: Annotated[ApiAppContext, Depends(require_api_app)],
     response: Response,
 ) -> BatchResponse:
-    pipeline = await _pipeline(app)
-    try:
-        result = await pipeline.accept(
-            app,
-            SendRequest(
-                category=payload.category,
-                mobiles=payload.mobiles,
-                content=payload.content,
-                template_id=payload.template_id,
-                template_params=payload.template_params,
-                sign_name=payload.sign_name,
-                scheduled_at=payload.scheduled_at,
-                biz_id=payload.biz_id,
-                actor=ApplicationPrincipal(app.app_id, app.name, app.dept),
-            ),
-        )
-    except (
-        AllFiltered,
-        BlacklistCacheUnavailable,
-        CategoryNotAllowed,
-        IdempotencyConflict,
-        InvalidContent,
-        ApplicationRateLimitExceeded,
-        ControlPlaneUnavailable,
-        InFlightInvariantViolation,
-        InFlightLimitExceeded,
-        InFlightQueryUnavailable,
-        QuotaExceeded,
-        QuotaExemptionExpired,
-        SensitiveWord,
-        SendAdmissionRejected,
-        TemplateParamMismatch,
-        ValueError,
-        UsageProjectionUnavailable,
-        UsageReservationConflict,
-        IdempotencyCoordinationTimeout,
-        IdempotencyClaimLost,
-        AcceptCommitConflict,
-        AcceptCommitUnknown,
-    ) as error:
-        raise _error(error) from None
+    async with accept_checkout():
+        pipeline = await _pipeline(app)
+        try:
+            result = await pipeline.accept(
+                app,
+                SendRequest(
+                    category=payload.category,
+                    mobiles=payload.mobiles,
+                    content=payload.content,
+                    template_id=payload.template_id,
+                    template_params=payload.template_params,
+                    sign_name=payload.sign_name,
+                    scheduled_at=payload.scheduled_at,
+                    biz_id=payload.biz_id,
+                    actor=ApplicationPrincipal(app.app_id, app.name, app.dept),
+                ),
+            )
+        except (
+            AllFiltered,
+            BlacklistCacheUnavailable,
+            CategoryNotAllowed,
+            IdempotencyConflict,
+            InvalidContent,
+            ApplicationRateLimitExceeded,
+            ControlPlaneUnavailable,
+            InFlightInvariantViolation,
+            InFlightLimitExceeded,
+            InFlightQueryUnavailable,
+            QuotaExceeded,
+            QuotaExemptionExpired,
+            SensitiveWord,
+            SendAdmissionRejected,
+            TemplateParamMismatch,
+            ValueError,
+            UsageProjectionUnavailable,
+            UsageReservationConflict,
+            IdempotencyCoordinationTimeout,
+            IdempotencyClaimLost,
+            AcceptCommitConflict,
+            AcceptCommitUnknown,
+        ) as error:
+            raise _error(error) from None
     if result.idempotency_expires_at is not None:
         response.headers["Idempotency-Expires-At"] = result.idempotency_expires_at.isoformat()
     return result

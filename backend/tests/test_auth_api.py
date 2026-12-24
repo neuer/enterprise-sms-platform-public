@@ -446,6 +446,7 @@ def test_production_login_sets_secure_refresh_cookie(tmp_path: Path) -> None:
         debug=False,
         auth_mock=False,
         vendor_mock=False,
+        channel_mock=False,
         redis_ha_mode="managed",
         redis_broker_host="broker.redis.example",
         redis_auth_host="auth.redis.example",

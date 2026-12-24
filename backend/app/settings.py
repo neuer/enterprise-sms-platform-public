@@ -12,9 +12,12 @@ from pathlib import Path
 from typing import Literal, Self
 from urllib.parse import quote, urlsplit
 
-from pydantic import model_validator
+from pydantic import Field, StrictBool, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
+
+from app.notify.release import NEW, access_mode, disabled_flags
+from app.request_credentials import connection_credentials
 
 # 与 raw_spill.capture_reservation_bytes 对齐：固定 64KiB 内部帧合同。
 # 不得 import raw_spill（raw_spill → crypto → settings 会成环）。
@@ -69,6 +72,7 @@ DatabaseRole = Literal[
     "export",
     "scheduler",
     "metrics",
+    "channel",
 ]
 DATABASE_ROLE_USERS: dict[str, str] = {
     "auth": "sms_auth",
@@ -78,6 +82,7 @@ DATABASE_ROLE_USERS: dict[str, str] = {
     "export": "sms_export",
     "scheduler": "sms_scheduler",
     "metrics": "sms_metrics",
+    "channel": "sms_channel",
 }
 
 
@@ -85,12 +90,17 @@ def read_secret_file(path: str | Path) -> str:
     """读取单个 secret，仅移除文件末尾的换行符且不泄露内容。"""
 
     secret_path = Path(path)
+    values = connection_credentials(secret_path)
+    if values is not None and secret_path in values:
+        return values[secret_path]
     try:
         value = secret_path.read_text(encoding="utf-8").rstrip("\r\n")
     except (OSError, UnicodeError) as exc:
         raise RuntimeError(f"secret file unavailable: {secret_path}") from exc
     if not value:
         raise RuntimeError(f"secret file is empty: {secret_path}")
+    if values is not None:
+        values[secret_path] = value
     return value
 
 
@@ -103,10 +113,13 @@ class Settings(BaseSettings):
     )
 
     environment: Literal["development", "test", "production"]
-    sms_component: Literal["api", "worker", "beat", "background", "migrate", "cli"] = "api"
+    sms_component: Literal[
+        "api", "worker", "beat", "background", "migrate", "cli", "channel", "channel-loader"
+    ] = "api"
     debug: bool = False
     auth_mock: bool = False
     vendor_mock: bool = False
+    channel_mock: bool = False
     vendor_base_url: str = "http://vendor-mock:9028"
     # 真实联调已下线，该项不再读取；保留字段只为让既有 .env 中的
     # VENDOR_LIVE_TEST_ORIGIN 不触发未知配置拒绝，待各环境清理后删除。
@@ -123,10 +136,11 @@ class Settings(BaseSettings):
     db_callback_password_file: Path = Path("/run/secrets/db_callback_password")
     db_export_password_file: Path = Path("/run/secrets/db_export_password")
     db_scheduler_password_file: Path = Path("/run/secrets/db_scheduler_password")
+    db_channel_password_file: Path = Path("/run/secrets/db_channel_password")
     db_metrics_password_file: Path = Path("/run/secrets/db_metrics_password")
     redis_ha_mode: Literal["standalone", "isolated-standalone", "managed"] = "standalone"
     redis_broker_role: Literal[
-        "", "realtime", "report", "bulk", "callback", "beat", "dispatcher"
+        "", "realtime", "report", "bulk", "callback", "beat", "dispatcher", "channel"
     ] = ""
     redis_broker_host: str = "redis"
     redis_broker_port: int = 6379
@@ -158,6 +172,12 @@ class Settings(BaseSettings):
     db_beat_statement_timeout_ms: int = 10_000
     db_metrics_statement_timeout_ms: int = 2_000
     db_background_statement_timeout_ms: int = 30_000
+    notify_flags: dict[str, StrictBool] = Field(default_factory=disabled_flags)
+    notify_approved_flags: frozenset[str] = frozenset()
+    notify_fallback_app_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
+    notify_channel_targets: str = Field(default="[]", max_length=32768, repr=False)
+    notify_mcp_hosts: str = Field(default="", max_length=2048)
+    notify_mcp_origins: str = Field(default="", max_length=4096)
     readiness_timeout_seconds: float = 2.0
     readiness_queue_timeout_seconds: float = 0.1
     readiness_max_concurrency: int = 2
@@ -246,6 +266,9 @@ class Settings(BaseSettings):
         """按固定顺序校验运行边界；任一领域不合法即拒绝启动。"""
 
         self._validate_runtime_mode()
+        access_mode(NEW, self.notify_flags, self.notify_approved_flags, self.is_production)
+        if self.notify_flags["paid_fallback"] and self.notify_fallback_app_id is None:
+            raise ValueError("one approved mock application required for fallback")
         self._validate_mounted_files()
         self._validate_vendor_origins()
         self._validate_redis_endpoints()
@@ -264,7 +287,12 @@ class Settings(BaseSettings):
     def database_url_for(self, role: DatabaseRole) -> URL:
         """为单个职责构造独立 DSN；用户名与 secret 路径不可由输入覆盖。"""
 
+        if self.sms_component == "channel-loader" or (
+            (role == "channel") != (self.sms_component == "channel")
+        ):
+            raise RuntimeError("channel database role mismatch")
         password_files = {
+            "channel": self.db_channel_password_file,
             "auth": self.db_auth_password_file,
             "accept": self.db_accept_password_file,
             "send": self.db_send_password_file,
@@ -287,6 +315,8 @@ class Settings(BaseSettings):
     def database_owner_url(self) -> URL:
         """仅供 Alembic 与分区维护入口构造 owner DSN。"""
 
+        if self.sms_component in {"channel", "channel-loader"}:
+            raise RuntimeError("channel cannot use the database owner")
         return URL.create(
             drivername="postgresql+asyncpg",
             username="sms_owner",
@@ -300,10 +330,13 @@ class Settings(BaseSettings):
     def redis_broker_url(self) -> str:
         """Celery broker/result 专用 Redis；生产密码仅从 broker secret 读取。"""
 
+        if self.sms_component == "channel-loader":
+            raise RuntimeError("channel loader has no broker")
         if self.is_production and self.sms_component not in {
             "worker",
             "beat",
             "background",
+            "channel",
         }:
             raise RuntimeError("this component is not authorized for the Redis broker")
         role = self.redis_broker_role
@@ -311,6 +344,7 @@ class Settings(BaseSettings):
             "worker": {"realtime", "report", "bulk", "callback"},
             "beat": {"beat"},
             "background": {"dispatcher"},
+            "channel": {"channel"},
         }
         if self.sms_component in allowed and role not in allowed[self.sms_component]:
             raise RuntimeError("Redis broker role does not match the component")
@@ -328,6 +362,8 @@ class Settings(BaseSettings):
     def redis_auth_url(self) -> str:
         """登录防爆破、会话撤销与 step-up 专用 Redis。"""
 
+        if self.sms_component in {"channel", "channel-loader"}:
+            raise RuntimeError("channel has no auth domain")
         return self._redis_url(
             username="sms_auth",
             host=self.redis_auth_host,
@@ -341,7 +377,9 @@ class Settings(BaseSettings):
         """配额、频控、幂等、业务锁与重建投影专用 Redis。"""
 
         return self._redis_url(
-            username="sms_control",
+            username={
+                "channel": "channel_ctrl", "channel-loader": "channel_loader"
+            }.get(self.sms_component, "sms_control"),
             host=self.redis_control_host,
             port=self.redis_control_port,
             database=self.redis_control_db,
@@ -374,7 +412,7 @@ class Settings(BaseSettings):
         try:
             password = read_secret_file(password_file)
         except RuntimeError:
-            if self.is_production:
+            if self.is_production or self.sms_component in {"channel", "channel-loader"}:
                 raise
             return f"redis://{host}:{port}/{database}"
         user = quote(username, safe="")
@@ -392,6 +430,8 @@ class Settings(BaseSettings):
     def credential(self, name: str) -> str:
         """按白名单名称读取运行凭据，不接受任意文件路径。"""
 
+        if self.sms_component in {"channel", "channel-loader"}:
+            raise RuntimeError("channel cannot read legacy credentials")
         if self.sms_component == "api" and name in {
             "vendor_secret_name",
             "vendor_secret_key",
@@ -546,10 +586,11 @@ class Settings(BaseSettings):
                 "DEBUG": self.debug,
                 "AUTH_MOCK": self.auth_mock,
                 "VENDOR_MOCK": self.vendor_mock,
+                "CHANNEL_MOCK": self.channel_mock,
             }
             if any(unsafe.values()):
                 raise ValueError(
-                    "production requires DEBUG=0, AUTH_MOCK=0 and VENDOR_MOCK=0"
+                    "production requires DEBUG=0, AUTH_MOCK=0, VENDOR_MOCK=0 and CHANNEL_MOCK=0"
                 )
             if self.redis_ha_mode not in {"isolated-standalone", "managed"}:
                 raise ValueError(
@@ -567,12 +608,20 @@ class Settings(BaseSettings):
                 )
             if not self.vendor_mock:
                 raise ValueError("development/test requires VENDOR_MOCK=1")
+            if not self.channel_mock:
+                raise ValueError("development/test requires CHANNEL_MOCK=1")
+        channel = self.sms_component == "channel"
+        if channel != (self.db_runtime_role == "channel") or channel != (
+            self.redis_broker_role == "channel"
+        ):
+            raise ValueError("channel requires its own DB and broker identity")
 
     def _validate_mounted_files(self) -> None:
         """生产 CA 必须可读；callback mTLS 成对配置；出站上限可解析。"""
 
         if self.is_production:
-            _require_readable_file(self.ldap_ca_certs_file, "LDAP_CA_CERTS_FILE")
+            if self.sms_component not in {"channel", "channel-loader"}:
+                _require_readable_file(self.ldap_ca_certs_file, "LDAP_CA_CERTS_FILE")
             _require_readable_file(self.redis_ca_bundle_file, "REDIS_CA_CERTS_FILE")
         if (self.callback_mtls_cert_file is None) != (
             self.callback_mtls_key_file is None
@@ -821,9 +870,11 @@ def reject_unknown_runtime_environment(environ: Mapping[str, str]) -> None:
     protected_prefixes = (
         "AUTH_",
         "VENDOR_",
+        "CHANNEL_",
         "DB_",
         "REDIS_",
         "READINESS_",
+        "NOTIFY_",
         "METRICS_",
         "IMPORT_",
         "EXPORT_",

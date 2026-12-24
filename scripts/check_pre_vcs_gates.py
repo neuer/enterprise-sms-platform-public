@@ -549,6 +549,7 @@ def execute_plan(root: Path, plan: GatePlan) -> None:
             "DEBUG": "1",
             "AUTH_MOCK": "1",
             "VENDOR_MOCK": "1",
+            "CHANNEL_MOCK": "1",
         }
     )
 

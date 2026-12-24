@@ -271,6 +271,9 @@ def _scan_text(relative: str, text: str, policy: PublicPolicy) -> list[str]:
 
     suffix = Path(relative).suffix.lower()
     for match in URL_PATTERN.finditer(text):
+        # Draft 2020-12 的固定元模式标识，不批准该域名的任意业务 URL。
+        if match.group(0) == "https://json-schema.org/draft/2020-12/schema":
+            continue
         try:
             hostname = urlsplit(match.group(0)).hostname
         except ValueError:

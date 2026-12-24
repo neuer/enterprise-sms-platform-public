@@ -33,6 +33,16 @@ SECRET_NAMES = {
     "db_export_password",
     "db_scheduler_password",
     "db_metrics_password",
+    "db_channel_password",
+    "host_intent_verify_pubkeys",
+    "api_host_ingress_private_key",
+    "channel_endpoint_private_key",
+    "channel_endpoint_public_key",
+    "notify_credential_pepper",
+    "notify_plan_binding_key",
+    "notify_cursor_key",
+    "channel_wecom_credentials",
+    "channel_smtp_credentials",
     "redis_broker_password",
     "redis_auth_password",
     "redis_control_password",
@@ -104,8 +114,11 @@ def test_prepare_creates_only_dev_configuration_and_secrets(tmp_path: Path) -> N
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
-    env_file = tmp_path / ".env"
-    secrets_dir = tmp_path / "secrets"
+    # 临时目录可能与开发占位值同名。确认消息不要回显调用方提供的路径。
+    workspace = tmp_path / "mock"
+    workspace.mkdir()
+    env_file = workspace / ".env"
+    secrets_dir = workspace / "secrets"
 
     result = run_script(
         "prepare",
@@ -116,6 +129,7 @@ def test_prepare_creates_only_dev_configuration_and_secrets(tmp_path: Path) -> N
     )
 
     assert result.returncode == 0, result.stderr
+    assert str(workspace) not in result.stdout + result.stderr
     assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
     assert (
         "METRICS_ALLOWED_CIDRS=127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
@@ -154,7 +168,7 @@ def test_invalid_command_is_rejected() -> None:
 def test_dev_environment_validation_rejects_non_mock_values(tmp_path: Path) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text(
-        "ENVIRONMENT=development\nDEBUG=1\nAUTH_MOCK=1\nVENDOR_MOCK=0\n"
+        "ENVIRONMENT=development\nDEBUG=1\nAUTH_MOCK=1\nVENDOR_MOCK=0\nCHANNEL_MOCK=0\n"
         "VENDOR_BASE_URL=http://mock-vendor:9028\n",
         encoding="utf-8",
     )
@@ -168,7 +182,7 @@ def test_dev_environment_validation_rejects_non_mock_values(tmp_path: Path) -> N
 def test_dev_environment_validation_accepts_only_local_mock(tmp_path: Path) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text(
-        "ENVIRONMENT=development\nDEBUG=1 # dev\nAUTH_MOCK=1\nVENDOR_MOCK=1\n"
+        "ENVIRONMENT=development\nDEBUG=1 # dev\nAUTH_MOCK=1\nVENDOR_MOCK=1\nCHANNEL_MOCK=1\n"
         "VENDOR_BASE_URL=http://mock-vendor:9028\n",
         encoding="utf-8",
     )

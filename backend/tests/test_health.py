@@ -56,6 +56,7 @@ def test_production_disables_interactive_api_documentation(tmp_path: Path) -> No
         debug=False,
         auth_mock=False,
         vendor_mock=False,
+        channel_mock=False,
         redis_ha_mode="managed",
         redis_broker_host="broker.redis.example",
         redis_auth_host="auth.redis.example",

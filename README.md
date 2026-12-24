@@ -6,6 +6,8 @@ A self-hosted enterprise SMS governance platform for API-based and operator-init
 
 The API accepts verification codes and notifications. Operators can send notifications by entering or pasting recipients. File-based recipient imports, trial sends, and marketing sends have been retired. Existing installations should follow the [upgrade checks](docs/runbooks/send-retirement.md) before migration.
 
+The [Qingluan notification gateway](docs/d132/README.md) adds REST v2, MCP, and notification approvals. All gateway features default to off. The current release allows synthetic traffic in isolated development and test environments only.
+
 > **AI-native development showcase — This entire system was developed 100% from the ground up with OpenAI Codex. It demonstrates how a senior data-center information-security administrator and cybersecurity architect, without a traditional software-development background, can use Codex to build a complex, security-sensitive system with production-grade engineering controls.**
 
 The repository is a reference implementation and an engineering case study. Its source, tests, and deployment contracts do not by themselves certify any specific installation for production use; each operator remains responsible for infrastructure hardening, external TLS, secret custody, network policy, backup validation, and acceptance testing.

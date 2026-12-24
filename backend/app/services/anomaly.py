@@ -106,9 +106,7 @@ class AnomalyService:
                 "current_total": sample.current,
                 "baseline_days": sample.baseline_days,
                 "baseline_average": (
-                    round(sample.seven_day_total / 7, 2)
-                    if sample.baseline_days == 7
-                    else None
+                    round(sample.seven_day_total / 7, 2) if sample.baseline_days == 7 else None
                 ),
                 "multiplier": config.multiplier,
                 "min_total": config.min_total,
@@ -124,10 +122,41 @@ class AnomalyService:
                 level=level,
                 title=title,
                 detail=detail,
-                dedup_key=(
-                    f"anomaly:{sample.app_id}:{sample.category}:{scan_date.isoformat()}"
-                ),
+                dedup_key=(f"anomaly:{sample.app_id}:{sample.category}:{scan_date.isoformat()}"),
                 dedup_hours=24,
             )
             alerted += 1
         return alerted
+
+
+@dataclass(frozen=True, slots=True)
+class GatewaySample:
+    """同一快照中的当日新工作和仍在途的旧工作。"""
+
+    total: int
+    unknown: int
+    queue_age: int
+    scan_seconds: int
+    stale_heartbeats: int
+
+    def __post_init__(self) -> None:
+        if not (
+            0 <= self.unknown <= self.total
+            and self.queue_age >= 0
+            and self.scan_seconds > 0
+            and self.stale_heartbeats >= 0
+        ):
+            raise ValueError("invalid notification sample")
+
+    @property
+    def unknown_bps(self) -> int:
+        return (10_000 * self.unknown + self.total - 1) // self.total if self.total else 0
+
+    def problems(self) -> tuple[str, ...]:
+        """影子期零容忍未知，队龄使用现有巡检配置，未到投递时刻不算积压。"""
+        checks = (
+            ("notify_queue_age", self.queue_age >= self.scan_seconds),
+            ("notify_unknown", self.unknown_bps > 0),
+            ("notify_heartbeat", self.stale_heartbeats > 0),
+        )
+        return tuple(name for name, failed in checks if failed)

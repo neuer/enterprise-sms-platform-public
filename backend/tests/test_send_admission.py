@@ -1706,10 +1706,12 @@ def test_send_admission_repository_selects_worker_or_api_pool_by_settings(
 async def test_build_send_pipeline_respects_injected_and_worker_settings_for_admission_guard(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # 队列模块首次导入会初始化 Celery。先用完整测试配置加载，避免依赖其他测试的导入顺序。
     import base64
 
     from app.services import send_admission as admission_module
     from app.services.pipeline import factory as factory_module
+    from app.services.queue import CeleryQueuePublisher
 
     key = base64.b64encode(b"k" * 32).decode()
     default_api = type(
@@ -1760,6 +1762,8 @@ async def test_build_send_pipeline_respects_injected_and_worker_settings_for_adm
         settings=custom_worker,  # type: ignore[arg-type]
     )
 
+    assert isinstance(api_pipeline.publisher, CeleryQueuePublisher)
+    assert isinstance(worker_pipeline.publisher, CeleryQueuePublisher)
     assert api_pipeline.admission_guard is singleton
     assert worker_pipeline.admission_guard is not singleton
     assert worker_pipeline.admission_guard.repository.settings is custom_worker  # type: ignore[attr-defined]

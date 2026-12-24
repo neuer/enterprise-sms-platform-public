@@ -15,6 +15,7 @@ from app.core.apikey import (
     load_app_send_policy,
 )
 from app.core.auth.accounts import UncertainEffectPrincipal
+from app.notify.source import is_bridged
 from app.services.category import SEND_CATEGORIES, is_retired_send
 from app.services.usage_subject import (
     UncertainResendContext,
@@ -291,6 +292,8 @@ async def lock_uncertain_resend(
     if row is None:
         raise _conflict("处置单不存在")
     current = _to_row(row)
+    if await is_bridged(connection, current.batch_id):
+        raise _conflict("该来源仅允许核实结果")
     if current.effect_generation != principal.effect_generation:
         raise _conflict("处置 generation 已变化")
     if (

@@ -543,7 +543,10 @@ class _UatClientMixin:
             "SET state='degraded', reason_code='recovery_hold', "
             "hold_until=now() - interval '1 second', "
             "valid_until=now() - interval '1 second' "
-            "WHERE send_admission_state.scope='send'"
+            "WHERE send_admission_state.scope='send' "
+            "AND NOT (send_admission_state.state='open' "
+            "AND send_admission_state.valid_until>now()) "
+            "AND NOT COALESCE(send_admission_state.hold_until>now(),false)"
         )
 
     def _wait_admission_ready_for_volume(self, case_id: str) -> None:
@@ -553,34 +556,51 @@ class _UatClientMixin:
         大批通知可能仍受恢复预算限制。必须等 TTL 过期后再 persist 一次。
         """
 
-        def open_fresh() -> bool:
-            marker = self._probe().psql_value(
-                "SELECT CASE WHEN state='open' AND valid_until > now() "
-                "THEN 'ready' ELSE 'wait' END "
-                "FROM send_admission_state WHERE scope='send'"
+        def readiness() -> str:
+            # OPEN 的数据库有效期也会走完。起点不足 5.1s 缓存期和探针开销时，
+            # 先用普通 verify 刷新，不能在等待中跨过过期点触发下一轮恢复。
+            return self._probe().psql_value(
+                "SELECT CASE WHEN state='open' AND valid_until > now() + interval '8 seconds' "
+                "THEN 'ready' WHEN state='open' AND valid_until > now() THEN 'short' "
+                "WHEN hold_until > now() THEN 'hold' "
+                "ELSE 'wait' END FROM send_admission_state WHERE scope='send'"
             )
-            return marker == "ready"
 
-        started_open = open_fresh()
-        if not started_open:
+        first = readiness()
+        if first not in {"ready", "short", "hold"}:
             self._seed_completed_admission_hold()
+            first = ""
         nonce = 0
-        open_since = self.clock() if started_open else None
+        open_since: float | None = None
+        next_refresh: float | None = None
 
         def persist_until_open() -> bool | None:
-            nonlocal nonce, open_since
-            if open_fresh():
+            nonlocal first, nonce, open_since, next_refresh
+            # 直接使用首次观察，避免短快照在两次 Compose 查询间过期。
+            current = first or readiness()
+            first = ""
+            now = self.clock()
+            if current == "hold":
+                # 保持期内重复刷新会续长降级快照，让恢复后的 OPEN 无法及时落库。
+                open_since = None
+                return None
+            checking = current == "ready" or (current == "short" and open_since is not None)
+            if checking:
                 if open_since is None:
-                    open_since = self.clock()
+                    open_since = now
+                if now - open_since < self.admission_snapshot_ttl_s:
                     return None
-                if self.clock() - open_since < self.admission_snapshot_ttl_s:
-                    return None
-                self._refresh_admission_snapshot(case_id, nonce)
-                nonce += 1
-                return True if open_fresh() else None
-            open_since = None
+            else:
+                open_since = None
+            # 同一缓存期只触发一次小请求。持续不可用时也不会耗尽探针号码。
+            if next_refresh is not None and now < next_refresh:
+                return None
             self._refresh_admission_snapshot(case_id, nonce)
             nonce += 1
+            next_refresh = now + self.admission_snapshot_ttl_s
+            if checking and readiness() == "ready":
+                return True
+            open_since = None
             return None
 
         _e2e().wait_until(case_id, persist_until_open, timeout_s=75, interval_s=0.5)

@@ -34,7 +34,7 @@ def test_catalog_query_covers_required_structure_sets() -> None:
     ):
         assert token in query
     assert "alembic_version" in query
-    assert module.expected_head_revision() == "0003_retire_import_test_market"
+    assert module.expected_head_revision() == "0004_qingluan_v2_foundation"
 
 
 def test_compare_catalogs_reports_directional_difference() -> None:
@@ -157,7 +157,7 @@ def test_start_postgres_retains_failed_container_until_final_cleanup(
 
     monkeypatch.setattr(module, "run", fake_run)
 
-    assert module.start_postgres("temporary-db") == 54321
+    assert module.start_postgres("temporary-db", "f" * 32) == 54321
     docker_run = commands[0]
     assert docker_run[:3] == ["docker", "run", "-d"]
     assert "--rm" not in docker_run
@@ -179,29 +179,25 @@ def test_start_postgres_retains_failed_container_until_final_cleanup(
     assert "exec /usr/local/bin/docker-entrypoint.sh postgres" in stage_command
 
 
+@pytest.mark.parametrize("drift", ["none", "version", "objects", "wrong-error", "mutated-steps"])
 def test_run_check_compares_schema_and_alembic_and_rejects_baseline_downgrade(
     monkeypatch: pytest.MonkeyPatch,
+    drift: str,
 ) -> None:
+    from scripts_support import notify_migration as checks
+
     module = load_checker_module()
     provisioned: list[str] = []
     alembic_commands: list[list[str]] = []
+    removed = []
+    snapshot_count = 0
 
-    monkeypatch.setattr(module, "start_postgres", lambda _container: 54321)
-    monkeypatch.setattr(module.shutil, "which", lambda _name: "/usr/bin/alembic")
-    monkeypatch.setattr(
-        module,
-        "provision_db_roles",
-        lambda _container, database: provisioned.append(database),
-    )
-    monkeypatch.setattr(
-        module,
-        "docker_psql",
-        lambda _container, _database, sql, **_kwargs: (
-            "0003_retire_import_test_market\n"
-            if "alembic_version" in sql and "SELECT" in sql else ""
-        ),
-    )
-    monkeypatch.setattr(module, "catalog", lambda _container, _database: ("T|app", "C|app|id"))
+    def snapshot(query, *, direct=False):
+        nonlocal snapshot_count
+        snapshot_count += 1
+        if snapshot_count == 3 and drift == "version":
+            raise RuntimeError("unverified migration head")
+        return ("changed" if drift == "mutated-steps" and snapshot_count == 3 else "ok",)
 
     def fake_run(command: Sequence[str], **_kwargs: object) -> SimpleNamespace:
         argv = list(command)
@@ -211,16 +207,59 @@ def test_run_check_compares_schema_and_alembic_and_rejects_baseline_downgrade(
                 return SimpleNamespace(
                     returncode=1,
                     stdout="",
-                    stderr="RuntimeError: baseline downgrade is intentionally disabled\n",
+                    stderr="other error"
+                    if drift == "wrong-error"
+                    else "RuntimeError: D132 downgrade forbidden",
                 )
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout="fixture", stderr="")
 
+    monkeypatch.setattr(module, "start_postgres", lambda _container, _claim: 54321)
+    monkeypatch.setattr(module, "remove_owned", lambda *args: removed.append(args))
+    monkeypatch.setattr(module.shutil, "which", lambda _name: "/usr/bin/alembic")
+    monkeypatch.setattr(
+        module, "provision_db_roles", lambda _container, database: provisioned.append(database)
+    )
+    monkeypatch.setattr(module, "docker_psql", lambda *args, **kwargs: checks.OLD)
+    monkeypatch.setattr(checks, "verify", snapshot)
+    monkeypatch.setattr(checks, "offline_guard", lambda text: None)
+    monkeypatch.setattr(checks, "check_scenarios", lambda text: None)
+    monkeypatch.setattr(
+        module,
+        "catalog",
+        lambda *args: (
+            ("other",) if drift == "objects" and snapshot_count == 3 else ("T|app", "C|app|id")
+        ),
+    )
     monkeypatch.setattr(module, "run", fake_run)
+    if drift != "none":
+        with pytest.raises(RuntimeError, match="downgrade|unverified migration"):
+            module.run_check()
+    else:
+        module.run_check()
+        assert provisioned == [
+            "schema_build",
+            "alembic_build",
+            "upgrade_build",
+            "offline_build",
+            "d132_contract",
+        ]
+        assert [cmd[-2:] for cmd in alembic_commands] == [
+            ["upgrade", "head"],
+            ["upgrade", checks.OLD],
+            [checks.OLD + ":head", "--sql"],
+            ["upgrade", "head"],
+            *[["downgrade", "base"]] * 3,
+        ]
+        assert snapshot_count == 7
+    assert len(removed) == 1 and len(removed[0][1]) == 32
 
-    module.run_check()
 
-    assert provisioned == ["schema_build", "alembic_build"]
-    assert [cmd[-2:] for cmd in alembic_commands] == [
-        ["upgrade", "head"],
-        ["downgrade", "base"],
-    ]
+def test_checker_rejects_incomplete_role_proof_and_offline_sql() -> None:
+    from scripts_support import notify_migration as checks
+
+    with pytest.raises(RuntimeError, match="real-login"):
+        checks.check_scenarios("owner_function_acl_matrix_ok")
+    with pytest.raises(RuntimeError, match="offline"):
+        checks.offline_guard("UPDATE alembic_version SET version_num='bogus';")
+    with pytest.raises(RuntimeError, match="roles"):
+        checks.verify(lambda sql: checks.NEW)

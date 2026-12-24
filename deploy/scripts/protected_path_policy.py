@@ -220,6 +220,8 @@ VENDOR_LIVE_PROTECTED_EXACT: frozenset[str] = frozenset(
         "openapi.yaml",
         "schema.sql",
         "deploy/scripts/render_trusted_proxy_conf.py",
+        "deploy/scripts/api_upstream.py",
+        "deploy/runtime-upstreams/active-api.conf",
         "deploy/scripts/run_with_lifecycle_lock.py",
         "scripts/check_public_readiness.py",
         "scripts/export_public_snapshot.py",

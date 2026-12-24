@@ -12,6 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.types import ASGIApp
 
 from app.api.admin import router as admin_router
 from app.api.admin_step_up import router as admin_step_up_router
@@ -100,6 +101,9 @@ def create_lifespan(
         session_policy = None
         admission_policy = None
         transition_audit = None
+        pressure_watch = None
+        bridge_watch = None
+        approval_watch = None
         try:
             register_task_modules()
             startup_gate: StartupConfigGate = application.state.startup_config_gate
@@ -111,6 +115,13 @@ def create_lifespan(
                     extra={"error_type": type(error).__name__},
                 )
             heartbeat = create_default_heartbeat_service()
+            if any(selected.notify_flags.values()) and not selected.is_production:
+                from app.services.notify.shadow import Watch
+
+                heartbeat.notify_inspector = Watch(
+                    check_heartbeats=selected.notify_flags["publisher"]
+                    and (selected.notify_flags["rest_v2"] or selected.notify_flags["mcp"])
+                ).scan
             runtime_monitor = create_runtime_monitor()
             policy_runtime = get_auth_session_policy_runtime(selected)
             session_policy = policy_runtime.reconciler
@@ -126,8 +137,32 @@ def create_lifespan(
             session_policy.start()
             admission_policy.start()
             transition_audit.start()
+            if selected.notify_flags["rest_v2"] or selected.notify_flags["mcp"]:
+                from app.notify.pressure import control_monitor
+
+                pressure_watch = asyncio.create_task(control_monitor(selected))
+            # 入口停用后仍要释放历史草稿占用。巡检自行核对旧库和迁移完整性。
+            if not selected.is_production:
+                from app.services.notify.review import watch
+
+                approval_watch = asyncio.create_task(watch(selected))
+            if selected.notify_flags["sms_bridge"] and not selected.is_production:
+                from app.services.notify.coordinator import monitor
+
+                bridge_watch = asyncio.create_task(
+                    monitor(selected, application.state.notify_slots)
+                )
             yield
         finally:
+            if approval_watch is not None:
+                approval_watch.cancel()
+                await asyncio.gather(approval_watch, return_exceptions=True)
+            if bridge_watch is not None:
+                bridge_watch.cancel()
+                await asyncio.gather(bridge_watch, return_exceptions=True)
+            if pressure_watch is not None:
+                pressure_watch.cancel()
+                await asyncio.gather(pressure_watch, return_exceptions=True)
             if admission_policy is not None:
                 await admission_policy.stop()
             if session_policy is not None:
@@ -200,6 +235,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(templates_router)
     application.include_router(users_router)
     application.include_router(web_messages_router)
+    if any(selected_settings.notify_flags.values()):
+        from app.notify.admission import Slots
+
+        application.state.notify_slots = Slots()
+        if selected_settings.notify_flags["rest_v2"] and not selected_settings.is_production:
+            from app.api.notify import router as notify_router
+
+            application.include_router(notify_router)
+        if selected_settings.notify_flags["approval"] and not selected_settings.is_production:
+            from app.api.notify_review import router as review_router
+
+            application.include_router(review_router)
 
     @application.get("/livez", tags=["system"])
     async def livez() -> JSONResponse:
@@ -237,4 +284,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return application
 
 
-app = create_app()
+def wrap_fastapi_with_exact_mcp(application: FastAPI) -> ASGIApp:
+    """保留应用工厂和 lifespan，仅在授权部署中加载独立协议入口。"""
+    settings: Settings = application.state.settings
+    if not settings.notify_flags["mcp"] or settings.is_production:
+        return application
+    from app.mcp.transport import gateway_for
+
+    return gateway_for(application, settings, application.state.notify_slots)
+
+
+# 滚动回退复用当前 Compose，旧镜像只识别 app.main:app。
+# 协议包装必须绑定在同一入口，避免旧命令启动新镜像时漏装 MCP。
+http_app = create_app()
+gateway = wrap_fastapi_with_exact_mcp(http_app)
+app = gateway

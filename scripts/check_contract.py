@@ -73,7 +73,7 @@ def normalize(value: Any, document: dict[str, Any]) -> Any:
 def operations(document: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
     result: dict[tuple[str, str], dict[str, Any]] = {}
     for path, path_item in document.get("paths", {}).items():
-        if not path.startswith("/api/v1"):
+        if not path.startswith(("/api/v1/", "/api/v2/")):
             continue
         for method, operation in path_item.items():
             if method.lower() in HTTP_METHODS:
@@ -117,10 +117,24 @@ def compare_documents(
     return missing, extra, diffs
 
 
+def active_notification_app() -> Any:
+    """只在契约检查进程内构造已开启的 REST 路由，不修改服务开关。"""
+    create_app = load_symbol("app.main:create_app")
+    base = load_symbol("app.main:get_settings")()
+    flags = load_symbol("app.notify.release:disabled_flags")()
+    flags["rest_v2"] = True
+    flags["approval"] = True
+    settings = base.model_copy(update={
+        "notify_flags": flags,
+        "notify_approved_flags": frozenset({"rest_v2","approval"}),
+    })
+    return create_app(settings)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("spec", type=Path)
-    parser.add_argument("--app", default="app.main:app")
+    parser.add_argument("--app")
     parser.add_argument(
         "--allow-missing",
         action="store_true",
@@ -129,8 +143,20 @@ def main() -> int:
     args = parser.parse_args()
 
     expected_doc = yaml.safe_load(args.spec.read_text(encoding="utf-8"))
-    app = load_symbol(args.app)
+    # MCP 开启时顶层入口是 ASGI 协议分流器，OpenAPI 仍取自同一个 FastAPI 实例。
+    app = load_symbol(args.app or "app.main:http_app")
     actual_doc = app.openapi()
+
+    if args.app is None and any(p.startswith("/api/v2/") for p in expected_doc["paths"]):
+        enabled = active_notification_app().openapi()
+        legacy = deepcopy(enabled)
+        legacy["paths"] = {
+            p: spec for p, spec in legacy["paths"].items() if not p.startswith("/api/v2/")
+        }
+        if any(compare_documents(legacy, actual_doc, allow_missing=False)):
+            print("暗态与通知模式原有接口不一致", file=sys.stderr)
+            return 1
+        actual_doc = enabled
 
     missing, extra, diffs = compare_documents(
         expected_doc,

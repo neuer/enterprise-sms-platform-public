@@ -221,6 +221,27 @@ CIPHER_SPECS = tuple(_phone_spec(*item) for item in PHONE_SPECS) + (
 )
 EXPECTED_ENCRYPTED_COLUMNS = frozenset(spec.label for spec in CIPHER_SPECS)
 
+# 两个版本分别有封闭清单。保留的 template_vars_enc 永久为空，真实目标走独立信封。
+NOTIFY_CIPHERS = (
+    _phone_spec("notify_sms_slot","notify_sms_slot","slot_id"),
+    CipherSpec(
+        "notify_sms_slot","render_material_enc","packed_text","notify-sms",
+        "notify_sms_slot","notify_sms_slot","render_material_enc","material_version",
+        "order_id::text||':'||leg_id::text||':'||slot_id::text||':'||"
+        "encode(sha256(convert_to(recipient_ref,'UTF8')),'hex')","slot_id",
+    ),
+    CipherSpec(
+        "notify_app_template_grant","template_source_enc","packed_text","notify-template",
+        "notify_app_template_grant","notify_app_template_grant","template_source_enc","source_version",
+        "app_id::text||':'||template_kind||':'||template_id::text||':'||version::text||':'||"
+        "channel||':'||category||':'||trim(content_digest)",
+        "app_id,template_kind,template_id,version,channel",
+    ),
+)
+RESERVED="notify_leg_target_secret.template_vars_enc"
+NOTIFY_COLUMNS = EXPECTED_ENCRYPTED_COLUMNS | {spec.label for spec in NOTIFY_CIPHERS} | {RESERVED}
+
+
 
 def _verify_audit_keys(
     rows: Sequence[tuple[object, object]],
@@ -295,7 +316,7 @@ def _verify_phone_samples(
                 raw_version,
                 raw_hmac.strip(),
                 table=table,
-                allow_legacy=True,
+                allow_legacy=table != "notify_sms_slot",
             )
             # 明文只在当前循环局部内存存在；永不进入输出、异常或日志。
             del plaintext
@@ -346,7 +367,7 @@ def _verify_packed_text_samples(
                     column=column,
                     object_id=raw_object_id.strip(),
                 ),
-                allow_legacy=True,
+                allow_legacy=not table.startswith("notify_"),
             )
             del plaintext
             seen.add(raw_version)
@@ -428,7 +449,7 @@ def _count(rows: Sequence[tuple[object, ...]], label: str) -> int:
 
 
 def _verify_encrypted_column_inventory(
-    rows: Sequence[tuple[object, object]],
+    rows: Sequence[tuple[object, object]], *, notify:bool=False,
 ) -> int:
     actual: set[str] = set()
     for raw_table, raw_column in rows:
@@ -438,7 +459,7 @@ def _verify_encrypted_column_inventory(
         if label in actual:
             raise RecoveryCryptoProbeError("encrypted column inventory is invalid")
         actual.add(label)
-    if actual != EXPECTED_ENCRYPTED_COLUMNS:
+    if actual != (NOTIFY_COLUMNS if notify else EXPECTED_ENCRYPTED_COLUMNS):
         raise RecoveryCryptoProbeError("encrypted column inventory is invalid")
     return len(actual)
 
@@ -464,6 +485,13 @@ async def _version_inventory(
     for raw_table, raw_column in column_rows:
         table = _identifier(raw_table)
         column = _identifier(raw_column)
+        # 回调配置代次及目标信封代次不引用平台 AES 密钥环。
+        if (table,column) in {
+            ("notify_app_callback_meta","callback_key_version"),
+            ("notify_callback_task","callback_key_version"),
+            ("notify_leg_target_secret","enc_key_version"),
+        }:
+            continue
         version_rows = await _rows(
             connection,
             f'SELECT DISTINCT "{column}" FROM "{table}" '
@@ -550,8 +578,12 @@ async def _probe_connection(
         "AND NOT EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid=c.oid) "
         "ORDER BY c.relname,a.attname",
     )
+    heads=await _rows(connection, "SELECT version_num FROM public.alembic_version")
+    if len(heads)!=1:
+        raise RecoveryCryptoProbeError("invalid recovery schema revision")
+    notify = heads[0] == ("0004_qingluan_v2_foundation",)
     encrypted_column_count = _verify_encrypted_column_inventory(
-        encrypted_column_rows
+        encrypted_column_rows, notify=notify
     )
     version_column_count, referenced_version_count = await _version_inventory(
         connection, crypto
@@ -571,7 +603,20 @@ async def _probe_connection(
         raise RecoveryCryptoProbeError("callback secret version binding is invalid")
 
     coverage: dict[str, ProbeCoverage] = {}
-    for spec in CIPHER_SPECS:
+    if notify:
+        mismatches=await _rows(
+            connection,
+            "SELECT EXISTS(SELECT FROM notify_leg_target_secret WHERE "
+            "template_vars_enc IS NOT NULL "
+            "OR enc_key_version <> 1) OR EXISTS (SELECT FROM notify_sms_slot WHERE "
+            "material_version <> " + _packed_version("render_material_enc") + ") OR EXISTS ("
+            "SELECT FROM notify_app_template_grant WHERE source_version <> "
+            +_packed_version("template_source_enc")+")"
+        )
+        if mismatches!=[(False,)]:
+            raise RecoveryCryptoProbeError("invalid notification material inventory")
+        coverage[RESERVED]=ProbeCoverage(0,0)
+    for spec in CIPHER_SPECS + (NOTIFY_CIPHERS if notify else ()):
         coverage[spec.label] = await _cipher_coverage(connection, crypto, spec)
     encrypted_rows = sum(item.rows for item in coverage.values())
     verified_samples = sum(

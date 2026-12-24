@@ -66,3 +66,19 @@ def queue_for_category(category: str) -> QueueName:
     """历史队列仍可识别，现役验证码和通知均走实时通道。"""
 
     return "bulk" if category == "market" else "realtime"
+
+
+def notification_lanes(category: str, lanes: frozenset[str]) -> frozenset[str]:
+    """发现和受理共用车道边界。验证码只走实时，通知在策略授权内选择车道。"""
+    require_send_category(category)
+    return lanes & ({"realtime"} if category == "verify" else {"realtime", "bulk"})
+
+
+def notification_weight(
+    category: str, lane: QueueName, categories: frozenset[str], lanes: frozenset[str]
+) -> int:
+    """通知入口同时校验类别与车道，实时车道占四份调度权重。"""
+    policy = policy_for_category(category, categories)
+    if lane not in notification_lanes(policy.category, lanes):
+        raise CategoryNotAllowed("通知车道不在授权内")
+    return 4 if lane == "realtime" else 1

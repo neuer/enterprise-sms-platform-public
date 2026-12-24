@@ -66,6 +66,14 @@ services:
     environment: *isolated-redis-environment
     volumes:
       - *client-redis-ca-volume
+  worker-channel:
+    environment: *isolated-redis-environment
+    volumes:
+      - *client-redis-ca-volume
+  channel-loader:
+    environment: *isolated-redis-environment
+    volumes:
+      - *client-redis-ca-volume
   beat:
     environment: *isolated-redis-environment
     volumes:

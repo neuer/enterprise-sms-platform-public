@@ -39,6 +39,7 @@ from secret_primitives import (  # noqa: E402
     EXTERNAL_SLOTS,
     INTERNAL_SLOTS,
     MAX_SECRET_BYTES,
+    NOTIFY_SOURCE_SLOTS,
     REDIS_ACL_SLOTS,
     REDIS_PEM_SLOT,
     RING_SLOTS,
@@ -417,7 +418,7 @@ def plan(
     existing: set[str] = set()
     if auth_exists:
         for entry in sorted(paths.authority_dir.iterdir(), key=lambda item: item.name):
-            if entry.name not in CANONICAL_SLOTS:
+            if entry.name not in CANONICAL_SLOTS | NOTIFY_SOURCE_SLOTS:
                 raise AuthoritySecretsBootstrapError("authority directory has unexpected entry")
             _ = _read_existing_secret(entry, entry.name, owner)
             existing.add(entry.name)

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
 from uuid import UUID
+
+if TYPE_CHECKING:
+    from app.notify.bridge import Bridge
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -225,11 +229,26 @@ class UsageReleaseMixin(UsageProjectionMixin):
         reservation_id: UUID,
         *,
         event_id: str,
+        bridge: Bridge | None = None,
     ) -> bool:
         """仅补偿尚未绑定批次的受理预留；与批次提交按行锁串行。"""
 
         engine = self._engine()
         async with engine.begin() as connection:
+            if bridge is not None:
+                from app.notify.bridge import Bridge
+
+                if type(bridge) is not Bridge:
+                    raise UsageReservationConflict("invalid bridge identity")
+                await bridge.inspect(connection)
+                if not await connection.scalar(
+                    text("""SELECT EXISTS(SELECT FROM notify_auto_hold h
+                      JOIN usage_reservation r ON r.request_key=h.bridge_usage_key
+                         AND r.app_id=h.app_id
+                       WHERE h.hold_id=:h AND h.state='held' AND r.id=:id)"""),
+                    {"h": bridge.hold, "id": reservation_id},
+                ):
+                    raise UsageReservationConflict("bridge reservation changed")
             selected = await connection.execute(
                 text(
                     """
@@ -251,8 +270,19 @@ class UsageReleaseMixin(UsageProjectionMixin):
                 ),
                 {"reservation_id": reservation_id},
             )
-            if linked:
+            if linked or str(row["state"]) == "committed":
+                # 已提交用量不能走孤儿或独立预留补偿，即使暂时查不到关联批次。
                 return False
+            if str(row["state"]) == "uncertain" or event_id.endswith(":orphan-recovery"):
+                # 先判断迁移头。旧头不访问新对象。只有未受保护的预留可走旧回收。
+                from app.notify.source import has_bridge_schema
+
+                if await has_bridge_schema(connection) and await connection.scalar(
+                    text("""SELECT EXISTS(SELECT FROM notify_protected_usage
+                        WHERE reservation_id=:id)"""),
+                    {"id": reservation_id},
+                ):
+                    return False
             changed, _ = await _request_release(
                 connection,
                 reservation_id=reservation_id,

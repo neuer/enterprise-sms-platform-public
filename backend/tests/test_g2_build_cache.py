@@ -82,10 +82,16 @@ def _run_helper(
     *,
     fail_mode: str = "",
     concurrency_barrier: bool = False,
+    image_prefix: str = "",
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
     fake_bin, log = _fake_docker(tmp_path)
     cache = tmp_path / "cache"
     environment = os.environ.copy()
+    for role in ("api", "web", "postgres", "redis"):
+        key = f"SMS_{role.upper()}_IMAGE"
+        environment.pop(key, None)
+        if image_prefix:
+            environment[key] = f"{image_prefix}-{role}:local"
     environment.update(
         {
             "PATH": f"{fake_bin}:{environment['PATH']}",
@@ -194,3 +200,24 @@ def test_failed_export_never_replaces_previous_cache(tmp_path: Path) -> None:
     assert (cache / "api" / "index.json").read_text(encoding="utf-8") == "old-cache\n"
     assert not (cache / "api.next").exists()
     assert log.read_text(encoding="utf-8").splitlines()[-1].startswith("buildx rm ")
+
+
+def test_disposable_builds_only_use_the_four_explicit_image_names(tmp_path: Path) -> None:
+    # GitHub 检出目录含 sms-platform-。只核对输出标签，不把上下文或缓存路径当成镜像。
+    workspace = tmp_path / "enterprise-sms-platform-public"
+    workspace.mkdir()
+    result, _cache, log = _run_helper(workspace, image_prefix="isolated-test")
+    assert result.returncode == 0, result.stderr
+    calls = _build_calls(log)
+    assert len(calls) == 4
+    tags = {}
+    for call in calls:
+        args = call.split()
+        assert [a for a in args if a.startswith(("--tag", "-t"))] == ["--tag"]
+        tags[args[args.index("--file") + 1]] = args[args.index("--tag") + 1]
+    assert tags == {
+        "backend/Dockerfile": "isolated-test-api:local",
+        "frontend/Dockerfile": "isolated-test-web:local",
+        "deploy/postgres.Dockerfile": "isolated-test-postgres:local",
+        "deploy/redis.Dockerfile": "isolated-test-redis:local",
+    }

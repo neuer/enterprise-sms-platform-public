@@ -54,8 +54,18 @@ class IdempotencyScope:
             "resend-extra",
             "web-legacy",
             "uncertain-resend",
+            "notify_bridge",
         }:
             raise ValueError("idempotency scope kind invalid")
+        if self.kind == "notify_bridge" and (
+            type(self.id) is not str
+            or not self.id.isascii()
+            or not self.id.isdecimal()
+            or self.id.startswith("0")
+            or len(self.id) > 19
+            or int(self.id) > 2**63 - 1
+        ):
+            raise ValueError("bridge scope requires a canonical app ID")
         if not self.id or len(self.id) > 64:
             raise ValueError("idempotency scope id invalid")
 

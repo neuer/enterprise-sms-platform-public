@@ -158,7 +158,7 @@ const PAGE_VIEWS: Record<string, string[]> = {
   "src/styles/workspace/dashboard.css": ["DashboardView"],
   "src/styles/workspace/report.css": ["ReportView"],
   "src/styles/workspace/send.css": ["SendView"],
-  "src/styles/workspace/approval.css": ["ApprovalView"],
+  "src/styles/workspace/approval.css": ["ApprovalView", "NotifyOrdersView"],
   "src/styles/workspace/template-sign.css": ["TemplateView", "SignView"],
   "src/styles/workspace/blacklist-sensitive.css": ["BlacklistView", "SensitiveWordView"],
   "src/styles/workspace/message-batch.css": ["BatchView", "MessageView"],

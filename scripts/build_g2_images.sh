@@ -71,6 +71,9 @@ build_image(){
     --build-arg "SCHEMA_REVISION=$schema_revision"
     --cache-to "type=local,dest=$next,mode=max"
   )
+  if [[ -n "${G2_DISPOSABLE_RUN:-}" ]]; then
+    common+=(--label "org.sms.g2.run=$G2_DISPOSABLE_RUN")
+  fi
   if [ "${G2_COLD_BUILD:-0}" = 1 ]; then
     common+=(--no-cache --pull)
   fi
@@ -109,13 +112,13 @@ build_image(){
 build_names=(api web postgres redis)
 build_pids=()
 
-build_image api sms-platform-api:local backend/Dockerfile &
+build_image api "${SMS_API_IMAGE:-sms-platform-api:local}" backend/Dockerfile &
 build_pids+=("$!")
-build_image web sms-platform-web:local frontend/Dockerfile &
+build_image web "${SMS_WEB_IMAGE:-sms-platform-web:local}" frontend/Dockerfile &
 build_pids+=("$!")
-build_image postgres sms-platform-postgres:local deploy/postgres.Dockerfile &
+build_image postgres "${SMS_POSTGRES_IMAGE:-sms-platform-postgres:local}" deploy/postgres.Dockerfile &
 build_pids+=("$!")
-build_image redis sms-platform-redis:local deploy/redis.Dockerfile &
+build_image redis "${SMS_REDIS_IMAGE:-sms-platform-redis:local}" deploy/redis.Dockerfile &
 build_pids+=("$!")
 
 overall_status=0

@@ -12,6 +12,7 @@ from sqlalchemy import RowMapping, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.notify.source import can_invoke, has_bridge_schema
 from app.services.crypto import CryptoService
 from app.services.report_projection import NO_REPORT_EVIDENCE
 from app.services.send_db_errors import RolledBackSendDeadlock, send_db_reason, send_sqlstate
@@ -120,6 +121,29 @@ class VendorAttemptStoreMixin(_VendorAttemptRecordsMixin):
                 )
                 for row in rows
             )
+
+    async def final_invoke_allowed(
+        self, chunk_id: int, vendor_id: str, attempt_id: int | None, generation: int
+    ) -> bool:
+        """最终发件屏障，初发、重试和安全切换均在黑名单复核后再锁一次分片。"""
+        async with self._engine().begin() as connection:
+            if not await has_bridge_schema(connection):
+                return True
+            context = await lock_send_context(connection, chunk_id)
+            if (
+                context is None
+                or context.chunk["status"] != "submitting"
+                or context.chunk["route_generation"] != generation
+                or not any(
+                    row["id"] == attempt_id
+                    and row["generation"] == generation
+                    and row["vendor_id"] == vendor_id
+                    and row["outcome"] == "invoking"
+                    for row in context.attempts
+                )
+            ):
+                return False
+            return await can_invoke(connection, context.chunk["batch_id"])
 
     async def begin_vendor_invoke(
         self,
@@ -586,9 +610,7 @@ class VendorAttemptStoreMixin(_VendorAttemptRecordsMixin):
             actual,
             next_action=next_action,
             next_vendor=next_vendor,
-            route_generation=(
-                self._int_item(raw_route_gen) if raw_route_gen is not None else None
-            ),
+            route_generation=(self._int_item(raw_route_gen) if raw_route_gen is not None else None),
             previous_attempt_id=(
                 self._int_item(raw_prev_attempt) if raw_prev_attempt is not None else None
             ),
