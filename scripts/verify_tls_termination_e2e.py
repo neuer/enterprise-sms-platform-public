@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import http.client
 import http.server
+import ipaddress
 import json
 import os
 import socket
@@ -214,14 +215,15 @@ def main() -> int:
     arguments = parser.parse_args()
     web_port = arguments.web_port
     mock_password = Path(arguments.mock_password_file).read_text(encoding="utf-8").strip()
-    gateway = _gateway(arguments.project)
-    trusted = render("1", f"{gateway}/32")
+    # 本次转发器只能提供一个 IPv4 地址，不能传入 CIDR 列表或任意配置文本。
+    gateway = ipaddress.IPv4Address(_gateway(arguments.project))
+    proxy_config = render("1", f"{gateway}/32")
     canonical = subprocess.check_output(
         ["git", "show", "HEAD:deploy/trusted-proxies.conf"], text=True
     )
     proxy: http.server.ThreadingHTTPServer | None = None
     try:
-        _restart_web(arguments.project, web_port, trusted)
+        _restart_web(arguments.project, web_port, proxy_config)
         proxy, proxy_port = _start_proxy(web_port)
         login_headers = {
             "X-Simulated-Client": SIMULATED_CLIENTS[0],

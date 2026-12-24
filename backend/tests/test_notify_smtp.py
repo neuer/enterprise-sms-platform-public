@@ -16,7 +16,7 @@ import pytest
 from app.channels import mail, smtp
 from app.channels import mail_supervisor as parent
 from app.channels.invocation import Material, PolicyError, Unconfirmed
-from app.channels.transport import MailSocket
+from app.channels.transport import MailSocket, mail_tls_context
 from tests.test_callback_delivery import _write_test_certificate_chain
 from tests.test_notify_transport import no_sockets as no_sockets
 from tests.test_notify_transport import permit
@@ -114,14 +114,34 @@ def test_reply_size_and_codes():
             smtp._reply(stream, MailSocket(monotonic() + 2), 250)
 
 
-@pytest.mark.parametrize("mode", ["ok", "name", "ca", "insecure", "drop"])
+@pytest.mark.parametrize(
+    ("initial", "expected"),
+    [
+        (ssl.TLSVersion.MINIMUM_SUPPORTED, ssl.TLSVersion.TLSv1_2),
+        (ssl.TLSVersion.TLSv1_3, ssl.TLSVersion.TLSv1_3),
+    ],
+)
+def test_mail_tls_floor_keeps_stricter_defaults(monkeypatch, initial, expected):
+    client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client.minimum_version = initial
+    monkeypatch.setattr(ssl, "create_default_context", lambda: client)
+    context = mail_tls_context()
+    assert context.minimum_version == expected
+    assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
+
+
+@pytest.mark.parametrize("mode", ["ok", "name", "ca", "insecure", "legacy", "drop"])
 def test_tls_socketpair_no_plaintext_fallback(tmp_path: Path, mode: str):
     ca, cert, key, *_ = _write_test_certificate_chain(tmp_path)
     server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     server.load_cert_chain(cert, key)
-    client = ssl.create_default_context(cafile=None if mode == "ca" else str(ca))
+    client = mail_tls_context()
+    if mode != "ca":
+        client.load_verify_locations(cafile=str(ca))
     if mode == "insecure":
         client.check_hostname = False
+    if mode == "legacy":
+        client.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
     hostname = "other.invalid" if mode == "name" else "callback.internal"
     left, right = socket.socketpair()
     observed = []

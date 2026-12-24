@@ -140,3 +140,32 @@ def test_separate_broker_producer_and_channel_controller(monkeypatch: pytest.Mon
     assert generation == runtime.maintenance_material(material)
     for name in slots.REDIS_ACL_SLOTS:
         assert generation != runtime.maintenance_material({**material, name: b"y" * 32})
+
+
+def test_redis_runtime_material_preserves_role_keys_without_returning_roots(monkeypatch):
+    """三域使用不同合成根，核对旧职责、通道控制和热载的槽位及换行处理。"""
+    monkeypatch.syspath_prepend(str(ROOT / "deploy/scripts"))
+    import prepare_runtime_secrets as runtime
+    import secret_primitives as slots
+
+    broker, auth, control = b"b" * 64, b"a" * 64, b"c" * 64
+    roots = {
+        "redis_broker_password": broker,
+        "redis_auth_password": auth,
+        "redis_control_password": control,
+    }
+    assert set(roots) == set(slots.REDIS_ACL_SLOTS)
+    expected = {
+        **runtime.broker_runtime_material(broker),
+        **runtime.control_runtime_material(broker, control),
+        **runtime.maintenance_material(roots),
+    }
+    derived = runtime.redis_runtime_material({k: v + b"\r\n" for k, v in roots.items()})
+    assert derived == expected
+    assert roots.keys().isdisjoint(derived)
+    assert not any(seed in value for seed in roots.values() for value in derived.values())
+    for role in ("channel_ctrl", "channel_loader"):
+        message = b"sms-platform:control-acl:v1:" + role.encode() + b":" + control
+        assert derived[f"redis_control_{role}_password"] == hmac.digest(
+            broker, message, "sha256"
+        ).hex().encode()

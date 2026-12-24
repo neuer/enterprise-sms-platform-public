@@ -12,15 +12,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "deploy/scripts"))
-from prepare_runtime_secrets import (  # noqa: E402
-    broker_runtime_material,
-    control_runtime_material,
-    maintenance_material,
-)
+from prepare_runtime_secrets import redis_runtime_material  # noqa: E402
+from secret_primitives import REDIS_ACL_SLOTS  # noqa: E402
 
 LUA = (ROOT / "backend/app/channels/pacer.lua").read_bytes()
 SCRIPT_ID = hashlib.sha1(LUA, usedforsecurity=False).hexdigest()
-DOMAINS = ("broker", "auth", "control")
 
 
 def check(passed: bool, name: str) -> None:
@@ -30,11 +26,8 @@ def check(passed: bool, name: str) -> None:
 
 def prepare(root: Path) -> None:
     """生成临时材料。传给 Redis 的只有各自的 server 文件。"""
-    data = {f"redis_{d}_password": secrets.token_hex(32).encode() for d in DOMAINS}
-    seed = data["redis_broker_password"]
-    data.update(broker_runtime_material(seed))
-    data.update(control_runtime_material(seed, data["redis_control_password"]))
-    data.update(maintenance_material(data))
+    data = {slot: secrets.token_hex(32).encode("ascii") for slot in REDIS_ACL_SLOTS}
+    data.update(redis_runtime_material(data))
     for name, body in data.items():
         with (root / name).open("xb") as output:
             os.fchmod(output.fileno(), 0o400)

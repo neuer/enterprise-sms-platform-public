@@ -203,10 +203,21 @@ def test_failed_export_never_replaces_previous_cache(tmp_path: Path) -> None:
 
 
 def test_disposable_builds_only_use_the_four_explicit_image_names(tmp_path: Path) -> None:
-    result, _cache, log = _run_helper(tmp_path, image_prefix="isolated-test")
+    # GitHub 检出目录含 sms-platform-。只核对输出标签，不把上下文或缓存路径当成镜像。
+    workspace = tmp_path / "enterprise-sms-platform-public"
+    workspace.mkdir()
+    result, _cache, log = _run_helper(workspace, image_prefix="isolated-test")
     assert result.returncode == 0, result.stderr
     calls = _build_calls(log)
     assert len(calls) == 4
-    assert all("sms-platform-" not in call for call in calls)
-    for role in ("api", "web", "postgres", "redis"):
-        assert sum(f"--tag isolated-test-{role}:local" in call for call in calls) == 1
+    tags = {}
+    for call in calls:
+        args = call.split()
+        assert [a for a in args if a.startswith(("--tag", "-t"))] == ["--tag"]
+        tags[args[args.index("--file") + 1]] = args[args.index("--tag") + 1]
+    assert tags == {
+        "backend/Dockerfile": "isolated-test-api:local",
+        "frontend/Dockerfile": "isolated-test-web:local",
+        "deploy/postgres.Dockerfile": "isolated-test-postgres:local",
+        "deploy/redis.Dockerfile": "isolated-test-redis:local",
+    }

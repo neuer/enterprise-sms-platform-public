@@ -278,6 +278,16 @@ def test_tls_loopback_requires_restore_config_before_modifying_web(tls_link):
     assert not config.exists()
 
 
+def test_tls_loopback_only_accepts_one_ingress_address(tls_link, monkeypatch):
+    tls, _, auth, config = tls_link
+    monkeypatch.setattr(tls, "_gateway", lambda _: "172.27.3.4/32,172.27.3.5")
+    with pytest.raises(ValueError):
+        tls.main()
+    tls.subprocess.run.assert_not_called()
+    auth.assert_not_called()
+    assert not config.exists()
+
+
 def test_pacing_parser_requires_a_complete_raw_clock_trace(monkeypatch):
     monkeypatch.syspath_prepend(SCRIPTS)
     clock = importlib.import_module("notify_pacing")

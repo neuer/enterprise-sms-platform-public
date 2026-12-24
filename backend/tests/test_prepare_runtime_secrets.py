@@ -1100,31 +1100,37 @@ def test_pairwise_password_keypair_owner_and_cli_policy_guards(
                 source_dir=source, postgres_owner=(uid, gid), migrate_owner=(uid, gid),
                 require_root=False, **{"runtime_root": tmp_path / "rt", **kwargs},
             )
-    monkeypatch.setattr(module.os, "geteuid", lambda: 501)
-    for rev_mode, rev_owner, req_root in (
-        ("production", (uid, gid), False),
-        ("development", (-1, gid), False),
-        ("development", (uid, gid), True),
-    ):
-        with pytest.raises(module.RuntimeSecretsError):
-            module.revoke_vendor(
-                source_dir=source, runtime_root=tmp_path / "rt-rev", mode=rev_mode,
-                backend_owner=rev_owner, postgres_owner=(uid, gid), migrate_owner=(uid, gid),
-                require_root=req_root,
-            )
+    # 仅在权限拒绝断言内模拟非 root。后续维护凭据副本要按进程的真实身份落盘。
+    with monkeypatch.context() as unprivileged:
+        unprivileged.setattr(module.os, "geteuid", lambda: uid + 1)
+        for rev_mode, rev_owner, req_root in (
+            ("production", (uid, gid), False),
+            ("development", (-1, gid), False),
+            ("development", (uid, gid), True),
+        ):
+            with pytest.raises(module.RuntimeSecretsError):
+                module.revoke_vendor(
+                    source_dir=source, runtime_root=tmp_path / "rt-rev", mode=rev_mode,
+                    backend_owner=rev_owner, postgres_owner=(uid, gid), migrate_owner=(uid, gid),
+                    require_root=req_root,
+                )
 
     # Rollback after switch failure on both initial and subsequent prepare.
     runtime = tmp_path / "runtime-rollback"
     real_fsync_dir = module.fsync_directory
+    switched = False
 
     def fail_runtime_fsync(path: Path) -> None:
+        nonlocal switched
         if path == runtime and (runtime / "current").is_symlink():
+            switched = True
             raise OSError("injected post-switch fsync failure")
         real_fsync_dir(path)
 
     monkeypatch.setattr(module, "fsync_directory", fail_runtime_fsync)
     with pytest.raises(module.RuntimeSecretsError):
         prepare_portably(module, source, runtime)
+    assert switched
     assert not (runtime / "current").exists()
 
     monkeypatch.setattr(module, "fsync_directory", real_fsync_dir)
@@ -1143,6 +1149,7 @@ def test_pairwise_password_keypair_owner_and_cli_policy_guards(
     monkeypatch.setattr(module, "fsync_directory", fail_second_switch_fsync)
     with pytest.raises(module.RuntimeSecretsError):
         prepare_portably(module, source, runtime)
+    assert switched_calls == 1
     assert os.readlink(runtime / "current") == baseline
     monkeypatch.setattr(module, "fsync_directory", real_fsync_dir)
 
@@ -1184,19 +1191,21 @@ def test_pairwise_password_keypair_owner_and_cli_policy_guards(
     ):
         with pytest.raises(module.RuntimeSecretsError, match="metadata is invalid"):
             module._validate_redis_tls_public_metadata(raw_meta)
-    for r_root, r_owner, req_root in (
-        (runtime, (uid, gid), True),
-        (runtime, (-1, 0), False),
-        (empty_rt, (uid, gid), False),
-    ):
-        with pytest.raises(module.RuntimeSecretsError):
-            module.verify_ordinary_redis_tls_rotation(
-                source_dir=source,
-                runtime_root=r_root,
-                baseline_target=baseline,
-                expected_redis_owner=r_owner,
-                require_root=req_root,
-            )
+    with monkeypatch.context() as unprivileged:
+        unprivileged.setattr(module.os, "geteuid", lambda: uid + 1)
+        for r_root, r_owner, req_root in (
+            (runtime, (uid, gid), True),
+            (runtime, (-1, 0), False),
+            (empty_rt, (uid, gid), False),
+        ):
+            with pytest.raises(module.RuntimeSecretsError):
+                module.verify_ordinary_redis_tls_rotation(
+                    source_dir=source,
+                    runtime_root=r_root,
+                    baseline_target=baseline,
+                    expected_redis_owner=r_owner,
+                    require_root=req_root,
+                )
 
 
 def _add_notification_slots(source: Path) -> None:

@@ -277,6 +277,14 @@ async def webhook(
         raise Unconfirmed() from None
 
 
+def mail_tls_context() -> ssl.SSLContext:
+    """沿用系统信任链。最低版本为 TLS 1.2，保留系统更严格的版本限制。"""
+    context = ssl.create_default_context()
+    if context.minimum_version < ssl.TLSVersion.TLSv1_2:
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
+
 class MailSocket:
     """记录当前连接，允许监控线程在总截止到达时中断连接和 TLS 握手。"""
 
@@ -299,10 +307,14 @@ class MailSocket:
         self._socket = sock
 
     def secure(self, sock: socket.socket, ctx: ssl.SSLContext, name: str) -> ssl.SSLSocket:
-        """先登记 TLS 对象再握手。CA 或名称校验未启用时立即关闭。"""
+        """登记套接字后再握手。拒绝低于 TLS 1.2 或关闭证书、名称校验的上下文。"""
         with self._lock:
             self._set(sock)
-            if not ctx.check_hostname or ctx.verify_mode != ssl.CERT_REQUIRED:
+            if (
+                ctx.minimum_version < ssl.TLSVersion.TLSv1_2
+                or not ctx.check_hostname
+                or ctx.verify_mode != ssl.CERT_REQUIRED
+            ):
                 raise PolicyError()
             channel = ctx.wrap_socket(sock, server_hostname=name, do_handshake_on_connect=False)
             self._set(channel)
@@ -325,7 +337,7 @@ class MailSocket:
             self._set(raw)
         raw.settimeout(self.timeout())
         raw.connect((target, 465))
-        return self.secure(raw, ssl.create_default_context(), name)
+        return self.secure(raw, mail_tls_context(), name)
 
     def close(self) -> None:
         with self._lock:

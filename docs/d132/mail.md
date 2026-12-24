@@ -2,7 +2,7 @@
 
 仅已开通 email 的主体可用，应用策略的 email_domains 必须非空。地址只接受单一 addr-spec，以 IDNA A-label 精确匹配完整域名。受理后唯一规范地址和渲染内容一起密封在当前腿，策略版本受 AAD 和开始调用前的数据库授权检查保护。服务不能传原始邮件、头字段或第三方服务器。
 
-在 worker-channel 的 channel_smtp_credentials 秘密文件中，开发与测试仅接受 `{"mock":true}`。正式格式是仅包含 host、sender、login、password 的 JSON 对象。host 是经部署批准、全部地址均符合出口限制的 Relay 主机名，sender 是单一地址。只支持隐式 TLS 465、系统信任链、SNI 和主机名校验。认证仅在验证完成并确认支持后执行。未做真实邮件联调。
+在 worker-channel 的 channel_smtp_credentials 秘密文件中，开发与测试仅接受 `{"mock":true}`。正式格式是仅包含 host、sender、login、password 的 JSON 对象。host 是经部署批准、全部地址均符合出口限制的 Relay 主机名，sender 是单一地址。只使用 465 端口上的隐式 TLS，最低版本为 TLS 1.2，保留系统更严格的限制。连接须通过系统信任链、SNI 和主机名校验。认证仅在验证完成并确认支持后执行。未做真实邮件联调。
 
 每腿重建纯文本 MIME，固定主题、唯一 To、无抄送和转发头，单个 RCPT 与地址一致。整封编码上限 256 KiB，单行答复上限 4096 B。DATA 结束后仅最终 250 记为供应商受理。断连、超时、不确定回复全都禁重发。
 

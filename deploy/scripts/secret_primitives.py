@@ -48,10 +48,11 @@ DB_ROLE_SLOTS: Final[tuple[str, ...]] = (
     "db_metrics_password",
 )
 BROKER_ROOT_SLOT: Final = "redis_broker_password"
+CONTROL_ROOT_SLOT: Final = "redis_control_password"
 REDIS_ACL_SLOTS: Final[tuple[str, ...]] = (
     BROKER_ROOT_SLOT,
     "redis_auth_password",
-    "redis_control_password",
+    CONTROL_ROOT_SLOT,
 )
 INTERNAL_SLOTS: Final[tuple[str, ...]] = (
     *RING_SLOTS,

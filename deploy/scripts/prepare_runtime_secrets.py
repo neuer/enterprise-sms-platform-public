@@ -48,6 +48,7 @@ from secret_primitives import (  # noqa: E402
     CANONICAL_SLOTS,
     CONTROL_ACL_NAME,
     CONTROL_DERIVED_SLOTS,
+    CONTROL_ROOT_SLOT,
     DB_ROLE_SLOTS,
     DEV_ONLY_SLOTS,
     GENERATION_NAME_PATTERN,
@@ -630,7 +631,7 @@ def broker_runtime_material(seed: bytes) -> dict[str, bytes]:
         "+punsubscribe +eval +evalsha +script|load +watch +unwatch"
     )
     # Redis 7 ACL 文件格式固定要求 #<sha256_hex>；输入为宿主持有的高熵机器根种子而非人类口令。
-    monitor_hash = hashlib.sha256(seed).hexdigest()  # codeql[py/weak-sensitive-data-hashing]
+    monitor_hash = hashlib.sha256(seed).hexdigest()
     lines = [
         "user default off",
         "user sms_broker on #"
@@ -642,13 +643,11 @@ def broker_runtime_material(seed: bytes) -> dict[str, bytes]:
     values: dict[str, bytes] = {}
     for role in BROKER_ROLES:
         # Redis 7 ACL 文件格式固定要求 #<sha256_hex>；输入为 256-bit HMAC 随机派生令牌而非口令。
-        derived_token = hmac.new(  # codeql[py/weak-sensitive-data-hashing]
+        derived_token = hmac.new(
             seed, f"sms-platform:broker-acl:v1:{role}".encode("ascii"), hashlib.sha256
         ).hexdigest().encode("ascii")
         values[f"redis_broker_{role}_password"] = derived_token
-        acl_digest = hashlib.sha256(  # codeql[py/weak-sensitive-data-hashing]
-            derived_token
-        ).hexdigest()
+        acl_digest = hashlib.sha256(derived_token).hexdigest()
         prefix = (
             f"user sms_broker_{role} on #"
             + acl_digest
@@ -710,7 +709,7 @@ def control_runtime_material(broker: bytes, control: bytes) -> dict[str, bytes]:
         message = b"sms-platform:control-acl:v1:" + role.encode() + b":" + control
         key = hmac.digest(broker, message, "sha256").hex().encode()
         result[f"redis_control_{role}_password"] = key
-        return hashlib.sha256(key).hexdigest()  # codeql[py/weak-sensitive-data-hashing]
+        return hashlib.sha256(key).hexdigest()
 
     ctrl, loader = derive("channel_ctrl"), derive("channel_loader")
     result[CONTROL_ACL_NAME] = (
@@ -733,12 +732,22 @@ def maintenance_material(values: dict[str, bytes]) -> dict[str, bytes]:
     for domain in REDIS_DOMAINS:
         message = f"sms-platform:acl-activate:v1:{domain}".encode("ascii")
         key = hmac.digest(secret, message, "sha256").hex().encode("ascii")
-        digest = hashlib.sha256(key).hexdigest()  # codeql[py/weak-sensitive-data-hashing]
+        digest = hashlib.sha256(key).hexdigest()
         result[f"redis_{domain}_reload_key"] = key
         result[f"redis_{domain}_reload.acl"] = (
             f"user sms_acl_bootstrap reset on #{digest} -@all +acl|load\n".encode("ascii")
         )
     return result
+
+
+def redis_runtime_material(values: dict[str, bytes]) -> dict[str, bytes]:
+    """宿主准备器与隔离验收共用三域机器凭据的派生入口，返回值不含根种子。"""
+    broker = values[BROKER_ROOT_SLOT]
+    return {
+        **broker_runtime_material(broker),
+        **control_runtime_material(broker, values[CONTROL_ROOT_SLOT]),
+        **maintenance_material(values),
+    }
 
 
 def _materialize_generation(
@@ -750,12 +759,7 @@ def _materialize_generation(
     redis_tls_public_metadata: bytes | None = None,
     redis_tls_public_metadata_owner: tuple[int, int] = (0, 0),
 ) -> None:
-    values = {
-        **values,
-        **broker_runtime_material(values[BROKER_ROOT_SLOT]),
-        **control_runtime_material(values[BROKER_ROOT_SLOT], values["redis_control_password"]),
-        **maintenance_material(values),
-    }
+    values = {**values, **redis_runtime_material(values)}
     owners = {**owners, "maintenance": (os.geteuid(), os.getegid())}
     generations_root = runtime_root / "generations"
     _ensure_directory(generations_root, 0o700, "generation root")
