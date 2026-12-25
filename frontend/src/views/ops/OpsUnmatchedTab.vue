@@ -177,9 +177,12 @@ watch(
             aria-label="无主报告手机号"
           />
         </label>
-        <label class="ops-fld"
+        <div class="ops-fld"
           ><span>报告时间</span>
+          <label class="sr-only" for="unmatched-start">无主报告开始时间</label>
+          <label class="sr-only" for="unmatched-end">无主报告结束时间</label>
           <el-date-picker
+            :id="['unmatched-start', 'unmatched-end']"
             v-model="unmatchedRange"
             class="ops-dates"
             type="datetimerange"
@@ -190,7 +193,7 @@ watch(
             start-placeholder="开始时间"
             end-placeholder="结束时间"
           />
-        </label>
+        </div>
         <div class="ops-filter-go">
           <el-button type="primary" data-testid="ops-unmatched-search" @click="searchUnmatched">查询</el-button>
           <el-button @click="resetUnmatched">重置</el-button>

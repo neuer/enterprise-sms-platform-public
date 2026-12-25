@@ -23,6 +23,11 @@ const emit = defineEmits<{
 }>()
 
 const exceeded = ref(false)
+// 超限替换保留原值，提交方须等到用户修正输入或明确接受保留值。
+defineExpose({ exceeded })
+watch([() => props.modelValue, () => props.maxCodePoints], () => {
+  exceeded.value = false
+})
 const composing = ref(false)
 const field = ref<{ textarea?: HTMLTextAreaElement; input?: HTMLInputElement } | null>(null)
 let bound: HTMLInputElement | HTMLTextAreaElement | null = null
@@ -122,13 +127,15 @@ onBeforeUnmount(() => {
       :disabled="disabled"
       :placeholder="placeholder"
       :aria-label="ariaLabel"
+      :aria-invalid="exceeded || undefined"
       :data-testid="testId"
       @update:model-value="onInput"
       @compositionstart="onCompositionStart"
       @compositionend="onCompositionEnd"
     />
     <p v-if="exceeded" class="code-point-exceeded" data-testid="code-point-exceeded" role="alert">
-      已超过 {{ maxCodePoints }} 个字符，超限内容未写入。
+      已超过 {{ maxCodePoints }} 个字符，超限内容未写入。请修改或
+      <el-button link type="primary" :disabled="disabled" @click="exceeded = false">确认保留原值</el-button>
     </p>
   </div>
 </template>

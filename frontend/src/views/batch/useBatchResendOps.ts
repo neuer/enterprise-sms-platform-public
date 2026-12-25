@@ -4,6 +4,7 @@ import { confirmResendSupplement, previewResendSupplement, resendFailedBatch, ty
 import { isSessionAbortError } from "../../composables/useSessionGenerationGuard"
 import { useConfirmActions } from "../../lib/confirm"
 import { errorText } from "../../lib/error"
+import { hasCoveredResend } from "../../lib/resendEligibility"
 import { STATUS_LABELS } from "../../lib/labels"
 
 /** 普通重发和未覆盖补发：固定操作对象，旧写响应不影响新的页面或详情。 */
@@ -29,6 +30,7 @@ export function useBatchResendOps(deps: {
     if (!deps.selected.value || !deps.canResendFailed.value || resending.value) return
     const target = deps.selected.value
     const batch = target.batch_no
+    const covered = hasCoveredResend(target)
     const isCurrent = captureResendDetail(batch)
     const canConfirm = () => isCurrent() && deps.selected.value === target && deps.canResendFailed.value
     resending.value = true
@@ -36,10 +38,12 @@ export function useBatchResendOps(deps: {
       if (
         !(await confirmAuditedAction({
           isCurrent: canConfirm,
-          title: "确认重发",
-          body: "失败号码将生成新批次并完整重走频控、审批和时间窗。",
+          title: covered ? "核对重发结果" : "确认重发",
+          body: covered
+            ? "本批失败号码已全部覆盖，将返回已有重发批次的当前状态，不会重复发送。"
+            : "仅首次重发会生成新批次，重新检查频控与审批。已覆盖的号码不会重复发送。",
           auditNote: "重发行为与操作人将写入审计日志。",
-          confirmText: "确认重发",
+          confirmText: covered ? "核对结果" : "确认重发",
         }))
       )
         return

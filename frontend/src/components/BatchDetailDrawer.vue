@@ -12,7 +12,7 @@ import {
 import { formatNumber, formatPercent } from "../lib/format"
 import { DEFAULT_PAGE_SIZE, DISPLAY_STATUS_OPTIONS, STATUS_LABELS } from "../lib/labels"
 import { codePointLength } from "../lib/codePoints"
-import { resendBlockText } from "../lib/resendEligibility"
+import { hasCoveredResend, resendBlockText } from "../lib/resendEligibility"
 import { formatDateTime } from "../lib/time"
 import CategoryTag from "./CategoryTag.vue"
 import EmptyState from "./EmptyState.vue"
@@ -130,7 +130,11 @@ async function revealPhone(messageId: number): Promise<string> {
           :disabled="!canResendFailed || resending"
           data-testid="resend-failed"
           @click="emit('resend')"
-          >重发失败（{{ formatNumber(selected.failed) }}）</el-button
+          >{{
+            canResendFailed && hasCoveredResend(selected)
+              ? "核对重发结果"
+              : `重发失败（${formatNumber(selected.failed)}）`
+          }}</el-button
         >
         <el-button
           v-if="selected.resend_block_reason === 'supplement_required'"
@@ -267,16 +271,18 @@ async function revealPhone(messageId: number): Promise<string> {
             ><template v-else>—</template></dd
           >
         </div>
-        <div v-if="resendChild">
+        <div v-if="resendChild || selected.resend_child_batch_no">
           <dt>重发批次</dt>
           <dd>
             <button
               type="button"
               class="batch-trace"
               data-testid="view-resend-batch"
-              @click="emit('trace', resendChild.batchNo)"
-              >查看重发批次 {{ resendChild.batchNo }} ·
-              {{ STATUS_LABELS[resendChild.status] ?? resendChild.status }}</button
+              @click="emit('trace', resendChild?.batchNo ?? selected.resend_child_batch_no!)"
+              >查看重发批次 {{ resendChild?.batchNo ?? selected.resend_child_batch_no
+              }}<template v-if="resendChild">
+                · {{ STATUS_LABELS[resendChild.status] ?? resendChild.status }}</template
+              ></button
             >
           </dd>
         </div>

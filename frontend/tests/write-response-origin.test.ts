@@ -7,7 +7,7 @@ import CallbackView from "../src/views/CallbackView.vue"
 import BlacklistView from "../src/views/BlacklistView.vue"
 import SensitiveWordView from "../src/views/SensitiveWordView.vue"
 import { useSessionStore } from "../src/stores/session"
-vi.mock("vue-router", () => ({ useRoute: () => ({ query: {} }) }))
+vi.mock("vue-router", () => ({ useRoute: () => ({ query: {} }), useRouter: () => ({ replace: vi.fn() }) }))
 function response(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
 }

@@ -13,9 +13,11 @@ import { copyText } from "../lib/clipboard"
 import { codePointLength } from "../lib/codePoints"
 import { formatNumber } from "../lib/format"
 import ScheduleDateTimePicker from "../components/ScheduleDateTimePicker.vue"
+import { useSessionStore } from "../stores/session"
 import { useSendDraft } from "./send/useSendDraft"
 
 const router = useRouter()
+const session = useSessionStore()
 
 const {
   form,
@@ -52,7 +54,7 @@ const {
   riskLines,
   selectTemplate,
   removeDuplicates,
-  submit,
+  submit: submitDraft,
   resetForAnother,
   clearSessionDraft,
   isDisposed,
@@ -60,6 +62,18 @@ const {
   abortPreview,
   clearPreviewTimer,
 } = useSendDraft()
+const bodyInput = ref<InstanceType<typeof CodePointInput> | null>(null)
+const paramInputs = ref<InstanceType<typeof CodePointInput>[]>([])
+const inputRejected = computed(() => bodyInput.value?.exceeded || paramInputs.value.some((input) => input.exceeded))
+const hasBlankParams = computed(
+  () => form.contentMode === "template" && templateParams.value.some((value) => !value.trim()),
+)
+
+/** 超限输入未写入模型，不能误将保留的旧内容当作新草稿提交。 */
+async function submit(): Promise<void> {
+  if (!inputRejected.value) await submitDraft()
+}
+
 const copied = ref(false)
 let copiedTimer: number | undefined
 
@@ -82,7 +96,7 @@ function scrollToRail(): void {
   rail.value?.scrollIntoView({ behavior: "smooth", block: "start" })
 }
 
-// 确认栏吸顶且可内部滚动；受理结果出现在栏尾，窗口较低时可能落在可视区外，出现后滚入可视区。
+// 确认栏吸顶且可内部滚动；提交后预检替换为受理结果，窄屏时可能落在可视区外，出现后滚入可视区。
 watch(sendResult, async (result) => {
   if (!result) return
   await nextTick()
@@ -127,11 +141,7 @@ async function copyBatchNo(): Promise<void> {
 }
 
 function goBatches(): void {
-  void router.push("/batches")
-}
-
-function goOpsQueue(): void {
-  void router.push("/ops?tab=queue")
+  if (sendResult.value) void router.push({ path: "/batches", query: { batch_no: sendResult.value.batch_no } })
 }
 
 onSessionClearing(clearSessionDraft, { runOnDispose: true })
@@ -223,6 +233,7 @@ onBeforeUnmount(() => {
         </header>
         <CodePointInput
           v-if="form.contentMode === 'content'"
+          ref="bodyInput"
           v-model="form.content"
           multiline
           :rows="4"
@@ -235,6 +246,7 @@ onBeforeUnmount(() => {
           <el-select
             v-model="form.templateId"
             data-testid="template-select"
+            aria-label="已审核模板"
             filterable
             placeholder="选择已审核模板"
             :disabled="busy"
@@ -246,8 +258,10 @@ onBeforeUnmount(() => {
             <div class="tpl-params">
               <CodePointInput
                 v-for="spec in selectedTemplate.var_specs"
-                :key="spec.pos"
+                :key="`${selectedTemplate.id}-${spec.pos}`"
+                ref="paramInputs"
                 v-model="templateParams[spec.pos - 1]"
+                :aria-label="`模板参数 ${spec.pos}，最多 ${spec.max_len} 字`"
                 :max-code-points="spec.max_len"
                 :placeholder="`参数 {${spec.pos}}，最多 ${spec.max_len} 字`"
                 test-id="template-param"
@@ -256,6 +270,7 @@ onBeforeUnmount(() => {
             </div>
             <div class="template-render-preview">
               <span>模板渲染预览</span>
+              <p v-if="hasBlankParams" role="status">未填写的参数会替换为空文本，发送时不会保留占位符。</p>
               <p>
                 <template v-for="(part, index) in renderedTemplateParts" :key="index">
                   <em v-if="part.highlight">{{ part.text }}</em
@@ -321,29 +336,31 @@ onBeforeUnmount(() => {
     </div>
 
     <aside ref="rail" class="send-preview precheck send-rail" aria-label="发送确认">
-      <span v-if="previewLoading" class="preview-state">更新中…</span>
-      <span v-else-if="previewStale" class="preview-state stale">已过期</span>
+      <template v-if="!sendResult">
+        <span v-if="previewLoading" class="preview-state">更新中…</span>
+        <span v-else-if="previewStale" class="preview-state stale">已过期</span>
 
-      <SendPrecheckCards
-        :preview="preview"
-        :final-parts="finalParts"
-        :audience-count="previewCount"
-        :removed-duplicate="duplicateCount"
-        :risk-lines="riskLines"
-      />
+        <SendPrecheckCards
+          :preview="preview"
+          :final-parts="finalParts"
+          :audience-count="previewCount"
+          :removed-duplicate="duplicateCount"
+          :risk-lines="riskLines"
+        />
 
-      <EmptyState
-        v-if="!preview && !previewLoading && !previewError && !previewStale"
-        title="等待服务端预检"
-        description="填写号码与内容后，自动获取计费、配额和审批判断。"
-      />
-      <p v-if="previewError" class="preview-error" role="status">
-        {{ previewError }}
-        <button class="text-action" type="button" :disabled="busy" @click="retryPreview">重新预检</button>
-      </p>
+        <EmptyState
+          v-if="!preview && !previewLoading && !previewError && !previewStale"
+          title="等待服务端预检"
+          description="填写号码与内容后，自动获取计费、配额和审批判断。"
+        />
+        <p v-if="previewError" class="preview-error" role="status">
+          {{ previewError }}
+          <button class="text-action" type="button" :disabled="busy" @click="retryPreview">重新预检</button>
+        </p>
+      </template>
 
       <SendResultCard
-        v-if="sendResult"
+        v-else
         :result="sendResult"
         :busy="busy"
         :copied="copied"
@@ -360,20 +377,27 @@ onBeforeUnmount(() => {
         :closable="false"
       >
         <template v-if="errorAdmission" #default
-          ><el-button link type="primary" data-testid="send-admission-ops-link" @click="goOpsQueue"
-            >前往运维中心查看队列</el-button
-          ></template
+          ><router-link
+            v-if="session.isAdmin"
+            to="/ops?tab=queue"
+            target="_blank"
+            rel="noopener"
+            data-testid="send-admission-ops-link"
+            >在新标签页查看队列</router-link
+          >
+          <span v-else>请联系管理员核对发送队列。</span></template
         >
       </el-alert>
 
       <div v-if="!sendResult" class="submit-wrap">
+        <p v-if="inputRejected" class="preview-error" role="status">有超限输入未写入，请修改或确认保留原值。</p>
         <el-button
           type="primary"
           size="large"
           class="send-submit"
           :class="{ approval: preview?.approval_required }"
           data-testid="send-button"
-          :disabled="sendDisabled"
+          :disabled="sendDisabled || inputRejected"
           :loading="busy"
           @click="submit"
         >

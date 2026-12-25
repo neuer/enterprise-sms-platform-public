@@ -246,9 +246,12 @@ async function revealSearched(): Promise<string> {
       />
       <small v-if="phoneError" class="message-phone-error">{{ phoneError }}</small>
     </label>
-    <label class="message-fld">
+    <div class="message-fld">
       <span>时间范围（可选）</span>
+      <label class="sr-only" for="message-start">号码查询开始时间</label>
+      <label class="sr-only" for="message-end">号码查询结束时间</label>
       <el-date-picker
+        :id="['message-start', 'message-end']"
         v-model="range"
         type="datetimerange"
         format="YYYY-MM-DD HH:mm"
@@ -259,7 +262,7 @@ async function revealSearched(): Promise<string> {
         range-separator="至"
         class="message-filter-dates"
       />
-    </label>
+    </div>
     <div class="message-fld">
       <span>视图</span>
       <FilterSeg

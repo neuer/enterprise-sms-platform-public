@@ -178,7 +178,9 @@ export function useSendPreview(options: SendPreviewOptions) {
       lines.push({
         tone: "warn",
         title: "达到通知审批阈值",
-        desc: "提交后进入待审批队列，通过后排期发送；驳回自动回补配额。",
+        desc: scheduledAtValue.value
+          ? "审批通过后按预约时间发送，驳回后自动回补配额。"
+          : "审批通过后进入发送队列，驳回后自动回补配额。",
       })
     }
     if (scheduledAtValue.value) {

@@ -183,7 +183,7 @@ export function useSignWorkspace(options: SignWorkspaceOptions) {
     try {
       await syncSign(item.id)
       if (!isCurrent()) return
-      ElMessage.success("审核状态同步请求已入队")
+      ElMessage.success("审核状态同步请求已入队，稍后可刷新列表查看结果")
       await load()
     } catch (error) {
       if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "审核状态同步失败"))

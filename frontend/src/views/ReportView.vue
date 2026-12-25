@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted } from "vue"
+import { computed, onMounted } from "vue"
 
 import EmptyState from "../components/EmptyState.vue"
 import ExportPasswordDialog from "../components/ExportPasswordDialog.vue"
@@ -79,6 +79,13 @@ const {
   download,
 } = useReportWorkspace()
 
+// 聚合消息总数还包含 pending / sent，可能有已取消等未下发记录。只展示同一快照的构成差额。
+const withoutResult = computed(() => {
+  const summary = result.value?.summary
+  if (!summary) return 0
+  return Math.max(0, summary.total - summary.delivered - summary.failed - summary.unknown)
+})
+
 onMounted(() => void load())
 </script>
 
@@ -128,7 +135,10 @@ onMounted(() => void load())
     </div>
     <div class="report-fld">
       <span>范围</span>
+      <label class="sr-only" for="report-start">报表开始日期</label>
+      <label class="sr-only" for="report-end">报表结束日期</label>
       <el-date-picker
+        :id="['report-start', 'report-end']"
         v-model="dateRange"
         type="daterange"
         popper-class="qingluan-date-popper"
@@ -229,12 +239,23 @@ onMounted(() => void load())
             :style="{ width: composeWidth(result.summary.unknown, result.summary.total) }"
             :title="`未知 / 其他 ${formatNumber(result.summary.unknown)}`"
           ></i>
+          <i
+            v-if="withoutResult"
+            class="without-result"
+            :style="{ width: composeWidth(withoutResult, result.summary.total) }"
+            :title="`未计入上述结果 ${formatNumber(withoutResult)} 条`"
+          ></i>
         </div>
         <div class="kpi-kv compose-shares"
           ><span>送达 {{ shareOf(result.summary.delivered, result.summary.total) }}</span
           ><span>失败 {{ shareOf(result.summary.failed, result.summary.total) }}</span
           ><span>未知 / 其他 {{ shareOf(result.summary.unknown, result.summary.total) }}</span></div
         >
+        <p v-if="withoutResult" class="kpi-foot" data-testid="report-without-result">
+          另有 {{ formatNumber(withoutResult) }} 条（{{
+            shareOf(withoutResult, result.summary.total)
+          }}）未计入上述结果，可能包含未下发记录。
+        </p>
       </el-card>
     </section>
 

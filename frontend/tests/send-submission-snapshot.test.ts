@@ -98,6 +98,7 @@ describe("提交快照与草稿生命周期", () => {
       expect(api.sendWebMessage).toHaveBeenCalledTimes(2)
       expect(api.sendWebMessage.mock.calls[1][0]).toEqual(api.sendWebMessage.mock.calls[0][0])
       vm.form.content = "新草稿"
+      vm.form.remark = "再修改"
       await flushPromises()
       expect(wrapper.text()).toContain("修改不会撤销")
       expect(wrapper.get('[data-testid="send-button"]').text()).not.toContain("重试确认")
@@ -109,6 +110,74 @@ describe("提交快照与草稿生命周期", () => {
     }
   })
 
+  it("受理结果取代预检并按服务端回执区分实际剔除原因，重置后恢复预检", async () => {
+    api.sendWebMessage.mockResolvedValue({ ...result(), removed_blacklist: 1 })
+    const { wrapper, vm } = await setup()
+    try {
+      vm.form.mobilesText += "\n199" + "0".repeat(7) + "2"
+      await flushPromises()
+      expect(wrapper.find('[data-testid="recipient-count"]').exists()).toBe(true)
+      await vm.submit()
+      await flushPromises()
+      expect(wrapper.find('[data-testid="recipient-count"]').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain("等待服务端预检")
+      expect(wrapper.get(".result-stats").text()).toContain("预扣 1 计费条")
+      expect(wrapper.get('[data-testid="removed-breakdown"]').text()).toContain("黑名单 1")
+      vm.resetForAnother()
+      await flushPromises()
+      expect(wrapper.find('[data-testid="send-result"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="recipient-count"]').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it("替换正文超限时阻止提交旧值，明确保留后可发送并直达对应批次", async () => {
+    api.sendWebMessage.mockResolvedValue(result("accepted-batch"))
+    const { wrapper, vm } = await setup()
+    try {
+      const input = wrapper.get<HTMLTextAreaElement>('[data-testid="send-content"]')
+      await input.setValue("𠮷".repeat(501))
+      await flushPromises()
+      expect(input.element.value).toBe("合成通知")
+      expect(input.attributes("aria-invalid")).toBe("true")
+      expect(wrapper.get('[data-testid="send-button"]').attributes("disabled")).toBeDefined()
+      await vm.submit()
+      expect(api.sendWebMessage).not.toHaveBeenCalled()
+      await wrapper.get('[data-testid="code-point-exceeded"] button').trigger("click")
+      await vm.submit()
+      await flushPromises()
+      expect(api.sendWebMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: "合成通知" }))
+      await wrapper.get(".result-acts button").trigger("click")
+      await flushPromises()
+      expect(wrapper.vm.$router.currentRoute.value.fullPath).toBe("/batches?batch_no=accepted-batch")
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(["admin", "operator"] as const)("准入失败时按 %s 权限指引且保留待确认的草稿", async (role) => {
+    useSessionStore().role = role
+    api.sendWebMessage.mockRejectedValue(new ApiRequestError(503, "DEPENDENCY_UNAVAILABLE", "暂不可用"))
+    const { wrapper, vm } = await setup()
+    try {
+      await vm.submit()
+      await flushPromises()
+      const link = wrapper.find('[data-testid="send-admission-ops-link"]')
+      expect(wrapper.text()).toContain("重试确认原请求")
+      if (role === "admin") {
+        expect(link.attributes("href")).toBe("/ops?tab=queue")
+        expect(link.attributes("target")).toBe("_blank")
+        expect(link.attributes("rel")).toBe("noopener")
+      } else {
+        expect(link.exists()).toBe(false)
+        expect(wrapper.text()).toContain("请联系管理员")
+      }
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it("明确的业务拒绝仍展示原错误并允许修改重试", async () => {
     api.sendWebMessage.mockRejectedValue(new ApiRequestError(422, "TEMPLATE_PARAM_MISMATCH", "模板参数不符"))
     const { wrapper, vm } = await setup()
@@ -116,6 +185,9 @@ describe("提交快照与草稿生命周期", () => {
       await vm.submit()
       await flushPromises()
       expect(wrapper.text()).toContain("模板参数不符")
+      vm.form.content = "更正后的通知"
+      await flushPromises()
+      expect(wrapper.text()).not.toContain("模板参数不符")
       expect(wrapper.text()).not.toContain("受理结果尚未确认")
       expect(wrapper.get('[data-testid="send-button"]').text()).not.toContain("重试确认")
     } finally {

@@ -8,6 +8,7 @@
 2. 核对数据库只存在一个 Alembic 头。`0003_retire_import_test_market` 只支持原短信功能。按[兼容发布](compatible-rollout.md)完成 `0004_qingluan_v2_foundation` 后，在所有开关关闭状态校验 51 个步骤、对象摘要、8 个运行角色和 3 个受限属主。检查 API 与 Web 就绪、入口转发、三组 Redis 的 ACL 和恢复状态。遇到多头、缺步或漂移即停。
 3. 按[身份配置](identity.md)登记应用、部门、负责人、用途、可用通道、模板版本和限额。在受控记录中写明本次允许的范围、责任人、开始和到期时间、监控人、停止条件和已验证的恢复点。未登记的接收人或真实终端不得用于测试。
 4. 对照 [装载规则](../../backend/app/notify/release.py) 核查配置。未提供 `NOTIFY_FLAGS` 时十项均为 `false`。显式提供时必须是恰有十个键的 JSON 对象，值必须是布尔值。`NOTIFY_APPROVED_FLAGS` 以 JSON 数组列出本次开启的键。禁止批准集合多一项或少一项。启动后核实际进程、就绪状态与行为，修改文件不会更新已运行的进程。
+5. 首次启用非短信通道或控制域重启后，先确认以上核验通过、API 和 worker-channel 正常运行且没有跨版本移交，再按[脚本和窗口恢复](pressure.md#脚本和窗口恢复)执行 `deploy/sms-compose rebuild-channel-pacer`。看到 `PACER RESTORED` 后才提交首单。容器健康无法证明限流脚本已就绪。若已有订单排队，恢复后按原单号核对调用证据，禁止重新提交或手工设置 Redis 标记。
 
 ## 最小验证组合
 

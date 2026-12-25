@@ -186,6 +186,10 @@ describe("签名管理", () => {
 
     await wrapper.get("[data-testid='sign-keyword']").setValue("青鸾")
     await flushPromises()
+    const reads = vi.mocked(fetch).mock.calls.length
+    await wrapper.get("[data-testid='sign-refresh']").trigger("click")
+    await flushPromises()
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(reads + 1)
     expect(wrapper.findAll(".sign-table .el-table__row")).toHaveLength(1)
     expect(wrapper.get(".sign-table").text()).toContain("青鸾平台")
     expect(wrapper.get(".sign-foot").text()).toContain("共 1 个签名")

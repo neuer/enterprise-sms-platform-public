@@ -219,7 +219,11 @@ export function useNotifyOrders() {
       })
       if (!current()) return
       verify = !matchesPlan(row, receipt) || receipt.approval_status !== outcomes[action]
-      if (!verify) ElMessage.success("通知决策已提交，操作已记入审计")
+      if (!verify) {
+        // 精确查单时继续展示原单的最新状态，浏览待审队列时保留原筛选。
+        if (group.value === "pending" && applied.value === row.order_no && !changed.value) group.value = "all"
+        ElMessage.success("通知决策已提交，操作已记入审计")
+      }
     } catch (cause) {
       if (!current()) return
       if (cause instanceof ApiRequestError && [400, 401, 403, 404, 413, 422, 429].includes(cause.status)) {

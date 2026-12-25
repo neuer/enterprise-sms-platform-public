@@ -354,9 +354,12 @@ onMounted(() => currentAlertPolling.start())
               @update:model-value="setAlertLevel"
             />
           </div>
-          <label class="ops-fld"
+          <div class="ops-fld"
             ><span>时间范围</span>
+            <label class="sr-only" for="alerts-start">告警开始时间</label>
+            <label class="sr-only" for="alerts-end">告警结束时间</label>
             <el-date-picker
+              :id="['alerts-start', 'alerts-end']"
               v-model="alertRange"
               class="ops-dates"
               type="datetimerange"
@@ -367,7 +370,7 @@ onMounted(() => currentAlertPolling.start())
               start-placeholder="开始时间"
               end-placeholder="结束时间"
             />
-          </label>
+          </div>
           <div class="ops-filter-go">
             <el-button type="primary" @click="reloadFromFirstPage('alerts')">查询</el-button>
             <el-button @click="resetAlerts">重置</el-button>

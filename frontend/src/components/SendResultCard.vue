@@ -35,7 +35,7 @@ function removedTotal(result: SendResult): number {
 </script>
 
 <template>
-  <div class="send-result" data-testid="send-result">
+  <div class="send-result" data-testid="send-result" role="status">
     <header> <i></i>{{ result.idempotent ? "返回历史批次" : "已受理" }} · {{ sendStatusLabel(result.status) }} </header>
     <div class="batch-row">
       <code>{{ result.batch_no }}</code>
@@ -54,6 +54,10 @@ function removedTotal(result: SendResult): number {
         >预扣 <b>{{ formatNumber(result.quota_cost) }}</b> 计费条</span
       >
     </div>
+    <p v-if="removedTotal(result)" class="result-line" data-testid="removed-breakdown">
+      剔除明细 · 重复 {{ formatNumber(result.removed_duplicate) }} · 黑名单
+      {{ formatNumber(result.removed_blacklist) }} · 频控 {{ formatNumber(result.removed_freq_limit) }}
+    </p>
     <div class="result-acts">
       <el-button type="primary" @click="emit('viewBatches')">查看批次</el-button>
       <el-button @click="emit('reset')">再发一批</el-button>
