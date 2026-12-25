@@ -124,10 +124,14 @@ describe("对话式登录", () => {
     mounted = wrapper
 
     await choose(wrapper, "local")
+    expect(wrapper.get("[data-testid='login-password']").attributes("aria-hidden")).toBe("true")
+    expect(wrapper.get("[data-testid='login-username']").attributes("aria-hidden")).toBeUndefined()
     expect(localStorage.getItem("sms-login-provider")).toBe("local")
     expect(document.activeElement).toBe(wrapper.get("[data-testid='login-username']").element)
     await send(wrapper, "login-username", "admin")
     expect(wrapper.text()).toContain("再发送密码")
+    expect(wrapper.get("[data-testid='login-username']").attributes("aria-hidden")).toBe("true")
+    expect(wrapper.get("[data-testid='login-password']").attributes("aria-hidden")).toBeUndefined()
     expect(document.activeElement).toBe(wrapper.get("[data-testid='login-password']").element)
     await send(wrapper, "login-password", "Temp@Password123")
 

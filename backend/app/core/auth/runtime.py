@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import secrets
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
@@ -61,11 +62,14 @@ from app.core.auth.users import (
     UserRepository,
 )
 from app.core.bounded_executor import ExecutorBackpressure, run_bounded
+from app.core.correlation import current_correlation_id
 from app.core.errors import ApiError
 from app.services.auth_provider import AuthProviderService, ProviderSummary
 from app.services.auth_provider_repository import SqlAuthProviderRepository
 from app.services.user_management import LastAdminProtected
 from app.settings import Settings, get_settings
+
+LOGGER = logging.getLogger(__name__)
 
 
 async def _run_auth_bounded[T](
@@ -471,7 +475,22 @@ class AuthFacade:
             raise ApiError(401, "UNAUTHORIZED", "无效或已吊销的令牌", None)
         if access_claims is None:
             bind_audit_principal(claims.principal)
-        await self.users.audit_logout(self._account(claims), ip)
+        actor = self._account(claims)
+        try:
+            await self.users.audit_logout(actor, ip)
+        except Exception as error:
+            # 保留已完成的吊销。返回受控错误，让登出路由仍能清除 HttpOnly Cookie。
+            LOGGER.error(
+                "logout_audit_failed correlation_id=%s error_type=%s",
+                current_correlation_id(),
+                type(error).__name__,
+            )
+            raise ApiError(
+                503,
+                "AUTH_SESSION_UNAVAILABLE",
+                "会话审计暂不可用，请重新登录",
+                None,
+            ) from None
 
     async def force_logout(self, token: str, account_id: int, ip: str) -> None:
         actor = await self.verify(token)

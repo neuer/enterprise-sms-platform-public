@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted } from "vue"
+import { computed, onMounted, ref } from "vue"
 import { useRouter } from "vue-router"
 
 import type { SmsTemplate } from "../api/templates"
@@ -19,6 +19,15 @@ import { contentParts, type ContentPart } from "../lib/templatePreview"
 import { MAX_TEMPLATE_PARAMS, useTemplateWorkspace } from "./template/useTemplateWorkspace"
 
 const EDITOR_FOOTNOTE = "提交后进入厂商人工审核，期间不可编辑；审核结果由轮询同步，也可在列表手动同步。"
+
+const nameInput = ref<InstanceType<typeof CodePointInput> | null>(null)
+const contentInput = ref<InstanceType<typeof CodePointInput> | null>(null)
+const inputRejected = computed(() => nameInput.value?.exceeded || contentInput.value?.exceeded)
+
+/** 任何字段的超限替换尚未确认时，阻止将旧模板送审。 */
+async function submit(): Promise<void> {
+  if (!inputRejected.value) await submitTemplate()
+}
 
 const isMobile = useMobileLayout()
 const router = useRouter()
@@ -47,7 +56,7 @@ const {
   contentIssue,
   openDetail,
   resetEditor,
-  submit,
+  submit: submitTemplate,
   sync,
   remove,
   editFromDetail,
@@ -123,6 +132,7 @@ onMounted(load)
         clearable
       />
     </label>
+    <el-button :loading="loading" data-testid="template-refresh" @click="load()">刷新列表</el-button>
     <span class="template-filter-note">接口全量返回 · 前端过滤</span>
   </div>
 
@@ -301,7 +311,7 @@ onMounted(load)
         class="template-reject-banner"
       />
       <el-form-item label="模板名称">
-        <CodePointInput v-model="form.name" :max-code-points="64" aria-label="模板名称" />
+        <CodePointInput ref="nameInput" v-model="form.name" :max-code-points="64" aria-label="模板名称" />
       </el-form-item>
       <el-form-item class="template-content-item" :error="contentIssue || undefined">
         <template #label>
@@ -312,6 +322,7 @@ onMounted(load)
           >
         </template>
         <CodePointInput
+          ref="contentInput"
           v-model="form.content"
           multiline
           :rows="7"
@@ -345,9 +356,14 @@ onMounted(load)
         <small>{{ EDITOR_FOOTNOTE }}</small>
         <div>
           <el-button @click="editorOpen = false">取消</el-button>
-          <el-button data-testid="template-submit" type="primary" :loading="saving" @click="submit">{{
-            editingSource === null ? "提交厂商审核" : "重新提交审核"
-          }}</el-button>
+          <el-button
+            data-testid="template-submit"
+            type="primary"
+            :disabled="inputRejected"
+            :loading="saving"
+            @click="submit"
+            >{{ editingSource === null ? "提交厂商审核" : "重新提交审核" }}</el-button
+          >
         </div>
       </div>
     </template>

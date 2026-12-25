@@ -59,7 +59,7 @@ const quotaAfterPct = computed(() => {
       >{{ finalParts.body }}</p
     >
     <footer class="final-meta">
-      <div class="legend">
+      <div v-if="finalParts.sign" class="legend">
         <span><i class="g"></i>签名</span>
       </div>
       <span class="mono">{{ preview?.final_length }} 字 · {{ preview?.est_segments }} 计费条</span>
@@ -111,14 +111,14 @@ const quotaAfterPct = computed(() => {
         ><i class="this" :style="{ width: `${quotaThisPct}%` }"></i
       ></div>
       <div class="quota-foot">
-        <span>斜纹 = 本批预扣 {{ formatNumber(preview.quota_cost) }}</span>
+        <span>斜纹为预计预扣 {{ formatNumber(preview.quota_cost) }}</span>
         <span
           >提交后 {{ formatNumber(preview.quota.used + preview.quota_cost) }} /
           {{ formatNumber(preview.quota.limit) }}（{{ quotaAfterPct }}%）</span
         >
       </div>
     </template>
-    <p v-else class="quota-foot">上限不限；本批预扣 {{ formatNumber(preview.quota_cost) }} 计费条</p>
+    <p v-else class="quota-foot">无日配额上限，预计预扣 {{ formatNumber(preview.quota_cost) }} 计费条</p>
   </section>
   <section v-else-if="preview" class="rail-card quota-degraded">
     <header>部门日配额</header>

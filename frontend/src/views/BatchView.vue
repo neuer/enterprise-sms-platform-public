@@ -7,7 +7,7 @@ import FilterSeg from "../components/FilterSeg.vue"
 import BatchDetailDrawer from "../components/BatchDetailDrawer.vue"
 import { ElMessage } from "element-plus"
 import { computed, onMounted, ref, watch } from "vue"
-import { useRoute } from "vue-router"
+import { useRoute, useRouter } from "vue-router"
 
 import CategoryTag from "../components/CategoryTag.vue"
 import EmptyState from "../components/EmptyState.vue"
@@ -39,6 +39,7 @@ import { useSessionStore } from "../stores/session"
 const { confirmAuditedAction, captureCurrent } = useConfirmActions()
 const session = useSessionStore()
 const route = useRoute()
+const router = useRouter()
 
 const drawer = ref(false)
 const selected = ref<BatchItem | null>(null)
@@ -93,9 +94,9 @@ function selectGroup(key: string): void {
 }
 
 const batchRead = useLatestRead()
-const deepLinkRead = useLatestRead()
 
 let openToken = 0
+let linkedDrawer = false
 
 const { items, total, page, loading, errorMessage, load, search } = usePagedList({
   fetcher: async (page, signal) => {
@@ -156,24 +157,41 @@ const {
   rescheduleBatch,
 })
 
-async function openBatch(item: BatchItem): Promise<void> {
+function clearBatchLink(): void {
+  if (route.path !== "/batches" || !route.query.batch_no) return
+  const query = { ...route.query }
+  delete query.batch_no
+  void router.replace({ path: route.path, query, hash: route.hash })
+}
+
+/** 深链和点选共用同一读取通道，深链响应不得覆盖后续点选的行。 */
+async function openBatch(source: BatchItem | string): Promise<void> {
   const token = ++openToken
   const signal = batchRead.start()
   const isCurrent = captureCurrent()
-  drawer.value = true
-  resetDetailFlags()
-  detailRefreshPending.value = true
-  selected.value = item
-  details.value = []
-  detailTotal.value = 0
-  detailPage.value = 1
-  detailStatus.value = ""
+  const fromLink = typeof source === "string"
+  if (!fromLink) clearBatchLink()
   try {
-    const [batch] = await Promise.all([getBatch(item.batch_no, signal), loadDetails()])
+    const item = fromLink ? await getBatch(source, signal) : source
+    if (signal.aborted || token !== openToken || !isCurrent()) return
+    linkedDrawer = fromLink
+    drawer.value = true
+    resetDetailFlags()
+    detailRefreshPending.value = true
+    selected.value = item
+    details.value = []
+    detailTotal.value = 0
+    detailPage.value = 1
+    detailStatus.value = ""
+    const [batch] = await Promise.all([fromLink ? item : getBatch(item.batch_no, signal), loadDetails()])
     if (signal.aborted || token !== openToken || !isCurrent()) return
     selected.value = batch
   } catch (error) {
     if (signal.aborted || token !== openToken || !isCurrent() || isSessionAbortError(error)) return
+    if (fromLink && !drawer.value) {
+      ElMessage.error(errorText(error, "未找到对应批次或无权限查看"))
+      return
+    }
     detailUnconfirmed.value = true
     ElMessage.error(errorText(error, "批次详情加载失败"))
   } finally {
@@ -229,29 +247,17 @@ onMounted(() => {
   void load()
   // 深链 /batches?batch_no=xxx：从回复页等入口直达批次详情抽屉
   const target = typeof route.query.batch_no === "string" ? route.query.batch_no.trim() : ""
-  if (target) {
-    const signal = deepLinkRead.start()
-    const isCurrent = captureCurrent()
-    getBatch(target, signal)
-      .then((batch) => {
-        if (!signal.aborted && isCurrent()) void openBatch(batch)
-      })
-      .catch((error) => {
-        if (!signal.aborted && isCurrent() && !isSessionAbortError(error)) {
-          ElMessage.error(errorText(error, "未找到对应批次或无权限查看"))
-        }
-      })
-  }
+  if (target) void openBatch(target)
 })
 
 onSessionClearing(
   () => {
     ++openToken
+    linkedDrawer = false
     drawer.value = false
     rescheduleOpen.value = false
     cancelDetails()
     batchRead.cancel()
-    deepLinkRead.cancel()
   },
   { runOnDispose: true },
 )
@@ -260,6 +266,8 @@ watch(
   drawer,
   (open) => {
     if (!open) {
+      if (linkedDrawer) clearBatchLink()
+      linkedDrawer = false
       ++openToken
       rescheduleOpen.value = false
       cancelDetails()
@@ -275,7 +283,7 @@ watch(
     <div>
       <p class="eyebrow">BATCH LEDGER / 发送账本</p>
       <h1>批次列表</h1>
-      <p>按部门权限查看发送轨迹；号码在列表与详情中始终保持掩码。</p>
+      <p>按权限查看发送轨迹。号码默认掩码显示，授权查看明文会记入审计。</p>
     </div>
     <span class="batch-scope"><i></i>当前口径 · {{ session.roleLabel }}</span>
   </section>
@@ -287,7 +295,14 @@ watch(
   >
     <div class="batch-fld filter-keep">
       <span>批次号</span>
-      <el-input v-model="batchNo" class="batch-filter-search" placeholder="模糊匹配批次号" clearable maxlength="64" />
+      <el-input
+        v-model="batchNo"
+        class="batch-filter-search"
+        aria-label="批次号"
+        placeholder="模糊匹配批次号"
+        clearable
+        maxlength="64"
+      />
     </div>
     <div class="batch-fld">
       <span>类别</span>
@@ -299,7 +314,10 @@ watch(
     </div>
     <div class="batch-fld">
       <span>创建时间</span>
+      <label class="sr-only" for="batch-start">批次创建开始时间</label>
+      <label class="sr-only" for="batch-end">批次创建结束时间</label>
       <el-date-picker
+        :id="['batch-start', 'batch-end']"
         v-model="range"
         type="datetimerange"
         format="YYYY-MM-DD HH:mm"
@@ -329,6 +347,7 @@ watch(
           <el-select
             v-if="appOptions.length"
             v-model="appId"
+            aria-label="应用"
             placeholder="全部应用"
             clearable
             filterable
@@ -344,6 +363,7 @@ watch(
           <el-input
             v-else
             v-model="appId"
+            aria-label="应用 ID"
             inputmode="numeric"
             placeholder="应用 ID（全部应用留空）"
             clearable
@@ -351,7 +371,14 @@ watch(
           />
           <template v-if="isAdmin">
             <label>部门</label>
-            <el-input v-model="dept" placeholder="全部部门" clearable maxlength="128" data-testid="batch-dept-filter" />
+            <el-input
+              v-model="dept"
+              aria-label="部门"
+              placeholder="全部部门"
+              clearable
+              maxlength="128"
+              data-testid="batch-dept-filter"
+            />
           </template>
         </div>
       </el-popover>

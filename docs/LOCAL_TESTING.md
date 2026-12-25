@@ -37,6 +37,24 @@ WEB_PORT=28080 API_PORT=28000 MOCK_VENDOR_PORT=29028 scripts/local_test.sh up
 `perf_smoke.py`、`security_acceptance.py` 和 `e2e_api.py` 的默认
 8000 URL 仅适用于显式以 8000 发布 API 的开发覆盖。本脚本默认使用 18100（Mock 19128），运行这些工具时应显式传入本次发布的地址。
 
+### 在独占 Mock 栈运行 API 全流程验收
+
+完整验收会调整测试配置、写入合成数据、模拟回调失败并短暂停止 beat。先确认 Compose 项目、数据卷、运行目录和端口仅供本轮使用。自定义项目名和端口时，启动和验收命令必须沿用同一个环境。
+
+UAT-20 的回调目标是容器网络中的 `http://mock-vendor:9028/_mock/callback`。本地默认仅允许 80 和 443，创建回调应用时会得到 `400 INVALID_PARAM`。按 G2 的开发配置仅对这次启动允许 Mock 端口。宿主机的 `MOCK_VENDOR_PORT` 只供验收客户端使用，不改变容器内回调端口。
+
+```bash
+CALLBACK_EGRESS_ALLOWED_PORTS=80,443,9028 scripts/local_test.sh up
+uv run --locked --project backend python scripts/e2e_api.py \
+  --base "http://localhost:${API_PORT:-18100}" \
+  --mock-base "http://localhost:${MOCK_VENDOR_PORT:-19128}" \
+  --keys deploy/secrets/dev-apikeys.txt --compose-file deploy/docker-compose.yml
+```
+
+结束后可用 `scripts/local_test.sh down` 停止本轮环境并保留卷。下次普通启动不传该端口覆盖。不把验收配置写入共享或生产环境。
+
+### 其他本地检查
+
 入口限额回归可运行 `python scripts/verify_nginx_admission.py`：使用候选 Dockerfile 的
 固定镜像摘要，在无外网、无宿主发布端口的临时容器中验证单来源/共享 NAT、全局、旧导入路径与其他接口统一的 1 MiB 请求体限制
 和受信代理边界。它不启动平台、不连接厂商，也不替代完整 G2 和最终镜像漏洞扫描。

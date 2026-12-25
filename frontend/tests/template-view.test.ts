@@ -195,6 +195,10 @@ describe("模板管理", () => {
 
     await wrapper.get("[data-testid='template-keyword']").setValue("停机")
     await flushPromises()
+    const reads = vi.mocked(fetch).mock.calls.length
+    await wrapper.get("[data-testid='template-refresh']").trigger("click")
+    await flushPromises()
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(reads + 1)
     expect(wrapper.findAll(".template-table .el-table__row")).toHaveLength(1)
     expect(wrapper.get(".template-table").text()).toContain("停机公告")
     expect(wrapper.get(".template-foot").text()).toContain("共 1 个模板")
@@ -308,6 +312,12 @@ describe("模板管理", () => {
       await flushPromises()
       expect(textarea.value).toBe("𠮷".repeat(500))
       expect(document.body.textContent).toContain("超限内容未写入")
+      const submit = document.querySelector<HTMLButtonElement>("[data-testid='template-submit']")!
+      expect(submit.disabled).toBe(true)
+      textarea.value = "合成标记"
+      textarea.dispatchEvent(new Event("input"))
+      await flushPromises()
+      expect(submit.disabled).toBe(false)
       textarea.value = Array.from({ length: 21 }, (_, n) => "{" + (n + 1) + "}").join("")
       textarea.dispatchEvent(new Event("input"))
       await vi.waitFor(() => expect(document.body.textContent).toContain("模板最多支持 20 个变量"))

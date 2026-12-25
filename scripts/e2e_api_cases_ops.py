@@ -20,7 +20,6 @@ from e2e_api_client import _UatClientMixin  # noqa: E402
 from e2e_api_contracts import (  # noqa: E402
     UatFailure,
     _e2e,
-    parse_stat_snapshot,
     verify_callback_signature,
 )
 
@@ -482,8 +481,15 @@ class _UatOpsCasesMixin(_UatClientMixin):
             raise UatFailure("UAT-24 persisted OTP was not masked")
 
     def case_25(self) -> None:
+        """只验本次注入后新增的无主报告，允许独占栈保留既有验收记录。"""
         wait_until = _e2e().wait_until
         phone = self.phone(25, 0)
+        expected_mask = f"{phone[:3]}****{phone[-4:]}"
+        previous = self._probe().psql_value("SELECT COALESCE(max(id),0) FROM unmatched_report")
+        if not previous.isdecimal():
+            raise UatFailure("UAT-25 unmatched report baseline unavailable")
+        last_id = int(previous)
+        page_size = 20
         custom_id = f"legacy{self.run_id}"
         self._mock_config(
             "25",
@@ -498,38 +504,50 @@ class _UatOpsCasesMixin(_UatClientMixin):
         )
         self._trigger_job("25", "poll_report")
 
-        def unmatched_page() -> dict[str, Any] | None:
+        def new_report_id() -> int | None:
             response = self._request(
                 self.api,
                 "POST",
                 "/api/v1/web/admin/unmatched-reports",
-                payload={"phone": phone, "page": 1, "page_size": 20},
+                payload={"phone": phone, "page": 1, "page_size": page_size},
                 headers=self._bearer("admin01"),
             )
             page = self._expect("25", response, 200)
-            return page if page.get("total") == 1 else None
+            items, total = page.get("items"), page.get("total")
+            if (
+                not isinstance(items, list)
+                or type(total) is not int
+                or len(items) != min(total, page_size)
+            ):
+                raise UatFailure("UAT-25 unmatched report page invalid")
+            if phone in json.dumps(page, ensure_ascii=False):
+                raise UatFailure("UAT-25 unmatched query exposed invalid phone data")
+            # 同一合成号码可能在历史轮次用过。先排除旧行，仍要求本轮只出现一条。
+            found = None
+            for item in items:
+                if not isinstance(item, dict) or item.get("phone_mask") != expected_mask:
+                    raise UatFailure("UAT-25 unmatched query exposed invalid phone data")
+                report_id = item.get("id")
+                if type(report_id) is not int or not 0 < report_id < 2**63:
+                    raise UatFailure("UAT-25 unmatched report id invalid")
+                if report_id > last_id:
+                    if found is not None:
+                        raise UatFailure("UAT-25 unmatched report duplicated")
+                    found = report_id
+            return found
 
-        page = wait_until("25", unmatched_page, timeout_s=20, interval_s=0.5)
-        items = page.get("items")
-        if not isinstance(items, list) or len(items) != 1:
-            raise UatFailure("UAT-25 unmatched report missing")
-        item = items[0]
-        expected_mask = f"{phone[:3]}****{phone[-4:]}"
-        if (
-            not isinstance(item, dict)
-            or item.get("phone_mask") != expected_mask
-            or phone in json.dumps(page, ensure_ascii=False)
-        ):
-            raise UatFailure("UAT-25 unmatched query exposed invalid phone data")
+        report_id = wait_until("25", new_report_id, timeout_s=20, interval_s=0.5)
         if (
             self._probe().psql_count(
                 "SELECT count(*) FROM unmatched_report "
-                "WHERE report_status=1 AND report_desc='INJECTED' "
+                "WHERE id=CAST(:'report_id' AS bigint) "
+                "AND report_status=1 AND report_desc='INJECTED' "
                 "AND phone_mask ~ '^1[0-9]{2}\\*{4}[0-9]{4}$' "
                 "AND vendor_task_id ~ '^[0-9a-f]{64}$' "
                 "AND custom_id ~ '^[0-9a-f]{64}$' "
                 "AND phone_enc IS NOT NULL AND phone_hmac IS NOT NULL "
-                "AND key_version IS NOT NULL"
+                "AND key_version IS NOT NULL",
+                report_id=str(report_id),
             )
             != 1
         ):
@@ -576,159 +594,135 @@ class _UatOpsCasesMixin(_UatClientMixin):
             raise UatFailure("UAT-25 export filters retained plaintext phone")
 
     def case_26(self) -> None:
-        wait_until = _e2e().wait_until
+        """按独占应用验证 499/500 条的边界与同日去重，保留其他轮次的告警。"""
         self._wait_admission_ready_for_volume("26")
-        self.set_config("anomaly_enabled", "true")
-        self.set_config("anomaly_multiplier", "3")
-        self.set_config("anomaly_min_total", "500")
-        app_id_raw = self._probe().psql_value("SELECT id FROM app WHERE name='app-iam'")
-        if not app_id_raw.isdecimal():
+        opened_at = self.clock()
+        current = self._config_values()
+        for key, value in (
+            ("anomaly_enabled", "true"),
+            ("anomaly_multiplier", "3"),
+            ("anomaly_min_total", "500"),
+        ):
+            if current.get(key) != value:
+                self.set_config(key, value)
+        created = self._expect(
+            "26",
+            self._admin_writes().create_app(
+                {
+                    "name": f"uat-anomaly-{self.run_id}",
+                    "dept": "平台技术部",
+                    "allowed_categories": ["verify"],
+                    "daily_quota": 1000,
+                }
+            ),
+            200,
+        )
+        app_id = created.get("id")
+        if type(app_id) is not int or app_id < 1:
             raise UatFailure("UAT-26 app id unavailable")
-        baseline_snapshot = parse_stat_snapshot(
-            self._probe().psql_value(
-                "SELECT COALESCE(string_agg(to_char(stat_date,'YYYY-MM-DD')||'|'||"
-                "CAST(total AS text)||'|'||CAST(total_segments AS text)||'|'||"
-                "CAST(delivered AS text)||'|'||CAST(failed AS text)||'|'||"
-                "CAST(unknown_cnt AS text),';' ORDER BY stat_date),'') "
-                "FROM stat_daily WHERE dim_type='app' "
-                "AND dim_value=CAST(:'app_id' AS varchar(128)) AND category='verify' "
-                "AND test_scope='all' "
-                "AND stat_date BETWEEN current_date-7 AND current_date-1",
-                app_id=app_id_raw,
-            )
-        )
-        baseline_delete = (
-            "DELETE FROM stat_daily WHERE dim_type='app' "
-            "AND dim_value=CAST(:'app_id' AS varchar(128)) AND category='verify' "
-            "AND test_scope='all' "
-            "AND stat_date BETWEEN current_date-7 AND current_date-1"
-        )
-
-        def restore_baseline() -> None:
-            self._probe().psql_execute(baseline_delete, app_id=app_id_raw)
-            for stat_date, total, segments, delivered, failed, unknown in baseline_snapshot:
-                self._probe().psql_execute(
-                    "INSERT INTO stat_daily(stat_date,dim_type,dim_value,category,test_scope,"
-                    "total,total_segments,delivered,failed,unknown_cnt) VALUES("
-                    "CAST(:'stat_date' AS date),'app',"
-                    "CAST(:'app_id' AS varchar(128)),'verify','all',"
-                    "CAST(:'total' AS integer),CAST(:'segments' AS integer),"
-                    "CAST(:'delivered' AS integer),CAST(:'failed' AS integer),"
-                    "CAST(:'unknown' AS integer))",
-                    stat_date=stat_date,
-                    app_id=app_id_raw,
-                    total=str(total),
-                    segments=str(segments),
-                    delivered=str(delivered),
-                    failed=str(failed),
-                    unknown=str(unknown),
-                )
-
-        self.rollback.defer(restore_baseline)
-        self._probe().psql_execute(
+        self.rollback.defer(lambda: self._disable_app("26", app_id))
+        api_key = created.get("api_key")
+        if not isinstance(api_key, str) or not api_key:
+            raise UatFailure("UAT-26 app credentials missing")
+        headers = {"X-Api-Key": api_key}
+        day = self._today()
+        baseline = {"app_id": str(app_id), "day": day}
+        probe = self._probe()
+        # 新建应用没有历史。普通 INSERT 遇冲突即失败，绝不覆盖或清理既有基线。
+        probe.psql_execute(
             "INSERT INTO stat_daily(stat_date,dim_type,dim_value,category,test_scope,total,"
             "total_segments,delivered,failed,unknown_cnt) "
-            "SELECT current_date-days_ago,'app',CAST(:'app_id' AS varchar(128)),"
-            "'verify','all',1,1,1,0,0 FROM generate_series(1,7) AS series(days_ago) "
-            "ON CONFLICT(stat_date,dim_type,dim_value,category,test_scope) DO UPDATE "
-            "SET total=1,total_segments=1,delivered=1,failed=0,unknown_cnt=0",
-            app_id=app_id_raw,
+            "SELECT to_date(:'day','YYYYMMDD')-days_ago,'app',:'app_id',"
+            "'verify','all',1,1,1,0,0 FROM generate_series(1,7) AS series(days_ago)",
+            **baseline,
         )
-        volume_key = f"quota:volume:app:{app_id_raw}:verify:{self._today()}"
-        before_volume = self._probe().redis_int(volume_key)
-        scheduled_at = (datetime.now(UTC) + timedelta(days=1)).isoformat()
-        response = self._request(
-            self.api,
-            "POST",
-            "/api/v1/messages/send",
-            payload={
-                "category": "verify",
-                "mobiles": [self.phone(26, index) for index in range(500)],
-                "content": "验证码135790",
-                "scheduled_at": scheduled_at,
-                "biz_id": f"u26-{self.run_id}",
-            },
-            headers=self._api_key("app-iam"),
-        )
-        data = self._expect("26", response, 200)
-        batch_no = data.get("batch_no")
-        if (
-            data.get("accepted") != 500
-            or data.get("status") != "scheduled"
-            or not isinstance(batch_no, str)
-        ):
-            raise UatFailure("UAT-26 anomaly volume batch mismatch")
         self.rollback.defer(
-            lambda: self._cleanup_http(
-                "26",
-                "POST",
-                f"/api/v1/messages/batches/{batch_no}/cancel",
-                headers=self._api_key("app-iam"),
+            lambda: probe.psql_execute(
+                "DELETE FROM stat_daily WHERE dim_type='app' AND dim_value=:'app_id' "
+                "AND category='verify' AND test_scope='all' "
+                "AND stat_date BETWEEN to_date(:'day','YYYYMMDD')-7 "
+                "AND to_date(:'day','YYYYMMDD')-1",
+                **baseline,
             )
         )
-        if self._probe().redis_int(volume_key) - before_volume != 500:
-            raise UatFailure("UAT-26 anomaly volume counter mismatch")
-        before_alerts = self._alerts("26", "anomaly")
-        before_ids = {
-            item["id"] for item in before_alerts if isinstance(item.get("id"), int)
-        }
-        run_count = self._probe().psql_count(
-            "SELECT count(*) FROM job_run WHERE job_name='anomaly_scan' AND status='success'"
-        )
-        self._trigger_job("26", "anomaly_scan")
-        wait_until(
-            "26",
-            lambda: (
-                True
-                if self._probe().psql_count(
-                    "SELECT count(*) FROM job_run "
-                    "WHERE job_name='anomaly_scan' AND status='success'"
-                )
-                > run_count
-                else None
-            ),
-            timeout_s=20,
-            interval_s=0.5,
-        )
+        volume_key = f"quota:volume:app:{app_id}:verify:{day}"
+        if probe.redis_int(volume_key) != 0:
+            raise UatFailure("UAT-26 new app already has volume")
+        scheduled_at = (datetime.now(UTC) + timedelta(days=1)).isoformat()
 
-        def anomaly_alert() -> dict[str, Any] | None:
-            for alert in self._alerts("26", "anomaly"):
-                detail = alert.get("detail")
-                if (
-                    alert.get("id") not in before_ids
-                    and alert.get("level") == "crit"
-                    and alert.get("channels") == "log-sink"
-                    and isinstance(detail, dict)
-                    and detail.get("app_id") == int(app_id_raw)
-                    and detail.get("category") == "verify"
-                ):
-                    return alert
-            return None
-
-        alert = wait_until("26", anomaly_alert, timeout_s=20, interval_s=0.5)
-        recommendation = alert.get("detail", {}).get("recommendation")
-        if (
-            "验证码发送量异常" not in str(alert.get("title"))
-            or "核查" not in str(recommendation)
-            or "停用" not in str(recommendation)
-        ):
-            raise UatFailure("UAT-26 critical recommendation missing")
-        first_alert_count = len(self._alerts("26", "anomaly"))
-        run_count += 1
-        self._trigger_job("26", "anomaly_scan")
-        wait_until(
-            "26",
-            lambda: (
-                True
-                if self._probe().psql_count(
-                    "SELECT count(*) FROM job_run "
-                    "WHERE job_name='anomaly_scan' AND status='success'"
+        def reserve(start: int, end: int) -> None:
+            response = self._request(
+                self.api,
+                "POST",
+                "/api/v1/messages/send",
+                payload={
+                    "category": "verify",
+                    "mobiles": [self.phone(26, index) for index in range(start, end)],
+                    "content": "验证码135790",
+                    "scheduled_at": scheduled_at,
+                    "biz_id": f"u26-{self.run_id}-{end}",
+                },
+                headers=headers,
+            )
+            data = self._expect("26", response, 200)
+            batch_no = data.get("batch_no")
+            if not isinstance(batch_no, str) or not re.fullmatch(r"[0-9a-f]{32}", batch_no):
+                raise UatFailure("UAT-26 anomaly volume batch missing")
+            self.rollback.defer(
+                lambda: self._cleanup_http(
+                    "26", "POST", f"/api/v1/messages/batches/{batch_no}/cancel", headers=headers
                 )
-                > run_count
-                else None
-            ),
-            timeout_s=20,
-            interval_s=0.5,
-        )
-        if len(self._alerts("26", "anomaly")) != first_alert_count:
+            )
+            if data.get("accepted") != end - start or data.get("status") != "scheduled":
+                raise UatFailure("UAT-26 anomaly volume batch mismatch")
+            if probe.redis_int(volume_key) != end:
+                raise UatFailure("UAT-26 anomaly volume counter mismatch")
+
+        def scan() -> int:
+            success_sql = (
+                "SELECT count(*) FROM job_run WHERE job_name='anomaly_scan' AND status='success'"
+            )
+            before = probe.psql_count(success_sql)
+            self._trigger_job("26", "anomaly_scan")
+            _e2e().wait_until(
+                "26",
+                lambda: True if probe.psql_count(success_sql) > before else None,
+                timeout_s=20,
+                interval_s=0.5,
+            )
+            return probe.psql_count(
+                "SELECT count(*) FROM alert_log WHERE alert_type='anomaly' "
+                "AND detail->>'app_id'=:'app_id' AND detail->>'category'='verify'",
+                app_id=str(app_id),
+            )
+
+        # 管理写入可能按二次认证的 Retry-After 等待，首个准入快照可能已过期。
+        if self.clock() - opened_at >= self.admission_snapshot_ttl_s:
+            self._wait_admission_ready_for_volume("26")
+        reserve(0, 499)
+        if scan() != 0:
+            raise UatFailure("UAT-26 anomaly alert below threshold")
+        reserve(499, 500)
+        if scan() != 1:
+            raise UatFailure("UAT-26 anomaly alert missing or duplicated")
+        for alert in self._alerts("26", "anomaly"):
+            detail = alert.get("detail")
+            if not isinstance(detail, dict) or detail.get("app_id") != app_id:
+                continue
+            recommendation = str(detail.get("recommendation"))
+            if (
+                alert.get("level") != "crit"
+                or alert.get("channels") != "log-sink"
+                or detail.get("category") != "verify"
+                or detail.get("current_total") != 500
+                or detail.get("baseline_days") != 7
+                or "验证码发送量异常" not in str(alert.get("title"))
+                or "核查" not in recommendation
+                or "停用" not in recommendation
+            ):
+                raise UatFailure("UAT-26 critical recommendation missing")
+            break
+        else:
+            raise UatFailure("UAT-26 new app alert missing from API")
+        if scan() != 1:
             raise UatFailure("UAT-26 anomaly alert was not deduplicated")

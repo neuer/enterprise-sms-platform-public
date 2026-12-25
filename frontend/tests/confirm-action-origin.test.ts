@@ -48,7 +48,7 @@ vi.mock("../src/api/auth", async (original) => ({
 vi.mock("../src/api/admin", () => ({ listConfigs: vi.fn().mockResolvedValue([]) }))
 vi.mock("../src/api/reports", () => ({ getReport: vi.fn().mockResolvedValue({ rows: [] }) }))
 vi.mock("../src/api/signs", () => ({ listSigns: vi.fn().mockResolvedValue([]) }))
-vi.mock("vue-router", () => ({ useRoute: () => ({ query: {} }) }))
+vi.mock("vue-router", () => ({ useRoute: () => ({ query: {} }), useRouter: () => ({ replace: vi.fn() }) }))
 import UserView from "../src/views/UserView.vue"
 import AppManagementView from "../src/views/AppManagementView.vue"
 import type { ManagedUser } from "../src/api/users"
@@ -196,6 +196,7 @@ it("首次重发提示已创建，完成后重复操作提示既有子批次状�
   expect(toast).toHaveBeenCalledWith("重发批次 child-1 已创建，当前状态：排队中 · 本次操作已记入审计")
   expect(wrapper.get("[data-testid='view-resend-batch']").text()).toContain("child-1")
   expect(wrapper.get("[data-testid='view-resend-batch']").text()).toContain("排队中")
+  expect(wrapper.get("[data-testid='resend-failed']").text()).toBe("核对重发结果")
 
   await vm.resendFailed()
   await flushPromises()

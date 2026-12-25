@@ -179,6 +179,26 @@ describe("通知追踪和审批", () => {
     expect(vm.decisionNotice.value).toBeNull()
     expect(vm.number.value).toBe("")
   })
+  it.each([
+    ["approve", "approved", "queued"],
+    ["reject", "rejected", "rejected"],
+    ["cancel", "cancelled", "cancelled"],
+  ] as const)("按单号查待审单并%s成功后在全部状态中保留原单", async (action, approval_status, status) => {
+    const row = item({ can_decide: action !== "cancel", can_cancel: action === "cancel" })
+    api.getNotifyOrders.mockResolvedValueOnce({ items: [row], total: 1 })
+    vm.number.value = row.order_no
+    vm.search()
+    await nextTick()
+    vm.open(vm.rows.value[0]!)
+    const final = item({ status, approval_status, can_decide: false })
+    api.decideNotifyOrder.mockResolvedValueOnce(final)
+    api.getNotifyOrders.mockResolvedValueOnce({ items: [final], total: 1 })
+    await vm.decide(action)
+    expect(api.decideNotifyOrder).toHaveBeenCalledTimes(1)
+    expect(api.getNotifyOrders).toHaveBeenLastCalledWith("all", row.order_no, 1, expect.any(AbortSignal))
+    expect(vm.rows.value).toEqual([final])
+    expect(vm.decisionNotice.value).toBeNull()
+  })
   it("明确拒绝保留当前筛选，不误报结果未知", async () => {
     api.decideNotifyOrder.mockRejectedValueOnce(new ApiRequestError(403, "FORBIDDEN", "当前短信额度不足"))
     await vm.decide("approve")

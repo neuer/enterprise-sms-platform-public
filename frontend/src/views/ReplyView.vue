@@ -135,7 +135,7 @@ async function optout(item: ReplyItem): Promise<void> {
     if (
       !(await confirmAuditedAction({
         title: "退订加黑确认",
-        body: `将回复号码 ${item.phone} 加入退订黑名单？加入后发送将自动剔除该号码。`,
+        body: `将回复号码 ${item.phone} 加入退订黑名单？启用黑名单检查的通知会剔除该号码，验证码不受影响。`,
         auditNote: "加黑行为与操作人将写入审计日志。",
         confirmText: "加入黑名单",
       }))
@@ -195,9 +195,12 @@ onMounted(load)
       />
       <small v-if="phoneError" class="reply-phone-error">{{ phoneError }}</small>
     </label>
-    <label class="reply-fld">
+    <div class="reply-fld">
       <span>回复时间（可选）</span>
+      <label class="sr-only" for="reply-start">回复开始时间</label>
+      <label class="sr-only" for="reply-end">回复结束时间</label>
       <el-date-picker
+        :id="['reply-start', 'reply-end']"
         v-model="range"
         type="datetimerange"
         format="YYYY-MM-DD HH:mm"
@@ -208,7 +211,7 @@ onMounted(load)
         range-separator="至"
         class="reply-filter-dates"
       />
-    </label>
+    </div>
     <div class="reply-fld">
       <span>处置</span>
       <FilterSeg

@@ -58,6 +58,10 @@ describe("预检请求代际", () => {
     await nextTick()
     await vi.advanceTimersByTimeAsync(600)
     expect(api.riskLines.value).toHaveLength(1)
+    expect(api.riskLines.value[0].desc).toContain("进入发送队列")
+    form.scheduledAt = "2099-06-01T10:00:00+08:00"
+    expect(api.riskLines.value[0].desc).toContain("按预约时间")
+    form.scheduledAt = ""
     invalid.value = ["格式错误"]
     await nextTick()
     expect(preview.value).toBeNull()

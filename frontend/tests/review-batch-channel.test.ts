@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from "pinia"
 import { describe, expect, it, vi } from "vitest"
 import BatchView from "../src/views/BatchView.vue"
 import { useSessionStore } from "../src/stores/session"
-vi.mock("vue-router", () => ({ useRoute: () => ({ query: {} }) }))
+vi.mock("vue-router", () => ({ useRoute: () => ({ query: {} }), useRouter: () => ({ replace: vi.fn() }) }))
 
 describe("review: 批次渠道授权边界", () => {
   it("Web 会话不能对 API 批次提供可点击的重发操作", async () => {

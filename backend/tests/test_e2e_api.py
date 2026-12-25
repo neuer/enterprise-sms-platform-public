@@ -191,7 +191,7 @@ def test_unmatched_uat_uses_vendor_contract_and_pseudonym_assertions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     waits = _install_recording_wait(monkeypatch)
-    probe = RecordingProbe(counts=[1, 1])
+    probe = RecordingProbe(values=["41"], counts=[1, 1])
     placeholder = UatSuite.stub(run_id="fixed-run")
     phone = placeholder.phone(25, 0)
     expected_mask = f"{phone[:3]}****{phone[-4:]}"
@@ -199,8 +199,17 @@ def test_unmatched_uat_uses_vendor_contract_and_pseudonym_assertions(
     api = FakeHttp(
         [
             HttpResponse(202, {}),
-            HttpResponse(200, {"total": 0, "items": []}),
-            HttpResponse(200, {"total": 1, "items": [{"phone_mask": expected_mask}]}),
+            HttpResponse(200, {"total": 1, "items": [{"id": 41, "phone_mask": expected_mask}]}),
+            HttpResponse(
+                200,
+                {
+                    "total": 2,
+                    "items": [
+                        {"id": 43, "phone_mask": expected_mask},
+                        {"id": 41, "phone_mask": expected_mask},
+                    ],
+                },
+            ),
             HttpResponse(202, {"id": task_uuid, "decrypted": False}),
         ]
     )
@@ -231,8 +240,10 @@ def test_unmatched_uat_uses_vendor_contract_and_pseudonym_assertions(
     assert api.calls[3][0][:2] == ("POST", "/api/v1/web/admin/unmatched-reports/export")
     assert api.calls[3][1]["payload"] == {"phone": phone, "decrypted": False}
 
+    assert probe.value_calls == [("SELECT COALESCE(max(id),0) FROM unmatched_report", {})]
     unmatched_sql, unmatched_vars = probe.count_calls[0]
-    assert unmatched_vars == {}
+    assert unmatched_vars == {"report_id": "43"}
+    assert "WHERE id=CAST(:'report_id' AS bigint)" in unmatched_sql
     assert "custom_id ~ '^[0-9a-f]{64}$'" in unmatched_sql
     assert "vendor_task_id ~ '^[0-9a-f]{64}$'" in unmatched_sql
     assert "WHERE custom_id=CAST" not in unmatched_sql
@@ -246,6 +257,31 @@ def test_unmatched_uat_uses_vendor_contract_and_pseudonym_assertions(
     assert "jsonb_array_elements_text(filters->'phone_hmacs')" in export_sql
     assert "phone_hmac !~ '^[0-9a-f]{64}$'" in export_sql
     assert "filters::text !~ '1[0-9]{10}'" not in export_sql
+
+
+@pytest.mark.parametrize("ids", [[True], ["42"], [0], [2**63], [42, 43]])
+def test_unmatched_uat_refuses_invalid_or_ambiguous_new_reports(
+    monkeypatch: pytest.MonkeyPatch, ids: list[object]
+) -> None:
+    _install_recording_wait(monkeypatch)
+    probe = RecordingProbe(values=["41"])
+    phone = UatSuite.stub(run_id="fixed-run").phone(25, 0)
+    rows = [{"id": report_id, "phone_mask": f"{phone[:3]}****{phone[-4:]}"} for report_id in ids]
+    api = FakeHttp([HttpResponse(202, {}), HttpResponse(200, {"total": len(rows), "items": rows})])
+    suite = UatSuite(
+        api,
+        FakeHttp([HttpResponse(200, {})]),
+        {},
+        probe=cast(ComposeProbe, probe),
+        run_id="fixed-run",
+    )
+    suite._tokens["admin01"] = "admin-token"
+
+    with pytest.raises(UatFailure, match="UAT-25 unmatched report"):
+        suite.case_25()
+
+    assert not probe.count_calls
+    assert len(api.calls) == 2
 
 
 def test_rollback_stack_runs_lifo_and_reports_only_safe_error_types() -> None:
@@ -1434,3 +1470,92 @@ def test_volume_limits_probes_while_admission_is_unavailable(
     for i, (_, kwargs) in enumerate(api.calls):
         request = cast(dict[str, object], kwargs["payload"])
         assert request["category"] == "verify" and request["mobiles"] == [suite.phone(13, 900 + i)]
+
+
+@pytest.mark.parametrize(
+    ("alert_counts", "expected_failure"),
+    [
+        ([0, 1, 1], None),
+        ([1], "below threshold"),
+        ([0, 0], "missing"),
+        ([0, 1, 2], "not deduplicated"),
+    ],
+)
+def test_anomaly_uat_isolates_repeat_runs_and_checks_both_limits(
+    monkeypatch: pytest.MonkeyPatch,
+    alert_counts: list[int],
+    expected_failure: str | None,
+) -> None:
+    """保留历史同日告警时也必须验证新应用的阈值、去重和失败回滚。"""
+    _install_recording_wait(monkeypatch)
+    counts = [n for i, hits in enumerate(alert_counts) for n in (i, i + 1, hits)]
+    probe = RecordingProbe(counts=counts, redis_values=[0, 499, 500])
+    old = {"id": 40, "detail": {"app_id": 1, "category": "verify"}}
+    fresh = {
+        "id": 41,
+        "level": "crit",
+        "channels": "log-sink",
+        "title": "验证码发送量异常",
+        "detail": {
+            "app_id": 17,
+            "category": "verify",
+            "recommendation": "核查来源，必要时停用",
+            "current_total": 500,
+            "baseline_days": 7,
+        },
+    }
+    sizes = [499] if len(alert_counts) == 1 else [499, 1]
+    batches = [str(i + 1) * 32 for i in range(len(sizes))]
+    api = FakeHttp(
+        [
+            HttpResponse(200, {"accepted": n, "status": "scheduled", "batch_no": batch})
+            for n, batch in zip(sizes, batches, strict=True)
+        ]
+        + [HttpResponse(200, {}) for _ in sizes]
+    )
+    ticks = iter([0.0, 60.0])
+    suite = UatSuite(
+        api, None, {}, probe=cast(ComposeProbe, probe), run_id="fixed-run",
+        clock=lambda: next(ticks),
+    )
+    disabled: list[int] = []
+    checks: list[str] = []
+
+    class Writes:
+        def create_app(self, payload: dict[str, object]) -> HttpResponse:
+            assert payload["name"] == "uat-anomaly-fixed-run"
+            assert payload["allowed_categories"] == ["verify"]
+            return HttpResponse(200, {"id": 17, "api_key": "synthetic-key"})
+
+    monkeypatch.setattr(suite, "_admin_writes", Writes)
+    monkeypatch.setattr(suite, "_disable_app", lambda _case, app: disabled.append(app))
+    monkeypatch.setattr(suite, "_wait_admission_ready_for_volume", checks.append)
+    config = {"anomaly_enabled": "true", "anomaly_multiplier": "5", "anomaly_min_total": "500"}
+    writes: list[tuple[str, str]] = []
+    monkeypatch.setattr(suite, "_config_values", lambda: config)
+    monkeypatch.setattr(suite, "_put_config", lambda k, v: writes.append((k, v)))
+    monkeypatch.setattr(suite, "_trigger_job", lambda *_args: None)
+    monkeypatch.setattr(suite, "_alerts", lambda *_args: [fresh, old])
+    if expected_failure:
+        with pytest.raises(UatFailure, match=expected_failure):
+            suite.case_26()
+    else:
+        suite.case_26()
+    assert suite.rollback.restore() == ()
+    assert disabled == [17]
+    assert checks == ["26", "26"]
+    assert writes == [("anomaly_multiplier", "3"), ("anomaly_multiplier", "5")]
+    assert len(probe.executed) == 2
+    assert probe.executed[0][0].startswith("INSERT INTO stat_daily")
+    assert probe.executed[1][0].startswith("DELETE FROM stat_daily")
+    assert probe.executed[0][1] == probe.executed[1][1]
+    assert probe.executed[0][1]["app_id"] == "17"
+    assert all(":app:17:verify:" in k for k in probe.redis_keys)
+    assert all(v.get("app_id") == "17" for q, v in probe.count_calls if "alert_log" in q)
+    assert all(call[1]["headers"] == {"X-Api-Key": "synthetic-key"} for call in api.calls)
+    submitted = [cast(dict[str, list[str]], c[1]["payload"]) for c in api.calls[: len(sizes)]]
+    assert [len(p["mobiles"]) for p in submitted] == sizes
+    assert len({v for p in submitted for v in p["mobiles"]}) == sum(sizes)
+    assert [c[0][1] for c in api.calls[len(sizes) :]] == [
+        f"/api/v1/messages/batches/{batch}/cancel" for batch in reversed(batches)
+    ]

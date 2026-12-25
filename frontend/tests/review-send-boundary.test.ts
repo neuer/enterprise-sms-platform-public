@@ -1,3 +1,4 @@
+import { createPinia } from "pinia"
 import { createViewRouter } from "./view-router"
 import { flushPromises, mount } from "@vue/test-utils"
 import ElementPlus from "element-plus"
@@ -17,7 +18,7 @@ describe("review: 定时发送安全边界", () => {
     "无效排期 %s 不得发送或被自动换日",
     async (scheduledAt) => {
       api.sendWebMessage.mockClear()
-      const wrapper = mount(SendView, { global: { plugins: [ElementPlus, createViewRouter()] } })
+      const wrapper = mount(SendView, { global: { plugins: [createPinia(), ElementPlus, createViewRouter()] } })
       try {
         await flushPromises()
         const vm = wrapper.vm as unknown as {

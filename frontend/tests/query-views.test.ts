@@ -249,6 +249,75 @@ describe("批次与号码查询", () => {
     vi.unstubAllGlobals()
   })
 
+  it.each([false, true])("深链详情只读取一次，手选行优先且关闭后不再重开（抢先选行 %s）", async (selectRow) => {
+    const router = createViewRouter()
+    await router.push("/batches?batch_no=LINK&source=send#results")
+    const linked = {
+      batch_no: "LINK",
+      status: "pending_approval",
+      channel: "web",
+      category: "notice",
+      content: "审批中",
+      creator: "operator-a",
+      total: 1,
+      segments: 1,
+      quota_cost: 1,
+      pending: 1,
+      sent: 0,
+      delivered: 0,
+      failed: 0,
+      other: 0,
+      unknown: 0,
+      removed_freq_limit: 0,
+      created_at: "2026-07-12T08:00:00+08:00",
+      can_resend_failed: false,
+      resend_block_reason: "receipts_pending",
+    }
+    const row = { ...linked, batch_no: "ROW" }
+    let release!: () => void
+    const delayed = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const fetch = vi.fn(async (url: string) => {
+      if (url.includes("/web/batches?")) return response({ total: 1, items: [row] })
+      if (url.endsWith("/batches/LINK")) {
+        await delayed
+        return response(linked)
+      }
+      if (url.endsWith("/batches/ROW")) return response(row)
+      return response({ total: 0, items: [] })
+    })
+    vi.stubGlobal("fetch", fetch)
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useSessionStore().role = "operator"
+    const wrapper = mount(BatchView, { global: { plugins: [pinia, ElementPlus, router] } })
+    try {
+      await flushPromises()
+      if (selectRow) {
+        await wrapper.get('button[aria-label="查看批次 ROW 的详情"]').trigger("click")
+        await flushPromises()
+      }
+      release()
+      await flushPromises()
+      const id = selectRow ? "ROW" : "LINK"
+      const requests = fetch.mock.calls.map(([url]) => url)
+      expect(requests.filter((url) => url.endsWith("/batches/LINK"))).toHaveLength(1)
+      expect(requests.filter((url) => url.includes("/details?"))).toEqual([
+        `/api/v1/messages/batches/${id}/details?page=1&size=20`,
+      ])
+      expect(wrapper.get(".batch-drawer-head code").text()).toBe(id)
+      expect(wrapper.get('[data-testid="resend-block"]').text()).toContain("待处理或待回执")
+      expect(router.currentRoute.value.query.batch_no).toBe(selectRow ? undefined : "LINK")
+      wrapper.getComponent({ name: "ElDrawer" }).vm.$emit("update:modelValue", false)
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe("/batches?source=send#results")
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it("批次号模糊查询，抽屉明细支持状态筛选与分页", async () => {
     const batch = {
       batch_no: "BATCH-9",

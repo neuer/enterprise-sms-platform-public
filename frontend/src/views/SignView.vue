@@ -105,6 +105,7 @@ onMounted(load)
       <span>关键词</span>
       <el-input v-model="keyword" class="sign-keyword" data-testid="sign-keyword" placeholder="签名名称" clearable />
     </label>
+    <el-button :loading="loading" data-testid="sign-refresh" @click="load()">刷新列表</el-button>
     <span class="sign-filter-note">接口全量返回 · 前端过滤</span>
   </div>
 

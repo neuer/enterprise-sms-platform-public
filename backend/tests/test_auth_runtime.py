@@ -945,6 +945,36 @@ async def test_redis_key_value_maps_redis_errors_to_session_unavailable() -> Non
 
 
 @pytest.mark.asyncio
+async def test_logout_audit_timeout_preserves_revocation_and_reports_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    service, users, tokens, _ = facade(must_change_password=False)
+    login = await service.login("local", "admin", "Valid@Password123", IP, TAB_ID)
+    assert isinstance(login, LoginSuccess)
+
+    async def fail_audit(actor: PlatformAccount, ip: str) -> None:
+        raise TimeoutError("private audit connection details")
+
+    monkeypatch.setattr(users, "audit_logout", fail_audit)
+    with pytest.raises(ApiError) as raised:
+        await service.logout(login.token, IP, login.refresh_token)
+
+    assert (raised.value.status_code, raised.value.code, raised.value.detail) == (
+        503,
+        "AUTH_SESSION_UNAVAILABLE",
+        None,
+    )
+    assert "logout_audit_failed" in caplog.text
+    for secret in ("private audit connection details", login.token, login.refresh_token):
+        assert secret not in caplog.text and secret not in raised.value.message
+    with pytest.raises(InvalidCredentials):
+        await tokens.verify(login.token)
+    with pytest.raises(InvalidCredentials):
+        await tokens.rotate_refresh(login.refresh_token, TAB_ID)
+
+
+@pytest.mark.asyncio
 async def test_logout_uses_refresh_family_when_access_token_has_expired() -> None:
     value = account(must_change_password=False)
     identity = AuthenticatedIdentity(

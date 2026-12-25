@@ -252,6 +252,7 @@ onMounted(() => {
         v-model="filters.actor"
         class="audit-keyword"
         data-testid="audit-actor"
+        aria-label="操作人"
         clearable
         placeholder="用户名"
       />
@@ -277,6 +278,7 @@ onMounted(() => {
         v-model="filters.objectType"
         class="audit-object-type"
         data-testid="audit-object-type"
+        aria-label="对象类型"
         clearable
         placeholder="如 sys_config"
       />
@@ -287,13 +289,17 @@ onMounted(() => {
         v-model="filters.objectId"
         class="audit-object-id"
         data-testid="audit-object-id"
+        aria-label="对象 ID"
         clearable
         placeholder="批次号 / 配置 key"
       />
     </div>
     <div class="audit-fld">
       <span>时间范围</span>
+      <label class="sr-only" for="audit-start">审计记录开始时间</label>
+      <label class="sr-only" for="audit-end">审计记录结束时间</label>
       <el-date-picker
+        :id="['audit-start', 'audit-end']"
         v-model="timeRange"
         class="audit-dates"
         data-testid="audit-time-range"

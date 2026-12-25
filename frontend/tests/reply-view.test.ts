@@ -87,7 +87,7 @@ describe("回复查询", () => {
     const message = confirm.mock.calls[0][0] as { children: Array<{ children: string }> }
     const flat = message.children.map((child) => child.children).join("\n")
     expect(flat).toContain("138****8000")
-    expect(flat).toContain("加入后发送将自动剔除该号码")
+    expect(flat).toContain("启用黑名单检查的通知会剔除该号码，验证码不受影响")
     expect(flat).toContain("加黑行为与操作人将写入审计日志")
     expect(fetch.mock.calls[1][0]).toBe("/api/v1/web/replies/5/blacklist")
     expect(fetch.mock.calls[1][1].method).toBe("POST")

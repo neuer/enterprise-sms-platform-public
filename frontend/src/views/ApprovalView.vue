@@ -326,6 +326,7 @@ onMounted(() => {
           :maxlength="APPROVAL_REASON_MAX"
           :count-graphemes="codePointLength"
           show-word-limit
+          aria-label="审批意见，通过选填，驳回必填"
           placeholder="审批意见（通过选填 · 驳回必填，≤256 字）"
           data-testid="drawer-decision-reason"
         />

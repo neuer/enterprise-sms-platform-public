@@ -56,6 +56,7 @@ export function useSendDraft() {
   let disposed = false
   const submittedSummary = ref("")
   const errorMessage = ref("")
+  let draftRejected = false
   // 准入 503（DEPENDENCY_UNAVAILABLE）时展示通往运维中心队列页签的出口。
   const errorAdmission = ref(false)
   const sendResult = ref<SendResult | null>(null)
@@ -188,6 +189,8 @@ export function useSendDraft() {
       () => JSON.stringify(templateParams.value),
     ],
     () => {
+      // 明确拒绝只描述原草稿。结果未知的提示必须保留，不能随继续输入消失。
+      if (draftRejected) resetFeedback()
       if (submissionPhase.value === "response-unknown") {
         errorMessage.value = "草稿已修改，将作为新请求提交；原请求的受理结果仍未确认，修改不会撤销它。"
       }
@@ -216,6 +219,7 @@ export function useSendDraft() {
   }
 
   function resetFeedback(): void {
+    draftRejected = false
     errorMessage.value = ""
     errorAdmission.value = false
   }
@@ -239,6 +243,7 @@ export function useSendDraft() {
     // 即使定时器在后台被暂停，首次提交也须按当前时间检查。原请求确认沿用冻结快照。
     nowMs.value = Date.now()
     if (!retry && scheduleInPast.value) {
+      draftRejected = true
       errorMessage.value = "定时时间早于当前时刻；请选择未来的发送时间，或取消定时立即发送。"
       return
     }
@@ -247,6 +252,7 @@ export function useSendDraft() {
       ((form.contentMode === "content" && exceedsCodePoints(form.content, CONTENT_CODE_POINT_MAX)) ||
         templateParamsTooLong.value)
     ) {
+      draftRejected = true
       errorMessage.value = "内容超过字符上限，未发送"
       return
     }
@@ -285,6 +291,7 @@ export function useSendDraft() {
       // 只有首次请求的明确业务拒绝能证明未受理；未知请求的后续错误不能撤销原事实。
       const rejected =
         !retry && error instanceof ApiRequestError && error.status >= 400 && error.status < 500 && error.status !== 408
+      draftRejected = rejected
       if (rejected) submissionAttempt.value = null
       // 准入 503 附 reason 时给出中文解释与运维中心出口；未知 reason 回退通用文案不吞诊断。
       if (error instanceof ApiRequestError && error.status === 503) {

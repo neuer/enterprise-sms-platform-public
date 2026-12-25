@@ -1,3 +1,4 @@
+import { createPinia } from "pinia"
 import { createViewRouter } from "./view-router"
 import { flushPromises, mount } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
@@ -9,7 +10,7 @@ import BillingSegments from "../src/components/BillingSegments.vue"
 import SendView from "../src/views/SendView.vue"
 
 function mountSend() {
-  return mount(SendView, { global: { plugins: [ElementPlus, createViewRouter()] } })
+  return mount(SendView, { global: { plugins: [createPinia(), ElementPlus, createViewRouter()] } })
 }
 
 describe("人工发送工作台", () => {
@@ -129,6 +130,22 @@ describe("人工发送工作台", () => {
     await wrapper.vm.$nextTick()
     expect(wrapper.findAll("[data-testid='template-param']")).toHaveLength(2)
     expect(wrapper.text()).toContain("模板渲染预览")
+    expect(wrapper.text()).toContain("未填写的参数会替换为空文本")
+    await wrapper.get('textarea[aria-label^="收信号码"]').setValue("199" + "0".repeat(7) + "1")
+    const [first, second] = wrapper.findAll<HTMLInputElement>('[data-testid="template-param"]')
+    await first.setValue("交付")
+    await second.setValue("20")
+    expect(wrapper.text()).not.toContain("未填写的参数会替换为空文本")
+    const button = wrapper.get<HTMLButtonElement>('[data-testid="send-button"]')
+    expect(button.element.disabled).toBe(false)
+    await first.setValue("超出六个码点上限")
+    await second.setValue("123")
+    await flushPromises()
+    expect(button.element.disabled).toBe(true)
+    await first.setValue("完成")
+    expect(button.element.disabled).toBe(true)
+    await second.setValue("10")
+    expect(button.element.disabled).toBe(false)
     wrapper.unmount()
     vi.unstubAllGlobals()
   })
@@ -176,7 +193,7 @@ describe("人工发送工作台", () => {
     await router.isReady()
     const wrapper = mount(SendView, {
       global: {
-        plugins: [ElementPlus, router],
+        plugins: [createPinia(), ElementPlus, router],
       },
     })
     await flushPromises()
@@ -220,7 +237,7 @@ describe("人工发送工作台", () => {
     await router.isReady()
     const wrapper = mount(SendView, {
       global: {
-        plugins: [ElementPlus, router],
+        plugins: [createPinia(), ElementPlus, router],
       },
     })
     await flushPromises()

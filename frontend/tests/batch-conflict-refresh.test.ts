@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import BatchView from "../src/views/BatchView.vue"
 import { useSessionStore } from "../src/stores/session"
 
-vi.mock("vue-router", () => ({ useRoute: () => ({ query: {} }) }))
+vi.mock("vue-router", () => ({ useRoute: () => ({ query: {} }), useRouter: () => ({ replace: vi.fn() }) }))
 
 function response(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
