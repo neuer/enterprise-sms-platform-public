@@ -191,7 +191,7 @@ def test_unmatched_uat_uses_vendor_contract_and_pseudonym_assertions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     waits = _install_recording_wait(monkeypatch)
-    probe = RecordingProbe(counts=[1, 1])
+    probe = RecordingProbe(values=["41"], counts=[1, 1])
     placeholder = UatSuite.stub(run_id="fixed-run")
     phone = placeholder.phone(25, 0)
     expected_mask = f"{phone[:3]}****{phone[-4:]}"
@@ -199,8 +199,17 @@ def test_unmatched_uat_uses_vendor_contract_and_pseudonym_assertions(
     api = FakeHttp(
         [
             HttpResponse(202, {}),
-            HttpResponse(200, {"total": 0, "items": []}),
-            HttpResponse(200, {"total": 1, "items": [{"phone_mask": expected_mask}]}),
+            HttpResponse(200, {"total": 1, "items": [{"id": 41, "phone_mask": expected_mask}]}),
+            HttpResponse(
+                200,
+                {
+                    "total": 2,
+                    "items": [
+                        {"id": 43, "phone_mask": expected_mask},
+                        {"id": 41, "phone_mask": expected_mask},
+                    ],
+                },
+            ),
             HttpResponse(202, {"id": task_uuid, "decrypted": False}),
         ]
     )
@@ -231,8 +240,10 @@ def test_unmatched_uat_uses_vendor_contract_and_pseudonym_assertions(
     assert api.calls[3][0][:2] == ("POST", "/api/v1/web/admin/unmatched-reports/export")
     assert api.calls[3][1]["payload"] == {"phone": phone, "decrypted": False}
 
+    assert probe.value_calls == [("SELECT COALESCE(max(id),0) FROM unmatched_report", {})]
     unmatched_sql, unmatched_vars = probe.count_calls[0]
-    assert unmatched_vars == {}
+    assert unmatched_vars == {"report_id": "43"}
+    assert "WHERE id=CAST(:'report_id' AS bigint)" in unmatched_sql
     assert "custom_id ~ '^[0-9a-f]{64}$'" in unmatched_sql
     assert "vendor_task_id ~ '^[0-9a-f]{64}$'" in unmatched_sql
     assert "WHERE custom_id=CAST" not in unmatched_sql
@@ -246,6 +257,31 @@ def test_unmatched_uat_uses_vendor_contract_and_pseudonym_assertions(
     assert "jsonb_array_elements_text(filters->'phone_hmacs')" in export_sql
     assert "phone_hmac !~ '^[0-9a-f]{64}$'" in export_sql
     assert "filters::text !~ '1[0-9]{10}'" not in export_sql
+
+
+@pytest.mark.parametrize("ids", [[True], ["42"], [0], [2**63], [42, 43]])
+def test_unmatched_uat_refuses_invalid_or_ambiguous_new_reports(
+    monkeypatch: pytest.MonkeyPatch, ids: list[object]
+) -> None:
+    _install_recording_wait(monkeypatch)
+    probe = RecordingProbe(values=["41"])
+    phone = UatSuite.stub(run_id="fixed-run").phone(25, 0)
+    rows = [{"id": report_id, "phone_mask": f"{phone[:3]}****{phone[-4:]}"} for report_id in ids]
+    api = FakeHttp([HttpResponse(202, {}), HttpResponse(200, {"total": len(rows), "items": rows})])
+    suite = UatSuite(
+        api,
+        FakeHttp([HttpResponse(200, {})]),
+        {},
+        probe=cast(ComposeProbe, probe),
+        run_id="fixed-run",
+    )
+    suite._tokens["admin01"] = "admin-token"
+
+    with pytest.raises(UatFailure, match="UAT-25 unmatched report"):
+        suite.case_25()
+
+    assert not probe.count_calls
+    assert len(api.calls) == 2
 
 
 def test_rollback_stack_runs_lifo_and_reports_only_safe_error_types() -> None:

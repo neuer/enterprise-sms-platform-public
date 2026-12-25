@@ -482,8 +482,15 @@ class _UatOpsCasesMixin(_UatClientMixin):
             raise UatFailure("UAT-24 persisted OTP was not masked")
 
     def case_25(self) -> None:
+        """只验本次注入后新增的无主报告，允许独占栈保留既有验收记录。"""
         wait_until = _e2e().wait_until
         phone = self.phone(25, 0)
+        expected_mask = f"{phone[:3]}****{phone[-4:]}"
+        previous = self._probe().psql_value("SELECT COALESCE(max(id),0) FROM unmatched_report")
+        if not previous.isdecimal():
+            raise UatFailure("UAT-25 unmatched report baseline unavailable")
+        last_id = int(previous)
+        page_size = 20
         custom_id = f"legacy{self.run_id}"
         self._mock_config(
             "25",
@@ -498,38 +505,50 @@ class _UatOpsCasesMixin(_UatClientMixin):
         )
         self._trigger_job("25", "poll_report")
 
-        def unmatched_page() -> dict[str, Any] | None:
+        def new_report_id() -> int | None:
             response = self._request(
                 self.api,
                 "POST",
                 "/api/v1/web/admin/unmatched-reports",
-                payload={"phone": phone, "page": 1, "page_size": 20},
+                payload={"phone": phone, "page": 1, "page_size": page_size},
                 headers=self._bearer("admin01"),
             )
             page = self._expect("25", response, 200)
-            return page if page.get("total") == 1 else None
+            items, total = page.get("items"), page.get("total")
+            if (
+                not isinstance(items, list)
+                or type(total) is not int
+                or len(items) != min(total, page_size)
+            ):
+                raise UatFailure("UAT-25 unmatched report page invalid")
+            if phone in json.dumps(page, ensure_ascii=False):
+                raise UatFailure("UAT-25 unmatched query exposed invalid phone data")
+            # 同一合成号码可能在历史轮次用过。先排除旧行，仍要求本轮只出现一条。
+            found = None
+            for item in items:
+                if not isinstance(item, dict) or item.get("phone_mask") != expected_mask:
+                    raise UatFailure("UAT-25 unmatched query exposed invalid phone data")
+                report_id = item.get("id")
+                if type(report_id) is not int or not 0 < report_id < 2**63:
+                    raise UatFailure("UAT-25 unmatched report id invalid")
+                if report_id > last_id:
+                    if found is not None:
+                        raise UatFailure("UAT-25 unmatched report duplicated")
+                    found = report_id
+            return found
 
-        page = wait_until("25", unmatched_page, timeout_s=20, interval_s=0.5)
-        items = page.get("items")
-        if not isinstance(items, list) or len(items) != 1:
-            raise UatFailure("UAT-25 unmatched report missing")
-        item = items[0]
-        expected_mask = f"{phone[:3]}****{phone[-4:]}"
-        if (
-            not isinstance(item, dict)
-            or item.get("phone_mask") != expected_mask
-            or phone in json.dumps(page, ensure_ascii=False)
-        ):
-            raise UatFailure("UAT-25 unmatched query exposed invalid phone data")
+        report_id = wait_until("25", new_report_id, timeout_s=20, interval_s=0.5)
         if (
             self._probe().psql_count(
                 "SELECT count(*) FROM unmatched_report "
-                "WHERE report_status=1 AND report_desc='INJECTED' "
+                "WHERE id=CAST(:'report_id' AS bigint) "
+                "AND report_status=1 AND report_desc='INJECTED' "
                 "AND phone_mask ~ '^1[0-9]{2}\\*{4}[0-9]{4}$' "
                 "AND vendor_task_id ~ '^[0-9a-f]{64}$' "
                 "AND custom_id ~ '^[0-9a-f]{64}$' "
                 "AND phone_enc IS NOT NULL AND phone_hmac IS NOT NULL "
-                "AND key_version IS NOT NULL"
+                "AND key_version IS NOT NULL",
+                report_id=str(report_id),
             )
             != 1
         ):
