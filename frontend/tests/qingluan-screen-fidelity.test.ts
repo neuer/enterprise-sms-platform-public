@@ -11,7 +11,9 @@ describe("青鸾 Console 17 屏结构保真", () => {
       "/batches",
       "/messages",
       "/approvals",
+      "/notify-orders",
       "/ops",
+      "/callbacks",
       "/templates",
       "/signs",
       "/replies",
@@ -87,6 +89,23 @@ describe("青鸾 Console 17 屏结构保真", () => {
     expect(workspace).toMatch(/\.approval-row\s*\{[^}]*grid-template-columns:\s*86px[^}]*border-radius:\s*12px/s)
   })
 
+  it("通知追踪采用方案 A 检索条、760px 表格卡片双渲染与 560 详情抽屉", () => {
+    const view = source("src/views/NotifyOrdersView.vue")
+    const workspace = readWorkspaceCss()
+    expect(view).toContain("GOVERNANCE / 通知追踪")
+    expect(view).toContain("notify-filter-bar")
+    expect(view).toContain("notify-results")
+    expect(view).toContain("notify-mobile-list")
+    expect(view).toContain('size="min(560px, 92vw)"')
+    expect(view).toContain("notify-drawer-head")
+    expect(view).toContain("notify-fact-grid")
+    expect(view).toContain("notify-editor-foot")
+    expect(view).toContain("<EmptyState")
+    expect(view).toContain("<ListPagination")
+    expect(workspace).toMatch(/\.notify-filter-bar,\s*\.reply-filter-bar/s)
+    expect(workspace).toMatch(/\.notify-results,\s*\.reply-results/s)
+  })
+
   it("运维中心使用自定义页签条、单行检索条与常驻规则条", () => {
     const view = source("src/views/OpsView.vue")
     const workspace = readWorkspaceCss()
@@ -156,7 +175,7 @@ describe("青鸾 Console 17 屏结构保真", () => {
     expect(view).not.toContain("已入回复查询")
     expect(view).not.toContain("在途")
     expect(workspace).toMatch(
-      /\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
+      /\.notify-filter-bar,\s*\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
     )
     expect(workspace).toMatch(/\.message-badge\s*\{[^}]*border-radius:\s*12px/s)
   })
@@ -174,7 +193,7 @@ describe("青鸾 Console 17 屏结构保真", () => {
     expect(view).not.toContain("↗")
     expect(view).not.toContain("厂商未回传 customId")
     expect(workspace).toMatch(
-      /\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
+      /\.notify-filter-bar,\s*\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
     )
     expect(workspace).toMatch(/\.filter-seg\s*\{[^}]*border-radius:\s*7px/s)
   })
@@ -196,10 +215,10 @@ describe("青鸾 Console 17 屏结构保真", () => {
     expect(view).not.toContain("<el-card")
     expect(view).not.toContain("drawer-intro")
     expect(workspace).toMatch(
-      /\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
+      /\.notify-filter-bar,\s*\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
     )
     expect(workspace).toMatch(/\.filter-seg\s*\{[^}]*border-radius:\s*7px/s)
-    expect(workspace).toMatch(/\.sign-heading p:not\(\.eyebrow\)[\s\S]*font-size:\s*var\(--fs-sm\)/s)
+    expect(workspace).toMatch(/\.page-heading p:not\(\.eyebrow\)[\s\S]*?font-size:\s*var\(--fs-sm\)/s)
   })
 
   it("模板管理使用单行胶囊工具条和密表格", () => {
@@ -222,10 +241,10 @@ describe("青鸾 Console 17 屏结构保真", () => {
     expect(view).not.toContain("<el-card")
     expect(view).not.toContain("占位与变量必须从 1")
     expect(workspace).toMatch(
-      /\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
+      /\.notify-filter-bar,\s*\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
     )
     expect(workspace).toMatch(/\.filter-seg\s*\{[^}]*border-radius:\s*7px/s)
-    expect(workspace).toMatch(/\.template-heading p:not\(\.eyebrow\)[\s\S]*font-size:\s*var\(--fs-sm\)/s)
+    expect(workspace).toMatch(/\.page-heading p:not\(\.eyebrow\)[\s\S]*?font-size:\s*var\(--fs-sm\)/s)
   })
 
   it("应用管理使用单行筛选条和密钥状态账本表格", () => {
@@ -275,13 +294,13 @@ describe("青鸾 Console 17 屏结构保真", () => {
     expect(view).not.toContain("user-pulse")
     expect(view).not.toContain("account-rules")
     expect(workspace).toMatch(
-      /\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
+      /\.notify-filter-bar,\s*\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
     )
     expect(workspace).toMatch(/\.filter-seg\s*\{[^}]*border-radius:\s*7px/s)
     expect(workspace).toMatch(
       /\.user-rules,\s*\.config-rules,\s*\.ops-rules,\s*\.callback-rules,\s*\.audit-rules\s*\{[^}]*display:\s*flex/s,
     )
-    expect(workspace).toMatch(/\.user-heading p:not\(\.eyebrow\)[\s\S]*?font-size:\s*var\(--fs-sm\)/s)
+    expect(workspace).toMatch(/\.page-heading p:not\(\.eyebrow\)[\s\S]*?font-size:\s*var\(--fs-sm\)/s)
   })
 
   it("系统参数使用单行检索条、常驻规则条与分组参数网格", () => {
@@ -304,7 +323,7 @@ describe("青鸾 Console 17 屏结构保真", () => {
     expect(view).not.toContain("config-restart-alert")
     expect(view).not.toContain("config-heading-note")
     expect(workspace).toMatch(
-      /\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
+      /\.notify-filter-bar,\s*\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
     )
     expect(workspace).toMatch(/\.filter-seg\s*\{[^}]*border-radius:\s*7px/s)
     expect(workspace).toMatch(/\.config-group\s*\{[^}]*border-radius:\s*12px/s)
@@ -333,7 +352,7 @@ describe("青鸾 Console 17 屏结构保真", () => {
     expect(view).not.toContain("callback-filter-card")
     expect(view).not.toContain("callback-table-card")
     expect(workspace).toMatch(
-      /\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
+      /\.notify-filter-bar,\s*\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
     )
     expect(workspace).toMatch(/\.filter-seg\s*\{[^}]*border-radius:\s*7px/s)
     expect(workspace).toMatch(
@@ -377,10 +396,10 @@ describe("青鸾 Console 17 屏结构保真", () => {
     expect(view).not.toContain("audit-result-title")
     // 检索条/结果面板/分页并入 reply-* 共享组；规则条与 user-rules 同组；更多筛选触发器与 batch-more 同组
     expect(workspace).toMatch(
-      /\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
+      /\.notify-filter-bar,\s*\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
     )
     expect(workspace).toMatch(
-      /\.reply-results,\s*\.blacklist-results,\s*\.sensitive-results,\s*\.user-results,\s*\.ops-results,\s*\.callback-results,\s*\.audit-results,\s*\.message-results\s*\{/s,
+      /\.notify-results,\s*\.reply-results,\s*\.blacklist-results,\s*\.sensitive-results,\s*\.user-results,\s*\.ops-results,\s*\.callback-results,\s*\.audit-results,\s*\.message-results\s*\{/s,
     )
     expect(workspace).toMatch(
       /\.user-rules,\s*\.config-rules,\s*\.ops-rules,\s*\.callback-rules,\s*\.audit-rules\s*\{[^}]*display:\s*flex/s,

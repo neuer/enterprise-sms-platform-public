@@ -179,8 +179,8 @@ function displayNumber(value: number | null): string {
   }
 
   .monitor-lane.bulk .monitor-track i {
-    /* 渐变起点为 --amber 压深色阶：color-mix 派生，亮/暗主题各自随 --amber 取值。 */
-    background: linear-gradient(90deg, color-mix(in srgb, var(--amber) 55%, #000000), var(--amber));
+    /* 渐变起点随 --amber 与下沉轨道色派生，亮/暗主题各自保持通透琥珀层次。 */
+    background: linear-gradient(90deg, color-mix(in srgb, var(--amber) 72%, var(--sink)), var(--amber));
   }
 
   .monitor-qps > div:first-child {

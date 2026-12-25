@@ -253,11 +253,11 @@ onMounted(() => {
         </div>
         <div>
           <dt>受理号码</dt>
-          <dd>{{ formatNumber(selected.total) }}</dd>
+          <dd class="mono-num">{{ formatNumber(selected.total) }}</dd>
         </div>
         <div>
           <dt>预计计费</dt>
-          <dd>
+          <dd class="mono-num">
             {{ formatSegments(selected.estimated_segments) }}
             <template v-if="selected.segments !== null"> · {{ selected.segments }} 计费条/号码</template>
           </dd>
@@ -272,11 +272,11 @@ onMounted(() => {
         </div>
         <div>
           <dt>申请时间</dt>
-          <dd>{{ formatDateTime(selected.created_at) }}</dd>
+          <dd class="mono-num">{{ formatDateTime(selected.created_at) }}</dd>
         </div>
         <div v-if="selected.expires_at" class="is-wide" data-testid="drawer-approval-expiry">
           <dt>审批有效期</dt>
-          <dd>
+          <dd class="mono-num">
             至 {{ formatDateTime(selected.expires_at) }}
             <template v-if="selectedCountdown === '已截止'">（已截止）</template>
             <template v-else-if="selectedCountdown">（剩 {{ selectedCountdown }}）</template>
@@ -289,7 +289,7 @@ onMounted(() => {
         </div>
         <div v-if="selected.decided_at">
           <dt>决策时间</dt>
-          <dd>{{ formatDateTime(selected.decided_at) }}</dd>
+          <dd class="mono-num">{{ formatDateTime(selected.decided_at) }}</dd>
         </div>
       </dl>
       <div class="approval-proof">

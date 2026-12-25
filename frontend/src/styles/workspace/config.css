@@ -10,8 +10,12 @@
 .provider-panel {
   margin-top: 18px;
   background: var(--surface);
-  border: 1px solid var(--line);
+  border: 1px solid var(--hair);
   border-radius: 12px;
+}
+.provider-panel > .el-alert {
+  width: auto;
+  margin: 14px 18px 0;
 }
 .provider-panel-head,
 .provider-panel-head > div,
@@ -68,7 +72,8 @@
   place-items: center;
   flex: 0 0 46px;
   height: 38px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--hair);
+  border-radius: 7px;
   background: var(--surface);
   color: var(--muted);
   font: var(--fs-2xs)/1 var(--mono);
@@ -76,7 +81,7 @@
 }
 .provider-mark.local {
   border-color: color-mix(in srgb, var(--slate), transparent 45%);
-  color: var(--slate);
+  color: var(--slate-text);
 }
 .provider-mark.ad {
   border-color: color-mix(in srgb, var(--amber), transparent 45%);
@@ -116,7 +121,8 @@
   align-items: center;
   gap: 7px;
   padding: 7px 9px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--hair);
+  border-radius: 5px;
   background: var(--surface-soft);
   color: var(--muted);
   font: var(--fs-2xs)/1 var(--mono);
@@ -143,13 +149,15 @@
   margin: -5px 0 16px;
   padding: 10px 12px;
   border-left: 3px solid var(--slate);
+  border-radius: 0 7px 7px 0;
   background: var(--surface-soft);
   color: var(--ink-soft);
   font-size: var(--fs-sm);
 }
 .provider-form {
   padding: 16px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--hair);
+  border-radius: 10px;
   background: var(--surface-soft);
 }
 .provider-field-grid {
@@ -229,15 +237,21 @@
 .role-mapping-empty {
   margin: 14px 0 0;
   padding: 14px;
-  border: 1px dashed var(--line);
+  border: 1px dashed var(--hair);
+  border-radius: 10px;
   color: var(--muted);
   font-size: var(--fs-sm);
   text-align: center;
 }
 .role-mapping-panel footer {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: flex-end;
   margin-top: 12px;
+}
+.role-mapping-panel footer .el-button + .el-button {
+  margin-left: 0;
 }
 .config-range-hint {
   color: var(--muted);
@@ -261,7 +275,7 @@
 .config-group {
   overflow: hidden;
   background: var(--surface);
-  border: 1px solid var(--line);
+  border: 1px solid var(--hair);
   border-radius: 12px;
 }
 .config-group-title {
@@ -318,6 +332,7 @@
 .secret-badge {
   padding: 4px 6px;
   border: 1px solid color-mix(in srgb, var(--amber), transparent 45%);
+  border-radius: 5px;
   color: var(--amber);
   font: var(--fs-2xs)/1 var(--mono);
 }

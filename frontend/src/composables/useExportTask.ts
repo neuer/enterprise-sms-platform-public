@@ -107,7 +107,7 @@ export function useExportTask(options: UseExportTaskOptions): ExportTaskControll
 
   function confirmExportPassword(): void {
     const current = passwordPrompt.value
-    if (!current) return
+    if (!current || !current.password) return
     settlePrompt(current.operationId, current.password)
   }
 

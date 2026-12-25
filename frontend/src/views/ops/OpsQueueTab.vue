@@ -19,7 +19,7 @@ watch(
 </script>
 <template>
   <div
-    ><LoadErrorAlert :message="errorMessage" @retry="state.load()" />
+    ><LoadErrorAlert class="ops-alert" :message="errorMessage" @retry="state.load()" />
     <section
       id="ops-panel-queue"
       v-loading="loading"
@@ -46,6 +46,7 @@ watch(
           ><el-switch
             v-model="forceResume"
             data-testid="force-resume"
+            aria-label="强制恢复模式（绕过余额与暂停原因守卫）"
             inline-prompt
             active-text="FORCE"
             inactive-text="SAFE"

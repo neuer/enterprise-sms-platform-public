@@ -18,6 +18,7 @@ import {
 import { useConfirmActions } from "../../lib/confirm"
 import { isSessionAbortError, useSessionOriginGuard } from "../../composables/useSessionGenerationGuard"
 import { errorText } from "../../lib/error"
+import { formatNumber } from "../../lib/format"
 import { DEFAULT_PAGE_SIZE } from "../../lib/labels"
 import { formatDuration } from "../../lib/time"
 import EmptyState from "../../components/EmptyState.vue"
@@ -176,19 +177,27 @@ watch(
       >
       <section class="ops-results">
         <el-table :data="uncertain" row-key="chunk_id" class="ops-table"
-          ><el-table-column prop="batch_no" label="批次号" min-width="160" /><el-table-column label="状态" width="110"
+          ><el-table-column label="批次号" min-width="160"
+            ><template #default="{ row }"
+              ><code class="batch-code">{{ row.batch_no }}</code></template
+            ></el-table-column
+          ><el-table-column label="状态" width="110"
             ><template #default="{ row }"><StatusTag :status="row.status" /></template></el-table-column
           ><el-table-column label="customId" min-width="160"
             ><template #default="{ row }"
               ><code class="ops-hash" :title="row.custom_id">{{ row.custom_id }}</code></template
             ></el-table-column
-          ><el-table-column prop="phone_count" label="号码数" width="90" /><el-table-column label="停留" width="110"
+          ><el-table-column label="号码数" width="90" align="right"
+            ><template #default="{ row }"
+              ><span class="mono-num">{{ formatNumber(row.phone_count) }}</span></template
+            ></el-table-column
+          ><el-table-column label="停留" width="110"
             ><template #default="{ row }"
               ><el-tag :type="row.age_seconds >= 86400 ? 'danger' : 'warning'">{{
                 formatDuration(row.age_seconds)
               }}</el-tag></template
             ></el-table-column
-          ><el-table-column label="处置" min-width="220"
+          ><el-table-column label="处置" min-width="220" fixed="right"
             ><template #default="{ row }"
               ><template v-if="row.status === 'unknown_terminal' && !row.resolution_id"
                 ><el-button
@@ -196,6 +205,7 @@ watch(
                   :key="option.action"
                   link
                   type="primary"
+                  :disabled="resolutionBusy"
                   :data-testid="`uncertain-propose-${option.action}`"
                   @click="proposeResolution(row, option.action)"
                   >{{ option.label }}</el-button
@@ -206,6 +216,7 @@ watch(
                   v-if="canConfirm(row)"
                   link
                   type="danger"
+                  :disabled="resolutionBusy"
                   data-testid="uncertain-confirm"
                   @click="confirmResolution(row)"
                   >确认处置</el-button
@@ -220,26 +231,33 @@ watch(
         <div class="ops-mobile-list"
           ><article v-for="item in uncertain" :key="item.chunk_id"
             ><header
-              ><strong>{{ item.batch_no }}</strong
+              ><code class="batch-code">{{ item.batch_no }}</code
               ><StatusTag :status="item.status" /></header
             ><code>{{ item.custom_id }}</code
-            ><p>{{ item.phone_count }} 个号码 · {{ formatDuration(item.age_seconds) }}</p
+            ><p>{{ formatNumber(item.phone_count) }} 个号码 · {{ formatDuration(item.age_seconds) }}</p
             ><template v-if="item.status === 'unknown_terminal' && !item.resolution_id"
               ><el-button
                 v-for="option in availableActions(item)"
                 :key="option.action"
                 link
                 type="primary"
+                :disabled="resolutionBusy"
                 @click="proposeResolution(item, option.action)"
                 >{{ option.label }}</el-button
               ></template
-            ><el-button
-              v-else-if="item.resolution_state === 'proposed' && canConfirm(item)"
-              link
-              type="danger"
-              @click="confirmResolution(item)"
-              >确认处置</el-button
-            ></article
+            ><template v-else-if="item.resolution_state === 'proposed'"
+              ><span>待确认 · {{ resolutionLabel(item.resolution_action) }}</span
+              ><el-button
+                v-if="canConfirm(item)"
+                link
+                type="danger"
+                :disabled="resolutionBusy"
+                @click="confirmResolution(item)"
+                >确认处置</el-button
+              ></template
+            ><span v-else-if="item.resolution_state"
+              >{{ resolutionStateLabel(item.resolution_state) }} · {{ resolutionLabel(item.resolution_action) }}</span
+            ><small v-else>禁止自动重发</small></article
           ><EmptyState
             v-if="!loading && !uncertain.length"
             :title="UNCERTAIN_EMPTY.title"

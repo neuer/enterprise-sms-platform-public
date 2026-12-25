@@ -9,7 +9,7 @@ import { defaultSessionDocument, type SessionOperationOrigin } from "../../api/s
 
 import { useConfirmActions } from "../../lib/confirm"
 import { errorText } from "../../lib/error"
-import { formatPercent } from "../../lib/format"
+import { formatNumber, formatPercent } from "../../lib/format"
 import { useLatestRead } from "../../composables/useLatestRead"
 import { isSessionAbortError, useSessionOriginGuard } from "../../composables/useSessionGenerationGuard"
 import { jobDescription } from "../../lib/jobDescriptions"
@@ -199,9 +199,11 @@ watch(
       >
       <section class="ops-results">
         <el-table :data="jobs" row-key="job_name" class="ops-table"
-          ><el-table-column prop="job_name" label="任务" min-width="180" /><el-table-column
-            label="中文用途"
-            min-width="270"
+          ><el-table-column label="任务" min-width="180"
+            ><template #default="{ row }"
+              ><code class="mono-num">{{ row.job_name }}</code></template
+            ></el-table-column
+          ><el-table-column label="中文用途" min-width="270"
             ><template #default="{ row }"
               ><span class="job-description">{{ jobDescription(row.job_name) }}</span></template
             ></el-table-column
@@ -211,16 +213,25 @@ watch(
                 ><i></i>{{ healthLabel(row) }}</span
               ></template
             ></el-table-column
-          ><el-table-column prop="last_duration_ms" label="耗时 ms" width="100" /><el-table-column
-            prop="last_items"
-            label="处理量"
-            width="90" /><el-table-column label="24h 成功率" width="120"
-            ><template #default="{ row }">{{
-              row.last_run_at ? formatPercent(row.success_rate_24h) : "—"
-            }}</template></el-table-column
+          ><el-table-column label="耗时 ms" width="100" align="right"
+            ><template #default="{ row }"
+              ><span class="mono-num">{{
+                row.last_duration_ms === null ? "—" : formatNumber(row.last_duration_ms)
+              }}</span></template
+            ></el-table-column
+          ><el-table-column label="处理量" width="90" align="right"
+            ><template #default="{ row }"
+              ><span class="mono-num">{{ formatNumber(row.last_items) }}</span></template
+            ></el-table-column
+          ><el-table-column label="24h 成功率" width="120" align="right"
+            ><template #default="{ row }"
+              ><span class="mono-num">{{ row.last_run_at ? formatPercent(row.success_rate_24h) : "—" }}</span></template
+            ></el-table-column
           ><el-table-column label="最近运行" width="180"
-            ><template #default="{ row }">{{ formatDateTime(row.last_run_at) }}</template></el-table-column
-          ><el-table-column label="操作" width="110"
+            ><template #default="{ row }"
+              ><time class="mono-time">{{ formatDateTime(row.last_run_at) }}</time></template
+            ></el-table-column
+          ><el-table-column label="操作" width="110" fixed="right"
             ><template #default="{ row }"
               ><el-button
                 link
@@ -240,11 +251,14 @@ watch(
         <div class="ops-mobile-list"
           ><article v-for="item in jobs" :key="item.job_name"
             ><header
-              ><strong>{{ item.job_name }}</strong
-              ><span class="job-health" :class="{ danger: item.stalled }"><i></i>{{ healthLabel(item) }}</span></header
+              ><strong class="mono-num">{{ item.job_name }}</strong
+              ><span class="job-health" :class="{ danger: item.stalled || item.last_status === 'failed' }"
+                ><i></i>{{ healthLabel(item) }}</span
+              ></header
             ><p class="job-description">{{ jobDescription(item.job_name) }}</p
-            ><p
-              >{{ item.last_items }} 项 · {{ item.last_duration_ms ?? 0 }}ms ·
+            ><p class="mono-num"
+              >{{ formatNumber(item.last_items) }} 项 ·
+              {{ item.last_duration_ms === null ? "—" : `${formatNumber(item.last_duration_ms)}ms` }} ·
               {{ item.last_run_at ? formatPercent(item.success_rate_24h) : "—" }}</p
             ><el-button
               link

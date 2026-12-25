@@ -294,7 +294,7 @@ onMounted(load)
     @remove="remove"
   />
 
-  <el-drawer v-model="editorOpen" class="template-drawer" size="min(560px, 94vw)" :teleported="false" destroy-on-close>
+  <el-drawer v-model="editorOpen" class="template-drawer" size="min(560px, 92vw)" :teleported="false" destroy-on-close>
     <template #header>
       <div class="template-drawer-head">
         <div class="template-drawer-title">{{ editingSource === null ? "新建模板" : "重新提交模板" }}</div>

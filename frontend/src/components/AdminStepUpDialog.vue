@@ -22,6 +22,8 @@ function closePrompt(done: () => void): void {
     <el-input
       :model-value="controller.state.password"
       type="password"
+      show-password
+      aria-label="当前账号密码"
       autocomplete="current-password"
       placeholder="当前账号密码"
       :maxlength="128"
@@ -30,7 +32,13 @@ function closePrompt(done: () => void): void {
       @update:model-value="controller.updatePassword"
       @keyup.enter="controller.submit"
     />
-    <el-alert v-if="controller.state.error" :title="controller.state.error" type="error" :closable="false" />
+    <el-alert
+      v-if="controller.state.error"
+      class="step-up-error"
+      :title="controller.state.error"
+      type="error"
+      :closable="false"
+    />
     <template #footer>
       <el-button @click="controller.cancel">取消</el-button>
       <el-button
@@ -44,3 +52,11 @@ function closePrompt(done: () => void): void {
     </template>
   </el-dialog>
 </template>
+
+<style scoped>
+@layer components {
+  .step-up-error {
+    margin-top: 10px;
+  }
+}
+</style>

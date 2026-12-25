@@ -346,6 +346,7 @@ export function useAppManagement(options: AppManagementOptions) {
           body: `启用应用 ${item.name}？`,
           auditNote: "启用行为与操作人将写入审计日志。",
           confirmText: "确认启用",
+          danger: false,
         }))
       )
         return

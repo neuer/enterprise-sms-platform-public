@@ -494,15 +494,22 @@ onMounted(() => {
               v-model="mapping.external_group"
               :disabled="mappingsSaving"
               :data-testid="`mapping-group-${index}`"
+              :aria-label="`目录组映射第 ${index + 1} 行目录组 DN`"
               placeholder="CN=SMS-Operators,OU=Groups,..."
             />
             <el-input
               v-model="mapping.dept"
               :disabled="mappingsSaving"
               :data-testid="`mapping-dept-${index}`"
+              :aria-label="`目录组映射第 ${index + 1} 行授权部门`"
               placeholder="授权部门"
             />
-            <el-select v-model="mapping.role" :disabled="mappingsSaving" :data-testid="`mapping-role-${index}`">
+            <el-select
+              v-model="mapping.role"
+              :disabled="mappingsSaving"
+              :data-testid="`mapping-role-${index}`"
+              :aria-label="`目录组映射第 ${index + 1} 行平台角色`"
+            >
               <el-option v-for="(label, role) in ROLE_LABELS" :key="role" :label="label" :value="role" />
             </el-select>
             <el-button :disabled="mappingsSaving" type="danger" link @click="removeRoleMapping(index)">移除</el-button>
@@ -510,6 +517,8 @@ onMounted(() => {
         </div>
         <p v-else class="role-mapping-empty">尚未配置目录组映射；AD 用户不会自动获得平台角色。</p>
         <footer
+          ><el-button :disabled="mappingsSaving" data-testid="reload-role-mappings" @click="reloadRoleMappings"
+            >重新加载</el-button
           ><el-button
             :disabled="!roleMappingsRevision"
             data-testid="save-role-mappings"
@@ -517,8 +526,6 @@ onMounted(() => {
             :loading="mappingsSaving"
             @click="saveRoleMappings"
             >保存角色映射</el-button
-          ><el-button :disabled="mappingsSaving" data-testid="reload-role-mappings" @click="reloadRoleMappings"
-            >重新加载</el-button
           ></footer
         >
       </section>

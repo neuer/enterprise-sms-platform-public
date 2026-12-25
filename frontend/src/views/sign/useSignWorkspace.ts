@@ -156,11 +156,15 @@ export function useSignWorkspace(options: SignWorkspaceOptions) {
       else await updateSign(editingId, submittedName)
       if (!isCurrent()) return
       if (!editorGuard.isCurrent(token)) {
-        ElMessage.success(`签名「${submittedName}」已提交，当前编辑未改动`)
+        ElMessage.success(`签名「${submittedName}」已提交，当前编辑未改动 · 本次操作已记入审计`)
         await load()
         return
       }
-      ElMessage.success(editingId === null ? "签名已加入厂商审核队列" : "签名已重新提交厂商审核")
+      ElMessage.success(
+        editingId === null
+          ? "签名已加入厂商审核队列 · 本次操作已记入审计"
+          : "签名已重新提交厂商审核 · 本次操作已记入审计",
+      )
       editorOpen.value = false
       await load()
     } catch (error) {
@@ -183,7 +187,7 @@ export function useSignWorkspace(options: SignWorkspaceOptions) {
     try {
       await syncSign(item.id)
       if (!isCurrent()) return
-      ElMessage.success("审核状态同步请求已入队，稍后可刷新列表查看结果")
+      ElMessage.success("审核状态同步请求已入队，稍后可刷新列表查看结果 · 本次操作已记入审计")
       await load()
     } catch (error) {
       if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "审核状态同步失败"))
@@ -237,7 +241,7 @@ export function useSignWorkspace(options: SignWorkspaceOptions) {
     try {
       await adoptExistingSign(item.id, parsed, item.name)
       if (!isCurrent()) return
-      ElMessage.success("关联已有厂商签名与审核状态查询已入队")
+      ElMessage.success("关联已有厂商签名与审核状态查询已入队 · 本次操作已记入审计")
       if (adoptingSign.value === item) adoptOpen.value = false
       await load()
       if (!isCurrent()) return

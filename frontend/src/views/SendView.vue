@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ElMessage } from "element-plus"
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useRouter } from "vue-router"
 
@@ -136,7 +137,7 @@ async function copyBatchNo(): Promise<void> {
       copied.value = false
     }, 1600)
   } else {
-    errorMessage.value = "复制失败，请手动选择批次号"
+    ElMessage.warning("复制失败，请手动选择批次号复制")
   }
 }
 

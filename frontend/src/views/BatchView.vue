@@ -8,10 +8,8 @@ import BatchDetailDrawer from "../components/BatchDetailDrawer.vue"
 import { ElMessage } from "element-plus"
 import { computed, onMounted, ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
-
 import CategoryTag from "../components/CategoryTag.vue"
 import EmptyState from "../components/EmptyState.vue"
-
 import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import MobileFilterToggle from "../components/MobileFilterToggle.vue"
 import StatusTag from "../components/StatusTag.vue"
@@ -77,14 +75,8 @@ const {
 
 /** 列表行构成随 items 一次预计算：渲染期每行 7+ 处引用同一构成，改查表不再重复组装。 */
 const composeMap = computed(() => new Map(items.value.map((row) => [row.batch_no, buildCompose(row)])))
-
-function composeOf(row: BatchItem): ReturnType<typeof buildCompose> {
-  return composeMap.value.get(row.batch_no) ?? buildCompose(row)
-}
-
-function composeText(row: BatchItem): string {
-  return describeCompose(row, composeOf(row))
-}
+const composeOf = (row: BatchItem) => composeMap.value.get(row.batch_no) ?? buildCompose(row)
+const composeText = (row: BatchItem) => describeCompose(row, composeOf(row))
 
 function selectGroup(key: string): void {
   if (statusGroup.value === key) return
@@ -94,7 +86,6 @@ function selectGroup(key: string): void {
 }
 
 const batchRead = useLatestRead()
-
 let openToken = 0
 let linkedDrawer = false
 
@@ -402,7 +393,7 @@ watch(
   >
     <template #prefix><span class="batch-chips-lbl">状态</span></template>
     <template #option="{ option }"
-      >{{ option.label }}<b v-if="option.count !== null">{{ option.count }}</b></template
+      >{{ option.label }}<b v-if="option.count !== null">{{ formatNumber(option.count) }}</b></template
     >
     <template #suffix
       ><span class="batch-chips-meta"
@@ -523,8 +514,8 @@ watch(
         </div>
         <p class="query-mobile-meta">
           {{ CATEGORY_LABELS[item.category] }} · {{ channelLabel[item.channel] || item.channel }} · {{ item.dept }} ·
-          送达 {{ item.delivered }}/{{ item.total
-          }}<template v-if="item.failed > 0"> · 失败 {{ item.failed }}</template>
+          送达 {{ formatNumber(item.delivered) }}/{{ formatNumber(item.total)
+          }}<template v-if="item.failed > 0"> · 失败 {{ formatNumber(item.failed) }}</template>
           <span v-if="item.is_test" class="cell-flag cell-flag--test">测试</span>
         </p>
         <footer
@@ -532,6 +523,11 @@ watch(
           ><el-button link type="primary" @click="openBatch(item)">查看详情</el-button></footer
         >
       </article>
+      <EmptyState
+        v-if="!loading && !items.length"
+        title="没有符合筛选条件的批次"
+        description="调整筛选条件后重新查询。"
+      />
     </div>
     <ListPagination
       v-model:page="page"

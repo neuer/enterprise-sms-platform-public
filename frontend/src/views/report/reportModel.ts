@@ -9,6 +9,7 @@ import type {
 } from "../../api/reports"
 import { CHART_DIM_VARS } from "../../lib/chartTheme"
 import { formatPercent } from "../../lib/format"
+import { EXPORT_STATUS_LABELS } from "../../lib/labels"
 
 export type ReportAudience = "all" | "normal" | "test"
 
@@ -55,12 +56,7 @@ export const metricOptions: Array<{ label: string; value: ReportTrendMetric }> =
   { label: "消息数", value: "total" },
   { label: "受理计费估算", value: "total_segments" },
 ]
-export const statusLabel: Record<ExportTask["status"], string> = {
-  pending: "等待生成",
-  running: "生成中",
-  done: "已完成",
-  failed: "生成失败",
-}
+export const statusLabel: Record<ExportTask["status"], string> = EXPORT_STATUS_LABELS
 
 export function dimColor(index: number): string {
   // 图例色块是 DOM 元素，用 var() 引用令牌即可随主题自动切换

@@ -121,7 +121,12 @@ const { render } = useChart(root, (chart) => {
       yAxis: {
         type: "value",
         minInterval: 1,
-        axisLabel: { color: theme.text, fontSize: 10, formatter: (value: number) => formatNumber(value) },
+        axisLabel: {
+          color: theme.text,
+          fontFamily: "IBM Plex Mono",
+          fontSize: 10,
+          formatter: (value: number) => formatNumber(value),
+        },
         splitLine: { lineStyle: { color: theme.splitLine, type: "dashed" } },
       },
       series: props.trend.series.map((dim, index) => ({

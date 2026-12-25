@@ -9,6 +9,7 @@ import MobileFilterToggle from "../components/MobileFilterToggle.vue"
 import { callbackRetryReason } from "../lib/callbackRetry"
 import { useConfirmActions } from "../lib/confirm"
 import { vRowActivate } from "../lib/directives"
+import { formatNumber } from "../lib/format"
 import { formatDateTime } from "../lib/time"
 import {
   CALLBACK_EVENT_SEG_OPTIONS as eventSegOptions,
@@ -65,8 +66,8 @@ onMounted(() => {
       <p>任务仅存事件引用与无 PII 元数据；目标 URL、签名密钥和消息 body 永不进入管理界面。写操作全部写入审计。</p>
     </div>
     <div class="callback-pulse" :class="{ danger: deadTotal > 0 }">
-      <span>dead 总计</span><strong>{{ deadTotal }}</strong
-      ><small>/ 列表 {{ total }} 项</small>
+      <span>dead 总计</span><strong>{{ formatNumber(deadTotal) }}</strong
+      ><small class="mono-num">/ 列表 {{ formatNumber(total) }} 项</small>
     </div>
   </section>
 
@@ -175,7 +176,7 @@ onMounted(() => {
         <el-table-column label="批次 / 引用" min-width="178">
           <template #default="{ row }">
             <code :title="row.batch_no || undefined">{{ row.batch_no || "—" }}</code>
-            <small>{{ row.reference_count }} 条明细引用</small>
+            <small class="mono-num">{{ formatNumber(row.reference_count) }} 条明细引用</small>
           </template>
         </el-table-column>
         <el-table-column label="状态" width="108">
@@ -191,7 +192,9 @@ onMounted(() => {
         <el-table-column label="重试计数 / 下次重试" width="142">
           <template #default="{ row }">
             <span class="retry-count">{{ row.retry_count }}/5</span>
-            <small v-if="row.status === 'retrying' && row.next_retry_at">{{ formatDateTime(row.next_retry_at) }}</small>
+            <small v-if="row.status === 'retrying' && row.next_retry_at" class="mono-num">{{
+              formatDateTime(row.next_retry_at)
+            }}</small>
           </template>
         </el-table-column>
         <el-table-column label="最近结果" min-width="148">
@@ -251,7 +254,7 @@ onMounted(() => {
           >
           <dl>
             <div
-              ><dt>引用</dt><dd>{{ item.reference_count }}</dd></div
+              ><dt>引用</dt><dd>{{ formatNumber(item.reference_count) }}</dd></div
             >
             <div
               ><dt>重试计数</dt><dd>{{ item.retry_count }}/5</dd></div
@@ -306,7 +309,7 @@ onMounted(() => {
       v-model:page="page"
       :total="total"
       unit="项"
-      :count-tail="`· dead 总计 ${deadTotal}`"
+      :count-tail="`· dead 总计 ${formatNumber(deadTotal)}`"
       @change="load"
     />
   </section>
@@ -322,7 +325,9 @@ onMounted(() => {
       <section class="callback-subject">
         <span>{{ selected.app_name }}</span>
         <code>CB-{{ selected.id }} · {{ eventLabel(selected.event) }}</code>
-        <small>{{ selected.batch_no || "未关联批次" }} · {{ selected.reference_count }} 条明细引用</small>
+        <small class="mono-num"
+          >{{ selected.batch_no || "未关联批次" }} · {{ formatNumber(selected.reference_count) }} 条明细引用</small
+        >
       </section>
       <dl class="callback-fact-grid">
         <div>
@@ -342,21 +347,25 @@ onMounted(() => {
         >
         <div
           ><dt>下次重试</dt
-          ><dd>{{ selected.status === "retrying" ? formatDateTime(selected.next_retry_at) : "—" }}</dd></div
+          ><dd class="mono-num">{{
+            selected.status === "retrying" ? formatDateTime(selected.next_retry_at) : "—"
+          }}</dd></div
         >
         <div
           ><dt>最近结果</dt
           ><dd
-            >{{ selected.last_http_code ? `HTTP ${selected.last_http_code}` : "—"
-            }}<template v-if="selected.last_error"> · {{ selected.last_error }}</template></dd
+            ><span class="mono-num">{{ selected.last_http_code ? `HTTP ${selected.last_http_code}` : "—" }}</span
+            ><template v-if="selected.last_error"> · {{ selected.last_error }}</template></dd
           ></div
         >
         <div
           ><dt>租约</dt
-          ><dd>{{ selected.lease_id ? `执行中 · 到期 ${formatDateTime(selected.lease_expires_at)}` : "—" }}</dd></div
+          ><dd class="mono-num">{{
+            selected.lease_id ? `执行中 · 到期 ${formatDateTime(selected.lease_expires_at)}` : "—"
+          }}</dd></div
         >
         <div
-          ><dt>接管次数</dt><dd class="mono-id">{{ selected.takeover_count }}</dd></div
+          ><dt>接管次数</dt><dd class="mono-id">{{ formatNumber(selected.takeover_count) }}</dd></div
         >
         <div
           ><dt>事件 ID</dt><dd class="mono-id">{{ selected.event_id }}</dd></div
@@ -365,10 +374,10 @@ onMounted(() => {
           ><dt>关联 RID</dt><dd class="mono-id">{{ selected.correlation_id }}</dd></div
         >
         <div
-          ><dt>创建时间</dt><dd>{{ formatDateTime(selected.created_at) }}</dd></div
+          ><dt>创建时间</dt><dd class="mono-num">{{ formatDateTime(selected.created_at) }}</dd></div
         >
         <div
-          ><dt>完成时间</dt><dd>{{ formatDateTime(selected.finished_at) }}</dd></div
+          ><dt>完成时间</dt><dd class="mono-num">{{ formatDateTime(selected.finished_at) }}</dd></div
         >
       </dl>
     </template>

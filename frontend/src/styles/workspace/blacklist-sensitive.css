@@ -96,12 +96,3 @@
     grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
   }
 }
-.blacklist-heading .eyebrow {
-  color: var(--tx-3);
-  font-weight: 400;
-}
-.blacklist-heading p:not(.eyebrow) {
-  margin-top: 1px;
-  color: var(--tx-3);
-  font-size: var(--fs-sm);
-}

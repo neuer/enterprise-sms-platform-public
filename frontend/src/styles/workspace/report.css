@@ -8,7 +8,7 @@
   align-items: center;
   gap: 7px;
   padding: 5px 11px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--hair);
   border-radius: 7px;
   color: var(--tx-2);
   font-family: var(--mono);
@@ -109,11 +109,12 @@
    done 文字 #71c4ad 即深色 --verdi-text。 */
 .export-tag {
   padding: 0 8px;
-  border-radius: 4px;
+  border-radius: 5px;
   background: color-mix(in srgb, var(--amber) 14%, transparent);
   color: var(--amber);
   font-family: var(--mono);
   font-size: var(--fs-2xs);
+  font-variant-numeric: tabular-nums;
   line-height: 1.8;
 }
 
@@ -131,6 +132,7 @@
 .export-strip strong,
 .export-strip small {
   font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .export-strip .export-id {
@@ -204,6 +206,7 @@
 }
 
 .report-kpi .kpi-kv b {
+  font-family: var(--mono);
   font-variant-numeric: tabular-nums;
   font-weight: 500;
 }
@@ -353,6 +356,7 @@
   border-radius: 5px;
   font-family: var(--mono);
   font-size: var(--fs-2xs);
+  font-variant-numeric: tabular-nums;
   line-height: 1.8;
   white-space: nowrap;
 }
@@ -439,6 +443,25 @@
     grid-template-columns: 1fr;
   }
 
+  .report-fld {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .report-pill-select {
+    --el-select-width: 100%;
+    width: 100%;
+  }
+
+  .report-filter-bar .el-date-editor.el-input__wrapper,
+  .report-filter-bar .el-date-editor {
+    --el-date-editor-width: 100%;
+    width: 100%;
+  }
+
   .report-filter-go {
     margin-left: 0;
   }
@@ -512,6 +535,7 @@
   .report-mobile-list time,
   .report-mobile-list dd {
     font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
   }
 
   .report-mobile-list dl {
@@ -534,13 +558,4 @@
     color: var(--tx-2);
     font-size: var(--fs-2xs);
   }
-}
-.report-heading .eyebrow {
-  color: var(--tx-3);
-  font-weight: 400;
-}
-.report-heading p:not(.eyebrow) {
-  margin-top: 1px;
-  color: var(--tx-3);
-  font-size: var(--fs-sm);
 }

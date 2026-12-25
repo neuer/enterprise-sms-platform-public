@@ -162,6 +162,10 @@ export function useNotifyOrders() {
     number.value = ""
     search()
   }
+  function resetFilters() {
+    if (saving.value) return
+    applyFilter("pending", "")
+  }
   async function copyOrderNo() {
     const value = selected.value?.order_no
     if (!value || !drawer.value) return
@@ -222,7 +226,8 @@ export function useNotifyOrders() {
       if (!verify) {
         // 精确查单时继续展示原单的最新状态，浏览待审队列时保留原筛选。
         if (group.value === "pending" && applied.value === row.order_no && !changed.value) group.value = "all"
-        ElMessage.success("通知决策已提交，操作已记入审计")
+        const label = action === "approve" ? "通知已通过并进入投递" : action === "reject" ? "通知已驳回" : "通知已取消"
+        ElMessage.success(`${label} · 本次操作已记入审计`)
       }
     } catch (cause) {
       if (!current()) return
@@ -305,6 +310,7 @@ export function useNotifyOrders() {
     open,
     load,
     clearNumber,
+    resetFilters,
     copyOrderNo,
     search,
     decide,

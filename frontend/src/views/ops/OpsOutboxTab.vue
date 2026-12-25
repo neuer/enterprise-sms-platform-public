@@ -21,6 +21,7 @@ import {
 import { useConfirmActions } from "../../lib/confirm"
 import { isSessionAbortError, useSessionOriginGuard } from "../../composables/useSessionGenerationGuard"
 import { errorText } from "../../lib/error"
+import { formatNumber } from "../../lib/format"
 import { DEFAULT_PAGE_SIZE } from "../../lib/labels"
 import { formatDateTime, formatDuration } from "../../lib/time"
 import EmptyState from "../../components/EmptyState.vue"
@@ -171,19 +172,19 @@ watch(
       </form>
       <div v-if="outboxStats" class="outbox-stats" data-testid="outbox-stats">
         <article
-          ><span>待投递</span><strong>{{ outboxStats.pending }}</strong></article
+          ><span>待投递</span><strong>{{ formatNumber(outboxStats.pending) }}</strong></article
         >
         <article
-          ><span>已发布</span><strong>{{ outboxStats.published }}</strong></article
+          ><span>已发布</span><strong>{{ formatNumber(outboxStats.published) }}</strong></article
         >
         <article
-          ><span>处理中</span><strong>{{ outboxStats.processing }}</strong></article
+          ><span>处理中</span><strong>{{ formatNumber(outboxStats.processing) }}</strong></article
         >
         <article class="danger"
-          ><span>死信</span><strong>{{ outboxStats.dead }}</strong></article
+          ><span>死信</span><strong>{{ formatNumber(outboxStats.dead) }}</strong></article
         >
         <article
-          ><span>失败尝试</span><strong>{{ outboxStats.failed_attempts }}</strong></article
+          ><span>失败尝试</span><strong>{{ formatNumber(outboxStats.failed_attempts) }}</strong></article
         >
         <article
           ><span>最老积压</span><strong>{{ formatDuration(outboxStats.oldest_age_seconds) }}</strong></article
@@ -205,14 +206,20 @@ watch(
             ><template #default="{ row }"
               ><el-tag :type="outboxStateMeta(row.state).tag">{{ outboxStateMeta(row.state).label }}</el-tag></template
             ></el-table-column
-          ><el-table-column label="尝试" width="80"
-            ><template #default="{ row }">{{ row.attempts }}/{{ row.max_attempts }}</template></el-table-column
-          ><el-table-column prop="failure_count" label="失败" width="70" /><el-table-column
-            label="最近错误"
-            min-width="130"
+          ><el-table-column label="尝试" width="80" align="right"
+            ><template #default="{ row }"
+              ><span class="mono-num">{{ row.attempts }}/{{ row.max_attempts }}</span></template
+            ></el-table-column
+          ><el-table-column label="失败" width="70" align="right"
+            ><template #default="{ row }"
+              ><span class="mono-num">{{ formatNumber(row.failure_count) }}</span></template
+            ></el-table-column
+          ><el-table-column label="最近错误" min-width="130"
             ><template #default="{ row }">{{ row.last_error || "—" }}</template></el-table-column
           ><el-table-column label="更新时间" width="170"
-            ><template #default="{ row }">{{ formatDateTime(row.updated_at) }}</template></el-table-column
+            ><template #default="{ row }"
+              ><time class="mono-time">{{ formatDateTime(row.updated_at) }}</time></template
+            ></el-table-column
           ><el-table-column label="操作" width="80" fixed="right"
             ><template #default="{ row }"
               ><el-button
@@ -220,6 +227,7 @@ watch(
                 link
                 type="danger"
                 :loading="retryingOutboxId === row.id"
+                :disabled="retryingOutboxId !== null"
                 :data-testid="`outbox-retry-${row.id}`"
                 @click="retryOutbox(row)"
                 >重推</el-button
@@ -237,13 +245,14 @@ watch(
               >{{ shortTaskName(item.task_name) }} · {{ item.queue }} · 尝试 {{ item.attempts }}/{{
                 item.max_attempts
               }}
-              · 失败 {{ item.failure_count }}</p
+              · 失败 {{ formatNumber(item.failure_count) }}</p
             ><small>{{ item.last_error || formatDateTime(item.updated_at) }}</small
             ><el-button
               v-if="item.state === 'dead'"
               link
               type="danger"
               :loading="retryingOutboxId === item.id"
+              :disabled="retryingOutboxId !== null"
               @click="retryOutbox(item)"
               >重推</el-button
             ></article

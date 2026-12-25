@@ -28,7 +28,8 @@ import { usePagedList } from "../composables/usePagedList"
 import { onSessionClearing } from "../composables/useSessionGenerationGuard"
 import { CATEGORY_LABELS, type MessageCategory } from "../lib/labels"
 import { phoneProblem, maskPhone, PHONE_RE } from "../lib/phone"
-import { dateKeyWeekday, formatDateTime, shanghaiDateKey } from "../lib/time"
+import { dateKeyWeekday, formatDateTime, formatHms, shanghaiDateKey } from "../lib/time"
+import { formatNumber } from "../lib/format"
 import { useSessionStore } from "../stores/session"
 
 const session = useSessionStore()
@@ -316,7 +317,7 @@ async function revealSearched(): Promise<string> {
     <span class="message-badge-sep" aria-hidden="true"></span>
     <div class="message-badge-stat">
       <span title="厂商已确认送达，按回执时间统计近30日">近30日确认送达</span>
-      <strong>{{ badge.recv_30d }} 条</strong>
+      <strong>{{ formatNumber(badge.recv_30d) }} 条</strong>
     </div>
     <div v-if="badgeRevealed" class="message-badge-reveal">
       <small>解密明文仅存页面内存，刷新即失效</small>
@@ -401,6 +402,7 @@ async function revealSearched(): Promise<string> {
         <el-select
           v-model="category"
           data-testid="message-category-filter"
+          aria-label="类别筛选"
           placeholder="全部类别"
           clearable
           size="small"
@@ -417,6 +419,7 @@ async function revealSearched(): Promise<string> {
         <el-select
           v-model="status"
           data-testid="message-status-filter"
+          aria-label="状态筛选"
           placeholder="全部状态"
           clearable
           size="small"
@@ -458,7 +461,7 @@ async function revealSearched(): Promise<string> {
           }}</span>
           <strong v-else>↩ 用户回复</strong>
           <StatusTag v-if="event.display_status || event.status" :status="event.display_status || event.status || ''" />
-          <time>{{ formatDateTime(event.ts).slice(11) }}</time>
+          <time>{{ formatHms(event.ts) }}</time>
         </header>
         <p>{{ event.content }}</p>
         <footer>

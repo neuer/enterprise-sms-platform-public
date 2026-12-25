@@ -326,17 +326,21 @@ onMounted(() => {
           >
         </template>
         <div class="audit-more">
-          <label>稳定账号 ID</label>
+          <label for="audit-account-id">稳定账号 ID</label>
           <el-input
+            id="audit-account-id"
             v-model="filters.actorAccountId"
             data-testid="audit-account-id"
+            aria-label="稳定账号 ID"
             clearable
             placeholder="account_id 精确匹配"
           />
-          <label>关联 ID</label>
+          <label for="audit-correlation-id">关联 ID</label>
           <el-input
+            id="audit-correlation-id"
             v-model="filters.correlationId"
             data-testid="audit-correlation-id"
+            aria-label="关联 ID"
             clearable
             placeholder="request ID 精确匹配"
           />
@@ -386,13 +390,15 @@ onMounted(() => {
     <template v-if="items.length || loading">
       <el-table v-loading="loading" :data="items" row-key="id" class="audit-table" @row-click="detail"
         ><el-table-column label="稳定主体" min-width="150"
-          ><template #default="{ row }">{{
-            row.actor_account_id
-              ? `账号 #${row.actor_account_id}`
-              : row.actor_app_id
-                ? `应用 #${row.actor_app_id}`
-                : "历史未知"
-          }}</template></el-table-column
+          ><template #default="{ row }"
+            ><span class="mono-num">{{
+              row.actor_account_id
+                ? `账号 #${row.actor_account_id}`
+                : row.actor_app_id
+                  ? `应用 #${row.actor_app_id}`
+                  : "历史未知"
+            }}</span></template
+          ></el-table-column
         ><el-table-column prop="actor" label="操作人快照" min-width="120" /><el-table-column
           prop="action"
           label="动作"
@@ -404,9 +410,15 @@ onMounted(() => {
           ><template #default="{ row }"
             >{{ row.object_type || "—" }} · {{ row.object_id || "—" }}</template
           ></el-table-column
-        ><el-table-column prop="ip" label="IP" width="135" /><el-table-column label="时间" width="180"
-          ><template #default="{ row }">{{ formatDateTime(row.created_at) }}</template></el-table-column
-        ><el-table-column label="操作" width="80"
+        ><el-table-column label="IP" width="135"
+          ><template #default="{ row }"
+            ><span class="mono-num">{{ row.ip || "—" }}</span></template
+          ></el-table-column
+        ><el-table-column label="时间" width="180"
+          ><template #default="{ row }"
+            ><time class="mono-time">{{ formatDateTime(row.created_at) }}</time></template
+          ></el-table-column
+        ><el-table-column label="操作" width="80" fixed="right"
           ><template #default="{ row }"
             ><el-button
               v-row-activate="() => detail(row)"
@@ -440,10 +452,17 @@ onMounted(() => {
     <ListPagination v-model:page="page" :total="total" testid="audit-pagination" @change="load" />
   </section>
 
-  <el-drawer v-model="drawer" title="审计事件详情" size="min(560px, 92vw)" :teleported="false" class="audit-drawer">
+  <el-drawer v-model="drawer" size="min(560px, 92vw)" :teleported="false" class="audit-drawer">
+    <template #header>
+      <div class="audit-drawer-head">
+        <div class="audit-drawer-title">审计事件详情</div>
+        <code v-if="selected">#{{ selected.id }} · {{ selected.action }}</code>
+      </div>
+    </template>
     <template v-if="selected"
       ><el-descriptions :column="1" border
-        ><el-descriptions-item label="事件">#{{ selected.id }} · {{ selected.action }}</el-descriptions-item
+        ><el-descriptions-item label="事件"
+          ><span class="mono-num">#{{ selected.id }} · {{ selected.action }}</span></el-descriptions-item
         ><el-descriptions-item label="关联 ID"
           ><div class="audit-correlation"
             ><code>{{ selected.correlation_id }}</code
@@ -454,18 +473,21 @@ onMounted(() => {
             ></div
           ></el-descriptions-item
         ><el-descriptions-item label="稳定主体"
-          >{{ selected.actor_subject_kind }} / account={{ selected.actor_account_id || "—" }} / identity={{
-            selected.actor_identity_id || "—"
-          }}
-          / app={{ selected.actor_app_id || "—" }}</el-descriptions-item
+          ><span class="mono-num"
+            >{{ selected.actor_subject_kind }} / account={{ selected.actor_account_id || "—" }} / identity={{
+              selected.actor_identity_id || "—"
+            }}
+            / app={{ selected.actor_app_id || "—" }}</span
+          ></el-descriptions-item
         ><el-descriptions-item label="操作人快照"
           >{{ selected.actor }} / {{ selected.role || "—" }}</el-descriptions-item
-        ><el-descriptions-item label="来源 IP">{{ selected.ip || "—" }}</el-descriptions-item
+        ><el-descriptions-item label="来源 IP"
+          ><span class="mono-num">{{ selected.ip || "—" }}</span></el-descriptions-item
         ><el-descriptions-item label="对象"
           >{{ selected.object_type || "—" }} / {{ selected.object_id || "—" }}</el-descriptions-item
-        ><el-descriptions-item label="时间">{{
-          formatDateTime(selected.created_at)
-        }}</el-descriptions-item></el-descriptions
+        ><el-descriptions-item label="时间"
+          ><span class="mono-num">{{ formatDateTime(selected.created_at) }}</span></el-descriptions-item
+        ></el-descriptions
       ><section class="audit-diff" aria-label="载荷前后差异"
         ><header class="audit-diff-head"><span>字段</span><span>BEFORE</span><span>AFTER</span></header
         ><template v-if="selectedDiff.length"

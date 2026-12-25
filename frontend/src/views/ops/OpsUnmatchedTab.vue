@@ -11,7 +11,9 @@ import { computed, ref, watch } from "vue"
 
 import { createUnmatchedExport, listUnmatched } from "../../api/ops"
 
-import { DEFAULT_PAGE_SIZE } from "../../lib/labels"
+import { formatNumber } from "../../lib/format"
+
+import { DEFAULT_PAGE_SIZE, EXPORT_STATUS_LABELS } from "../../lib/labels"
 
 import { phoneProblem } from "../../lib/phone"
 
@@ -195,7 +197,9 @@ watch(
           />
         </div>
         <div class="ops-filter-go">
-          <el-button type="primary" data-testid="ops-unmatched-search" @click="searchUnmatched">查询</el-button>
+          <el-button type="primary" :loading="loading" data-testid="ops-unmatched-search" @click="searchUnmatched"
+            >查询</el-button
+          >
           <el-button @click="resetUnmatched">重置</el-button>
           <el-checkbox v-model="exportDecrypted">授权明文</el-checkbox>
           <el-button :loading="exportBusy" @click="exportUnmatched">导出对账</el-button>
@@ -205,16 +209,19 @@ watch(
           精确查询，不写入日志与存储；勾选「授权明文」导出的文件仍以密文落盘，下载时需重新输入当前认证源密码。</p
         >
       </form>
-      <el-alert v-if="exportError" :title="exportError" type="error" :closable="false" />
+      <el-alert v-if="exportError" class="ops-alert" :title="exportError" type="error" :closable="false" />
       <el-alert
         v-if="exportTask"
-        :title="`导出任务 #${exportTask.id} · ${exportTask.status}`"
+        class="ops-alert"
+        :title="`导出任务 #${exportTask.id} · ${EXPORT_STATUS_LABELS[exportTask.status] ?? exportTask.status}`"
         :type="exportTask.status === 'failed' ? 'error' : 'success'"
         :closable="false"
         ><template #default
           ><div class="export-task-detail"
-            ><span v-if="exportTask.row_count !== null">{{ exportTask.row_count }} 行</span
-            ><span v-if="exportTask.expires_at">有效期至 {{ formatDateTime(exportTask.expires_at) }}</span
+            ><span v-if="exportTask.row_count !== null" class="mono-num"
+              >{{ formatNumber(exportTask.row_count) }} 行</span
+            ><span v-if="exportTask.expires_at" class="mono-num"
+              >有效期至 {{ formatDateTime(exportTask.expires_at) }}</span
             ><el-button
               v-if="exportTask.status === 'done' && exportTask.download_url"
               data-testid="download-unmatched-export"
@@ -246,7 +253,9 @@ watch(
               ><code class="ops-hash" :title="row.vendor_task_id || ''">{{ row.vendor_task_id || "—" }}</code></template
             ></el-table-column
           ><el-table-column prop="report_desc" label="结果" width="120" /><el-table-column label="报告时间" width="180"
-            ><template #default="{ row }">{{ formatDateTime(row.report_time) }}</template></el-table-column
+            ><template #default="{ row }"
+              ><time class="mono-time">{{ formatDateTime(row.report_time) }}</time></template
+            ></el-table-column
           ><template #empty
             ><EmptyState :title="unmatchedEmpty.title" :description="unmatchedEmpty.description" /></template
         ></el-table>

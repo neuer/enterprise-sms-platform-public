@@ -17,7 +17,9 @@ import {
   type CurrentAlertSnapshot,
 } from "../../api/ops"
 
+import { vRowActivate } from "../../lib/directives"
 import { errorText } from "../../lib/error"
+import { formatNumber } from "../../lib/format"
 
 import { useLatestRead } from "../../composables/useLatestRead"
 import { isSessionAbortError, onSessionClearing } from "../../composables/useSessionGenerationGuard"
@@ -266,13 +268,13 @@ onMounted(() => currentAlertPolling.start())
         />
         <div v-if="currentAlerts" class="ops-current-summary" data-testid="current-alert-summary">
           <div
-            ><span>当前未恢复</span><strong>{{ currentAlerts.items.length }}</strong></div
+            ><span>当前未恢复</span><strong>{{ formatNumber(currentAlerts.items.length) }}</strong></div
           >
           <div
-            ><span>严重</span><strong class="crit">{{ currentCritCount }}</strong></div
+            ><span>严重</span><strong class="crit">{{ formatNumber(currentCritCount) }}</strong></div
           >
           <div
-            ><span>警告</span><strong class="warn">{{ currentWarnCount }}</strong></div
+            ><span>警告</span><strong class="warn">{{ formatNumber(currentWarnCount) }}</strong></div
           >
           <p>刷新于 {{ formatDateTime(currentAlerts.refreshed_at) }} · 页面可见时每 60 秒更新</p>
         </div>
@@ -287,14 +289,24 @@ onMounted(() => currentAlertPolling.start())
             >
             <el-table-column prop="title" label="当前问题" min-width="260" />
             <el-table-column label="影响" min-width="150"
-              ><template #default="{ row }">{{ currentImpact(row) }}</template></el-table-column
+              ><template #default="{ row }"
+                ><span class="mono-num">{{ currentImpact(row) }}</span></template
+              ></el-table-column
             >
-            <el-table-column prop="alert_type" label="类型" min-width="170" />
+            <el-table-column label="类型" min-width="170"
+              ><template #default="{ row }"
+                ><code class="mono-num">{{ row.alert_type }}</code></template
+              ></el-table-column
+            >
             <el-table-column label="持续状态" width="150"
-              ><template #default="{ row }">{{ currentDuration(row) }}</template></el-table-column
+              ><template #default="{ row }"
+                ><span class="mono-num">{{ currentDuration(row) }}</span></template
+              ></el-table-column
             >
             <el-table-column label="最后确认" width="180"
-              ><template #default="{ row }">{{ formatDateTime(row.checked_at) }}</template></el-table-column
+              ><template #default="{ row }"
+                ><time class="mono-time">{{ formatDateTime(row.checked_at) }}</time></template
+              ></el-table-column
             >
             <el-table-column label="操作" width="90" fixed="right"
               ><template #default="{ row }"
@@ -372,7 +384,7 @@ onMounted(() => currentAlertPolling.start())
             />
           </div>
           <div class="ops-filter-go">
-            <el-button type="primary" @click="reloadFromFirstPage('alerts')">查询</el-button>
+            <el-button type="primary" :loading="loading" @click="reloadFromFirstPage('alerts')">查询</el-button>
             <el-button @click="resetAlerts">重置</el-button>
           </div>
           <p class="ops-privacy"
@@ -380,23 +392,32 @@ onMounted(() => currentAlertPolling.start())
           >
         </form>
         <section class="ops-results">
-          <el-table :data="alerts" row-key="id" class="ops-table"
+          <el-table :data="alerts" row-key="id" class="ops-table ops-clickable-table" @row-click="openAlertDetail"
             ><el-table-column label="等级" width="88"
               ><template #default="{ row }"
                 ><el-tag :type="levelTag(row.level)" :effect="row.level === 'crit' ? 'dark' : 'plain'">{{
                   levelLabel(row.level)
                 }}</el-tag></template
               ></el-table-column
-            ><el-table-column prop="title" label="告警" min-width="220" /><el-table-column
-              prop="alert_type"
-              label="类型"
-              min-width="150" /><el-table-column prop="channels" label="配置路由" width="120" /><el-table-column
+            ><el-table-column prop="title" label="告警" min-width="220" /><el-table-column label="类型" min-width="150"
+              ><template #default="{ row }"
+                ><code class="mono-num">{{ row.alert_type }}</code></template
+              ></el-table-column
+            ><el-table-column prop="channels" label="配置路由" width="120" /><el-table-column
               label="记录时间"
               width="180"
-              ><template #default="{ row }">{{ formatDateTime(row.created_at) }}</template></el-table-column
+              ><template #default="{ row }"
+                ><time class="mono-time">{{ formatDateTime(row.created_at) }}</time></template
+              ></el-table-column
             ><el-table-column label="操作" width="70" fixed="right"
               ><template #default="{ row }"
-                ><el-button link type="primary" :data-testid="`alert-detail-${row.id}`" @click="openAlertDetail(row)"
+                ><el-button
+                  v-row-activate="() => openAlertDetail(row)"
+                  link
+                  type="primary"
+                  :data-testid="`alert-detail-${row.id}`"
+                  :aria-label="`查看告警 #${row.id} 的详情`"
+                  @click.stop="openAlertDetail(row)"
                   >详情</el-button
                 ></template
               ></el-table-column
@@ -426,33 +447,35 @@ onMounted(() => currentAlertPolling.start())
         </section>
       </template>
     </section>
-    <el-drawer
-      v-model="alertDetailVisible"
-      title="告警详情"
-      size="min(440px, 92vw)"
-      :teleported="false"
-      destroy-on-close
-    >
+    <el-drawer v-model="alertDetailVisible" size="min(440px, 92vw)" :teleported="false" destroy-on-close>
+      <template #header>
+        <div class="alert-drawer-head">
+          <div class="alert-drawer-title">
+            <el-tag
+              v-if="selectedAlert"
+              :type="levelTag(selectedAlert.level)"
+              :effect="selectedAlert.level === 'crit' ? 'dark' : 'plain'"
+              size="small"
+              >{{ levelLabel(selectedAlert.level) }}</el-tag
+            >
+            <span>告警详情</span>
+          </div>
+          <code v-if="selectedAlert">#{{ selectedAlert.id }} · {{ selectedAlert.alert_type }}</code>
+        </div>
+      </template>
       <template v-if="selectedAlert">
-        <dl class="alert-detail-list">
+        <dl class="alert-fact-grid">
           <div
-            ><dt>等级</dt
-            ><dd
-              ><el-tag
-                :type="selectedAlert.level === 'crit' ? 'danger' : selectedAlert.level === 'warn' ? 'warning' : 'info'"
-                :effect="selectedAlert.level === 'crit' ? 'dark' : 'plain'"
-                >{{ levelLabel(selectedAlert.level) }}</el-tag
-              ></dd
-            ></div
+            ><dt>等级</dt><dd>{{ levelLabel(selectedAlert.level) }}</dd></div
           >
           <div
-            ><dt>类型</dt><dd>{{ selectedAlert.alert_type }}</dd></div
+            ><dt>配置路由</dt><dd class="mono-num">{{ selectedAlert.channels }}</dd></div
           >
           <div
-            ><dt>渠道</dt><dd>{{ selectedAlert.channels }}</dd></div
+            ><dt>类型</dt><dd class="mono-num">{{ selectedAlert.alert_type }}</dd></div
           >
           <div
-            ><dt>时间</dt><dd>{{ formatDateTime(selectedAlert.created_at) }}</dd></div
+            ><dt>记录时间</dt><dd class="mono-num">{{ formatDateTime(selectedAlert.created_at) }}</dd></div
           >
         </dl>
         <h3 class="alert-detail-heading">{{ selectedAlert.title }}</h3>

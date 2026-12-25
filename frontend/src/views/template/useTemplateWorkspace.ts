@@ -139,11 +139,15 @@ export function useTemplateWorkspace(options: TemplateWorkspaceOptions) {
       else await updateTemplate(editingId, payload)
       if (!isCurrent()) return
       if (!editorGuard.isCurrent(token)) {
-        ElMessage.success(`模板「${submittedName}」已提交，当前编辑未改动`)
+        ElMessage.success(`模板「${submittedName}」已提交，当前编辑未改动 · 本次操作已记入审计`)
         await load()
         return
       }
-      ElMessage.success(editingId === null ? "模板已加入厂商审核队列" : "模板已重新提交厂商审核")
+      ElMessage.success(
+        editingId === null
+          ? "模板已加入厂商审核队列 · 本次操作已记入审计"
+          : "模板已重新提交厂商审核 · 本次操作已记入审计",
+      )
       editorOpen.value = false
       await load()
     } catch (error) {
@@ -166,7 +170,7 @@ export function useTemplateWorkspace(options: TemplateWorkspaceOptions) {
     try {
       await syncTemplate(item.id)
       if (!isCurrent()) return
-      ElMessage.success("审核状态同步请求已入队，稍后可刷新列表查看结果")
+      ElMessage.success("审核状态同步请求已入队，稍后可刷新列表查看结果 · 本次操作已记入审计")
       await load()
     } catch (error) {
       if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "审核状态同步失败"))

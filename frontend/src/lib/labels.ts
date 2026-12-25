@@ -141,6 +141,18 @@ export const BLACKLIST_SOURCE_LABELS: Record<string, string> = {
   import: "导入",
 }
 
+export const EXPORT_STATUS_LABELS: Record<string, string> = {
+  pending: "等待生成",
+  running: "生成中",
+  done: "已完成",
+  failed: "生成失败",
+} satisfies Record<"pending" | "running" | "done" | "failed", string>
+
+export const RAW_SOURCE_LABELS: Record<string, string> = {
+  report: "状态报告",
+  reply: "回复",
+} satisfies Record<"report" | "reply", string>
+
 /** 把标签映射转成选择器选项列表；keys 限定取值子集与顺序，缺省按映射自身键序。 */
 export function toOptions(labels: Record<string, string>, keys?: string[]): Array<{ value: string; label: string }> {
   return (keys ?? Object.keys(labels)).map((value) => ({ value, label: labels[value] ?? value }))

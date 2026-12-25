@@ -119,6 +119,7 @@
   grid-column: 1 / -1;
   margin: 5px 0 2px;
   font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
   line-height: 1.15;
 }
 
@@ -491,7 +492,6 @@
 @media (max-width: 560px) {
   .dashboard-refresh {
     justify-content: space-between;
-    margin-top: 12px;
   }
 
   .dashboard-metrics,
@@ -502,15 +502,6 @@
   .metric-card .el-card__body {
     min-height: 138px;
   }
-}
-.dashboard-heading .eyebrow {
-  color: var(--tx-3);
-  font-weight: 400;
-}
-.dashboard-heading p:not(.eyebrow) {
-  margin-top: 1px;
-  color: var(--tx-3);
-  font-size: var(--fs-sm);
 }
 .channel-monitor-link:hover .channel-monitor {
   border-color: color-mix(in srgb, var(--verdi-text) 45%, transparent);

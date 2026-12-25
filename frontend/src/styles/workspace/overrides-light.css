@@ -1,6 +1,5 @@
 /* 明亮模式覆写（theme-light 层）：只覆写钉死深色值、无法靠令牌/color-mix 自动跟随的壳层与业务页规则；
-   Element 组件级的明亮覆写在 element.css 后部（element 层）。
-   登录页在明亮模式下保持深色（theme.css 的 .public-shell 令牌钉回），属于有意保留。 */
+   Element 组件级的明亮覆写在 element.css 后部（element 层），登录壳的明亮令牌在 theme/public-shell.css。 */
 /* 侧边栏在明亮模式下同样转亮，仅品牌章保留深绿渐变 */
 [data-theme="light"] .sidebar {
   color: var(--tx);
@@ -15,11 +14,6 @@
 [data-theme="light"] .disposition-row.active {
   background: color-mix(in srgb, var(--verm) 6%, var(--panel));
   border-color: color-mix(in srgb, var(--verm) 45%, var(--line));
-}
-
-/* 接入示例代码块的浅蓝字（#cfe3ff）只为深色代码底调优，亮底向深取 --slate。 */
-[data-theme="light"] .demo-script {
-  color: var(--slate);
 }
 
 /* 深色渐变横幅（审批熔断）在亮底下反白为令牌浅色渐变，文字随令牌。 */
