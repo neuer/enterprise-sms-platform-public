@@ -94,9 +94,9 @@ describe("Element 懒加载样式级联契约", () => {
     expect(themeCss).toMatch(/--el-color-error:\s*var\(--verm\)/)
   })
 
-  it("文字色不直接使用品牌填充绿 --verdi（深色面板上仅约 3:1），改用 --verdi-text", () => {
+  it("文字色不直接使用品牌填充绿 --verdi 或填充蓝 --slate（深色面板上仅约 3:1），改用 --verdi-text / --slate-text", () => {
     const sources = [...listFiles("src/styles", ".css").map(read), templates].join("\n")
-    expect(sources).not.toMatch(/(?:^|[;{\s])color:\s*var\(--verdi\)/m)
+    expect(sources).not.toMatch(/(?:^|[;{\s])color:\s*var\(--(?:verdi|slate)\)/m)
   })
 })
 

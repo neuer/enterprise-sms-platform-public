@@ -81,7 +81,7 @@ const detailTrail = computed<TrailStep[]>(() => {
 </script>
 
 <template>
-  <el-drawer v-model="open" class="sign-drawer" size="min(560px, 94vw)" :teleported="false">
+  <el-drawer v-model="open" class="sign-drawer" size="min(560px, 92vw)" :teleported="false">
     <template #header>
       <div v-if="detail" class="sign-drawer-head">
         <div class="sign-drawer-title">

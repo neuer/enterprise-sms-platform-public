@@ -259,6 +259,7 @@ function confirmQuick(item: ApprovalListItem): void {
                   :count-graphemes="codePointLength"
                   show-word-limit
                   placeholder="审批意见（选填，≤256 字）"
+                  aria-label="快捷通过审批意见"
                   data-testid="approval-quick-reason-approve"
                   @keydown.esc="closeQuick"
                 />
@@ -307,6 +308,7 @@ function confirmQuick(item: ApprovalListItem): void {
                   :count-graphemes="codePointLength"
                   show-word-limit
                   placeholder="审批意见（驳回必填，≤256 字）"
+                  aria-label="快捷驳回审批意见"
                   data-testid="approval-quick-reason-reject"
                   @keydown.esc="closeQuick"
                 />
@@ -338,7 +340,7 @@ function confirmQuick(item: ApprovalListItem): void {
             <th>类别</th>
             <th>申请人</th>
             <th>部门</th>
-            <th>受众</th>
+            <th class="approval-num">受众</th>
             <th>状态</th>
             <th>审批人 / 决策时间</th>
             <th>去向</th>
@@ -357,18 +359,18 @@ function confirmQuick(item: ApprovalListItem): void {
             <td data-label="批次号 / 申请时间">
               <span class="approval-batch-cell">
                 <code>{{ item.batch_no }}</code>
-                <small>{{ formatDateTime(item.created_at) }}</small>
+                <small class="mono-num">{{ formatDateTime(item.created_at) }}</small>
               </span>
             </td>
             <td data-label="类别"><CategoryTag :category="item.category" /></td>
             <td data-label="申请人">{{ item.applicant }}</td>
             <td data-label="部门">{{ item.dept }}</td>
-            <td data-label="受众">{{ formatNumber(item.total) }}</td>
+            <td data-label="受众" class="approval-num">{{ formatNumber(item.total) }}</td>
             <td data-label="状态"><StatusTag :status="item.status" /></td>
             <td data-label="审批人 / 决策时间">
               <span class="approval-decider">
                 <b>{{ deciderLabel(item) }}</b>
-                <small>{{ item.decided_at ? formatDateTime(item.decided_at) : "—" }}</small>
+                <small class="mono-num">{{ item.decided_at ? formatDateTime(item.decided_at) : "—" }}</small>
               </span>
             </td>
             <td data-label="去向" class="approval-dest">

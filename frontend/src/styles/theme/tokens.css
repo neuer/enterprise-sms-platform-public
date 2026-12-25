@@ -55,8 +55,9 @@
   --shadow-drawer: -16px 0 48px rgba(0, 0, 0, 0.4);
   /* 表格横向滚动时固定列的投影：提示其下还有被遮住的列 */
   --table-fixed-shadow: rgba(0, 0, 0, 0.6);
-  /* accent（verdi）底色上的文字色 */
+  /* accent（verdi）与 amber 底色上的文字色 */
   --on-accent: #eafff7;
+  --on-amber: #101814;
   /* ECharts canvas 读不到 CSS 变量，图表经 lib/chartTheme.ts 读取这组 --chart-* 令牌 */
   --chart-text: #8b978f; /* == --tx-2，图表 canvas 读字面量，禁用 var() 别名 */
   --chart-axis: rgba(255, 255, 255, 0.14);
@@ -173,6 +174,8 @@
   --shadow-drawer: -16px 0 48px rgba(21, 32, 26, 0.18);
   --table-fixed-shadow: rgba(21, 32, 26, 0.2);
   --on-accent: #f2faf6;
+  --on-amber: var(--on-accent);
+  --el-bg-color-overlay: var(--panel);
   --el-fill-color: #e6ece6;
   --el-fill-color-lighter: #f1f5f1;
   --el-disabled-bg-color: #dce3dc;

@@ -233,9 +233,9 @@ export function useApprovalWorkspace(fetchApprovalDetail: typeof getApproval = g
       const outcome = await decideApproval(id, action, expectedGeneration, reason)
       if (!isCurrent()) return
       if (action === "approve") {
-        ElMessage.success(`审批已通过，${outcomeText(outcome, laneLabel(target.category))}`)
+        ElMessage.success(`审批已通过，${outcomeText(outcome, laneLabel(target.category))} · 本次操作已记入审计`)
       } else {
-        ElMessage.success("审批已驳回，配额将由服务端幂等回补")
+        ElMessage.success("审批已驳回，配额将由服务端幂等回补 · 本次操作已记入审计")
       }
       closeMatchingDrawer()
       await load({ silent: true })

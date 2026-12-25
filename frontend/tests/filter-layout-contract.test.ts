@@ -13,9 +13,14 @@ const blacklistView = read("src/views/BlacklistView.vue")
 const sensitiveWordView = read("src/views/SensitiveWordView.vue")
 const callbackView = read("src/views/CallbackView.vue")
 const approvalView = read("src/views/ApprovalView.vue")
+const notifyOrdersView = read("src/views/NotifyOrdersView.vue")
+const appManagementView = read("src/views/AppManagementView.vue")
 const batchView = read("src/views/BatchView.vue")
 const signView = read("src/views/SignView.vue")
 const templateView = read("src/views/TemplateView.vue")
+
+const SHARED_FILTER_BAR_RE =
+  /\.notify-filter-bar,\s*\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s
 
 describe("全站筛选布局契约", () => {
   it("filter-grid 十二列栅格已随审计日志页改造退役", () => {
@@ -33,6 +38,8 @@ describe("全站筛选布局契约", () => {
       sensitiveWordView,
       callbackView,
       approvalView,
+      notifyOrdersView,
+      appManagementView,
       batchView,
       signView,
       templateView,
@@ -40,6 +47,25 @@ describe("全站筛选布局契约", () => {
       expect(view).not.toContain("filter-grid")
       expect(view).not.toContain("filter-span-")
     }
+  })
+
+  it("通知追踪使用方案 A 单行检索条、760px 移动卡片骨架与共享抽屉结构", () => {
+    expect(notifyOrdersView).toContain("notify-filter-bar")
+    expect(notifyOrdersView).toContain("notify-fld")
+    expect(notifyOrdersView).toContain("notify-order-input")
+    expect(notifyOrdersView).toContain("notify-privacy")
+    expect(notifyOrdersView).toContain("notify-results")
+    expect(notifyOrdersView).toContain("notify-mobile-list")
+    expect(notifyOrdersView).toContain("notify-drawer-head")
+    expect(notifyOrdersView).toContain("notify-fact-grid")
+    expect(notifyOrdersView).toContain("notify-editor-foot")
+    expect(notifyOrdersView).toContain("<FilterSeg")
+    expect(notifyOrdersView).toContain("<EmptyState")
+    expect(notifyOrdersView).toContain("<ListPagination")
+    expect(notifyOrdersView).not.toContain("notify-filters")
+    expect(notifyOrdersView).not.toContain("notify-empty ")
+    expect(notifyOrdersView).not.toContain("useMobileLayout(1279)")
+    expect(css).toMatch(SHARED_FILTER_BAR_RE)
   })
 
   it("上行回复使用方案 A 单行检索条", () => {
@@ -52,9 +78,7 @@ describe("全站筛选布局契约", () => {
     expect(replyView).not.toContain("<el-segmented")
     expect(replyView).not.toContain("↗")
     expect(replyView).not.toContain("厂商未回传 customId")
-    expect(css).toMatch(
-      /\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
-    )
+    expect(css).toMatch(SHARED_FILTER_BAR_RE)
     expect(css).toMatch(/\.filter-seg\s*\{[^}]*border-radius:\s*7px/s)
   })
 
@@ -78,9 +102,7 @@ describe("全站筛选布局契约", () => {
     expect(auditView).not.toContain("<el-card")
     expect(auditView).not.toContain("audit-filter-card")
     expect(auditView).not.toContain("audit-result-title")
-    expect(css).toMatch(
-      /\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
-    )
+    expect(css).toMatch(SHARED_FILTER_BAR_RE)
     expect(css).toMatch(
       /\.user-rules,\s*\.config-rules,\s*\.ops-rules,\s*\.callback-rules,\s*\.audit-rules\s*\{[^}]*display:\s*flex/s,
     )
@@ -101,9 +123,7 @@ describe("全站筛选布局契约", () => {
     expect(userView).not.toContain("<el-card")
     expect(userView).not.toContain("user-pulse")
     expect(userView).not.toContain("account-rules")
-    expect(css).toMatch(
-      /\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
-    )
+    expect(css).toMatch(SHARED_FILTER_BAR_RE)
     expect(css).toMatch(/\.filter-seg\s*\{[^}]*border-radius:\s*7px/s)
     expect(css).toMatch(
       /\.user-rules,\s*\.config-rules,\s*\.ops-rules,\s*\.callback-rules,\s*\.audit-rules\s*\{[^}]*display:\s*flex/s,
@@ -126,9 +146,7 @@ describe("全站筛选布局契约", () => {
     expect(configView).not.toContain("config-toolbar")
     expect(configView).not.toContain("config-restart-alert")
     expect(configView).not.toContain("config-heading-note")
-    expect(css).toMatch(
-      /\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
-    )
+    expect(css).toMatch(SHARED_FILTER_BAR_RE)
     expect(css).toMatch(/\.filter-seg\s*\{[^}]*border-radius:\s*7px/s)
   })
 
@@ -149,9 +167,7 @@ describe("全站筛选布局契约", () => {
     expect(callbackView).not.toContain("<el-card")
     expect(callbackView).not.toContain("callback-filter-card")
     expect(callbackView).not.toContain("callback-table-card")
-    expect(css).toMatch(
-      /\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
-    )
+    expect(css).toMatch(SHARED_FILTER_BAR_RE)
     expect(css).toMatch(/\.filter-seg\s*\{[^}]*border-radius:\s*7px/s)
     expect(css).toMatch(
       /\.user-rules,\s*\.config-rules,\s*\.ops-rules,\s*\.callback-rules,\s*\.audit-rules\s*\{[^}]*display:\s*flex/s,
@@ -167,9 +183,7 @@ describe("全站筛选布局契约", () => {
     expect(messageView).not.toContain("filter-toolbar")
     expect(messageView).not.toContain("<el-segmented")
     expect(messageView).not.toContain("view-switch")
-    expect(css).toMatch(
-      /\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
-    )
+    expect(css).toMatch(SHARED_FILTER_BAR_RE)
     expect(css).toMatch(/\.filter-seg\s*\{[^}]*border-radius:\s*7px/s)
   })
 
@@ -227,9 +241,7 @@ describe("全站筛选布局契约", () => {
     expect(signView).not.toContain("filter-grid")
     expect(signView).not.toContain("<el-segmented")
     expect(signView).not.toContain("<el-card")
-    expect(css).toMatch(
-      /\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
-    )
+    expect(css).toMatch(SHARED_FILTER_BAR_RE)
     expect(css).toMatch(/\.filter-seg\s*\{[^}]*border-radius:\s*7px/s)
   })
 
@@ -246,9 +258,7 @@ describe("全站筛选布局契约", () => {
     expect(templateView).not.toContain("filter-grid")
     expect(templateView).not.toContain("<el-segmented")
     expect(templateView).not.toContain("<el-card")
-    expect(css).toMatch(
-      /\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
-    )
+    expect(css).toMatch(SHARED_FILTER_BAR_RE)
     expect(css).toMatch(/\.filter-seg\s*\{[^}]*border-radius:\s*7px/s)
     expect(css).toMatch(/\.template-filter-bar,\s*\.sign-filter-bar\s*\{\s*align-items:\s*flex-start/s)
   })
@@ -267,9 +277,7 @@ describe("全站筛选布局契约", () => {
     expect(sensitiveWordView).not.toContain("<el-table")
     expect(sensitiveWordView).not.toContain("governance-entry")
     expect(sensitiveWordView).not.toContain("sensitive-mobile-list")
-    expect(css).toMatch(
-      /\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
-    )
+    expect(css).toMatch(SHARED_FILTER_BAR_RE)
     expect(css).toMatch(/\.filter-seg\s*\{[^}]*border-radius:\s*7px/s)
     expect(css).toMatch(/\.sensitive-wall\s*\{[^}]*display:\s*grid[^}]*auto-fill/s)
   })
@@ -285,9 +293,7 @@ describe("全站筛选布局契约", () => {
     expect(blacklistView).not.toContain("<el-segmented")
     expect(blacklistView).not.toContain("<el-card")
     expect(blacklistView).not.toContain("governance-entry")
-    expect(css).toMatch(
-      /\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
-    )
+    expect(css).toMatch(SHARED_FILTER_BAR_RE)
     expect(css).toMatch(/\.filter-seg\s*\{[^}]*border-radius:\s*7px/s)
   })
 
@@ -313,9 +319,7 @@ describe("全站筛选布局契约", () => {
     expect(opsView).not.toContain("<el-card")
     expect(opsView).not.toContain("ops-workbench")
     expect(opsView).not.toContain("ops-filter-title")
-    expect(css).toMatch(
-      /\.reply-filter-bar,\s*\.blacklist-filter-bar,\s*\.sensitive-filter-bar,\s*\.user-filter-bar,\s*\.config-filter-bar,\s*\.ops-filter-bar,\s*\.callback-filter-bar,\s*\.audit-filter-bar,\s*\.message-filter-bar,\s*\.template-filter-bar,\s*\.sign-filter-bar,\s*\.apps-filter-bar\s*\{[^}]*display:\s*flex/s,
-    )
+    expect(css).toMatch(SHARED_FILTER_BAR_RE)
     expect(css).toMatch(/\.filter-seg\s*\{[^}]*border-radius:\s*7px/s)
     expect(css).toMatch(
       /\.user-rules,\s*\.config-rules,\s*\.ops-rules,\s*\.callback-rules,\s*\.audit-rules\s*\{[^}]*display:\s*flex/s,

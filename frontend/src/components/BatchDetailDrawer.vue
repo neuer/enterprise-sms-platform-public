@@ -254,10 +254,11 @@ async function revealPhone(messageId: number): Promise<string> {
           ><dt>部门</dt><dd>{{ selected.dept }}</dd></div
         >
         <div
-          ><dt>创建时间</dt><dd>{{ formatDateTime(selected.created_at) }}</dd></div
+          ><dt>创建时间</dt><dd class="mono-num">{{ formatDateTime(selected.created_at) }}</dd></div
         >
         <div
-          ><dt>定时时间</dt><dd>{{ selected.scheduled_at ? formatDateTime(selected.scheduled_at) : "—" }}</dd></div
+          ><dt>定时时间</dt
+          ><dd class="mono-num">{{ selected.scheduled_at ? formatDateTime(selected.scheduled_at) : "—" }}</dd></div
         >
         <div>
           <dt>重发溯源</dt>
@@ -297,6 +298,7 @@ async function revealPhone(messageId: number): Promise<string> {
           v-model="detailStatus"
           data-testid="batch-detail-status"
           class="batch-detail-status"
+          aria-label="号码明细状态筛选"
           placeholder="全部状态"
           clearable
           @change="emit('filterDetails')"
@@ -324,7 +326,9 @@ async function revealPhone(messageId: number): Promise<string> {
         ><el-table-column prop="report_desc" label="回执" min-width="150" /><el-table-column
           label="回执时间"
           min-width="178"
-          ><template #default="{ row }">{{ formatDateTime(row.report_time) }}</template></el-table-column
+          ><template #default="{ row }"
+            ><time class="mono-time">{{ formatDateTime(row.report_time) }}</time></template
+          ></el-table-column
         ><template #empty><EmptyState title="没有符合筛选条件的明细" description="调整状态筛选后查看。" /></template
       ></el-table>
       <ListPagination

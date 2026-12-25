@@ -1,8 +1,24 @@
 import { mount } from "@vue/test-utils"
 import { describe, expect, it, vi } from "vitest"
+import { ref } from "vue"
 import { vRowActivate } from "../src/lib/directives"
 
 describe("v-row-activate 行内键盘激活指令", () => {
+  it("行数据重渲染更新后按最新回调触发，不持有挂载时的陈旧闭包", async () => {
+    const spy = vi.fn()
+    const current = ref("row-1")
+    const wrapper = mount({
+      directives: { "row-activate": vRowActivate },
+      setup: () => ({ spy, current }),
+      template: `<button data-testid="t" v-row-activate="() => spy(current)">{{ current }}</button>`,
+    })
+    current.value = "row-2"
+    await wrapper.vm.$nextTick()
+    await wrapper.get("[data-testid='t']").trigger("keydown.enter")
+    expect(spy).toHaveBeenCalledExactlyOnceWith("row-2")
+    wrapper.unmount()
+  })
+
   it("Enter/Space 触发并阻断冒泡，其它键不触发", async () => {
     const spy = vi.fn()
     const parent = vi.fn()

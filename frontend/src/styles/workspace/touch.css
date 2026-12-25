@@ -47,9 +47,28 @@
   }
 
   .opt,
+  .table-row-detail,
+  .notify-order-link,
+  .approval-expand,
+  .reply-batch-link,
+  .cell-flag--resend,
+  .batch-trace,
+  .phone-stats .act button,
+  .text-action,
+  .batch-row button,
+  .schedule-clock input,
   .sign-mobile-list header .table-row-detail,
   .template-mobile-list header .table-row-detail {
     min-height: 44px;
+  }
+
+  .sensitive-tile-del {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    margin: -7px -8px -7px 0;
   }
 
   .el-drawer__close-btn {
@@ -58,6 +77,11 @@
 
   .filter-seg {
     height: auto;
+  }
+
+  .filter-seg:not(.filter-seg--chips) {
+    flex-wrap: wrap;
+    max-width: 100%;
   }
 
   /* 批次状态 chips 换行后 44px 会把筛选区撑高数倍，触屏改为单行横滑。 */
@@ -109,6 +133,7 @@
   .el-select__input,
   .el-date-editor .el-input__inner,
   .el-date-editor .el-range-input,
+  .schedule-clock input,
   .send-editor .el-textarea__inner {
     font-size: var(--fs-xl);
   }
@@ -141,8 +166,9 @@
   }
 }
 
-/* 移动抽屉的关闭钮在 959px 即出现；命中区跟抽屉断点，不跟 760px 触屏规则。 */
+/* 移动抽屉的菜单钮与关闭钮在 959px 即出现；命中区跟抽屉断点，不跟 760px 触屏规则。 */
 @media (max-width: 959px) {
+  .navigation-toggle,
   .navigation-close {
     flex: 0 0 44px;
     width: 44px;

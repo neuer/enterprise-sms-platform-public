@@ -2,6 +2,7 @@
 import { computed } from "vue"
 
 import { useMobileLayout } from "../composables/useMobileLayout"
+import { formatNumber } from "../lib/format"
 import { DEFAULT_PAGE_SIZE } from "../lib/labels"
 
 /**
@@ -40,8 +41,8 @@ function onPageChange(next: number): void {
 <template>
   <footer class="list-pagination">
     <slot name="before" />
-    <span v-if="showCount" class="list-pagination-count"
-      >共 {{ total }} {{ unit }} · 每页 {{ pageSize }}{{ countTail ? ` ${countTail}` : "" }}</span
+    <span v-if="showCount" class="list-pagination-count mono-num"
+      >共 {{ formatNumber(total) }} {{ unit }} · 每页 {{ pageSize }}{{ countTail ? ` ${countTail}` : "" }}</span
     >
     <slot />
     <el-pagination

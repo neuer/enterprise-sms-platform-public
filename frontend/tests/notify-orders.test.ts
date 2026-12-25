@@ -1,9 +1,12 @@
+import { flushPromises, mount } from "@vue/test-utils"
+import ElementPlus from "element-plus"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createApp, h, nextTick, type App } from "vue"
 
 import { ApiRequestError } from "../src/api/client"
 import type { NotifyItem } from "../src/api/notifyOrders"
 import { SESSION_CLEARING_EVENT } from "../src/api/sessionEvents"
+import NotifyOrdersView from "../src/views/NotifyOrdersView.vue"
 import { notifyAttention, useNotifyOrders } from "../src/views/approval/useNotifyOrders"
 
 const api = vi.hoisted(() => ({ getNotifyOrders: vi.fn(), decideNotifyOrder: vi.fn() }))
@@ -439,5 +442,88 @@ describe("通知追踪和审批", () => {
     expect(vm.updated.value).toBe(0)
     expect(vm.total.value).toBe(0)
     expect(vm.selected.value).toBeNull()
+  })
+})
+
+describe("NotifyOrdersView 视图结构与交互一致性", () => {
+  afterEach(() => {
+    clear()
+    vi.unstubAllGlobals()
+  })
+
+  it("桌面端渲染方案 A 检索条、表格行激活开 560 抽屉及自定义头部与审计底栏", async () => {
+    vi.resetAllMocks()
+    const row = item({ strategy: "fallback", sms_segments: 2, can_decide: true, can_cancel: true })
+    api.getNotifyOrders.mockResolvedValue({ items: [row], total: 1 })
+    clipboard.copyText.mockResolvedValue(true)
+    confirm.confirmAuditedAction.mockResolvedValue(true)
+    api.decideNotifyOrder.mockResolvedValue(item({ status: "queued", approval_status: "approved", can_decide: false }))
+
+    const wrapper = mount(NotifyOrdersView, { global: { plugins: [ElementPlus] } })
+    await flushPromises()
+
+    expect(wrapper.get(".notify-heading .eyebrow").text()).toBe("GOVERNANCE / 通知追踪")
+    expect(wrapper.find(".notify-filter-bar").exists()).toBe(true)
+    expect(wrapper.find(".notify-table").exists()).toBe(true)
+    expect(wrapper.text()).toContain("最多 2")
+
+    // 键盘 Enter 激活单号按钮打开 560px 详情抽屉
+    await wrapper.get(".notify-order-link").trigger("keydown.enter")
+    await flushPromises()
+    const drawer = wrapper.getComponent({ name: "ElDrawer" })
+    expect(drawer.props("modelValue")).toBe(true)
+    expect(drawer.props("size")).toBe("min(560px, 92vw)")
+    expect(wrapper.find(".notify-drawer-head").exists()).toBe(true)
+    expect(wrapper.find(".notify-fact-grid").exists()).toBe(true)
+    expect(wrapper.find(".notify-editor-foot").exists()).toBe(true)
+
+    await wrapper.get("[data-testid='notify-copy-order']").trigger("click")
+    await flushPromises()
+    expect(clipboard.copyText).toHaveBeenCalledWith(row.order_no)
+
+    await wrapper.get("[data-testid='notify-approve']").trigger("click")
+    await flushPromises()
+    expect(api.decideNotifyOrder).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it("移动端 760px 渲染卡片列表，空态与非法单号提示、重置按钮符合两行规约", async () => {
+    vi.resetAllMocks()
+    vi.stubGlobal("matchMedia", (query: string) =>
+      Object.assign(new EventTarget(), {
+        matches: query === "(max-width: 760px)",
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      }),
+    )
+    api.getNotifyOrders
+      .mockResolvedValueOnce({ items: [item()], total: 1 })
+      .mockResolvedValueOnce({ items: [], total: 0 })
+      .mockResolvedValueOnce({ items: [], total: 0 })
+
+    const wrapper = mount(NotifyOrdersView, { global: { plugins: [ElementPlus] } })
+    await flushPromises()
+    expect(wrapper.find(".notify-table").exists()).toBe(false)
+    expect(wrapper.find(".notify-mobile-list").exists()).toBe(true)
+
+    // 非法单号内联提示，不出站
+    const input = wrapper.get("[data-testid='notify-order-input']")
+    await input.setValue("bad-id")
+    await wrapper.get(".notify-filter-bar").trigger("submit")
+    expect(wrapper.get("#notify-number-error").text()).toContain("32 位")
+
+    // 合法单号无结果时展示 EmptyState 与清空单号入口
+    await input.setValue(item().order_no)
+    await wrapper.get(".notify-filter-bar").trigger("submit")
+    await flushPromises()
+    expect(wrapper.find(".empty-state").exists()).toBe(true)
+    expect(wrapper.text()).toContain("当前范围内未找到该通知单")
+
+    // 重置复位到 pending 空单号
+    await wrapper.get("[data-testid='notify-reset']").trigger("click")
+    await flushPromises()
+    expect(api.getNotifyOrders).toHaveBeenLastCalledWith("pending", "", 1, expect.any(AbortSignal))
+    expect(wrapper.get(".empty-state strong").text()).toBe("当前没有待审批通知")
+    wrapper.unmount()
   })
 })

@@ -94,6 +94,7 @@ async function copyDemo(): Promise<void> {
     v-model="demoOpen"
     :title="demoApp ? `接入示例 · ${demoApp.name}` : '接入示例'"
     width="min(720px, 96vw)"
+    destroy-on-close
     :close-on-click-modal="false"
     class="demo-dialog"
   >
@@ -106,8 +107,10 @@ async function copyDemo(): Promise<void> {
     >
     <label class="muted" for="demo-template-select">已审核模板</label>
     <el-select
+      id="demo-template-select"
       v-model="demoTemplateId"
       data-testid="demo-template-select"
+      aria-label="已审核模板"
       placeholder="选择已审核模板"
       :loading="demoTemplatesLoading"
       class="demo-template-select"

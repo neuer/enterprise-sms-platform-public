@@ -14,6 +14,7 @@
   padding: 5px 12px;
   font-family: var(--mono);
   font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
   border: 1px solid color-mix(in srgb, var(--verdi-l) 40%, var(--hair));
   border-radius: 7px;
 }
@@ -64,8 +65,9 @@
   padding: 0 5px;
   color: var(--tx-3);
   font: var(--fs-2xs)/1.5 var(--mono);
+  font-variant-numeric: tabular-nums;
   background: var(--panel-2);
-  border-radius: 4px;
+  border-radius: 5px;
 }
 
 .filter-seg button.on .approval-seg-count {
@@ -176,6 +178,7 @@
 
 .approval-batch-no {
   font: var(--fs-md) var(--mono);
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
@@ -291,6 +294,18 @@
 
 .approval-table tbody tr:hover {
   background: var(--row-hover);
+}
+
+.approval-table tbody tr:focus-visible {
+  outline: 2px solid var(--verdi);
+  outline-offset: -2px;
+}
+
+.approval-table .approval-num {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
 }
 
 .approval-batch-cell {
@@ -488,6 +503,62 @@
   justify-content: flex-end;
 }
 
+.approval-decide-actions .el-button + .el-button {
+  margin-left: 0;
+}
+
+@media (max-width: 959px) {
+  .approval-rows.is-table {
+    display: grid;
+    gap: 10px;
+    padding: 12px;
+  }
+
+  .approval-table,
+  .approval-table tbody,
+  .approval-table tr,
+  .approval-table td {
+    display: block;
+    width: 100%;
+  }
+
+  .approval-table thead {
+    display: none;
+  }
+
+  .approval-table tr {
+    min-width: 0;
+    padding: 12px 14px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+
+  .approval-table td,
+  .approval-table .approval-num {
+    padding: 4px 0;
+    border: 0;
+    text-align: left;
+  }
+
+  .approval-table td::before {
+    display: block;
+    margin-bottom: 2px;
+    color: var(--tx-3);
+    font-size: var(--fs-2xs);
+    content: attr(data-label);
+  }
+
+  .approval-table .approval-open-cell::before {
+    content: none;
+  }
+
+  .approval-dest small {
+    max-width: none;
+    white-space: normal;
+  }
+}
+
 /* 窄屏筛选条：标签在上、控件铺满，状态 seg 放不下时组内横向滚动，按钮取 44px 触控高度。 */
 @media (max-width: 760px) {
   .approval-fld {
@@ -546,66 +617,9 @@
     justify-content: flex-start;
   }
 
-  .approval-rows.is-table {
-    display: grid;
-    gap: 10px;
-    padding: 12px;
-  }
-
-  .approval-table,
-  .approval-table tbody,
-  .approval-table tr,
-  .approval-table td {
-    display: block;
-    width: 100%;
-  }
-
-  .approval-table thead {
-    display: none;
-  }
-
-  .approval-table tr {
-    min-width: 0;
-    padding: 12px 14px;
-    background: var(--card);
-    border: 1px solid var(--line);
-    border-radius: 8px;
-  }
-
-  .approval-table td {
-    padding: 4px 0;
-    border: 0;
-  }
-
-  .approval-table td::before {
-    display: block;
-    margin-bottom: 2px;
-    color: var(--tx-3);
-    font-size: var(--fs-2xs);
-    content: attr(data-label);
-  }
-
-  .approval-table .approval-open-cell::before {
-    content: none;
-  }
-
-  .approval-dest small {
-    max-width: none;
-    white-space: normal;
-  }
-
   .approval-facts {
     grid-template-columns: 1fr;
   }
-}
-.approval-heading .eyebrow {
-  color: var(--tx-3);
-  font-weight: 400;
-}
-.approval-heading p:not(.eyebrow) {
-  margin-top: 1px;
-  color: var(--tx-3);
-  font-size: var(--fs-sm);
 }
 .approval-counts-pill {
   color: var(--tx-hi);
@@ -676,7 +690,7 @@
   color: var(--tx-3);
 }
 .approval-expand {
-  color: var(--verdi-l);
+  color: var(--verdi-text);
 }
 .approval-avoid-note {
   color: var(--tx-3);
@@ -761,42 +775,10 @@
   border-color: color-mix(in srgb, var(--chart-blue) 40%, transparent);
 }
 
-/* 通知追踪复用审批抽屉和分页，手机改为整行可操作的通知卡片。 */
-.notify-filters,
-.notify-panel {
-  background: var(--panel);
-  border: 1px solid var(--hair);
-  border-radius: 12px;
-}
-.notify-filters,
-.notify-search,
-.notify-summary,
-.notify-actions,
-.notify-legs li {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.notify-filters,
-.notify-legs li {
-  justify-content: space-between;
-}
-.notify-filters {
-  padding: 14px 18px;
-  margin-bottom: 16px;
-  flex-wrap: wrap;
-}
-.notify-search {
-  width: min(100%, 390px);
-}
-.notify-panel {
-  overflow: hidden;
-}
+/* 通知追踪：检索条/结果面板/分页/空态/移动卡片/抽屉头与底栏并入 shared.css 与 shared-overlays.css 共享组；
+   本区只保留单号链接、通道明细列表与抽屉内局部元素样式。 */
 .notify-sub,
-.notify-card small,
-.notify-help,
-.notify-empty span,
-.notify-facts dt {
+.notify-help {
   color: var(--tx-2);
   font-size: var(--fs-sm);
 }
@@ -804,137 +786,66 @@
   display: block;
   margin-top: 3px;
 }
-.notify-actions {
-  justify-content: flex-end;
-  flex-wrap: wrap;
-}
-.notify-empty {
-  display: grid;
-  gap: 8px;
-  place-content: center;
-  text-align: center;
-  min-height: 192px;
-  padding: 18px;
-}
-.notify-help,
-.notify-input-error {
+.notify-help {
   line-height: 1.7;
   margin: 12px 0;
 }
-.notify-input-error {
-  color: var(--el-color-danger);
+.notify-drawer-alert {
+  margin: 12px 0;
 }
-.notify-order-link,
-.notify-card {
-  font: inherit;
-  border: 0;
-  cursor: pointer;
-  background: transparent;
+.notify-drawer-order {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.notify-order-link {
   padding: 0;
-  text-align: left;
-}
-.notify-order-link,
-.notify-summary code,
-.notify-card code {
-  font-family: var(--mono);
   color: var(--verdi-text);
+  font: var(--fs-sm) var(--mono);
+  font-variant-numeric: tabular-nums;
+  text-align: left;
   overflow-wrap: anywhere;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px dashed color-mix(in srgb, var(--verdi-l) 40%, transparent);
+  cursor: pointer;
 }
 .notify-order-link:hover {
-  text-decoration: underline;
+  color: var(--tx-hi);
+  border-bottom-color: var(--verdi-text);
 }
-.notify-order-link:focus-visible,
-.notify-card:focus-visible {
-  outline: 2px solid var(--verdi-text);
-  outline-offset: -2px;
-}
-.notify-card-action {
-  color: var(--verdi-text);
-  justify-self: end;
-}
-.notify-summary {
-  flex-wrap: wrap;
-}
-.notify-facts {
-  display: grid;
-  grid-template-columns: 108px minmax(0, 1fr);
-  gap: 14px;
-  padding: 20px 0;
-  margin: 12px 0 22px;
-  border-bottom: 1px solid var(--hair);
-}
-.notify-facts dd {
-  overflow-wrap: anywhere;
-  margin: 0;
+.notify-section-title {
+  margin: 18px 0 10px;
+  color: var(--tx-hi);
+  font-size: var(--fs-body);
+  font-weight: 600;
 }
 .notify-legs {
   padding: 0;
-  border-radius: 10px;
+  margin: 0;
   background: var(--panel-2);
+  border: 1px solid var(--hair);
+  border-radius: 10px;
   list-style: none;
 }
 .notify-legs li {
-  padding: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
   overflow-wrap: anywhere;
 }
 .notify-legs li > span:first-child {
   min-width: 0;
 }
-.notify-card {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 9px 12px;
-  width: 100%;
-  padding: 16px;
-  color: var(--tx);
-  overflow-wrap: anywhere;
-}
-.notify-card > .status-tag {
-  justify-self: end;
-}
-.notify-card > code,
-.notify-card-plan {
-  grid-column: 1 / -1;
-}
-.notify-card:hover {
-  background: var(--panel-2);
-}
-.notify-card + .notify-card,
 .notify-legs li + li {
-  border-top: 1px solid var(--hair);
+  border-top: 1px solid var(--hair-2);
 }
-@media (min-width: 761px) and (max-width: 1279px) {
-  .notify-card {
-    grid-template-columns: minmax(252px, 1fr) minmax(0, 1fr) auto;
-    column-gap: 20px;
-  }
-  .notify-card > .status-tag {
-    grid-area: 1 / 3;
-  }
-  .notify-card > code {
-    grid-area: 2 / 1;
-  }
-  .notify-card-plan {
-    grid-area: 1 / 2;
-  }
-}
+
 @media (max-width: 760px) {
-  .notify-filters {
-    padding: 12px;
-  }
-  .notify-search {
-    width: 100%;
-  }
-  .notify-facts {
-    grid-template-columns: 90px minmax(0, 1fr);
-    gap: 12px;
-  }
-  .notify-card code {
-    font-size: var(--fs-sm);
-  }
-  .notify-summary code {
-    order: 1;
-    width: 100%;
+  .notify-fact-grid {
+    grid-template-columns: 1fr;
   }
 }

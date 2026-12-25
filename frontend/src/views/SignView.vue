@@ -264,11 +264,17 @@ onMounted(load)
 
   <el-drawer
     v-model="adoptOpen"
-    title="关联已有厂商签名"
+    class="sign-drawer"
     size="min(440px, 92vw)"
     :teleported="false"
     :close-on-click-modal="false"
   >
+    <template #header>
+      <div class="sign-drawer-head">
+        <div class="sign-drawer-title">关联已有厂商签名</div>
+        <code v-if="adoptingSign">平台 #{{ adoptingSign.id }} · 关联已有厂商签名并发起状态核验</code>
+      </div>
+    </template>
     <template v-if="adoptingSign">
       <el-alert
         :title="`请先在厂商后台核对：厂商签名 ID 必须对应规范签名【${adoptingSign.name}】`"
@@ -291,10 +297,15 @@ onMounted(load)
       </el-form>
     </template>
     <template #footer>
-      <el-button @click="adoptOpen = false">取消</el-button>
-      <el-button data-testid="sign-adopt-submit" type="primary" :loading="adopting" @click="adopt"
-        >确认关联并查询状态</el-button
-      >
+      <div class="sign-editor-foot">
+        <small>关联操作与操作人写入审计日志；服务端同步完成后可在列表中查看审核结果。</small>
+        <div>
+          <el-button @click="adoptOpen = false">取消</el-button>
+          <el-button data-testid="sign-adopt-submit" type="primary" :loading="adopting" @click="adopt"
+            >确认关联并查询状态</el-button
+          >
+        </div>
+      </div>
     </template>
   </el-drawer>
 

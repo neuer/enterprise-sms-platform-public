@@ -20,7 +20,8 @@
   align-items: end;
 }
 
-/* 黑名单/敏感词/用户与角色/系统参数/运维中心/回调任务/审计日志共享检索条选择器：ops-* 、callback-* 与 audit-* 均并入同一组，按页复制即缺陷。 */
+/* 黑名单/敏感词/用户与角色/系统参数/运维中心/回调任务/审计日志/通知追踪共享检索条选择器：按页复制即缺陷。 */
+.notify-filter-bar,
 .reply-filter-bar,
 .blacklist-filter-bar,
 .sensitive-filter-bar,
@@ -44,6 +45,7 @@
   border-radius: 12px;
 }
 
+.notify-fld,
 .reply-fld,
 .blacklist-fld,
 .sensitive-fld,
@@ -62,6 +64,7 @@
 }
 
 /* 筛选字段标签共享组：全站筛选条字段名同一弱化色、10.5px、不换行；新页面并入此组，按页复制即缺陷。 */
+.notify-fld > span,
 .reply-fld > span,
 .blacklist-fld > span,
 .sensitive-fld > span,
@@ -119,8 +122,8 @@
    变体：--pill 面板头切换（发送页 / 报表趋势指标）；--chips 批次状态分组。 */
 .filter-seg {
   display: flex;
-  overflow: hidden;
   height: 34px;
+  background: var(--sink);
   border: 1px solid var(--hair);
   border-radius: 7px;
 }
@@ -138,6 +141,26 @@
   background: var(--sink);
   border: 0;
   cursor: pointer;
+}
+
+.filter-seg:not(.filter-seg--pill, .filter-seg--chips) > button:first-child {
+  border-top-left-radius: 6px;
+  border-bottom-left-radius: 6px;
+}
+
+.filter-seg:not(.filter-seg--pill, .filter-seg--chips) > button:last-child {
+  border-top-right-radius: 6px;
+  border-bottom-right-radius: 6px;
+}
+
+.filter-seg button:focus-visible {
+  position: relative;
+  z-index: 1;
+}
+
+.filter-seg button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .filter-seg button.on {
@@ -191,6 +214,7 @@
   padding: 0 2px;
   margin: 0 0 10px;
   overflow: visible;
+  background: transparent;
   border: 0;
   border-radius: 0;
 }
@@ -245,6 +269,7 @@
   font-size: var(--fs-2xs);
 }
 
+.notify-filter-go,
 .reply-filter-go,
 .blacklist-filter-go,
 .sensitive-filter-go,
@@ -255,6 +280,7 @@
 .message-filter-go,
 .batch-filter-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
   margin-left: auto;
@@ -275,6 +301,7 @@
   color: var(--el-color-primary);
 }
 
+.notify-privacy,
 .reply-privacy,
 .blacklist-privacy,
 .sensitive-filter-note,
@@ -292,6 +319,7 @@
   font-size: var(--fs-xs);
 }
 
+.notify-privacy code,
 .reply-privacy code,
 .blacklist-privacy code,
 .sensitive-filter-note code,
@@ -305,8 +333,9 @@
   font: var(--fs-2xs) var(--mono);
 }
 
-.reply-phone-error {
-  color: var(--verm);
+.workspace .reply-phone-error,
+.workspace .notify-input-error {
+  color: var(--verm-text);
   font-size: var(--fs-xs);
 }
 
@@ -341,6 +370,7 @@
   font: var(--fs-sm) var(--mono);
 }
 
+.notify-results,
 .reply-results,
 .blacklist-results,
 .sensitive-results,
@@ -359,7 +389,7 @@
 .reply-table
   .el-table__header
   th:not(.el-table-fixed-column--left, .el-table-fixed-column--right, .el-table__fixed-right-patch) {
-  background: color-mix(in srgb, var(--paper) 78%, var(--verdi) 2%);
+  background: var(--panel-2);
 }
 
 .phone-mask,
@@ -515,6 +545,7 @@
     align-items: start;
   }
 
+  .notify-filter-bar,
   .reply-filter-bar,
   .blacklist-filter-bar,
   .sensitive-filter-bar,
@@ -522,10 +553,12 @@
   .config-filter-bar,
   .ops-filter-bar,
   .callback-filter-bar,
-  .audit-filter-bar {
+  .audit-filter-bar,
+  .apps-filter-bar {
     align-items: flex-start;
   }
 
+  .notify-order-input,
   .reply-filter-phone,
   .reply-filter-dates,
   .blacklist-keyword,
@@ -541,7 +574,8 @@
   .audit-action,
   .audit-object-type,
   .audit-object-id,
-  .audit-dates {
+  .audit-dates,
+  .apps-keyword {
     width: 100%;
   }
 
@@ -551,6 +585,7 @@
     --el-date-editor-datetimerange-width: 100%;
   }
 
+  .notify-filter-go,
   .reply-filter-go,
   .blacklist-filter-go,
   .sensitive-filter-go,
@@ -562,6 +597,7 @@
     margin-left: 0;
   }
 
+  .notify-filter-go .el-button,
   .reply-filter-go .el-button,
   .blacklist-filter-go .el-button,
   .sensitive-filter-go .el-button,
@@ -611,8 +647,8 @@
     width: 100%;
     margin: 12px 0;
     padding: 8px 10px;
-    background: color-mix(in srgb, var(--paper) 86%, var(--verdi) 2%);
-    border-radius: 4px;
+    background: var(--sink);
+    border-radius: 5px;
   }
 }
 
@@ -640,6 +676,7 @@
   font-family: var(--mono);
   font-size: var(--fs-hero);
   font-weight: 400;
+  font-variant-numeric: tabular-nums;
 }
 
 .callback-pulse.danger strong {
@@ -671,12 +708,18 @@
   font-size: var(--fs-2xs);
 }
 
+.callback-id {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
 .callback-table code,
 .retry-count,
 .http-code,
 .callback-table time {
   font-family: var(--mono);
   font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
 }
 
 .callback-table code {
@@ -691,6 +734,7 @@
 
 /* 移动端卡片列表共享骨架：桌面隐藏，760px 起卡片网格；视觉统一 surface-soft/line/6px 圆角。
    各页仅保留内容级差异（dl 事实栅格、footer 分隔线、字体细节），骨架按页复制即缺陷。 */
+.notify-mobile-list,
 .callback-mobile-list,
 .audit-mobile-list,
 .ops-mobile-list,
@@ -703,6 +747,7 @@
 }
 
 @media (max-width: 760px) {
+  .notify-mobile-list,
   .callback-mobile-list,
   .audit-mobile-list,
   .ops-mobile-list,
@@ -716,6 +761,7 @@
     padding: 12px;
   }
 
+  .notify-mobile-list article,
   .callback-mobile-list article,
   .audit-mobile-list article,
   .ops-mobile-list article,
@@ -733,6 +779,8 @@
     border-radius: 6px;
   }
 
+  .notify-mobile-list header,
+  .notify-mobile-list footer,
   .callback-mobile-list header,
   .callback-mobile-list footer,
   .audit-mobile-list header,
@@ -752,6 +800,7 @@
     justify-content: space-between;
   }
 
+  .notify-mobile-list p,
   .callback-mobile-list p,
   .audit-mobile-list p,
   .ops-mobile-list p,
@@ -847,6 +896,11 @@
   letter-spacing: 0.16em;
 }
 
+.page-heading .eyebrow {
+  color: var(--tx-3);
+  font-weight: 400;
+}
+
 .page-heading h1 {
   margin: 0;
   color: var(--tx-hi);
@@ -856,18 +910,7 @@
 }
 
 .page-heading p:not(.eyebrow) {
-  margin: 4px 0 0;
-  color: var(--tx-2);
-  font-size: var(--fs-base);
-}
-
-.reply-heading .eyebrow {
-  color: var(--tx-3);
-  font-weight: 400;
-}
-
-.reply-heading p:not(.eyebrow) {
-  margin-top: 1px;
+  margin: 1px 0 0;
   color: var(--tx-3);
   font-size: var(--fs-sm);
 }
@@ -933,23 +976,35 @@
 }
 
 @media (max-width: 760px) {
+  .notify-fld,
   .audit-fld,
   .ops-fld,
   .reply-fld,
   .message-fld,
   .user-fld,
   .config-fld,
-  .callback-fld {
+  .callback-fld,
+  .blacklist-fld,
+  .sensitive-fld,
+  .template-fld,
+  .sign-fld,
+  .apps-fld {
     flex: 1 1 100%;
     min-width: 0;
     max-width: 100%;
   }
 
+  .notify-fld > :is(.el-input, .el-select),
   .audit-fld > :is(.el-input, .el-select),
   .message-fld > :is(.el-input, .el-select),
   .user-fld > :is(.el-input, .el-select),
   .config-fld > :is(.el-input, .el-select),
-  .callback-fld > :is(.el-input, .el-select) {
+  .callback-fld > :is(.el-input, .el-select),
+  .blacklist-fld > :is(.el-input, .el-select),
+  .sensitive-fld > :is(.el-input, .el-select),
+  .template-fld > :is(.el-input, .el-select),
+  .sign-fld > :is(.el-input, .el-select),
+  .apps-fld > :is(.el-input, .el-select) {
     width: 100%;
   }
   .audit-dates.el-date-editor,
@@ -962,15 +1017,25 @@
   }
 }
 
-/* 查询栏关键字输入框各页同宽；各页窄屏改为整行宽度，见各页分片的媒体块。 */
+/* 查询栏关键字输入框各页同宽；各页窄屏改为整行宽度，见上方与各页分片的媒体块。 */
 .template-keyword,
 .sign-keyword,
 .blacklist-keyword,
 .user-keyword,
 .config-keyword,
 .ops-keyword,
-.callback-keyword {
+.callback-keyword,
+.audit-keyword,
+.apps-keyword {
   width: 220px;
+}
+
+.notify-order-input {
+  width: 288px;
+}
+
+.notify-order-input .el-input__inner {
+  font-family: var(--mono);
 }
 
 .muted {
@@ -979,24 +1044,41 @@
   font-size: var(--fs-2xs);
 }
 
+.batch-dirty,
+.notify-dirty {
+  color: var(--amber);
+  font: var(--fs-2xs) var(--mono);
+  white-space: nowrap;
+}
+
 .cell-sub-mono,
-.mono-id {
+.mono-id,
+.mono-num {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
 }
 
-.sign-table .el-table__row {
+.sign-table .el-table__row,
+.template-table .el-table__row,
+.apps-table .el-table__row,
+.callback-table .el-table__row,
+.audit-table .el-table__row,
+.notify-table .el-table__row,
+.batch-ledger .query-table .el-table__row,
+.ops-clickable-table .el-table__row {
   cursor: pointer;
 }
 
 @media (max-width: 760px) {
   .approval-rows,
+  .notify-mobile-list,
   .sign-mobile-list,
   .blacklist-mobile-list,
   .user-mobile-list {
     min-height: 120px;
   }
 
+  .notify-table,
   .sign-table,
   .blacklist-table {
     display: none;

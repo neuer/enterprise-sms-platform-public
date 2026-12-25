@@ -15,11 +15,15 @@ function listFiles(dir: string, ext: string): string[] {
 }
 
 const views = listFiles("src/views", ".vue").map((path) => ({ path, source: read(path) }))
+const allVueComponents = [
+  ...views,
+  ...listFiles("src/components", ".vue").map((path) => ({ path, source: read(path) })),
+]
 
 describe("跨页面一致性契约", () => {
   it("每张 el-table 都有两行空态：自带 #empty 插槽，或只在有数据/加载中时渲染", () => {
     const offenders: string[] = []
-    for (const { path, source } of views) {
+    for (const { path, source } of allVueComponents) {
       for (const match of source.matchAll(/<el-table\b([^>]*)>([\s\S]*?)<\/el-table>/g)) {
         const before = source.slice(Math.max(0, (match.index ?? 0) - 240), match.index)
         const gated = /v-if="[^"]*(?:\.length|loading)[^"]*"[^<]*>\s*$/.test(before) || /\sv-if="/.test(match[1])
@@ -27,6 +31,18 @@ describe("跨页面一致性契约", () => {
       }
     }
     expect(offenders).toEqual([])
+  })
+
+  it("所有工作区页面的 page-heading 均包含 eyebrow 眉题，且字号与弱化色由 shared.css 单点承载", () => {
+    const offenders: string[] = []
+    for (const { path, source } of views) {
+      const heading = /<(header|section|div)[^>]*class="[^"]*page-heading[^"]*"[\s\S]*?<\/\1>/.exec(source)
+      if (heading && !heading[0].includes('class="eyebrow"')) offenders.push(path)
+    }
+    expect(offenders).toEqual([])
+    const shared = read("src/styles/workspace/shared.css")
+    expect(shared).toMatch(/\.page-heading \.eyebrow\s*\{[^}]*color:\s*var\(--tx-3\)/s)
+    expect(shared).toMatch(/\.page-heading p:not\(\.eyebrow\)\s*\{[^}]*font-size:\s*var\(--fs-sm\)/s)
   })
 
   it("权限提示不直接展示角色代码，统一经 labels.ts 的 roleNames 输出中文角色名", () => {
@@ -55,11 +71,14 @@ describe("跨页面一致性契约", () => {
     )
     expect(workspace).not.toMatch(/-dates\s+\.el-range-(?:input|separator)\s*\{[^}]*font-size/)
     for (const path of [
+      "src/views/BatchView.vue",
+      "src/views/MessageView.vue",
+      "src/views/ReplyView.vue",
       "src/views/AuditView.vue",
       "src/views/ops/OpsUnmatchedTab.vue",
       "src/views/ops/OpsAlertsTab.vue",
     ]) {
-      expect(read(path)).toContain('format="YYYY-MM-DD HH:mm"')
+      expect(read(path), path).toContain('format="YYYY-MM-DD HH:mm"')
     }
   })
 
@@ -82,13 +101,31 @@ describe("跨页面一致性契约", () => {
   })
 
   it("el-table 加载态用 v-loading 指令，el-table 没有 loading prop", () => {
-    const offenders = views.filter(({ source }) => /<el-table\b[^>]*\s:loading=/.test(source))
+    const offenders = allVueComponents.filter(({ source }) => /<el-table\b[^>]*\s:loading=/.test(source))
     expect(offenders.map(({ path }) => path)).toEqual([])
   })
 
-  it("窄屏下状态列固定在右侧，不被横向滚动挤出视口", () => {
-    for (const path of ["src/views/BatchView.vue", "src/views/AppManagementView.vue"]) {
-      expect(readViewSource(path)).toMatch(/<el-table-column label="状态" width="\d+" fixed="right">/)
+  it("窄屏下状态列与操作列固定在右侧，不被横向滚动挤出视口", () => {
+    for (const path of [
+      "src/views/BatchView.vue",
+      "src/views/AppManagementView.vue",
+      "src/views/NotifyOrdersView.vue",
+    ]) {
+      expect(readViewSource(path), path).toMatch(/<el-table-column label="状态" width="\d+" fixed="right"/)
+    }
+    for (const path of [
+      "src/views/BatchView.vue",
+      "src/views/AppManagementView.vue",
+      "src/views/NotifyOrdersView.vue",
+      "src/views/CallbackView.vue",
+      "src/views/AuditView.vue",
+      "src/views/ops/OpsAlertsTab.vue",
+      "src/views/ops/OpsRawTab.vue",
+      "src/views/ops/OpsUncertainTab.vue",
+      "src/views/ops/OpsJobsTab.vue",
+      "src/views/ops/OpsOutboxTab.vue",
+    ]) {
+      expect(readViewSource(path), path).toMatch(/<el-table-column label="(?:操作|处置)"[^>]+\bfixed="right"/)
     }
   })
 
@@ -96,14 +133,37 @@ describe("跨页面一致性契约", () => {
     expect(readThemeCss()).toContain("--el-text-color-placeholder: var(--tx-3);")
   })
 
-  it("无可见标签的筛选控件带 aria-label，装饰性令牌格对读屏隐藏", () => {
+  it("无可见标签的筛选与弹窗控件带 aria-label，装饰性令牌格对读屏隐藏", () => {
     expect(read("src/views/ReportView.vue")).toContain('class="report-pill-select" aria-label="类别"')
     expect(read("src/views/SendView.vue")).toContain('aria-label="签名"')
     expect(read("src/views/CallbackView.vue")).toContain('aria-label="应用"')
     expect(read("src/views/AuditView.vue")).toContain('aria-label="动作"')
+    expect(read("src/views/AuditView.vue")).toContain('aria-label="稳定账号 ID"')
+    expect(read("src/views/AuditView.vue")).toContain('aria-label="关联 ID"')
+    expect(read("src/views/MessageView.vue")).toContain('aria-label="类别筛选"')
+    expect(read("src/views/MessageView.vue")).toContain('aria-label="状态筛选"')
+    expect(read("src/components/BatchDetailDrawer.vue")).toContain('aria-label="号码明细状态筛选"')
+    expect(read("src/components/ApprovalList.vue")).toContain('aria-label="快捷通过审批意见"')
+    expect(read("src/components/ApprovalList.vue")).toContain('aria-label="快捷驳回审批意见"')
+    expect(read("src/components/AdminStepUpDialog.vue")).toContain('aria-label="当前账号密码"')
+    expect(read("src/components/ExportPasswordDialog.vue")).toContain('aria-label="当前认证源密码"')
+    expect(read("src/components/ApiDemoDialog.vue")).toContain('id="demo-template-select"')
+    expect(read("src/components/AppEditorDrawer.vue")).toContain('aria-label="空白名单豁免到期时间"')
+    expect(read("src/views/config/ConfigAuthProviderPanel.vue")).toContain("目录组 DN")
+    expect(read("src/views/ops/OpsQueueTab.vue")).toContain('aria-label="强制恢复模式（绕过余额与暂停原因守卫）"')
     const config = read("src/views/ConfigView.vue")
     expect(config.match(/:aria-label="item\.key"/g)?.length).toBe(3)
     expect(read("src/components/ChannelMonitor.vue")).toContain('<div class="token-grid" aria-hidden="true">')
+  })
+
+  it("小字警示色特异性高于 contrast.css，且琥珀审批主按钮使用高对比 --on-amber 令牌", () => {
+    const theme = readThemeCss()
+    expect(theme.match(/--on-amber:/g)?.length).toBe(2)
+    const workspace = readWorkspaceCss()
+    expect(workspace).toContain(".workspace .reply-phone-error")
+    expect(workspace).toContain(".workspace .message-phone-error")
+    expect(workspace).toContain(".workspace .cell-deferred")
+    expect(workspace).toContain("--el-button-text-color: var(--on-amber)")
   })
 
   it("配置保存条的计数文字样式只作用于直接子 span，不染到主按钮内部文字", () => {

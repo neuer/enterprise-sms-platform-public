@@ -27,10 +27,13 @@ const emit = defineEmits<{
       :model-value="password"
       type="password"
       show-password
+      :maxlength="128"
+      aria-label="当前认证源密码"
       placeholder="当前密码"
       autocomplete="current-password"
       data-testid="export-password-input"
       @update:model-value="emit('update:password', $event)"
+      @keyup.enter="password ? emit('confirm') : undefined"
     />
     <template #footer>
       <el-button data-testid="export-password-cancel" @click="emit('cancel')">取消</el-button>

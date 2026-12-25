@@ -20,6 +20,7 @@ import { isSessionAbortError, onSessionClearing, useSessionActionGuard } from ".
 import { codePointLength } from "../lib/codePoints"
 import { useConfirmActions } from "../lib/confirm"
 import { errorText } from "../lib/error"
+import { formatNumber } from "../lib/format"
 import { BLACKLIST_SOURCE_LABELS } from "../lib/labels"
 import { PHONE_RE } from "../lib/phone"
 import { formatDateTime } from "../lib/time"
@@ -159,7 +160,7 @@ async function add(): Promise<void> {
     if (!isCurrent()) return
     const updatedTip = result.updated ? ` · 已存在并更新 ${result.updated} 个` : ""
     if (!editorGuard.isCurrent(token)) {
-      ElMessage.success(`新增 ${result.added} 个黑名单号码${updatedTip}，当前编辑未改动`)
+      ElMessage.success(`新增 ${result.added} 个黑名单号码${updatedTip}，当前编辑未改动 · 本次操作已记入审计`)
       await load()
       return
     }
@@ -344,10 +345,10 @@ onMounted(() => void load())
         />
       </el-form-item>
       <div v-if="entries.length" class="blacklist-parse" data-testid="blacklist-parse">
-        <span class="blacklist-chip blacklist-chip-ok">有效 {{ uniquePhones.length }}</span>
-        <span v-if="dupeCount" class="blacklist-chip">批内去重 {{ dupeCount }}</span>
+        <span class="blacklist-chip blacklist-chip-ok">有效 {{ formatNumber(uniquePhones.length) }}</span>
+        <span v-if="dupeCount" class="blacklist-chip">批内去重 {{ formatNumber(dupeCount) }}</span>
         <span v-if="invalidLines.length" class="blacklist-chip blacklist-chip-bad"
-          >格式错误 {{ invalidLines.length }}（第 {{ invalidLines.slice(0, 5).join("、") }} 行）</span
+          >格式错误 {{ formatNumber(invalidLines.length) }}（第 {{ invalidLines.slice(0, 5).join("、") }} 行）</span
         >
       </div>
       <p v-if="invalidHint" class="blacklist-parse-error">{{ invalidHint }}</p>

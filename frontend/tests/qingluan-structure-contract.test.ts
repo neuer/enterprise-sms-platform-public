@@ -62,11 +62,31 @@ describe("黑名单 / 敏感词 qingluan 结构契约（规范 §8/§8a）", () 
   })
 })
 
-describe("行点击开 Drawer 结构契约（el-table @row-click）", () => {
-  it("BatchView / AuditView / CallbackView 表格声明 @row-click", () => {
+describe("行点击开 Drawer 结构契约（el-table @row-click + 手型指针）", () => {
+  it("所有配备详情抽屉的数据表均声明 @row-click 并统一指针手型", () => {
     expect(source("src/views/BatchView.vue")).toMatch(/<el-table[^>]*@row-click="openBatch"/s)
     expect(source("src/views/AuditView.vue")).toMatch(/<el-table[^>]*@row-click="detail"/s)
     expect(source("src/views/CallbackView.vue")).toMatch(/<el-table[^>]*@row-click="openDetail"/s)
+    expect(source("src/views/NotifyOrdersView.vue")).toMatch(/<el-table[^>]*@row-click="open"/s)
+    expect(source("src/views/SignView.vue")).toMatch(/<el-table[^>]*@row-click="openDetail"/s)
+    expect(source("src/views/TemplateView.vue")).toMatch(/<el-table[^>]*@row-click="openDetail"/s)
+    expect(source("src/views/apps/AppListTable.vue")).toMatch(/<el-table[^>]*@row-click=/s)
+    expect(source("src/views/ops/OpsAlertsTab.vue")).toMatch(
+      /<el-table[^>]*ops-clickable-table[^>]*@row-click="openAlertDetail"/s,
+    )
+    const sharedCss = source("src/styles/workspace/shared.css")
+    for (const tableClass of [
+      ".sign-table",
+      ".template-table",
+      ".apps-table",
+      ".callback-table",
+      ".audit-table",
+      ".notify-table",
+      ".batch-ledger .query-table",
+      ".ops-clickable-table",
+    ]) {
+      expect(sharedCss).toContain(`${tableClass} .el-table__row`)
+    }
   })
 })
 

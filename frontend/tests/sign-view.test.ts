@@ -153,7 +153,7 @@ describe("签名管理", () => {
       vendor_sign_id: 112074,
       confirmed_name: "厦门钨业",
     })
-    expect(success).toHaveBeenCalledWith("关联已有厂商签名与审核状态查询已入队")
+    expect(success).toHaveBeenCalledWith("关联已有厂商签名与审核状态查询已入队 · 本次操作已记入审计")
     wrapper.unmount()
     vi.unstubAllGlobals()
   })

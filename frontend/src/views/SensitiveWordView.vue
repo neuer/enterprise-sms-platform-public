@@ -22,6 +22,7 @@ import { isSessionAbortError, onSessionClearing, useSessionActionGuard } from ".
 import { exceedsCodePoints } from "../lib/codePoints"
 import { useConfirmActions } from "../lib/confirm"
 import { errorText } from "../lib/error"
+import { formatNumber } from "../lib/format"
 import { formatDateTime } from "../lib/time"
 
 const { confirmAuditedAction, captureCurrent } = useConfirmActions()
@@ -154,7 +155,9 @@ async function setPolicy(next: string): Promise<void> {
     } else {
       policyRevision.value = saved.updated_at
     }
-    ElMessage.success(next === "block" ? "敏感词命中将阻断发送" : "敏感词命中仅审计记录")
+    ElMessage.success(
+      next === "block" ? "敏感词命中将阻断发送 · 本次操作已记入审计" : "敏感词命中仅审计记录 · 本次操作已记入审计",
+    )
   } catch (error) {
     policy.value = previous
     if (!isCurrent() || isSessionAbortError(error)) return
@@ -216,7 +219,7 @@ async function add(): Promise<void> {
     if (!isCurrent()) return
     const skippedTip = result.skipped ? ` · 已存在跳过 ${result.skipped} 个` : ""
     if (!editorGuard.isCurrent(token)) {
-      ElMessage.success(`已添加 ${result.added} 个敏感词${skippedTip}，当前编辑未改动`)
+      ElMessage.success(`已添加 ${result.added} 个敏感词${skippedTip}，当前编辑未改动 · 本次操作已记入审计`)
       await load()
       return
     }
@@ -307,7 +310,7 @@ onMounted(() => {
     </div>
   </section>
 
-  <LoadErrorAlert :message="policyError" @retry="loadPolicy" />
+  <LoadErrorAlert class="sensitive-alert" :message="policyError" @retry="loadPolicy" />
 
   <form class="sensitive-filter-bar" @submit.prevent="search">
     <label class="sensitive-fld">
@@ -386,10 +389,10 @@ onMounted(() => {
         />
       </el-form-item>
       <div v-if="entries.length" class="sensitive-parse" data-testid="sensitive-parse">
-        <span class="sensitive-chip sensitive-chip-ok">有效 {{ uniqueWords.length }}</span>
-        <span v-if="dupeCount" class="sensitive-chip">批内去重 {{ dupeCount }}</span>
+        <span class="sensitive-chip sensitive-chip-ok">有效 {{ formatNumber(uniqueWords.length) }}</span>
+        <span v-if="dupeCount" class="sensitive-chip">批内去重 {{ formatNumber(dupeCount) }}</span>
         <span v-if="oversizedLines.length" class="sensitive-chip sensitive-chip-bad"
-          >超长 {{ oversizedLines.length }}（第 {{ oversizedLines.slice(0, 5).join("、") }} 行）</span
+          >超长 {{ formatNumber(oversizedLines.length) }}（第 {{ oversizedLines.slice(0, 5).join("、") }} 行）</span
         >
       </div>
       <p v-if="oversizedHint" class="sensitive-parse-error">{{ oversizedHint }}</p>

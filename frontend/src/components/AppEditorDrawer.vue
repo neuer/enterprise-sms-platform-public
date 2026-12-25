@@ -323,15 +323,18 @@ onMounted(() => {
         <el-form-item label="豁免到期（空白名单 / 无限配额）">
           <el-input
             v-model="form.ip_allowlist_exempt_until"
+            aria-label="空白名单豁免到期时间"
             placeholder="空白名单豁免 ISO8601，如 2026-09-10T08:00:00+08:00"
           />
           <el-input
             v-model="form.unlimited_quota_exempt_until"
+            aria-label="无限配额豁免到期时间"
             placeholder="无限配额豁免 ISO8601"
             class="apps-form-stacked"
           />
           <el-input
             v-model="form.admission_exempt_note"
+            aria-label="豁免原因"
             maxlength="200"
             placeholder="豁免原因（生产必填）"
             class="apps-form-stacked"

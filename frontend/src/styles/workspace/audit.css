@@ -4,15 +4,14 @@
    更多筛选触发器与 batch-more 同组，按页复制即缺陷；
    本区只保留页头徽标、字段宽度、气泡内 mono 输入、账本单元格、移动端卡片与 before/after 差异格。 */
 .audit-lock {
-  padding: 10px 12px;
-  border: 1px solid var(--line);
+  padding: 5px 11px;
+  border: 1px solid var(--hair);
+  border-radius: 7px;
   background: var(--surface);
   color: var(--verdi-text);
-  font: var(--fs-2xs)/1 var(--mono);
-  letter-spacing: 0.08em;
-}
-.audit-keyword {
-  width: 220px;
+  font: var(--fs-xs) var(--mono);
+  letter-spacing: 0.06em;
+  white-space: nowrap;
 }
 /* 窄屏沿用 shared.css 840px 组的铺满规则。 */
 @media (min-width: 841px) {
@@ -26,30 +25,12 @@
 .audit-object-id {
   width: 200px;
 }
-.audit-more-trigger {
-  height: 32px;
-  padding: 0 12px;
-  color: var(--tx);
-  font: inherit;
-  font-size: var(--fs-md);
-  white-space: nowrap;
-  background: var(--sink);
-  border: 1px solid var(--hair);
-  border-radius: 7px;
-  cursor: pointer;
-}
 .audit-more .el-input__inner {
   font-family: var(--mono);
 }
 .audit-table code {
   color: var(--verdi-text);
   font: var(--fs-sm)/1.4 var(--mono);
-}
-.audit-empty-action {
-  display: grid;
-  justify-items: center;
-  gap: 12px;
-  padding: 32px 0;
 }
 .audit-correlation {
   display: flex;
@@ -62,7 +43,9 @@
 }
 .audit-diff {
   margin: 18px 0;
-  border: 1px solid var(--line);
+  overflow: hidden;
+  border: 1px solid var(--hair);
+  border-radius: 10px;
   background: var(--surface-soft);
 }
 .audit-diff-head,
@@ -116,7 +99,7 @@
   color: var(--amber);
 }
 .audit-diff-row.is-added .audit-diff-key em {
-  color: var(--verdi-l);
+  color: var(--verdi-text);
 }
 .audit-diff-row.is-removed .audit-diff-key em {
   color: var(--verm);
@@ -136,13 +119,9 @@
 }
 
 @media (max-width: 760px) {
-  .audit-heading {
-    align-items: stretch;
-  }
   .audit-lock {
     display: inline-block;
     align-self: flex-start;
-    margin-top: 10px;
   }
   .audit-table {
     display: none;

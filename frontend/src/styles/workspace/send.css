@@ -120,7 +120,7 @@
 .phone-stats .act button,
 .text-action {
   padding: 0;
-  color: var(--verdi-l);
+  color: var(--verdi-text);
   font-size: var(--fs-sm);
   background: none;
   border: 0;
@@ -251,7 +251,7 @@
 
 /* 签名虚线标记。 */
 .final-content .fx-sign {
-  color: var(--verdi-l);
+  color: var(--verdi-text);
   border-bottom: 1px dashed color-mix(in srgb, var(--verdi-l) 50%, transparent);
 }
 
@@ -317,6 +317,7 @@
 .removed b {
   color: var(--tx);
   font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .removed small {
@@ -521,7 +522,7 @@
   flex: none;
   margin-left: auto;
   padding: 2px 8px;
-  color: var(--verdi-l);
+  color: var(--verdi-text);
   font-size: var(--fs-xs);
   background: none;
   border: 1px solid var(--hair);
@@ -546,6 +547,7 @@
 .result-stats b {
   color: var(--tx);
   font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .result-acts {
@@ -574,10 +576,13 @@
 .send-submit.el-button--primary.approval {
   --el-button-bg-color: var(--amber);
   --el-button-border-color: var(--amber);
-  --el-button-hover-bg-color: color-mix(in srgb, var(--amber) 88%, var(--on-accent));
-  --el-button-hover-border-color: color-mix(in srgb, var(--amber) 88%, var(--on-accent));
+  --el-button-text-color: var(--on-amber);
+  --el-button-hover-bg-color: color-mix(in srgb, var(--amber) 88%, var(--tx-hi));
+  --el-button-hover-border-color: color-mix(in srgb, var(--amber) 88%, var(--tx-hi));
+  --el-button-hover-text-color: var(--on-amber);
   --el-button-active-bg-color: var(--amber);
   --el-button-active-border-color: var(--amber);
+  --el-button-active-text-color: var(--on-amber);
 }
 
 .send-submit.el-button--primary.is-disabled,
@@ -620,6 +625,7 @@
   color: var(--tx-hi);
   font-family: var(--mono);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 @media (max-width: 959px) {
@@ -646,19 +652,11 @@
     overflow-x: hidden;
   }
 
+  .tpl-params,
   .inline-fields {
     grid-template-columns: 1fr;
   }
 }
 .page-heading.send-heading {
   margin-bottom: 14px;
-}
-.send-heading .eyebrow {
-  color: var(--tx-3);
-  font-weight: 400;
-}
-.send-heading p:not(.eyebrow) {
-  margin-top: 1px;
-  color: var(--tx-3);
-  font-size: var(--fs-sm);
 }

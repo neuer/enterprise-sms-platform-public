@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted } from "vue"
+import { useRouter, type Router } from "vue-router"
 
 import EmptyState from "../components/EmptyState.vue"
 import ExportPasswordDialog from "../components/ExportPasswordDialog.vue"
@@ -86,6 +87,15 @@ const withoutResult = computed(() => {
   return Math.max(0, summary.total - summary.delivered - summary.failed - summary.unknown)
 })
 
+const router = useRouter() as Router | undefined
+
+function goBatches(event: MouseEvent): void {
+  if (!router || event.defaultPrevented || event.button !== 0) return
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  void router.push("/batches")
+}
+
 onMounted(() => void load())
 </script>
 
@@ -162,6 +172,7 @@ onMounted(() => void load())
       class="report-batch-link"
       data-testid="report-batch-status-link"
       href="/batches"
+      @click="goBatches"
       >查看批次状态</a
     >
   </p>
@@ -174,7 +185,14 @@ onMounted(() => void load())
       >
       <strong v-if="exportTask.row_count !== null">{{ formatNumber(exportTask.row_count) }} 行</strong>
       <span class="export-mode">{{ exportTask.decrypted ? "明文导出 · 已记审计" : "掩码导出 · 不含明文手机号" }}</span>
-      <small v-if="exportTask.expires_at">保留至 {{ exportTask.expires_at.slice(0, 10) }}</small>
+      <small v-if="exportTask.expires_at"
+        >保留至
+        {{
+          Number.isNaN(Date.parse(exportTask.expires_at))
+            ? exportTask.expires_at.slice(0, 10)
+            : shanghaiDateKey(new Date(exportTask.expires_at))
+        }}</small
+      >
       <el-button v-if="exportTask.download_url" link type="primary" class="export-download" @click="download"
         >下载 CSV ↓</el-button
       >
@@ -302,7 +320,7 @@ onMounted(() => void load())
                 >按{{ result.metric === "total" ? "消息数" : "受理计费估算" }} · Top 5 + 其他 · 完整筛选范围</small
               ></div
             >
-            <span>共 {{ result.dimension_total }} 个{{ dimLabel }}</span>
+            <span>共 {{ formatNumber(result.dimension_total) }} 个{{ dimLabel }}</span>
           </div>
         </template>
         <ul v-if="result.dim_summary.length" class="rank-list">
@@ -339,7 +357,7 @@ onMounted(() => void load())
             ><strong>明细 · 周期 × {{ dimLabel }}</strong
             ><small>点击列头排序</small></div
           >
-          <span>共 {{ result.total }} 行</span>
+          <span>共 {{ formatNumber(result.total) }} 行</span>
         </div>
       </template>
       <div v-loading="loading" class="report-detail-body">
@@ -366,22 +384,36 @@ onMounted(() => void load())
             :default-sort="{ prop: sortState.prop, order: sortState.order }"
             @sort-change="onSortChange"
           >
-            <el-table-column prop="period_start" label="周期" width="120" sortable="custom" />
+            <el-table-column prop="period_start" label="周期" width="120" sortable="custom"
+              ><template #default="{ row }"
+                ><span class="mono-num">{{ row.period_start }}</span></template
+              ></el-table-column
+            >
             <el-table-column prop="dim_label" :label="dimLabel" min-width="140" />
             <el-table-column prop="total" label="消息数" width="100" align="right" sortable="custom"
-              ><template #default="{ row }">{{ formatNumber(row.total) }}</template></el-table-column
+              ><template #default="{ row }"
+                ><span class="mono-num">{{ formatNumber(row.total) }}</span></template
+              ></el-table-column
             >
             <el-table-column prop="total_segments" label="受理计费估算" width="140" align="right" sortable="custom"
-              ><template #default="{ row }">{{ formatNumber(row.total_segments) }}</template></el-table-column
+              ><template #default="{ row }"
+                ><span class="mono-num">{{ formatNumber(row.total_segments) }}</span></template
+              ></el-table-column
             >
             <el-table-column prop="delivered" label="送达" width="90" align="right"
-              ><template #default="{ row }">{{ formatNumber(row.delivered) }}</template></el-table-column
+              ><template #default="{ row }"
+                ><span class="mono-num">{{ formatNumber(row.delivered) }}</span></template
+              ></el-table-column
             >
             <el-table-column prop="failed" label="失败" width="80" align="right"
-              ><template #default="{ row }">{{ formatNumber(row.failed) }}</template></el-table-column
+              ><template #default="{ row }"
+                ><span class="mono-num">{{ formatNumber(row.failed) }}</span></template
+              ></el-table-column
             >
             <el-table-column prop="unknown" label="未知 / 其他" width="110" align="right"
-              ><template #default="{ row }">{{ formatNumber(row.unknown) }}</template></el-table-column
+              ><template #default="{ row }"
+                ><span class="mono-num">{{ formatNumber(row.unknown) }}</span></template
+              ></el-table-column
             >
             <el-table-column prop="success_rate" label="成功率" width="110" align="right" sortable="custom"
               ><template #default="{ row }"
@@ -407,13 +439,16 @@ onMounted(() => void load())
                 ><strong>{{ item.dim_label }}</strong></header
               ><dl
                 ><div
-                  ><dt>消息数</dt><dd>{{ item.total }}</dd></div
+                  ><dt>消息数</dt><dd>{{ formatNumber(item.total) }}</dd></div
                 ><div
-                  ><dt>受理计费估算</dt><dd>{{ item.total_segments }}</dd></div
+                  ><dt>受理计费估算</dt><dd>{{ formatNumber(item.total_segments) }}</dd></div
                 ><div
                   ><dt>成功率</dt><dd>{{ formatRate(item.success_rate) }}</dd></div
                 ></dl
-              ><p>送达 {{ item.delivered }} · 失败 {{ item.failed }} · 未知 / 其他 {{ item.unknown }}</p></article
+              ><p class="mono-num"
+                >送达 {{ formatNumber(item.delivered) }} · 失败 {{ formatNumber(item.failed) }} · 未知 / 其他
+                {{ formatNumber(item.unknown) }}</p
+              ></article
             ></div
           >
         </template>

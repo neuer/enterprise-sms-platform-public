@@ -22,7 +22,8 @@ import {
 import { useConfirmActions } from "../../lib/confirm"
 import { isSessionAbortError, useSessionOriginGuard } from "../../composables/useSessionGenerationGuard"
 import { errorText } from "../../lib/error"
-import { DEFAULT_PAGE_SIZE } from "../../lib/labels"
+import { formatNumber } from "../../lib/format"
+import { DEFAULT_PAGE_SIZE, RAW_SOURCE_LABELS } from "../../lib/labels"
 import { formatDateTime } from "../../lib/time"
 import EmptyState from "../../components/EmptyState.vue"
 import LoadErrorAlert from "../../components/LoadErrorAlert.vue"
@@ -244,11 +245,18 @@ watch(
       </form>
       <section class="ops-results">
         <el-table :data="rawLogs" row-key="id" class="ops-table"
-          ><el-table-column prop="id" label="RAW" width="80" /><el-table-column
-            prop="source"
-            label="来源"
-            width="100" /><el-table-column label="记录 / customId" min-width="150"
-            ><template #default="{ row }">{{ row.item_count }} / {{ row.custom_id_count }}</template></el-table-column
+          ><el-table-column label="RAW" width="80"
+            ><template #default="{ row }"
+              ><span class="mono-num">{{ row.id }}</span></template
+            ></el-table-column
+          ><el-table-column label="来源" width="100"
+            ><template #default="{ row }">{{ RAW_SOURCE_LABELS[row.source] ?? row.source }}</template></el-table-column
+          ><el-table-column label="记录 / customId" min-width="150" align="right"
+            ><template #default="{ row }"
+              ><span class="mono-num"
+                >{{ formatNumber(row.item_count) }} / {{ formatNumber(row.custom_id_count) }}</span
+              ></template
+            ></el-table-column
           ><el-table-column label="状态" width="110"
             ><template #default="{ row }"
               ><el-tag :type="replayStatus(row).tag">{{ replayStatus(row).label }}</el-tag></template
@@ -260,8 +268,10 @@ watch(
               }}</el-tag></template
             ></el-table-column
           ><el-table-column prop="error" label="错误摘要" min-width="180" /><el-table-column label="时间" width="180"
-            ><template #default="{ row }">{{ formatDateTime(row.fetched_at) }}</template></el-table-column
-          ><el-table-column label="操作" width="130"
+            ><template #default="{ row }"
+              ><time class="mono-time">{{ formatDateTime(row.fetched_at) }}</time></template
+            ></el-table-column
+          ><el-table-column label="操作" width="130" fixed="right"
             ><template #default="{ row }"
               ><el-button
                 v-if="canReplay(row)"
@@ -286,10 +296,10 @@ watch(
         <div class="ops-mobile-list"
           ><article v-for="item in rawLogs" :key="item.id"
             ><header
-              ><strong>RAW-{{ item.id }} · {{ item.source }}</strong
+              ><strong class="mono-num">RAW-{{ item.id }} · {{ RAW_SOURCE_LABELS[item.source] ?? item.source }}</strong
               ><el-tag :type="replayStatus(item).tag">{{ replayStatus(item).label }}</el-tag></header
             ><p
-              >{{ item.item_count }} 项 · {{ item.custom_id_count }} customId ·
+              >{{ formatNumber(item.item_count) }} 项 · {{ formatNumber(item.custom_id_count) }} customId ·
               {{ captureMeta(item.capture_state).label }}</p
             ><small>{{ item.error || formatDateTime(item.fetched_at) }}</small
             ><el-button

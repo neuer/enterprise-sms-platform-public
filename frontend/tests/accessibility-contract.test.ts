@@ -11,6 +11,8 @@ const datePickerViews = [
   "SendView.vue",
   "ReplyView.vue",
   "MessageView.vue",
+  "ops/OpsAlertsTab.vue",
+  "ops/OpsUnmatchedTab.vue",
 ].map((name) => readFileSync(resolve(process.cwd(), "src/views", name), "utf8"))
 
 function channel(value: number): number {
@@ -48,11 +50,17 @@ describe("无障碍样式契约", () => {
     expect(css).toMatch(/\.category-strip \.market\s*\{\s*background:\s*var\(--amber\)/)
   })
 
-  it("辅助说明在页面、卡片和下沉背景上均满足普通文本对比度", () => {
+  it("深色与明亮两套主题下的辅助说明及琥珀审批主按钮均满足普通文本 AA 对比度", () => {
     expect(css).toContain("--tx-2: #8b978f")
     for (const background of ["#101814", "#18231e", "#141d19", "#0c1512"]) {
       expect(contrast("#8b978f", background)).toBeGreaterThanOrEqual(4.5)
     }
+    for (const background of ["#ffffff", "#eef2ee"]) {
+      expect(contrast("#54625a", background)).toBeGreaterThanOrEqual(4.5)
+      expect(contrast("#5d6b62", background)).toBeGreaterThanOrEqual(4.5)
+    }
+    expect(contrast("#101814", "#d8a35c")).toBeGreaterThanOrEqual(4.5)
+    expect(contrast("#f2faf6", "#8a5f16")).toBeGreaterThanOrEqual(4.5)
   })
 
   it("深色控制台的小号正文与文字操作不直接使用低对比度填充色", () => {
@@ -123,9 +131,10 @@ describe("无障碍样式契约", () => {
   it("审批列表为单一标记，断点只折叠布局不切换 DOM", () => {
     const view = readFileSync(resolve(process.cwd(), "src/views/ApprovalView.vue"), "utf8")
     const list = readFileSync(resolve(process.cwd(), "src/components/ApprovalList.vue"), "utf8")
+    const approvalCss = readFileSync(resolve(process.cwd(), "src/styles/workspace/approval.css"), "utf8")
     expect(view).not.toContain("approval-mobile-list")
     expect(list).not.toContain("approval-mobile-list")
-    expect(css).toMatch(/@media \(max-width: 959px\)[\s\S]*\.approval-table thead\s*\{[^}]*display:\s*none/s)
+    expect(approvalCss).toMatch(/@media \(max-width: 959px\)[\s\S]*?\.approval-table thead\s*\{[^}]*display:\s*none/s)
   })
 
   it("窄屏长文本、浮层和分页不会撑破视口", () => {
@@ -158,7 +167,7 @@ describe("无障碍样式契约", () => {
     const views = datePickerViews.join("\n")
     const regular = views.match(/<el-date-picker\b[\s\S]*?\/>/g) ?? []
     const scheduling = views.match(/<ScheduleDateTimePicker\b[\s\S]*?\/>/g) ?? []
-    expect(regular.length + scheduling.length).toBe(7)
+    expect(regular.length + scheduling.length).toBe(9)
     expect(scheduling).toHaveLength(2)
     for (const picker of regular) expect(picker).toContain('popper-class="qingluan-date-popper"')
     for (const picker of scheduling) expect(picker).toMatch(/\blabel="[^"]+上海时间[^"]*"/)

@@ -27,6 +27,7 @@
 .mono-value,
 .revealed-phone {
   font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .query-pagination {
@@ -93,7 +94,7 @@
   margin-bottom: 12px;
   background: var(--panel);
   border: 1px solid var(--hair);
-  border-radius: 10px;
+  border-radius: 12px;
 }
 .batch-fld {
   display: flex;
@@ -110,11 +111,6 @@
 .batch-filter-dates {
   flex: 0 1 auto;
   min-width: 218px;
-}
-.batch-dirty {
-  color: var(--amber);
-  font: var(--fs-2xs) var(--mono);
-  white-space: nowrap;
 }
 
 .batch-error {
@@ -144,12 +140,12 @@
   border-color: color-mix(in srgb, var(--amber) 40%, transparent);
 }
 .cell-flag--test {
-  color: var(--slate);
+  color: var(--slate-text);
   border-color: var(--slate);
   border-style: dashed;
 }
 .cell-flag--resend {
-  color: var(--verdi-l);
+  color: var(--verdi-text);
   cursor: pointer;
 }
 .cell-flag--resend:hover {
@@ -187,7 +183,7 @@
   color: var(--tx-3);
   font-size: var(--fs-xs);
 }
-.cell-deferred {
+.workspace .cell-deferred {
   display: block;
   margin-top: 2px;
   color: var(--amber);
@@ -198,7 +194,7 @@
   padding: 2px 8px 8px;
   background: var(--panel);
   border: 1px solid var(--hair);
-  border-radius: 10px;
+  border-radius: 12px;
 }
 /* 密度：单元格纵向 12→7、横向 12→10，批次号强制单行不折行 */
 .batch-ledger .el-table .el-table__cell {
@@ -233,6 +229,7 @@
   margin-top: 3px;
   overflow: hidden;
   background: var(--sink);
+  border: 1px solid var(--hair-2);
   border-radius: 3px;
 }
 .compose i {
@@ -272,6 +269,7 @@
   gap: 8px;
   color: var(--tx-3);
   font: var(--fs-xs) var(--mono);
+  font-variant-numeric: tabular-nums;
 }
 .compose-nums b {
   color: var(--tx);
@@ -331,6 +329,9 @@
   gap: 8px;
   align-items: center;
   margin-bottom: 14px;
+}
+.batch-actions .el-button + .el-button {
+  margin-left: 0;
 }
 .batch-actions-why {
   flex-basis: 100%;
@@ -436,7 +437,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--verdi-l);
+  color: var(--verdi-text);
   font: var(--fs-sm) var(--mono);
   cursor: pointer;
 }
@@ -458,8 +459,8 @@
   letter-spacing: 0.06em;
 }
 
-.message-phone-error {
-  color: var(--verm);
+.workspace .message-phone-error {
+  color: var(--verm-text);
   font-size: var(--fs-xs);
 }
 
@@ -832,22 +833,4 @@
     min-width: 0;
     max-width: 100%;
   }
-}
-.batch-heading .eyebrow {
-  color: var(--tx-3);
-  font-weight: 400;
-}
-.message-heading .eyebrow {
-  color: var(--tx-3);
-  font-weight: 400;
-}
-.batch-heading p:not(.eyebrow) {
-  margin-top: 1px;
-  color: var(--tx-3);
-  font-size: var(--fs-sm);
-}
-.message-heading p:not(.eyebrow) {
-  margin-top: 1px;
-  color: var(--tx-3);
-  font-size: var(--fs-sm);
 }

@@ -10,6 +10,7 @@ import {
   quotaPercent as quotaPercentOf,
   quotaTone as quotaToneOf,
 } from "../../lib/appDisplay"
+import { vRowActivate } from "../../lib/directives"
 import { formatNumber } from "../../lib/format"
 import { roleNames } from "../../lib/labels"
 
@@ -63,6 +64,7 @@ function quotaTone(app: ManagedApp): "" | "warn" | "over" {
       :data="filtered"
       row-key="id"
       :row-class-name="rowClassName"
+      @row-click="(row: ManagedApp) => emit('detail', row)"
     >
       <el-table-column label="应用" min-width="200">
         <template #default="{ row }">
@@ -94,7 +96,7 @@ function quotaTone(app: ManagedApp): "" | "warn" | "over" {
           <span v-else class="apps-cell-none">—</span>
         </template>
       </el-table-column>
-      <el-table-column label="限流/分" width="90">
+      <el-table-column label="限流/分" width="90" align="right">
         <template #default="{ row }">
           <span class="apps-mono">{{ formatNumber(row.rate_limit_per_min) }}</span>
         </template>
@@ -133,7 +135,13 @@ function quotaTone(app: ManagedApp): "" | "warn" | "over" {
       </el-table-column>
       <el-table-column label="操作" width="80" fixed="right">
         <template #default="{ row }">
-          <el-button :data-testid="`app-detail-${row.id}`" link type="primary" @click="emit('detail', row)"
+          <el-button
+            v-row-activate="() => emit('detail', row)"
+            :data-testid="`app-detail-${row.id}`"
+            :aria-label="`查看应用 ${row.name} 的详情`"
+            link
+            type="primary"
+            @click.stop="emit('detail', row)"
             >详情</el-button
           >
         </template>
