@@ -21,13 +21,13 @@ from app.notify.results import aggregate
 from app.tasks import notify_maintenance as maintenance
 from tests.integration.auth_flow_fixtures import SECURITY_SESSION_POSTGRES_MARK
 from tests.integration.auth_flow_fixtures import flow_owner as flow_owner
+from tests.integration.notify_callback_fixtures import Case
+from tests.integration.notify_callback_fixtures import case as case
+from tests.integration.notify_delivery_fixtures import Run
+from tests.integration.notify_delivery_fixtures import run as run
+from tests.integration.notify_fixtures import channel_keys as channel_keys
 from tests.integration.notify_fixtures import lab as lab
 from tests.integration.notify_sms_fixtures import sms_lab
-from tests.integration.test_notify_callback_postgres import Case
-from tests.integration.test_notify_callback_postgres import case as case
-from tests.integration.test_notify_delivery_postgres import Run
-from tests.integration.test_notify_delivery_postgres import run as run
-from tests.integration.test_notify_orders_postgres import channel_keys as channel_keys
 
 pytestmark = [SECURITY_SESSION_POSTGRES_MARK, pytest.mark.asyncio]
 

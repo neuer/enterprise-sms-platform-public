@@ -18,14 +18,15 @@ from app.services.notify import coordinator, review
 from app.services.notify.contracts import NotifySend
 from tests.integration.auth_flow_fixtures import SECURITY_SESSION_POSTGRES_MARK
 from tests.integration.auth_flow_fixtures import flow_owner as flow_owner
+from tests.integration.notify_delivery_fixtures import Run
+from tests.integration.notify_delivery_fixtures import run as run
+from tests.integration.notify_fixtures import channel_keys as channel_keys
 from tests.integration.notify_fixtures import lab as lab
+from tests.integration.notify_fixtures import refresh_leases
+from tests.integration.notify_review_fixtures import act, quota, work
 from tests.integration.notify_sms_fixtures import sms_lab
-from tests.integration.test_notify_delivery_postgres import Run
-from tests.integration.test_notify_delivery_postgres import run as run
-from tests.integration.test_notify_orders_postgres import channel_keys as channel_keys
-from tests.integration.test_notify_orders_postgres import refresh_leases
-from tests.integration.test_notify_review_postgres import act, quota, work
-from tests.test_notify_fallback import configure, mixed
+from tests.support.notify_channel import configure_fallback
+from tests.support.notify_request import mixed
 
 pytestmark = [SECURITY_SESSION_POSTGRES_MARK, pytest.mark.asyncio]
 
@@ -48,7 +49,7 @@ async def arrange(run, monkeypatch, free=1):
     with audit_principal_scope(), correlation_scope():
         with pytest.raises(ApiError):
             await fx.send(body)
-        configure(sample.settings, sample.aid)
+        configure_fallback(sample.settings, sample.aid)
         receipt = await fx.send(body)
         assert await fx.send(body) == receipt
     assert [leg.status for leg in receipt.legs] == [
@@ -64,7 +65,7 @@ async def arrange(run, monkeypatch, free=1):
         cfg.notify_flags["paid_fallback"] = False
         with pytest.raises(ApiError):
             await act(sample, draft, user)
-        configure(cfg, sample.aid)
+        configure_fallback(cfg, sample.aid)
         before = await quota(sample)
         # run 夹具已为主通道创建了另一笔独立工作。
         baseline = await work(sample)

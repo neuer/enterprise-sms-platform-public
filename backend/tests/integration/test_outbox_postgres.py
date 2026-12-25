@@ -13,7 +13,6 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.core.auth.accounts import SecurityPrincipal
 from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
 from app.core.runtime_resources import close_runtime_resources
@@ -25,6 +24,7 @@ from app.services.outbox import (
     OutboxLeaseLost,
 )
 from app.services.outbox_repository import SqlOutboxRepository, enqueue_outbox
+from tests.integration.audit_fixtures import insert_admin_on_conn
 from tests.integration.outbox_isolation import isolated_outbox
 
 pytestmark = pytest.mark.skipif(
@@ -273,48 +273,8 @@ async def test_outbox_concurrency_fencing_recovery_and_privileges(
                 )
 
         async with engine.begin() as connection:
-            provider_id = int(
-                (
-                    await connection.execute(
-                        text("SELECT id FROM auth_provider WHERE code='local'")
-                    )
-                ).scalar_one()
-            )
-            account_id = int(
-                (
-                    await connection.execute(
-                        text(
-                            """
-                            INSERT INTO user_account(display_name,dept,role)
-                            VALUES(:login,'平台部','admin') RETURNING id
-                            """
-                        ),
-                        {"login": login_name},
-                    )
-                ).scalar_one()
-            )
-            identity_id = int(
-                (
-                    await connection.execute(
-                        text(
-                            """
-                            INSERT INTO auth_identity(
-                              account_id,provider_id,login_name,
-                              normalized_login_name,external_subject
-                            ) VALUES(
-                              :account_id,:provider_id,:login,:login,:subject
-                            ) RETURNING id
-                            """
-                        ),
-                        {
-                            "account_id": account_id,
-                            "provider_id": provider_id,
-                            "login": login_name,
-                            "subject": f"local:{login_name}",
-                        },
-                    )
-                ).scalar_one()
-            )
+            principal = await insert_admin_on_conn(connection, login_name)
+            account_id, identity_id = principal.account_id, principal.identity_id
             retry_event_id = await enqueue_outbox(
                 connection,
                 OutboxEventSpec(
@@ -337,13 +297,6 @@ async def test_outbox_concurrency_fencing_recovery_and_privileges(
                 {"event_id": retry_event_id},
             )
 
-        principal = SecurityPrincipal(
-            account_id,
-            identity_id,
-            login_name,
-            "平台部",
-            "admin",
-        )
         with audit_principal_scope(principal), correlation_scope(uuid4()):
             assert await repository.retry_dead(retry_event_id, principal=principal)
         async with engine.connect() as connection:
@@ -548,48 +501,8 @@ async def test_retry_dead_audit_accepts_phone_shaped_aggregate_ids() -> None:
     try:
         await cleanup()
         async with engine.begin() as connection:
-            provider_id = int(
-                (
-                    await connection.execute(
-                        text("SELECT id FROM auth_provider WHERE code='local'")
-                    )
-                ).scalar_one()
-            )
-            account_id = int(
-                (
-                    await connection.execute(
-                        text(
-                            """
-                            INSERT INTO user_account(display_name,dept,role)
-                            VALUES(:login,'平台部','admin') RETURNING id
-                            """
-                        ),
-                        {"login": login_name},
-                    )
-                ).scalar_one()
-            )
-            identity_id = int(
-                (
-                    await connection.execute(
-                        text(
-                            """
-                            INSERT INTO auth_identity(
-                              account_id,provider_id,login_name,
-                              normalized_login_name,external_subject
-                            ) VALUES(
-                              :account_id,:provider_id,:login,:login,:subject
-                            ) RETURNING id
-                            """
-                        ),
-                        {
-                            "account_id": account_id,
-                            "provider_id": provider_id,
-                            "login": login_name,
-                            "subject": f"local:{login_name}",
-                        },
-                    )
-                ).scalar_one()
-            )
+            principal = await insert_admin_on_conn(connection, login_name)
+            account_id, identity_id = principal.account_id, principal.identity_id
             event_ids = [await enqueue_outbox(connection, spec) for spec in specs]
             # 同一事务内直接置 dead，避免同库其它用例的全局领取看到这些事件。
             await connection.execute(
@@ -602,7 +515,6 @@ async def test_retry_dead_audit_accepts_phone_shaped_aggregate_ids() -> None:
                 {"event_ids": event_ids},
             )
 
-        principal = SecurityPrincipal(account_id, identity_id, login_name, "平台部", "admin")
         with audit_principal_scope(principal), correlation_scope(uuid4()):
             for event_id in event_ids:
                 assert await repository.retry_dead(event_id, principal=principal)

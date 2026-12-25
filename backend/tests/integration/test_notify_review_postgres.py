@@ -13,7 +13,6 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.audit import AuditEvent
-from app.core.auth.jwt import JwtClaims
 from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
 from app.core.errors import ApiError
@@ -21,35 +20,21 @@ from app.core.runtime_resources import close_runtime_resources
 from app.notify.release import disabled_flags
 from app.services.notify import coordinator, orders, review
 from app.services.notify.contracts import NotifySend
-from app.services.notify.review import NotifyDecision, NotifyReviewItem
+from app.services.notify.review import NotifyReviewItem
 from tests.integration.auth_flow_fixtures import SECURITY_SESSION_POSTGRES_MARK
 from tests.integration.auth_flow_fixtures import flow_owner as flow_owner
-from tests.integration.notify_fixtures import Lab
+from tests.integration.notify_fixtures import Lab, refresh_leases
+from tests.integration.notify_fixtures import channel_keys as channel_keys
 from tests.integration.notify_fixtures import lab as lab
+from tests.integration.notify_review_fixtures import act, policy, quota, work
 from tests.integration.notify_sms_fixtures import sms_lab
-from tests.integration.test_notify_orders_postgres import channel_keys as channel_keys
-from tests.integration.test_notify_orders_postgres import payload, refresh_leases
+from tests.support.notify_request import payload
 
 pytestmark = [
     SECURITY_SESSION_POSTGRES_MARK,
     pytest.mark.asyncio,
     pytest.mark.usefixtures("channel_keys"),
 ]
-
-
-async def policy(lab: Lab) -> None:
-    await lab.write("policy.advance", **lab.proposal(version=2, owner_generation=1, free_limit=0))
-    lab.settings.notify_flags = {
-        **disabled_flags(),
-        "rest_v2": True,
-        "approval": True,
-        "channel": True,
-        "publisher": True,
-    }
-    lab.settings.is_production = False
-    lab.settings.notify_approved_flags = frozenset(
-        k for k, v in lab.settings.notify_flags.items() if v
-    )
 
 
 async def draft(lab: Lab, ttl: float = 1800) -> NotifyReviewItem:
@@ -66,58 +51,6 @@ async def draft(lab: Lab, ttl: float = 1800) -> NotifyReviewItem:
         )
         assert await orders.send(subject, body, settings=lab.settings) == receipt
         return (await review.list_orders(lab.people[2], number=receipt.order_no)).items[0]
-
-
-async def act(
-    lab: Lab,
-    item: NotifyReviewItem,
-    user: JwtClaims,
-    action: Literal["approve", "reject", "cancel"] = "approve",
-) -> NotifyReviewItem:
-    assert item.generation is not None
-    with audit_principal_scope(), correlation_scope():
-        return await review.decide(
-            user,
-            item.order_no,
-            NotifyDecision(
-                action=action,
-                expected_generation=item.generation,
-                expected_plan_digest=item.plan_digest,
-            ),
-            lab.settings,
-        )
-
-
-async def quota(lab: Lab) -> list[tuple[int, int, int, int]]:
-    async with lab.db.connect() as db:
-        return [
-            tuple(r)
-            for r in (
-                await db.execute(
-                    text("""SELECT active_pending,active_bytes,
-            active_recipient_cost,window_created FROM notify_draft_quota
-            WHERE scope_kind='global' OR scope_kind='app' AND
-               scope_id=lpad(CAST(:aid as text),20,'0')
-            OR scope_kind='principal' AND scope_id=:pid ORDER BY scope_kind"""),
-                    {"aid": str(lab.aid), "pid": lab.pid},
-                )
-            ).all()
-        ]
-
-
-async def work(lab: Lab) -> tuple[int, int]:
-    async with lab.db.connect() as db:
-        r = (
-            await db.execute(
-                text("""SELECT
-           (SELECT count(*) FROM notify_order o JOIN notify_leg l USING(order_id)
-               JOIN notify_outbox w ON w.resource_id=l.leg_id WHERE o.app_id=:a),
-           (SELECT count(*) FROM notify_order o JOIN audit_log h ON h.object_id=o.order_no
-               WHERE o.app_id=:a AND h.action='notify.decide')"""),
-                {"a": lab.aid},
-            )
-        ).one()
-        return r[0], r[1]
 
 
 async def test_decision_race_and_authority(lab: Lab) -> None:

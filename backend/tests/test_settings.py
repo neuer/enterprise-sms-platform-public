@@ -33,51 +33,43 @@ def test_secret_reader_rejects_missing_or_empty_file(tmp_path: Path) -> None:
         module.read_secret_file(empty_file)
 
 
-def test_production_rejects_auth_mock() -> None:
+def _production_settings(tmp_path: Path) -> dict[str, object]:
+    """合法的离线生产配置。所有运行开关均通过构造参数指定。"""
+    ca_file = tmp_path / "ca.pem"
+    ca_file.write_text("test-ca", encoding="utf-8")
+    return {
+        "_env_file": None,
+        "environment": "production",
+        "trusted_hosts": "testserver,sms.example.test",
+        "debug": False,
+        "auth_mock": False,
+        "vendor_mock": False,
+        "channel_mock": False,
+        "redis_ha_mode": "managed",
+        "redis_broker_host": "broker.redis.internal",
+        "redis_auth_host": "auth.redis.internal",
+        "redis_control_host": "control.redis.internal",
+        "ldap_ca_certs_file": ca_file,
+        "vendor_base_url": "https://vendor.example.test",
+    }
+
+
+@pytest.mark.parametrize("flag", ["debug", "auth_mock", "vendor_mock", "channel_mock"])
+def test_production_rejects_each_unsafe_flag(tmp_path: Path, flag: str) -> None:
     module = load_settings_module()
+    valid = _production_settings(tmp_path)
+    assert module.Settings(**valid).is_production
 
-    with pytest.raises(ValueError, match="AUTH_MOCK"):
-        module.Settings(
-            _env_file=None,
-            environment="production",
-            trusted_hosts="testserver,sms.example.test",
-            debug=False,
-            auth_mock=True,
-        )
+    with pytest.raises(ValueError, match=f"{flag.upper()}=0"):
+        module.Settings(**{**valid, flag: True})
 
 
-def test_environment_is_required_and_modes_reject_unsafe_combinations(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_environment_is_required(monkeypatch: pytest.MonkeyPatch) -> None:
     module = load_settings_module()
-
     monkeypatch.delenv("ENVIRONMENT", raising=False)
     with pytest.raises(ValueError, match="environment"):
         module.Settings(
-            _env_file=None,
-            debug=True,
-            auth_mock=True,
-            vendor_mock=True,
-        )
-    with pytest.raises(ValueError, match="production"):
-        module.Settings(
-            _env_file=None,
-            environment="production",
-            trusted_hosts="testserver,sms.example.test",
-            debug=True,
-            auth_mock=False,
-            vendor_mock=False,
-            channel_mock=False,
-        )
-    with pytest.raises(ValueError, match="VENDOR_MOCK"):
-        module.Settings(
-            _env_file=None,
-            environment="test",
-            debug=True,
-            auth_mock=True,
-            vendor_mock=False,
-            channel_mock=False,
-            vendor_base_url="https://vendor.example.invalid",
+            _env_file=None, debug=True, auth_mock=True, vendor_mock=True, channel_mock=True
         )
 
 
@@ -207,39 +199,10 @@ def test_readiness_budgets_are_bounded(
 
 def test_production_vendor_endpoint_requires_https(tmp_path: Path) -> None:
     module = load_settings_module()
-    ca_file = tmp_path / "ca.pem"
-    ca_file.write_text("test-ca", encoding="utf-8")
-
+    valid = _production_settings(tmp_path)
+    assert module.Settings(**valid).vendor_base_url == "https://vendor.example.test"
     with pytest.raises(ValueError, match="VENDOR_BASE_URL"):
-        module.Settings(
-            _env_file=None,
-            environment="production",
-            trusted_hosts="testserver,sms.example.test",
-            debug=False,
-            auth_mock=False,
-            vendor_mock=False,
-            channel_mock=False,
-            redis_ha_mode="managed",
-            ldap_ca_certs_file=ca_file,
-            vendor_base_url="http://vendor.example.test",
-        )
-
-    settings = module.Settings(
-        _env_file=None,
-        environment="production",
-        trusted_hosts="testserver,sms.example.test",
-        debug=False,
-        auth_mock=False,
-        vendor_mock=False,
-        channel_mock=False,
-        redis_ha_mode="managed",
-        redis_broker_host="broker.redis.internal",
-        redis_auth_host="auth.redis.internal",
-        redis_control_host="control.redis.internal",
-        ldap_ca_certs_file=ca_file,
-        vendor_base_url="https://vendor.example.test",
-    )
-    assert settings.vendor_base_url == "https://vendor.example.test"
+        module.Settings(**{**valid, "vendor_base_url": "http://vendor.example.test"})
 
 
 @pytest.mark.parametrize(
@@ -255,50 +218,29 @@ def test_vendor_endpoint_rejects_non_origin_components(
     vendor_base_url: str,
 ) -> None:
     module = load_settings_module()
-    ca_file = tmp_path / "ca.pem"
-    ca_file.write_text("test-ca", encoding="utf-8")
-
-    with pytest.raises(ValueError, match="HTTP\\(S\\) origin"):
-        module.Settings(
-            _env_file=None,
-            environment="production",
-            trusted_hosts="testserver,sms.example.test",
-            debug=False,
-            auth_mock=False,
-            vendor_mock=False,
-            channel_mock=False,
-            redis_ha_mode="managed",
-            ldap_ca_certs_file=ca_file,
-            vendor_base_url=vendor_base_url,
-        )
+    valid = _production_settings(tmp_path)
+    with pytest.raises(ValueError, match=r"HTTP\(S\) origin"):
+        module.Settings(**{**valid, "vendor_base_url": vendor_base_url})
 
 
 @pytest.mark.parametrize("environment", ["development", "test"])
-def test_non_production_requires_vendor_mock(environment: str) -> None:
-    """真实联调已下线：非生产环境只能使用 Mock 厂商，真实厂商只在生产配置下可用。"""
+@pytest.mark.parametrize("flag", ["debug", "auth_mock", "vendor_mock", "channel_mock"])
+def test_non_production_requires_each_mock_and_debug_flag(environment: str, flag: str) -> None:
     module = load_settings_module()
+    valid = {
+        "_env_file": None,
+        "environment": environment,
+        "debug": True,
+        "auth_mock": True,
+        "vendor_mock": True,
+        "channel_mock": True,
+        "vendor_base_url": "http://vendor-mock:9028",
+    }
+    settings = module.Settings(**valid)
+    assert getattr(settings, flag) is True
 
-    with pytest.raises(ValueError, match="requires VENDOR_MOCK=1"):
-        module.Settings(
-            _env_file=None,
-            environment=environment,
-            debug=True,
-            auth_mock=True,
-            vendor_mock=False,
-            channel_mock=False,
-            vendor_base_url="https://vendor.example.invalid",
-        )
-
-    settings = module.Settings(
-        _env_file=None,
-        environment=environment,
-        debug=True,
-        auth_mock=True,
-        vendor_mock=True,
-        vendor_base_url="http://vendor-mock:9028",
-    )
-    assert settings.vendor_mock is True
-    assert not hasattr(settings, "vendor_live_test")
+    with pytest.raises(ValueError, match=f"{flag.upper()}=1"):
+        module.Settings(**{**valid, flag: False})
 
 
 def test_retired_live_test_origin_is_still_accepted_from_existing_env_files() -> None:

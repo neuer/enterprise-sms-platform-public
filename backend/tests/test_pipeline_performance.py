@@ -16,7 +16,7 @@ from app.services.idempotency import (
     IdempotencyScope,
 )
 from app.services.pipeline import ApiAppContext, PipelineConfig, SendPipeline, SendRequest
-from tests.test_send_pipeline import (
+from tests.support.send_pipeline import (
     FakeIdempotency,
     FakePublisher,
     FakeStore,

@@ -28,8 +28,7 @@ from app.core.auth.session_policy_sync import (
     policy_snapshot_propagation_deadline_s,
     reset_auth_session_policy_runtime,
 )
-from tests.test_auth import TAB_ID, FakeKeyValue
-from tests.test_auth_ad_deadline import SECRET, ad_claims
+from tests.support.auth_session import SECRET, TAB_ID, SessionStore, ad_claims
 
 NOW = datetime(2026, 9, 6, 12, 0, tzinfo=UTC)
 
@@ -46,7 +45,7 @@ async def test_cancelled_waiter_preserves_owned_single_flight() -> None:
         await release.wait()
         return _policy()
 
-    reconciler = AuthSessionPolicyReconciler(store=FakeKeyValue(), postgres_loader=loader)
+    reconciler = AuthSessionPolicyReconciler(store=SessionStore(), postgres_loader=loader)
     first = asyncio.create_task(reconciler.reconcile())
     await entered.wait()
     owned = reconciler._inflight
@@ -76,7 +75,7 @@ async def test_stop_waits_for_all_owned_probes_and_fences_late_publication(perio
             await cleaned.wait()
         return _policy()
 
-    reconciler = AuthSessionPolicyReconciler(store=FakeKeyValue(), postgres_loader=loader)
+    reconciler = AuthSessionPolicyReconciler(store=SessionStore(), postgres_loader=loader)
     waiter = None
     if periodic:
         reconciler.start()
@@ -124,7 +123,7 @@ async def test_unobserved_probe_failure_is_consumed() -> None:
         await release.wait()
         raise SessionStateUnavailable("unavailable")
 
-    reconciler = AuthSessionPolicyReconciler(store=FakeKeyValue(), postgres_loader=loader)
+    reconciler = AuthSessionPolicyReconciler(store=SessionStore(), postgres_loader=loader)
     try:
         waiter = asyncio.create_task(reconciler.reconcile())
         await entered.wait()
@@ -235,7 +234,7 @@ async def _warm(
     *,
     policy: AuthSessionPolicy | None = None,
     mono: list[float] | None = None,
-    store: FakeKeyValue | None = None,
+    store: SessionStore | None = None,
     postgres: CountingPostgres | None = None,
 ) -> tuple[
     JwtService,
@@ -243,14 +242,14 @@ async def _warm(
     AuthSessionPolicyReconciler,
     CountingPostgres,
     CountingAccount,
-    FakeKeyValue,
+    SessionStore,
     list[float],
     list[datetime],
 ]:
     selected = policy or _policy()
     clock = [NOW]
     monotonic_now = mono or [1000.0]
-    selected_store = store or FakeKeyValue()
+    selected_store = store or SessionStore()
     loader = postgres or CountingPostgres(selected)
     snapshot = AuthSessionPolicySnapshotProvider(
         max_staleness_s=POLICY_SNAPSHOT_MAX_STALENESS_S,
@@ -322,7 +321,7 @@ async def test_policy_reconciler_is_single_flight() -> None:
         await released.wait()
         return _policy()
 
-    store = FakeKeyValue()
+    store = SessionStore()
     snapshot = AuthSessionPolicySnapshotProvider(monotonic_clock=lambda: 1000.0)
     reconciler = AuthSessionPolicyReconciler(
         store=store,
@@ -346,7 +345,7 @@ async def test_policy_reconciler_is_single_flight() -> None:
 @pytest.mark.asyncio
 async def test_cold_or_stale_snapshot_returns_503_without_request_driven_queries() -> None:
     postgres = CountingPostgres(_policy())
-    store = FakeKeyValue()
+    store = SessionStore()
     mono = [1000.0]
     clock = [NOW]
     snapshot = AuthSessionPolicySnapshotProvider(
@@ -397,7 +396,7 @@ async def test_failed_reconcile_does_not_renew_snapshot_freshness() -> None:
 
 @pytest.mark.asyncio
 async def test_known_policy_conflict_invalidates_snapshot() -> None:
-    store = FakeKeyValue()
+    store = SessionStore()
     service, snapshot, reconciler, postgres, _accounts, store, _mono, clock = await _warm(
         store=store
     )
@@ -421,7 +420,7 @@ async def test_known_policy_conflict_invalidates_snapshot() -> None:
 @pytest.mark.asyncio
 async def test_policy_probe_backoff_is_independent_of_request_count() -> None:
     postgres = CountingPostgres(SessionStateUnavailable("down"))
-    store = FakeKeyValue()
+    store = SessionStore()
     sleeper = StepSleeper()
     snapshot = AuthSessionPolicySnapshotProvider(monotonic_clock=lambda: 1000.0)
     reconciler = AuthSessionPolicyReconciler(
@@ -522,7 +521,7 @@ async def test_valid_access_keeps_authoritative_account_verification() -> None:
 @pytest.mark.asyncio
 async def test_policy_task_start_stop_are_idempotent() -> None:
     postgres = CountingPostgres(_policy())
-    store = FakeKeyValue()
+    store = SessionStore()
     sleeper = StepSleeper()
     snapshot = AuthSessionPolicySnapshotProvider(monotonic_clock=lambda: 1000.0)
     reconciler = AuthSessionPolicyReconciler(

@@ -10,14 +10,13 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.auth.backends import SessionStateUnavailable
-from app.core.auth.jwt import JwtClaims, JwtService
+from app.core.auth.jwt import JwtService
 from app.core.auth.session_policy import AuthSessionPolicy, publish_auth_session_policy
 from app.core.auth.session_policy_sync import (
     AlignedAuthSessionPolicyLoader,
     policy_from_mapping,
 )
-from tests.test_auth import TAB_ID, FakeKeyValue
-from tests.test_auth_ad_deadline import SECRET
+from tests.support.auth_session import SECRET, TAB_ID, SessionStore, unbound_ad_claims
 
 
 def _postgres_dsn() -> str | None:
@@ -28,19 +27,6 @@ pytestmark = pytest.mark.skipif(
     _postgres_dsn() is None,
     reason="requires isolated migrated PostgreSQL",
 )
-
-
-def _unbound_ad_claims() -> JwtClaims:
-    return JwtClaims(
-        account_id=8,
-        identity_id=18,
-        provider_code="ad",
-        login_name="ad.user",
-        display_name="目录用户",
-        dept="研发部",
-        role="operator",
-        security_version=1,
-    )
 
 
 @pytest.mark.asyncio
@@ -71,7 +57,7 @@ async def test_postgres_policy_row_exposes_min_accepted_revision() -> None:
 @pytest.mark.asyncio
 async def test_postgres_ahead_redis_fails_aligned_login() -> None:
     engine = create_async_engine(make_url(_postgres_dsn()))
-    store = FakeKeyValue()
+    store = SessionStore()
 
     async def postgres() -> AuthSessionPolicy:
         async with engine.connect() as connection:
@@ -104,7 +90,7 @@ async def test_postgres_ahead_redis_fails_aligned_login() -> None:
         loader = AlignedAuthSessionPolicyLoader(store, postgres_loader=postgres)
         service = JwtService(SECRET, store, session_policy_loader=loader.load)
         with pytest.raises(SessionStateUnavailable, match="ahead"):
-            await service.issue_pair(_unbound_ad_claims(), TAB_ID)
+            await service.issue_pair(unbound_ad_claims(), TAB_ID)
         assert not any(key.startswith("auth:jwt:refresh-family:") for key in store.values)
     finally:
         await engine.dispose()

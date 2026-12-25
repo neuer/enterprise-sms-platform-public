@@ -12,7 +12,7 @@ from app.core.auth.admission import AdmissionBusy, AdmissionReservation
 from app.core.auth.backends import SessionStateUnavailable
 from app.core.auth.runtime import LoginSuccess, PasswordChangeRequired
 from app.core.errors import ApiError
-from tests.test_auth_runtime import IP, TAB_ID, facade
+from tests.support.auth_runtime import IP, TAB_ID, facade
 
 
 def prepared(*, change: bool = False):

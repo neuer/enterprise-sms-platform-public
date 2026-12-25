@@ -9,7 +9,6 @@ import pytest
 from sqlalchemy import text
 
 from app.channels import bot, wecom
-from app.channels.reference import Reference
 from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
 from app.core.errors import ApiError
@@ -18,11 +17,12 @@ from app.services.notify import orders
 from app.services.notify.contracts import NotifySend
 from tests.integration.auth_flow_fixtures import SECURITY_SESSION_POSTGRES_MARK
 from tests.integration.auth_flow_fixtures import flow_owner as flow_owner
+from tests.integration.notify_delivery_fixtures import Run, publish
+from tests.integration.notify_delivery_fixtures import run as run
+from tests.integration.notify_fixtures import channel_keys as channel_keys
 from tests.integration.notify_fixtures import lab as lab
-from tests.integration.test_notify_delivery_postgres import Run
-from tests.integration.test_notify_delivery_postgres import run as run
-from tests.integration.test_notify_orders_postgres import channel_keys as channel_keys
-from tests.integration.test_notify_orders_postgres import payload, refresh_leases
+from tests.integration.notify_fixtures import refresh_leases
+from tests.support.notify_request import payload
 
 pytestmark = [SECURITY_SESSION_POSTGRES_MARK, pytest.mark.asyncio]
 
@@ -73,21 +73,6 @@ async def minute(run: Run) -> str:
         await asyncio.sleep(60.1 - sec)
     await refresh_leases(run.lab)
     return (datetime.now(UTC) + timedelta(minutes=10)).isoformat()
-
-
-async def publish(run: Run, num: str) -> Reference:
-    async with run.lab.db.begin() as c:
-        r = (
-            await c.execute(
-                text("""UPDATE notify_outbox w SET status='published',
-             next_check_at=clock_timestamp()+interval '30 sec'
-        FROM notify_leg l JOIN notify_order o USING(order_id)
-        WHERE o.order_no=:n AND w.resource_id=l.leg_id
-        RETURNING w.id,w.resource_id,w.generation"""),
-                {"n": num},
-            )
-        ).one()
-    return Reference(*r)
 
 
 async def snapshot(run: Run, count: int, *, rebuild: bool = False) -> None:

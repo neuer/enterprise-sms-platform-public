@@ -17,9 +17,9 @@ from app.channels import mail, smtp
 from app.channels import mail_supervisor as parent
 from app.channels.invocation import Material, PolicyError, Unconfirmed
 from app.channels.transport import MailSocket, mail_tls_context
+from tests.support.notify_transport import no_sockets as no_sockets
+from tests.support.notify_transport import permit
 from tests.test_callback_delivery import _write_test_certificate_chain
-from tests.test_notify_transport import no_sockets as no_sockets
-from tests.test_notify_transport import permit
 
 RELAY = smtp.Relay("relay.invalid", "notify@relay.invalid", "mock", "mock")
 TO = "oncall@recipient.invalid"

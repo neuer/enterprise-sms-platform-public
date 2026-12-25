@@ -11,16 +11,16 @@ from fastapi.testclient import TestClient
 from app.core.auth.backends import AuthenticatedIdentity, SessionStateUnavailable
 from app.core.auth.jwt import JwtService
 from app.core.auth.runtime import AuthFacade, LoginSuccess
-from tests.test_auth import FakeKeyValue
-from tests.test_auth_api import (
+from tests.support.auth_api import (
     TAB_ID,
     FakeAuthFacade,
-    _login_payload,
-    _real_login_facade,
     client,
+    login_payload,
+    real_login_facade,
     user,
 )
-from tests.test_auth_runtime import FakeAuthService, FakeHasher, FakeUserRepository
+from tests.support.auth_runtime import FakeAuthService, FakeHasher, FakeUserRepository
+from tests.support.auth_session import SessionStore
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND_AUTH = ROOT / "frontend/src/api/auth.ts"
@@ -46,7 +46,7 @@ def test_access_only_login_response_contains_no_refresh_cookie() -> None:
 
     success = response_client.post(
         "/api/v1/web/auth/login",
-        json=_login_payload(session_mode="access_only"),
+        json=login_payload(session_mode="access_only"),
     )
 
     assert success.status_code == 200
@@ -113,7 +113,7 @@ def test_refresh_login_requires_tab_id() -> None:
 
 @pytest.mark.asyncio
 async def test_access_only_login_creates_no_refresh_family() -> None:
-    store = FakeKeyValue()
+    store = SessionStore()
     account = user()
     identity = AuthenticatedIdentity(
         provider_code="local",
@@ -158,17 +158,17 @@ async def test_access_only_login_creates_no_refresh_family() -> None:
 
 
 def test_access_only_login_revokes_presented_old_refresh_family() -> None:
-    facade = _real_login_facade()
+    facade = real_login_facade()
     response_client = client(facade)
 
-    first = response_client.post("/api/v1/web/auth/login", json=_login_payload())
+    first = response_client.post("/api/v1/web/auth/login", json=login_payload())
     assert first.status_code == 200
     old_refresh = _refresh_cookie_value(first)
     assert old_refresh
 
     second = response_client.post(
         "/api/v1/web/auth/login",
-        json=_login_payload(session_mode="access_only"),
+        json=login_payload(session_mode="access_only"),
     )
     assert second.status_code == 200
     assert second.json()["session_mode"] == "access_only"
@@ -190,13 +190,13 @@ def test_access_only_login_revokes_presented_old_refresh_family() -> None:
 
 @pytest.mark.asyncio
 async def test_late_old_refresh_cannot_restore_valid_cookie_after_access_only_login() -> None:
-    facade = _real_login_facade()
+    facade = real_login_facade()
     response_client = client(facade)
-    first = response_client.post("/api/v1/web/auth/login", json=_login_payload())
+    first = response_client.post("/api/v1/web/auth/login", json=login_payload())
     old_refresh = _refresh_cookie_value(first)
     access_only = response_client.post(
         "/api/v1/web/auth/login",
-        json=_login_payload(session_mode="access_only"),
+        json=login_payload(session_mode="access_only"),
     )
     access_token = access_only.json()["token"]
     assert access_only.json()["session_mode"] == "access_only"
@@ -219,11 +219,11 @@ async def test_late_old_refresh_cannot_restore_valid_cookie_after_access_only_lo
 
 @pytest.mark.asyncio
 async def test_access_only_refresh_endpoint_cannot_upgrade_session() -> None:
-    facade = _real_login_facade()
+    facade = real_login_facade()
     response_client = client(facade)
     login = response_client.post(
         "/api/v1/web/auth/login",
-        json=_login_payload(session_mode="access_only"),
+        json=login_payload(session_mode="access_only"),
     )
     assert login.status_code == 200
     access = login.json()["token"]
@@ -268,16 +268,16 @@ def test_access_only_password_change_required_clears_old_cookie() -> None:
 
 
 def test_access_only_must_change_password_revokes_presented_family() -> None:
-    facade = _real_login_facade()
+    facade = real_login_facade()
     response_client = client(facade)
-    first = response_client.post("/api/v1/web/auth/login", json=_login_payload())
+    first = response_client.post("/api/v1/web/auth/login", json=login_payload())
     old_refresh = _refresh_cookie_value(first)
     assert old_refresh
     facade.users.value = replace(facade.users.value, must_change_password=True)
 
     second = response_client.post(
         "/api/v1/web/auth/login",
-        json=_login_payload(session_mode="access_only"),
+        json=login_payload(session_mode="access_only"),
     )
     assert second.status_code == 200
     assert second.json()["next_action"] == "change_password"
@@ -299,14 +299,14 @@ def test_access_only_must_change_password_revokes_presented_family() -> None:
 
 @pytest.mark.asyncio
 async def test_late_logout_cannot_destroy_new_access_only_session() -> None:
-    facade = _real_login_facade()
+    facade = real_login_facade()
     response_client = client(facade)
-    first = response_client.post("/api/v1/web/auth/login", json=_login_payload())
+    first = response_client.post("/api/v1/web/auth/login", json=login_payload())
     old_access = first.json()["token"]
     old_refresh = _refresh_cookie_value(first)
     access_only = response_client.post(
         "/api/v1/web/auth/login",
-        json=_login_payload(session_mode="access_only"),
+        json=login_payload(session_mode="access_only"),
     )
     new_access = access_only.json()["token"]
     assert access_only.json()["session_mode"] == "access_only"
@@ -344,7 +344,7 @@ def test_access_only_login_revocation_unavailable_fails_closed() -> None:
     users = FakeUserRepository(account)
     tokens = UnavailableTokens(
         "a-jwt-secret-that-is-long-enough-for-hs256-tests",
-        FakeKeyValue(),
+        SessionStore(),
         security_session_loader=users.load_security_session,
     )
     facade = AuthFacade(FakeAuthService(identity), users, tokens, FakeHasher())
@@ -353,16 +353,16 @@ def test_access_only_login_revocation_unavailable_fails_closed() -> None:
 
     failed = response_client.post(
         "/api/v1/web/auth/login",
-        json=_login_payload(session_mode="access_only"),
+        json=login_payload(session_mode="access_only"),
     )
     assert failed.status_code == 503
     assert failed.json()["code"] == "AUTH_SESSION_UNAVAILABLE"
 
 
 def test_web_locks_mode_preserves_existing_refresh_rotation_security() -> None:
-    facade = _real_login_facade()
+    facade = real_login_facade()
     response_client = client(facade)
-    login = response_client.post("/api/v1/web/auth/login", json=_login_payload())
+    login = response_client.post("/api/v1/web/auth/login", json=login_payload())
     assert login.status_code == 200
     assert login.json()["session_mode"] == "refresh"
     assert "sms_refresh_token=" in _cookie_header(login)
@@ -383,8 +383,8 @@ def test_two_no_web_locks_tabs_have_no_refresh_cookie_writer() -> None:
     facade = FakeAuthFacade()
     first = client(facade)
     second = client(facade)
-    one = first.post("/api/v1/web/auth/login", json=_login_payload(session_mode="access_only"))
-    two = second.post("/api/v1/web/auth/login", json=_login_payload(session_mode="access_only"))
+    one = first.post("/api/v1/web/auth/login", json=login_payload(session_mode="access_only"))
+    two = second.post("/api/v1/web/auth/login", json=login_payload(session_mode="access_only"))
     assert one.status_code == 200 and two.status_code == 200
     assert one.json()["session_mode"] == "access_only"
     assert two.json()["session_mode"] == "access_only"

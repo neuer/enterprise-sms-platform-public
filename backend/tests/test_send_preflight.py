@@ -13,7 +13,7 @@ from app.tasks.send import SendWorker, SubmitOutcome
 from app.vendor.failover import InvokeClaim, InvokeClaimKind
 from app.vendor.routing import VendorHealth, VendorRouter
 from app.vendor.zhihui import VendorTransportError
-from tests.test_send_worker import FakeBucket, FakeGateway, FakeStore, chunk
+from tests.support.send_worker import FakeBucket, FakeGateway, FakeStore, chunk
 from tests.vendor_failover_r5_support import two_vendor_registry
 
 

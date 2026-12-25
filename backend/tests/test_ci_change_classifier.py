@@ -29,108 +29,129 @@ def test_every_main_push_forces_full_checks(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("path", "expected"),
+    "path",
     [
-        ("docs/plans/2026-07-16-note.md", (False, False, False)),
-        ("docs/TEST-REPORT-probe.md", (False, False, False)),
-        ("PROGRESS.md", (False, False, False)),
-        ("MAINTENANCE.md", (True, False, False)),
-        ("PUBLICATION.md", (True, False, False)),
-        ("PRD.md", (True, False, False)),
-        ("docs/UAT.md", (False, False, False)),
-        ("docs/ACCEPTANCE.md", (True, False, False)),
-        ("docs/PERFORMANCE.md", (True, False, False)),
-        ("backend/README.md", (True, False, False)),
-        ("deploy/README.md", (True, False, False)),
-        ("deploy/storage.md", (True, False, False)),
-        ("openapi.yaml", (True, True, True)),
-        ("schema.sql", (True, True, True)),
-        ("frontend/src/views/DashboardView.vue", (False, True, False)),
-        ("frontend/src/App.vue", (False, True, False)),
-        ("frontend/tests/app-shell.test.ts", (False, True, False)),
-        ("frontend/package-lock.json", (False, True, False)),
-        ("frontend/Dockerfile", (False, True, True)),
-        ("deploy/nginx.conf", (False, True, True)),
-        ("backend/tests/test_auth.py", (True, False, False)),
-        ("backend/scripts_support/check_migration.py", (True, False, False)),
-        ("scripts/check_contract.py", (True, False, False)),
-        ("backend/app/services/dashboard.py", (True, False, False)),
-        ("backend/app/outbox_dispatcher.py", (True, False, True)),
-        ("backend/app/models/__init__.py", (True, False, True)),
-        ("backend/app/healthcheck.py", (True, False, True)),
-        ("frontend/src/views/LoginView.vue", (False, True, False)),
-        ("frontend/src/views/PasswordChangeView.vue", (False, True, False)),
-        ("frontend/src/views/AppManagementView.vue", (False, True, False)),
-        ("frontend/src/views/ApprovalView.vue", (False, True, False)),
-        ("backend/app/core/auth/jwt.py", (True, False, True)),
-        ("backend/app/services/crypto.py", (True, False, True)),
-        ("backend/app/services/usage_ledger.py", (True, False, True)),
-        ("backend/app/services/raw_spill.py", (True, False, True)),
-        ("frontend/src/api/sessionTokens.ts", (False, True, False)),
-        ("frontend/src/api/auth.ts", (False, True, False)),
-        ("frontend/src/api/webMessages.ts", (False, True, False)),
-        ("frontend/src/api/refreshLock.ts", (False, True, False)),
-        ("frontend/src/stores/session.ts", (False, True, False)),
-        ("frontend/src/api/sessionGeneration.ts", (False, True, False)),
-        ("backend/app/main.py", (True, True, True)),
-        ("backend/migrations/versions/0002_example.py", (True, False, True)),
-        ("backend/uv.lock", (True, False, True)),
-        ("deploy/docker-compose.yml", (True, True, True)),
-        ("deploy/scripts/release_manager.py", (True, False, True)),
-        ("scripts/perf_smoke.py", (True, False, True)),
-        ("scripts/verify_all.sh", (True, False, True)),
-        ("scripts/classify_ci_changes.py", (True, True, True)),
-        ("deploy/scripts/protected_path_policy.py", (True, True, True)),
-        ("scripts/verify_ci_results.py", (True, True, True)),
-        ("scripts/test_rebuild.sh", (True, True, True)),
-        ("deploy/scripts/vendor_test_manager.py", (True, True, True)),
-        ("deploy/scripts/test_update_manager.py", (True, True, True)),
-        (".github/workflows/ci.yml", (True, True, True)),
-        (".cursor/hooks.json", (True, False, False)),
-        (".githooks/pre-commit", (True, False, False)),
-        (".githooks/pre-push", (True, False, False)),
-        ("new-top-level/unknown.txt", (True, True, True)),
+        "docs/plans/2026-07-16-note.md",
+        "docs/TEST-REPORT-probe.md",
+        "docs/UAT.md",
+        # 文件名内的换行仍属于同一个 Git 路径。
+        "docs/plans/line\nbreak.md",
     ],
 )
-def test_classifies_repository_paths(
-    path: str,
-    expected: tuple[bool, bool, bool],
-) -> None:
+def test_ordinary_documentation_skips_component_jobs(path: str) -> None:
     result = classify_paths([path])
-
-    assert (result.backend, result.frontend, result.g2) == expected
+    assert result == Classification(
+        backend=False,
+        frontend=False,
+        g2=False,
+        security=False,
+        categories=frozenset({"ordinary-doc"}),
+        full_fallback=False,
+        release_control=False,
+    )
 
 
 @pytest.mark.parametrize(
     "path",
-    (
+    [
+        "MAINTENANCE.md",
+        "PUBLICATION.md",
+        "PRD.md",
+        "docs/ACCEPTANCE.md",
+        "docs/PERFORMANCE.md",
+        "backend/README.md",
+        "deploy/README.md",
+        "deploy/storage.md",
+        "backend/tests/test_auth.py",
+        "backend/scripts_support/check_migration.py",
+        "scripts/check_contract.py",
+        ".cursor/hooks.json",
+        ".githooks/pre-commit",
+        ".githooks/pre-push",
+        # 经过明确审查的只读面板是后端安全域的例外。
+        "backend/app/services/dashboard.py",
+    ],
+)
+def test_backend_checks_without_security_or_release_jobs(path: str) -> None:
+    result = classify_paths([path])
+    assert result == Classification(
+        backend=True,
+        frontend=False,
+        g2=False,
+        security=False,
+        categories=frozenset({"backend-check"}),
+        full_fallback=False,
+        release_control=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "frontend/tests/app-shell.test.ts",
+        # 经过明确审查的只读面板是前端安全域的例外。
+        "frontend/src/views/DashboardView.vue",
+    ],
+)
+def test_frontend_tests_and_reviewed_dashboard_stay_ordinary(path: str) -> None:
+    result = classify_paths([path])
+    assert result == Classification(
+        backend=False,
+        frontend=True,
+        g2=False,
+        security=False,
+        categories=frozenset({"frontend"}),
+        full_fallback=False,
+        release_control=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        # 敏感管理视图。
+        "frontend/src/views/LoginView.vue",
+        "frontend/src/views/PasswordChangeView.vue",
+        "frontend/src/views/AppManagementView.vue",
+        "frontend/src/views/ApprovalView.vue",
         "frontend/src/views/OpsView.vue",
         "frontend/src/views/UserView.vue",
         "frontend/src/views/SendView.vue",
         "frontend/src/views/AuditView.vue",
-    ),
+        # 回归 #427，会话入口。
+        "frontend/src/App.vue",
+        "frontend/src/api/auth.ts",
+        "frontend/src/api/refreshLock.ts",
+        "frontend/src/api/webMessages.ts",
+        "frontend/src/stores/session.ts",
+        "frontend/src/api/sessionTokens.ts",
+        "frontend/src/api/sessionGeneration.ts",
+        # 安全域内的新文件默认受保护。
+        "frontend/src/stores/new_session_lock.ts",
+        "frontend/src/api/new_session_client.ts",
+        "frontend/src/router/new_guard.ts",
+        "frontend/src/views/BrandNewView.vue",
+        "frontend/src/components/BrandNewDialog.vue",
+        "frontend/src/components/DailyPasswordChangeDialog.vue",
+        "frontend/src/components/ApprovalList.vue",
+        "frontend/src/main.ts",
+        "frontend/src/brand_new_entry.ts",
+        "frontend/src/BrandNewRoot.vue",
+        # 前端依赖变更。
+        "frontend/package-lock.json",
+    ],
 )
-def test_sensitive_management_views_select_frontend_security(path: str) -> None:
+def test_frontend_security_paths_do_not_start_backend_jobs(path: str) -> None:
     result = classify_paths([path])
-
-    assert result.frontend is True
-    assert result.security is True
-    assert result.g2 is False
-    assert result.backend is False
-    assert result.categories == frozenset({"frontend-security"})
-    assert result.full_fallback is False
-
-
-def test_dashboard_view_stays_ordinary_frontend() -> None:
-    result = classify_paths(["frontend/src/views/DashboardView.vue"])
-
-    assert (result.backend, result.frontend, result.g2, result.security) == (
-        False,
-        True,
-        False,
-        False,
+    assert result == Classification(
+        backend=False,
+        frontend=True,
+        g2=False,
+        security=True,
+        categories=frozenset({"frontend-security"}),
+        full_fallback=False,
+        release_control=False,
     )
-    assert result.categories == frozenset({"frontend"})
 
 
 def test_mixed_changes_take_union() -> None:
@@ -181,6 +202,9 @@ def test_progress_is_an_ordinary_doc_without_reducing_mixed_change_risk() -> Non
 @pytest.mark.parametrize(
     "path",
     [
+        "openapi.yaml",
+        "schema.sql",
+        "backend/app/main.py",
         "backend/app/api/messages.py",
         "backend/app/api/web_messages.py",
         "backend/app/cli.py",
@@ -196,19 +220,46 @@ def test_progress_is_an_ordinary_doc_without_reducing_mixed_change_risk() -> Non
         "backend/app/tasks/send_repository.py",
         "backend/app/tasks/send_repository/__init__.py",
         "backend/app/services/billing.py",
-        "deploy/docker-compose.yml",
         "deploy/scripts/vendor_test_files.py",
         "deploy/scripts/vendor_test_manager.py",
         "deploy/scripts/test_update_manager.py",
         "scripts/test_rebuild.sh",
+        "scripts/classify_ci_changes.py",
+        "deploy/scripts/protected_path_policy.py",
     ],
 )
 def test_vendor_live_high_risk_paths_always_select_full_ci_and_g2(path: str) -> None:
     result = classify_paths([path])
+    assert result == Classification(
+        backend=True,
+        frontend=True,
+        g2=True,
+        security=True,
+        categories=frozenset({"vendor-live"}),
+        full_fallback=False,
+        release_control=False,
+    )
 
-    assert (result.backend, result.frontend, result.g2) == (True, True, True)
-    assert result.security is True
-    assert "vendor-live" in result.categories
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "backend/Dockerfile",
+        "deploy/docker-compose.yml",
+        "deploy/scripts/api_upstream.py",
+    ],
+)
+def test_vendor_live_release_inputs_require_full_ci_and_release_control(path: str) -> None:
+    result = classify_paths([path])
+    assert result == Classification(
+        backend=True,
+        frontend=True,
+        g2=True,
+        security=True,
+        categories=frozenset({"vendor-live"}),
+        full_fallback=False,
+        release_control=True,
+    )
 
 
 @pytest.mark.parametrize(
@@ -230,6 +281,7 @@ def test_vendor_live_high_risk_paths_always_select_full_ci_and_g2(path: str) -> 
         "backend/app/services/masking.py",
         "backend/app/services/pipeline_repository.py",
         "backend/app/services/raw_replay.py",
+        # 回归 #427，两个回放入口都必须实际命中保护规则。
         "backend/app/services/raw_spill.py",
         "backend/app/services/ops_repository.py",
         "backend/app/outbox_dispatcher.py",
@@ -239,86 +291,176 @@ def test_vendor_live_high_risk_paths_always_select_full_ci_and_g2(path: str) -> 
         "backend/app/services/usage_ledger.py",
         "backend/app/tasks/poll_report.py",
         "backend/app/vendor/mock_server.py",
+        # 新增后端模块在没有逐文件登记时也必须受保护。
+        "backend/app/services/new_replay_guard.py",
+        "backend/app/api/new_privileged_ops.py",
+        "backend/app/core/new_origin_guard.py",
+        "backend/app/brand_new_root.py",
+        "backend/app/models/brand_new_model.py",
     ],
 )
 def test_backend_security_and_pii_paths_select_backend_and_g2(path: str) -> None:
     result = classify_paths([path])
-
-    assert (result.backend, result.frontend, result.g2) == (True, False, True)
-    assert result.security is True
-    assert "backend-critical" in result.categories
+    assert result == Classification(
+        backend=True,
+        frontend=False,
+        g2=True,
+        security=True,
+        categories=frozenset({"backend-critical"}),
+        full_fallback=False,
+        release_control=False,
+    )
 
 
 @pytest.mark.parametrize(
     "path",
     [
         "backend/uv.lock",
-        "frontend/package-lock.json",
-        "backend/Dockerfile",
-        "frontend/Dockerfile",
-        "deploy/postgres.Dockerfile",
-        "deploy/redis.Dockerfile",
-        ".github/workflows/release-gate.yml",
-        "scripts/verify_image_security.py",
+        "backend/migrations/versions/0002_example.py",
+        "scripts/perf_smoke.py",
+        "scripts/verify_all.sh",
     ],
 )
-def test_dependency_image_and_release_changes_select_security_gate(path: str) -> None:
-    assert classify_paths([path]).security is True
+def test_backend_runtime_and_migrations_require_g2(path: str) -> None:
+    result = classify_paths([path])
+    assert result == Classification(
+        backend=True,
+        frontend=False,
+        g2=True,
+        security=True,
+        categories=frozenset({"backend-production"}),
+        full_fallback=False,
+        release_control=False,
+    )
+
+
+def test_nginx_change_selects_frontend_runtime() -> None:
+    result = classify_paths(["deploy/nginx.conf"])
+    assert result == Classification(
+        backend=False,
+        frontend=True,
+        g2=True,
+        security=True,
+        categories=frozenset({"frontend-runtime"}),
+        full_fallback=False,
+        release_control=False,
+    )
+
+
+def test_frontend_image_requires_release_control() -> None:
+    result = classify_paths(["frontend/Dockerfile"])
+    assert result == Classification(
+        backend=False,
+        frontend=True,
+        g2=True,
+        security=True,
+        categories=frozenset({"frontend-runtime"}),
+        full_fallback=False,
+        release_control=True,
+    )
 
 
 @pytest.mark.parametrize(
     "path",
     [
+        "deploy/postgres.Dockerfile",
+        "deploy/redis.Dockerfile",
         "deploy/docker-compose.init-admin.yml",
         "deploy/docker-compose.production-restart.yml",
         "deploy/scripts/release_manager.py",
         "deploy/scripts/legacy_handover.py",
         "deploy/scripts/release_handover.py",
-        "deploy/scripts/api_upstream.py",
         "deploy/scripts/compatible_rolling.py",
         "deploy/scripts/rolling_service.py",
         "deploy/redis-domain-entrypoint.sh",
         "deploy/redis-domain-healthcheck.sh",
         "deploy/redis-acl-apply.sh",
         "scripts/verify_data_images.sh",
+        "scripts/verify_image_security.py",
+        "scripts/release_builder.sh",
+        "scripts/canonicalize_sbom.py",
     ],
 )
 def test_release_and_data_image_changes_select_release_control(path: str) -> None:
     result = classify_paths([path])
-
-    assert result.release_control is True
-    assert (result.backend, result.g2, result.security) == (True, True, True)
-
-
-@pytest.mark.parametrize("path", ["scripts/release_builder.sh", "scripts/canonicalize_sbom.py"])
-def test_reproducible_build_inputs_select_release_control(path: str) -> None:
-    assert classify_paths([path]).release_control
-
-
-def test_production_restart_contract_changes_select_release_control() -> None:
-    result = classify_paths(["deploy/docker-compose.production-restart.yml"])
-
-    assert result.release_control is True
-    assert (result.backend, result.g2, result.security) == (True, True, True)
+    assert result == Classification(
+        backend=True,
+        frontend=False,
+        g2=True,
+        security=True,
+        categories=frozenset({"backend-production"}),
+        full_fallback=False,
+        release_control=True,
+    )
 
 
-def test_empty_and_unknown_changes_fail_closed() -> None:
-    assert classify_paths([]).full_fallback is True
-    assert classify_paths(["new-top-level/file.txt"]).full_fallback is True
-
-
-def test_newline_in_known_filename_is_classified_without_splitting() -> None:
-    result = classify_paths(["docs/plans/line\nbreak.md"])
-
-    assert (result.backend, result.frontend, result.g2) == (False, False, False)
-
-
-@pytest.mark.parametrize("path", ["", "/absolute/path", "docs/../secret"])
-def test_invalid_git_paths_fail_closed(path: str) -> None:
+@pytest.mark.parametrize(
+    "path",
+    [
+        "scripts/verify_ci_results.py",
+        ".github/workflows/ci.yml",
+    ],
+)
+def test_ci_controls_force_full_checks_without_fallback(path: str) -> None:
     result = classify_paths([path])
+    assert result == Classification(
+        backend=True,
+        frontend=True,
+        g2=True,
+        security=True,
+        categories=frozenset({"unknown"}),
+        full_fallback=False,
+        release_control=False,
+    )
 
-    assert (result.backend, result.frontend, result.g2) == (True, True, True)
-    assert result.full_fallback is True
+
+def test_release_workflow_also_selects_release_control() -> None:
+    result = classify_paths([".github/workflows/release-gate.yml"])
+    assert result == Classification(
+        backend=True,
+        frontend=True,
+        g2=True,
+        security=True,
+        categories=frozenset({"unknown"}),
+        full_fallback=False,
+        release_control=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "new-top-level/unknown.txt",
+        "new-top-level/file.txt",
+        # 非法输入和未识别路径都必须触发完整兜底。
+        "",
+        "/absolute/path",
+        "docs/../secret",
+    ],
+)
+def test_unknown_or_invalid_paths_fail_closed(path: str) -> None:
+    result = classify_paths([path])
+    assert result == Classification(
+        backend=True,
+        frontend=True,
+        g2=True,
+        security=True,
+        categories=frozenset({"unknown"}),
+        full_fallback=True,
+        release_control=True,
+    )
+
+
+def test_empty_changes_fail_closed() -> None:
+    assert classify_paths([]) == Classification(
+        backend=True,
+        frontend=True,
+        g2=True,
+        security=True,
+        categories=frozenset({"empty-diff"}),
+        full_fallback=True,
+        release_control=True,
+    )
 
 
 def git(repo: Path, *args: str) -> str:
@@ -499,85 +641,6 @@ def test_ordinary_backend_pull_request_uses_fast_backend_only(tmp_path: Path) ->
     )
 
 
-@pytest.mark.parametrize(
-    ("path", "expected"),
-    [
-        (
-            "backend/app/services/raw_spill.py",
-            (True, False, True, True, "backend-critical"),
-        ),
-        (
-            "backend/app/services/ops_repository.py",
-            (True, False, True, True, "backend-critical"),
-        ),
-        (
-            "frontend/src/App.vue",
-            (False, True, False, True, "frontend-security"),
-        ),
-    ],
-)
-def test_raw_capture_ops_and_session_shell_are_not_skipped(
-    path: str,
-    expected: tuple[bool, bool, bool, bool, str],
-) -> None:
-    backend, frontend, g2, security, category = expected
-    result = classify_paths([path])
-
-    assert (result.backend, result.frontend, result.g2, result.security) == (
-        backend,
-        frontend,
-        g2,
-        security,
-    )
-    assert result.categories == frozenset({category})
-    assert result.full_fallback is False
-
-
-@pytest.mark.parametrize(
-    "path",
-    [
-        "backend/app/services/new_replay_guard.py",
-        "backend/app/api/new_privileged_ops.py",
-        "backend/app/core/new_origin_guard.py",
-        "backend/app/brand_new_root.py",
-        "backend/app/models/brand_new_model.py",
-        "frontend/src/stores/new_session_lock.ts",
-        "frontend/src/api/new_session_client.ts",
-        "frontend/src/router/new_guard.ts",
-        "frontend/src/views/BrandNewView.vue",
-        "frontend/src/components/BrandNewDialog.vue",
-        "frontend/src/components/DailyPasswordChangeDialog.vue",
-        "frontend/src/components/ApprovalList.vue",
-        "frontend/src/main.ts",
-        "frontend/src/brand_new_entry.ts",
-        "frontend/src/BrandNewRoot.vue",
-    ],
-)
-def test_new_security_domain_files_default_to_full_protection(path: str) -> None:
-    result = classify_paths([path])
-
-    assert result.security is True
-    assert result.full_fallback is False
-    if path.startswith("frontend/"):
-        assert (result.backend, result.frontend, result.g2) == (False, True, False)
-        assert result.categories == frozenset({"frontend-security"})
-    else:
-        assert (result.backend, result.frontend, result.g2) == (True, False, True)
-        assert result.categories == frozenset({"backend-critical"})
-
-
-def test_reviewed_ordinary_dashboard_stays_backend_only() -> None:
-    result = classify_paths(["backend/app/services/dashboard.py"])
-
-    assert (result.backend, result.frontend, result.g2, result.security) == (
-        True,
-        False,
-        False,
-        False,
-    )
-    assert result.categories == frozenset({"backend-check"})
-
-
 def test_deleting_protected_domain_file_keeps_g2(tmp_path: Path) -> None:
     repo = init_repo(tmp_path)
     before_sha = commit_file(repo, "backend/app/services/raw_spill.py", "old")
@@ -594,55 +657,6 @@ def test_deleting_protected_domain_file_keeps_g2(tmp_path: Path) -> None:
         True,
     )
     assert result.categories == frozenset({"backend-critical"})
-    assert result.full_fallback is False
-
-
-@pytest.mark.parametrize(
-    "path",
-    [
-        "backend/app/services/usage_ledger.py",
-        "backend/app/services/raw_spill.py",
-        "backend/app/services/ops_repository.py",
-    ],
-)
-def test_usage_ledger_raw_spill_and_backend_critical_paths_select_g2(
-    path: str,
-) -> None:
-    result = classify_paths([path])
-
-    assert (result.backend, result.frontend, result.g2, result.security) == (
-        True,
-        False,
-        True,
-        True,
-    )
-    assert result.categories == frozenset({"backend-critical"})
-    assert result.full_fallback is False
-
-
-@pytest.mark.parametrize(
-    "path",
-    [
-        "frontend/src/api/auth.ts",
-        "frontend/src/api/refreshLock.ts",
-        "frontend/src/api/webMessages.ts",
-        "frontend/src/stores/session.ts",
-        "frontend/src/api/sessionTokens.ts",
-        "frontend/src/api/sessionGeneration.ts",
-    ],
-)
-def test_frontend_session_paths_select_frontend_security_without_backend_job(
-    path: str,
-) -> None:
-    result = classify_paths([path])
-
-    assert (result.backend, result.frontend, result.g2, result.security) == (
-        False,
-        True,
-        False,
-        True,
-    )
-    assert result.categories == frozenset({"frontend-security"})
     assert result.full_fallback is False
 
 

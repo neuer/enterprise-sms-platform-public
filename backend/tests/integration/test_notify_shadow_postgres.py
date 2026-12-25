@@ -18,9 +18,9 @@ from app.services.stats_repository import AGGREGATE_SQL
 from tests.integration.auth_flow_fixtures import SECURITY_SESSION_POSTGRES_MARK
 from tests.integration.auth_flow_fixtures import flow_owner as flow_owner
 from tests.integration.notify_fixtures import Lab
+from tests.integration.notify_fixtures import channel_keys as channel_keys
 from tests.integration.notify_fixtures import lab as lab
 from tests.integration.notify_sms_fixtures import sms_lab
-from tests.integration.test_notify_orders_postgres import channel_keys as channel_keys
 
 pytestmark = [SECURITY_SESSION_POSTGRES_MARK, pytest.mark.asyncio]
 

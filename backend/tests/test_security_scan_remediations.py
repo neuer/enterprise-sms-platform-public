@@ -33,7 +33,7 @@ from app.services.resend import (
 from app.services.scheduling_repository import SqlSchedulingRepository
 from app.settings import Settings
 from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
-from tests.test_send_pipeline import FakeUsageLedger
+from tests.support.send_pipeline import FakeUsageLedger
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = ROOT / "schema.sql"

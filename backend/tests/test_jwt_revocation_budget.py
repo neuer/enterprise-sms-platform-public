@@ -20,14 +20,14 @@ from app.core.auth.jwt import (
 )
 from app.core.auth.runtime import AuthFacade, LoginSuccess
 from app.core.errors import ApiError
-from tests.test_auth import TAB_ID, access_claims
-from tests.test_auth_runtime import (
+from tests.support.auth_runtime import (
     IP,
     FakeAuthService,
     FakeHasher,
     FakeUserRepository,
     account,
 )
+from tests.support.auth_session import TAB_ID, access_claims
 
 SECRET = "a-jwt-secret-that-is-long-enough-for-hs256-tests"
 

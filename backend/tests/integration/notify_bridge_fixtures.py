@@ -22,6 +22,20 @@ class Marker:
         return ["busy" if self.rebuilding else None, "1"]
 
 
+class Projection(Marker):
+    def __init__(self) -> None:
+        super().__init__()
+        self.values: dict[str, tuple[int, int]] = {}
+
+    async def eval(self, script: str, n: int, *data: str) -> int:
+        assert n % 2 == 0 and len(data) == n + n // 2 * 3
+        for i in range(n // 2):
+            v, rev, exp = map(int, data[n + 3 * i : n + 3 * i + 3])
+            assert exp > 0 and v >= 0 and rev > 0
+            self.values[data[2 * i]] = (v, rev)
+        return n // 2
+
+
 @dataclass
 class Budget:
     lab: Lab

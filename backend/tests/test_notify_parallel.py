@@ -18,21 +18,12 @@ from app.core.errors import ApiError
 from app.notify.plan import encode
 from app.services.notify.contracts import NotifyInline, NotifySend
 from app.services.notify.inline import render
-from tests.integration.test_notify_orders_postgres import payload
-from tests.test_notify_transport import config as config
-from tests.test_notify_transport import no_sockets as no_sockets
-from tests.test_notify_transport import permit
+from tests.support.notify_channel import APPROVED_WEBHOOK
+from tests.support.notify_request import payload
+from tests.support.notify_transport import config as config
+from tests.support.notify_transport import no_sockets as no_sockets
+from tests.support.notify_transport import permit
 
-APPROVED = dict(
-    app_id=1,
-    channel="webhook",
-    alias_id="alerts",
-    alias_version=1,
-    account="sink",
-    host="events.invalid",
-    prefix="/v2/duty",
-    path="/v2/duty/alarm",
-)
 DOMAINS = frozenset({"alerts.invalid"})
 
 
@@ -41,7 +32,7 @@ def hook():
 
 
 def endpoint(config, **override):
-    rows = encode([dict(APPROVED, **override)]).decode()
+    rows = encode([dict(APPROVED_WEBHOOK, **override)]).decode()
     return config.model_copy(update={"notify_channel_targets": rows})
 
 
@@ -122,8 +113,12 @@ async def test_binding_and_proxy(config, monkeypatch):
 
     async def sink(self, request):
         assert request.url.scheme == "https" and request.method == "POST"
-        assert request.headers["Host"] == request.extensions["sni_hostname"] == APPROVED["host"]
-        assert request.url.host == "2000::1" and request.url.path == APPROVED["path"]
+        assert (
+            request.headers["Host"]
+            == request.extensions["sni_hostname"]
+            == APPROVED_WEBHOOK["host"]
+        )
+        assert request.url.host == "2000::1" and request.url.path == APPROVED_WEBHOOK["path"]
         assert not request.url.query and request.headers["Accept-Encoding"] == "identity"
         seen.append("direct")
         raise httpx.ReadError("unknown")

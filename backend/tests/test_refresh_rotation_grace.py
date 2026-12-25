@@ -20,7 +20,7 @@ from app.core.auth.jwt import (
     JwtService,
 )
 from app.core.auth.runtime import AuthFacade, LoginSuccess
-from tests.test_auth_runtime import (
+from tests.support.auth_runtime import (
     IP,
     FakeAuthService,
     FakeHasher,

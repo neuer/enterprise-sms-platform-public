@@ -27,27 +27,13 @@ from app.services.pipeline.contracts import AcceptCommitUnknown, BatchCommand, S
 from app.services.pipeline_repository import SqlPipelineStore
 from tests.integration.auth_flow_fixtures import SECURITY_SESSION_POSTGRES_MARK
 from tests.integration.auth_flow_fixtures import flow_owner as flow_owner
-from tests.integration.notify_bridge_fixtures import Budget, Marker, paid
+from tests.integration.notify_bridge_fixtures import Budget, Projection, paid
 from tests.integration.notify_fixtures import Lab
 from tests.integration.notify_fixtures import lab as lab
 from tests.integration.test_inflight_ambiguous_commit_postgres import _command
 from tests.test_notify_connections import refusing_pool
 
 pytestmark = [SECURITY_SESSION_POSTGRES_MARK, pytest.mark.asyncio]
-
-
-class Projection(Marker):
-    def __init__(self) -> None:
-        super().__init__()
-        self.values: dict[str, tuple[int, int]] = {}
-
-    async def eval(self, script: str, n: int, *data: str) -> int:
-        assert n % 2 == 0 and len(data) == n + n // 2 * 3
-        for i in range(n // 2):
-            v, rev, exp = map(int, data[n + 3 * i : n + 3 * i + 3])
-            assert exp > 0 and v >= 0 and rev > 0
-            self.values[data[2 * i]] = (v, rev)
-        return n // 2
 
 
 @dataclass

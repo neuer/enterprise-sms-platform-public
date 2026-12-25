@@ -14,7 +14,7 @@ from ldap3.core.exceptions import LDAPBindError, LDAPInvalidCredentialsResult
 from app.core.auth import ldap_real
 from app.core.auth.backends import InvalidCredentials, ProviderUnavailable
 from app.core.auth.ldap_timing import LdapTimingProfile, load_ldap_timing_profile
-from tests.test_auth import _ldap_config
+from tests.support.auth_providers import ldap_config
 
 
 @pytest.mark.parametrize("enabled,profile_present", [(False, False), (True, False), (True, True)])
@@ -57,7 +57,7 @@ async def test_readiness_requires_mounted_profile_only_for_enabled_ad(
 
 
 def configuration() -> ldap_real.LdapConfig:
-    return _ldap_config(
+    return ldap_config(
         provider_code="ad",
         server="ldaps://dc.example:636",
         base_dn="DC=example",
@@ -232,7 +232,7 @@ async def test_sink_failure_does_not_record_candidate_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.core.auth.service import AuthService, LoginGuard
-    from tests.test_auth import FakeKeyValue
+    from tests.support.auth_guard import LoginGuardStore
 
     connections(monkeypatch, count=0, second_error=OSError())
     provider = ldap_real.LdapPasswordProvider(configuration())
@@ -241,7 +241,7 @@ async def test_sink_failure_does_not_record_candidate_failure(
         async def authenticate(self, _code: str, name: str, password: str, **_kw: Any) -> Any:
             return await provider.authenticate(name, password)
 
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     service = AuthService(Registry(), LoginGuard(store))
     with pytest.raises(ProviderUnavailable):
         await service.authenticate("ad", "candidate", "secret", "192.0.2.1")

@@ -14,7 +14,7 @@ from app.core.errors import ApiError
 from app.main import create_app, get_settings
 from app.notify import admission, release
 from app.services.notify.contracts import NotifySend
-from tests.integration.test_notify_orders_postgres import payload
+from tests.support.notify_request import payload
 
 
 def active():

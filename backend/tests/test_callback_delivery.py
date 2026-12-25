@@ -4,7 +4,6 @@ import asyncio
 import gzip
 import hashlib
 import hmac
-import inspect
 import json
 import ssl
 import time
@@ -151,9 +150,30 @@ def task(event: str, secret: str) -> CallbackTaskRef:
     )
 
 
-def test_callback_transport_explicitly_disables_environment_proxies() -> None:
-    source = inspect.getsource(callback_module.HttpxCallbackTransport)
-    assert "trust_env=False" in source
+@pytest.mark.asyncio
+async def test_callback_client_disables_environment_proxies_and_redirects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_client = httpx.AsyncClient
+    clients: list[httpx.AsyncClient] = []
+
+    def make_client(**kwargs: Any) -> httpx.AsyncClient:
+        client = real_client(**kwargs)
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr(callback_module.httpx, "AsyncClient", make_client)
+    monkeypatch.setattr(
+        callback_module.httpx, "AsyncHTTPTransport",
+        lambda **_: httpx.MockTransport(lambda _: httpx.Response(204)),
+    )
+    transport = HttpxCallbackTransport()
+    try:
+        (client,) = clients
+        assert client.trust_env is False
+        assert client.follow_redirects is False
+    finally:
+        await transport.aclose()
 
 
 @pytest.mark.asyncio

@@ -12,7 +12,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 from sqlalchemy.engine import URL, make_url
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from app.core.auth.accounts import SecurityPrincipal
 from app.core.auth.principal_context import audit_principal_scope
@@ -39,51 +39,56 @@ def _system_audit_function_sql() -> str:
 
 
 async def _create_admin(owner: AsyncEngine, login: str) -> SecurityPrincipal:
-    """在隔离数据库中插入合成本地管理员并返回主体快照。"""
-    normalized = login.lower()
+    """为需要独立提交的管理写入场景创建合成主体。"""
     async with owner.begin() as connection:
-        account_id = int(
-            (
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO user_account(display_name,dept,role)
-                        VALUES(:login,'平台部','admin') RETURNING id
-                        """
-                    ),
-                    {"login": login},
-                )
-            ).scalar_one()
-        )
-        provider_id = int(
-            (
-                await connection.execute(
-                    text("SELECT id FROM auth_provider WHERE code='local'")
-                )
-            ).scalar_one()
-        )
-        identity_id = int(
-            (
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO auth_identity(
-                          account_id,provider_id,login_name,
-                          normalized_login_name,external_subject
-                        ) VALUES(
-                          :account_id,:provider_id,:login,:login,:external_subject
-                        ) RETURNING id
-                        """
-                    ),
-                    {
-                        "account_id": account_id,
-                        "provider_id": provider_id,
-                        "login": normalized,
-                        "external_subject": f"local:{normalized}",
-                    },
-                )
-            ).scalar_one()
-        )
+        return await insert_admin_on_conn(connection, login)
+
+
+async def insert_admin_on_conn(connection: AsyncConnection, login: str) -> SecurityPrincipal:
+    """在调用方的事务内插入本地管理员，账户与关联业务记录一并生效。"""
+    normalized = login.lower()
+    account_id = int(
+        (
+            await connection.execute(
+                text(
+                    """
+                    INSERT INTO user_account(display_name,dept,role)
+                    VALUES(:login,'平台部','admin') RETURNING id
+                    """
+                ),
+                {"login": login},
+            )
+        ).scalar_one()
+    )
+    provider_id = int(
+        (
+            await connection.execute(
+                text("SELECT id FROM auth_provider WHERE code='local'")
+            )
+        ).scalar_one()
+    )
+    identity_id = int(
+        (
+            await connection.execute(
+                text(
+                    """
+                    INSERT INTO auth_identity(
+                      account_id,provider_id,login_name,
+                      normalized_login_name,external_subject
+                    ) VALUES(
+                      :account_id,:provider_id,:login,:login,:external_subject
+                    ) RETURNING id
+                    """
+                ),
+                {
+                    "account_id": account_id,
+                    "provider_id": provider_id,
+                    "login": normalized,
+                    "external_subject": f"local:{normalized}",
+                },
+            )
+        ).scalar_one()
+    )
     return SecurityPrincipal(account_id, identity_id, login, "平台部", "admin")
 
 

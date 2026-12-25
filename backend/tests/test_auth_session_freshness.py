@@ -6,7 +6,7 @@ import pytest
 
 from app.core.auth.backends import InvalidCredentials
 from app.core.auth.jwt import JwtClaims, JwtService, ReauthenticationRequired
-from tests.test_auth import FakeKeyValue
+from tests.support.auth_session import SessionStore
 
 SECRET = "a-jwt-secret-that-is-long-enough-for-hs256-tests"
 TAB_ID = "f" * 32
@@ -29,7 +29,7 @@ def claims(provider_code: str) -> JwtClaims:
 async def test_ad_family_uses_original_auth_time_and_revokes_at_exact_boundary() -> None:
     issued_at = datetime(2026, 9, 1, 8, tzinfo=UTC)
     moments = [issued_at]
-    store = FakeKeyValue()
+    store = SessionStore()
     service = JwtService(
         SECRET,
         store,
@@ -58,7 +58,7 @@ async def test_ad_family_uses_original_auth_time_and_revokes_at_exact_boundary()
 async def test_local_refresh_family_is_not_limited_by_ad_max_age() -> None:
     issued_at = datetime(2026, 9, 1, 8, tzinfo=UTC)
     moments = [issued_at]
-    service = JwtService(SECRET, FakeKeyValue(), clock=lambda: moments[0])
+    service = JwtService(SECRET, SessionStore(), clock=lambda: moments[0])
     first = await service.issue_pair(claims("local"), TAB_ID)
 
     moments[0] = issued_at + timedelta(days=1)
@@ -69,7 +69,7 @@ async def test_local_refresh_family_is_not_limited_by_ad_max_age() -> None:
 
 @pytest.mark.asyncio
 async def test_ad_policy_failure_does_not_rotate_or_revoke_family() -> None:
-    store = FakeKeyValue()
+    store = SessionStore()
     service = JwtService(SECRET, store)
     await service.publish_ad_session_policy(480, version=1)
     first = await service.issue_pair(claims("ad"), TAB_ID)

@@ -19,8 +19,8 @@ from app.tasks.send import (
 from app.tasks.send_repository import SqlChunkStore
 from app.vendor.zhihui import VENDOR_TIMEOUT_S
 from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
+from tests.support.send_worker import FakeBucket, FakeGateway, HistoryStore, chunk
 from tests.test_send_repository import chunk_store
-from tests.test_send_worker import FakeBucket, FakeGateway, HistoryStore, chunk
 
 
 def test_stale_invoking_cutoff_exceeds_vendor_absolute_timeout() -> None:

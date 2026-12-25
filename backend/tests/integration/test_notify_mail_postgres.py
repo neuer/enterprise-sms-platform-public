@@ -16,12 +16,12 @@ from app.services.notify import orders
 from app.services.notify.contracts import NotifySend
 from tests.integration.auth_flow_fixtures import SECURITY_SESSION_POSTGRES_MARK
 from tests.integration.auth_flow_fixtures import flow_owner as flow_owner
+from tests.integration.notify_delivery_fixtures import Run, publish
+from tests.integration.notify_delivery_fixtures import run as run
+from tests.integration.notify_fixtures import channel_keys as channel_keys
 from tests.integration.notify_fixtures import lab as lab
-from tests.integration.test_notify_bot_postgres import publish
-from tests.integration.test_notify_delivery_postgres import Run
-from tests.integration.test_notify_delivery_postgres import run as run
-from tests.integration.test_notify_orders_postgres import channel_keys as channel_keys
-from tests.integration.test_notify_orders_postgres import payload, refresh_leases
+from tests.integration.notify_fixtures import refresh_leases
+from tests.support.notify_request import payload
 
 pytestmark = [SECURITY_SESSION_POSTGRES_MARK, pytest.mark.asyncio]
 

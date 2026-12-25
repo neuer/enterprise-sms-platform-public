@@ -725,7 +725,7 @@ async def test_pipeline_rejection_immediately_releases_authoritative_claim(
     from app.services.app_ratelimit import ApplicationRateLimitExceeded
     from app.services.pipeline import PipelineConfig, SendPipeline, SendRequest
     from app.services.send_admission import SendAdmissionRejected
-    from tests.test_send_pipeline import FakePublisher
+    from tests.support.send_pipeline import FakePublisher
 
     engine, store, redis, app_id = claim_env
     coordinator = IdempotencyCoordinator(redis, store)
@@ -1209,7 +1209,7 @@ async def test_r8_cleanup_proof_and_delete_rollback_together(claim_env: Any) -> 
 
 def _r8_pipeline(store: Any, redis: Any) -> Any:
     from app.services.pipeline import PipelineConfig, SendPipeline
-    from tests.test_send_pipeline import FakePublisher
+    from tests.support.send_pipeline import FakePublisher
 
     return SendPipeline(
         usage_ledger=BoundLedger(ProjectionRedis(), store.settings, store._engine()),

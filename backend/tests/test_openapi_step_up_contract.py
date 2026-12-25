@@ -5,7 +5,10 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
+from typing import Any
 
 import pytest
 import yaml
@@ -24,6 +27,7 @@ def _dev_app() -> FastAPI:
         environment="development",
         debug=True,
         vendor_mock=True,
+        channel_mock=True,
         auth_mock=True,
     )
     return create_app(settings)
@@ -35,6 +39,7 @@ def test_openapi_spec_has_zero_diff_with_fastapi_runtime() -> None:
         "ENVIRONMENT": "development",
         "DEBUG": "1",
         "VENDOR_MOCK": "1",
+        "CHANNEL_MOCK": "1",
         "AUTH_MOCK": "1",
     }
     result = subprocess.run(
@@ -47,6 +52,43 @@ def test_openapi_spec_has_zero_diff_with_fastapi_runtime() -> None:
     )
 
     assert result.returncode == 0, result.stderr or result.stdout
+
+
+ResponseCodes = Mapping[tuple[str, str], frozenset[str]]
+
+
+_DEFAULT_VALIDATION_ERROR = {
+    "description": "Validation Error",
+    "content": {
+        "application/json": {"schema": {"$ref": "#/components/schemas/HTTPValidationError"}}
+    },
+}
+
+
+def _response_codes(document: dict[str, Any], *, runtime: bool) -> ResponseCodes:
+    """只保留只读状态码。框架自动生成的校验响应不能替代显式的业务 422。"""
+    index: dict[tuple[str, str], frozenset[str]] = {}
+    for path, methods in document["paths"].items():
+        for method, operation in methods.items():
+            if not isinstance(operation, dict) or "responses" not in operation:
+                continue
+            responses = operation["responses"]
+            codes = frozenset(responses)
+            if runtime and responses.get("422") == _DEFAULT_VALIDATION_ERROR:
+                codes = codes.difference({"422"})
+            index[path, method] = codes
+    return MappingProxyType(index)
+
+
+@pytest.fixture(scope="module")
+def declared_codes() -> ResponseCodes:
+    document = yaml.safe_load(SPEC_PATH.read_text(encoding="utf-8"))
+    return _response_codes(document, runtime=False)
+
+
+@pytest.fixture(scope="module")
+def runtime_codes() -> ResponseCodes:
+    return _response_codes(_dev_app().openapi(), runtime=True)
 
 
 @pytest.mark.parametrize(
@@ -93,16 +135,8 @@ def test_step_up_and_admin_routes_declare_aligned_error_responses(
     path: str,
     method: str,
     expected_statuses: set[str],
+    declared_codes: ResponseCodes,
+    runtime_codes: ResponseCodes,
 ) -> None:
-    declared = yaml.safe_load(SPEC_PATH.read_text(encoding="utf-8"))
-    runtime = _dev_app().openapi()
-
-    declared_responses = set(declared["paths"][path][method]["responses"])
-    runtime_responses = {
-        code for code in runtime["paths"][path][method]["responses"] if code != "422"
-    }
-    if "422" in declared_responses:
-        runtime_responses.add("422")
-
-    assert declared_responses == expected_statuses
-    assert runtime_responses == expected_statuses
+    assert declared_codes[path, method] == expected_statuses
+    assert runtime_codes[path, method] == expected_statuses

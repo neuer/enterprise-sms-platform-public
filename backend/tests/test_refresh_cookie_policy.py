@@ -18,7 +18,7 @@ from app.core.auth.cookies import (
 from app.core.auth.cookies import (
     REFRESH_COOKIE_NAME as OLD,
 )
-from tests.test_auth_api import TAB_ID, FakeAuthFacade, client
+from tests.support.auth_api import TAB_ID, FakeAuthFacade, client
 
 
 def request(*headers: str, production: bool = True, scheme: str = "https") -> Request:

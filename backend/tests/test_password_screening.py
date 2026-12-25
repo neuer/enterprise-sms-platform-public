@@ -121,7 +121,7 @@ async def test_password_changes_enforce_screen_without_consuming_lease(
     available: bool,
 ) -> None:
     from app.core.errors import ApiError
-    from tests.test_auth_runtime import IP, TAB_ID, facade
+    from tests.support.auth_runtime import IP, TAB_ID, facade
 
     service, users, tokens, hasher = facade(must_change_password=initial)
     screen = (

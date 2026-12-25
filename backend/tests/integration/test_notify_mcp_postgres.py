@@ -27,16 +27,15 @@ from app.services.notify import orders
 from app.services.notify.contracts import NotifySend
 from tests.integration.auth_flow_fixtures import SECURITY_SESSION_POSTGRES_MARK
 from tests.integration.auth_flow_fixtures import flow_owner as flow_owner
-from tests.integration.notify_fixtures import Lab
+from tests.integration.notify_delivery_fixtures import Run
+from tests.integration.notify_delivery_fixtures import run as run
+from tests.integration.notify_fixtures import Lab, enable_parallel, refresh_leases
+from tests.integration.notify_fixtures import channel_keys as channel_keys
 from tests.integration.notify_fixtures import lab as lab
+from tests.integration.notify_host_fixtures import facts, setup
 from tests.integration.notify_sms_fixtures import sms_lab
-from tests.integration.test_notify_delivery_postgres import Run
-from tests.integration.test_notify_delivery_postgres import run as run
-from tests.integration.test_notify_host_postgres import facts, setup
-from tests.integration.test_notify_orders_postgres import channel_keys as channel_keys
-from tests.integration.test_notify_orders_postgres import payload, refresh_leases
-from tests.integration.test_notify_parallel_postgres import switches
-from tests.test_notify_mcp import headers, message
+from tests.support.notify_mcp import headers, message
+from tests.support.notify_request import payload
 
 pytestmark = [
     SECURITY_SESSION_POSTGRES_MARK,
@@ -212,7 +211,7 @@ async def test_diagnosis_distinguishes_full_and_capped_third_page(
     lab: Lab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recipients: int
 ) -> None:
     """第三页不能再翻页，但恰好三十腿和仍有剩余必须可区分。"""
-    switches(lab)
+    enable_parallel(lab)
     await lab.write(
         "policy.advance",
         **lab.proposal(

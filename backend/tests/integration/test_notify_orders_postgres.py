@@ -3,11 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import os
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
-from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -15,7 +11,6 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from sqlalchemy import text
 
-from app.core.audit import audit_uuid_ref
 from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
 from app.core.errors import ApiError
@@ -28,8 +23,10 @@ from app.services.notify import orders
 from app.services.notify.contracts import NotifyPreview, NotifySend
 from tests.integration.auth_flow_fixtures import SECURITY_SESSION_POSTGRES_MARK
 from tests.integration.auth_flow_fixtures import flow_owner as flow_owner
-from tests.integration.notify_fixtures import Lab
+from tests.integration.notify_fixtures import Lab, counts, refresh_leases
+from tests.integration.notify_fixtures import channel_keys as channel_keys
 from tests.integration.notify_fixtures import lab as lab
+from tests.support.notify_request import payload
 
 pytestmark = [SECURITY_SESSION_POSTGRES_MARK, pytest.mark.asyncio]
 ROOT = "/api/v2/notify"
@@ -38,81 +35,6 @@ ROOT = "/api/v2/notify"
 @pytest.fixture(autouse=True)
 async def healthy(lab: Lab) -> None:
     await refresh_leases(lab)
-
-
-async def refresh_leases(lab: Lab) -> None:
-    """ASGITransport 不启动 lifespan，显式产生一次独立监控进程心跳。"""
-    async with lab.db.begin() as db:
-        await record(db, "control", (True, True))
-        await record(db, "broker", (True, True))
-
-
-def payload(**kw: Any) -> dict[str, Any]:
-    return dict(
-        {
-            "biz_id": "incident-" + audit_uuid_ref(uuid4()),
-            "auth_envelope": {
-                "mode": "service_direct",
-                "intent_id": "intent-" + audit_uuid_ref(uuid4()),
-                "service_targets": [
-                    {"recipient_ref": "duty-a", "channel_coords": {"wecom_app": "secretcoord"}}
-                ],
-            },
-            "category": "notice",
-            "lane": "bulk",
-            "strategy": {
-                "mode": "single",
-                "ordered_channels": ["wecom_app"],
-                "allow_sms": False,
-                "max_sms_segments": 0,
-            },
-            "content_spec": {
-                "kind": "template",
-                "template_kind": "group_v2",
-                "template_id": 1,
-                "template_version": 1,
-                "variables": {"code": "privatevariable"},
-            },
-            "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
-        },
-        **kw,
-    )
-
-
-@pytest.fixture
-def channel_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> X25519PrivateKey:
-    private = X25519PrivateKey.generate()
-    for name, data in (
-        ("_BINDING", os.urandom(32)),
-        ("_PUBLIC", private.public_key().public_bytes_raw()),
-    ):
-        key = tmp_path / name
-        key.touch(mode=0o600)
-        key.write_bytes(base64.b64encode(data))
-        monkeypatch.setattr("app.services.notify.planning." + name, key)
-    return private
-
-
-async def counts(lab: Lab) -> dict[str, int]:
-    names = (
-        "notify_order",
-        "notify_leg",
-        "notify_outbox",
-        "notify_target_pacer",
-        "notify_leg_target_secret",
-        "notify_idempotency",
-        "notify_intent_guard",
-        "notify_intent_biz_map",
-        "notify_order_jti",
-        "sms_batch",
-        "usage_reservation",
-        "outbox_event",
-    )
-    async with lab.db.connect() as db:
-        return {
-            n: int((await db.execute(text("SELECT count(*) FROM " + n))).scalar_one())
-            for n in names
-        }
 
 
 async def test_preview_race_and_recovery(lab: Lab, channel_keys: X25519PrivateKey) -> None:

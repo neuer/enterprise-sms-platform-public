@@ -125,7 +125,8 @@ def test_api_model_uses_same_department_contract(role, dept):
 @pytest.mark.parametrize("role", ["operator", "viewer", "approver"])
 async def test_real_jwt_rejects_signed_empty_department_before_principal_binding(role):
     from app.core.auth.jwt import JwtClaims, JwtService
-    from tests.test_auth_runtime import SECRET, FakeKeyValue
+    from tests.support.auth_runtime import FakeKeyValue
+    from tests.support.auth_session import SECRET
 
     service = JwtService(SECRET, FakeKeyValue())
     claims = JwtClaims(
