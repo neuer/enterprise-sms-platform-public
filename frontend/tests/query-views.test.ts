@@ -17,6 +17,46 @@ function mountBatch(pinia: ReturnType<typeof createPinia>) {
 }
 
 describe("批次与号码查询", () => {
+  it("更多筛选留在表单的键盘顺序内，Esc 收起并保留草稿", async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(response({ total: 0, items: [] }))
+      .mockResolvedValueOnce(response([{ id: 7, name: "测试应用", dept: "平台部", status: 1 }]))
+    vi.stubGlobal("fetch", fetch)
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useSessionStore().role = "admin"
+    const wrapper = mount(BatchView, {
+      attachTo: document.body,
+      global: { plugins: [pinia, ElementPlus, createViewRouter()] },
+    })
+    try {
+      await flushPromises()
+      const form = wrapper.get("form.batch-filter-bar")
+      const trigger = form.get("[data-testid='batch-more-filters']")
+      await trigger.trigger("click")
+      await vi.waitFor(() => expect(trigger.attributes("aria-expanded")).toBe("true"))
+      const field = form.get<HTMLInputElement>("[data-testid='batch-dept-filter']")
+      await field.setValue("平台部")
+      const combo = form.get<HTMLInputElement>("input[aria-label='应用']")
+      combo.element.focus()
+      await combo.trigger("keydown", { key: "Enter", code: "Enter" })
+      await vi.waitFor(() => expect(combo.attributes("aria-expanded")).toBe("true"))
+      await combo.trigger("keydown", { key: "Escape", code: "Escape" })
+      expect(combo.attributes("aria-expanded")).toBe("false")
+      expect(trigger.attributes("aria-expanded")).toBe("true")
+      await combo.trigger("keydown", { key: "Escape", code: "Escape" })
+      await flushPromises()
+      expect(document.activeElement).toBe(trigger.element)
+      expect(trigger.attributes("aria-expanded")).toBe("false")
+      expect(field.element.value).toBe("平台部")
+      expect(fetch).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it("展示批次列表并在右侧抽屉加载掩码明细", async () => {
     const batch = {
       batch_no: "BATCH-1",

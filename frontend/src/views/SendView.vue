@@ -109,8 +109,10 @@ const submitLabel = computed(() => {
   if (submissionPhase.value === "submitting") return "正在确认受理结果"
   if (submissionPhase.value === "response-unknown") return "重试确认原请求"
   const current = previewStale.value ? null : preview.value
-  const cost = current ? ` · ${formatNumber(current.quota_cost)} 计费条` : ""
-  if (current?.approval_required) return `提交审批${cost}`
+  // 预检未完成或不可用时，审批去向仍由服务端受理决定。
+  if (!current) return form.scheduleEnabled ? "提交定时通知" : "提交通知"
+  const cost = ` · ${formatNumber(current.quota_cost)} 计费条`
+  if (current.approval_required) return `提交审批${cost}`
   if (form.scheduleEnabled) return `安排发送${cost}`
   return `立即发送${cost}`
 })

@@ -409,6 +409,25 @@ describe("统一 API 请求", () => {
   })
 
   it.each([
+    [502, "GET", "/reports/stats"],
+    [503, "GET", "/approvals"],
+    [504, "POST", "/messages/send"],
+  ] as const)("代理返回 %i 错误页时只显示服务状态，不回显正文或重放请求", async (status, method, path) => {
+    const request = vi.fn().mockResolvedValue(
+      new Response("<html>private upstream detail</html>", {
+        status,
+        headers: { "Content-Type": "text/html" },
+      }),
+    )
+    vi.stubGlobal("fetch", request)
+    await expect(apiRequest(path, { method })).rejects.toMatchObject({
+      code: "INVALID_JSON_RESPONSE",
+      message: `服务暂时不可用（HTTP ${status}）`,
+    })
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
     ["缺少错误码", response({}, 401)],
     ["错误响应无法解析", invalidJsonResponse(401)],
   ])("401 %s 时保留会话且不广播未授权事件", async (_scenario, rejectedResponse) => {

@@ -345,6 +345,8 @@
 /* 批次列表与审计日志共享「更多筛选」气泡触发器与内容格：低频字段折叠 + 激活角标计数，按页复制即缺陷。 */
 .batch-more-trigger,
 .audit-more-trigger {
+  /* 窄高横屏上为气泡侧向展开留出空间，避免覆盖触发按钮。 */
+  justify-self: start;
   height: 32px;
   padding: 0 11px;
   color: var(--tx);

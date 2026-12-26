@@ -70,6 +70,8 @@ def test_nginx_and_asgi_admission_boundaries() -> None:
         assert "client_max_body_size 64k" in block
     assert "location ^~ /mcp" in config and '$request_uri != "/mcp"' in config
     assert "include /etc/nginx/runtime-upstreams/active-api.conf;" in config
+    active = config.split("upstream sms_active {", 1)[1].split("}", 1)[0]
+    assert "keepalive_timeout 3s;" in active
     assert "proxy_next_upstream off;" in config
     assert "keepalive_min_timeout 2s;" in config
     assert "keepalive_time 10s;" in config

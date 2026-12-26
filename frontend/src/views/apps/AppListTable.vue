@@ -4,12 +4,7 @@ import { computed } from "vue"
 import type { ManagedApp } from "../../api/apps"
 import CategoryTag from "../../components/CategoryTag.vue"
 import EmptyState from "../../components/EmptyState.vue"
-import {
-  callbackDisplay,
-  graceHoursLeft,
-  quotaPercent as quotaPercentOf,
-  quotaTone as quotaToneOf,
-} from "../../lib/appDisplay"
+import { callbackDisplay, quotaPercent as quotaPercentOf, quotaTone as quotaToneOf } from "../../lib/appDisplay"
 import { vRowActivate } from "../../lib/directives"
 import { formatNumber } from "../../lib/format"
 import { roleNames } from "../../lib/labels"
@@ -18,6 +13,7 @@ import { roleNames } from "../../lib/labels"
 const props = defineProps<{
   /** 接口全量结果，仅用于区分「无应用」与「无匹配」空态。 */
   items: ManagedApp[]
+  graceHours: ReadonlyMap<number, number>
   filtered: ManagedApp[]
   loading: boolean
   /** 一次性凭据流程在途时禁用新建。 */
@@ -106,8 +102,8 @@ function quotaTone(app: ManagedApp): "" | "warn" | "over" {
           <div class="apps-key-cell">
             <template v-if="row.status === 1">
               <span class="apps-key-prefix">{{ row.api_key_prefix }}••••</span>
-              <span v-if="graceHoursLeft(row) !== null" class="apps-key-tag apps-key-tag--grace">
-                旧 Key 宽限 · 余 {{ graceHoursLeft(row) }}h
+              <span v-if="graceHours.has(row.id)" class="apps-key-tag apps-key-tag--grace">
+                旧 Key 宽限 · 余 {{ graceHours.get(row.id) }}h
               </span>
               <span v-else class="apps-key-tag">单 Key 运行</span>
             </template>

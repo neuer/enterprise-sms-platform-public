@@ -53,6 +53,7 @@ function buildDisableConsequenceBody(): VNode {
 const {
   adminStepUp,
   items,
+  graceHours,
   loading,
   saving,
   errorMessage,
@@ -215,6 +216,7 @@ onMounted(() => {
 
   <AppListTable
     :items="items"
+    :grace-hours="graceHours"
     :filtered="filtered"
     :loading="loading"
     :secret-busy="secretOperation !== null"
@@ -226,6 +228,7 @@ onMounted(() => {
   <AppDetailDrawer
     v-model="detailOpen"
     :app="detail"
+    :grace-hours="detail ? (graceHours.get(detail.id) ?? null) : null"
     :consumed="detail ? consumedOf(detail) : null"
     :rate="detail ? rateOf(detail) : null"
     :usage-unavailable="usageUnavailable"

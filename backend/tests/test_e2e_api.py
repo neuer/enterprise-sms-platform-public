@@ -380,7 +380,7 @@ def test_uat_07_and_17_cover_scheduled_ci_races(
         ]
     )
     probe_17 = RecordingProbe(
-        counts=[0],
+        counts=[0, 1, 0],
         values=["submitting", "uncertain", "0", "1", "uncertain", "submitted"],
     )
     suite_17 = UatSuite(
@@ -396,7 +396,14 @@ def test_uat_07_and_17_cover_scheduled_ci_races(
 
     assert ("17/uncertain", 35, 0.5) in waits
     assert ("17/send-call", 15, 0.2) in waits
+    assert ("17/poll-idle", 60, 0.5) in waits
+    assert len(probe_17.count_calls) == 3
+    assert probe_17.count_calls[1] == probe_17.count_calls[2]
+    assert "job_name='poll_report'" in probe_17.count_calls[1][0]
+    assert "status='running'" in probe_17.count_calls[1][0]
     assert ("17/raw", 20, 0.5) in waits
+    assert "source='report'" in probe_17.value_calls[2][0]
+    assert probe_17.value_calls[2][1] == {"custom_id": custom_id}
     assert ("17/submitted", 20, 0.5) in waits
     assert slept == [pytest.approx(2.2)]
     assert mock_17.calls[1][1]["payload"] == {"send_latency_ms": 12_000}
@@ -1375,6 +1382,35 @@ def test_volume_refreshes_short_open_before_waiting_for_process_cache(
         request = cast(dict[str, object], call[1]["payload"])
         assert request["category"] == "verify"
         assert request["mobiles"] == [suite.phone(12, 900 + index)]
+
+
+def test_volume_recheck_uses_a_fresh_probe_in_the_same_case(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """UAT-26 管理写入后再次预热，不能拿到上次探针的幂等回放。"""
+    waits = _install_recording_wait(monkeypatch)
+    ticks = iter([0.0, 5.2, 12.0, 17.2, 20.0, 25.2])
+    probe = RecordingProbe(values=["ready", "short", "ready"] * 3)
+    api = FakeHttp([HttpResponse(200, {}) for _ in range(3)])
+    suite = UatSuite(
+        api,
+        None,
+        {"app-iam": "iam-key"},
+        probe=cast(ComposeProbe, probe),
+        clock=lambda: next(ticks),
+    )
+    for case in ("26", "26", "13"):
+        suite._wait_admission_ready_for_volume(case)
+
+    assert waits == [("26", 75, 0.5), ("26", 75, 0.5), ("13", 75, 0.5)]
+    requests = [cast(dict[str, object], call[1]["payload"]) for call in api.calls]
+    assert len({body["biz_id"] for body in requests}) == 3
+    assert [body["mobiles"] for body in requests] == [
+        [suite.phone(26, 900)],
+        [suite.phone(26, 901)],
+        [suite.phone(13, 900)],
+    ]
+    assert not probe.executed and not probe.values
 
 
 def test_volume_does_not_rewrite_or_refresh_active_hold(monkeypatch: pytest.MonkeyPatch) -> None:

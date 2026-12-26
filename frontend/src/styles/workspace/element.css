@@ -575,6 +575,10 @@
 .el-button {
   border-radius: 7px;
 }
+/* 未指定 type 的普通按钮没有 --default 类，保留各语义按钮自己的填充色与前景。 */
+.el-button:not(.el-button--primary, .el-button--success, .el-button--warning, .el-button--danger, .el-button--info) {
+  --el-button-hover-text-color: var(--verdi-text);
+}
 .el-button--primary {
   --el-button-bg-color: var(--verdi);
   --el-button-border-color: var(--verdi);
@@ -636,6 +640,11 @@
   --el-button-active-color: var(--verdi-l);
 }
 
+.el-alert .el-button.is-link.el-button--primary {
+  --el-button-text-color: var(--verdi-text);
+  --el-button-active-color: var(--verdi-text);
+}
+
 .el-button.is-link.el-button--danger {
   /* 与 --tx-hi 混色：深色下悬停提亮、亮色下悬停加深，不走 Element 的 light-5 变淡。 */
   --el-button-hover-link-text-color: color-mix(in srgb, var(--verm) 70%, var(--tx-hi));
@@ -652,6 +661,11 @@
   --el-button-bg-color: var(--panel);
   --el-button-border-color: var(--hair);
   --el-button-text-color: var(--tx);
+}
+[data-theme="light"] .el-button--primary:not(.is-link, .is-text, .is-plain) {
+  --el-button-hover-bg-color: var(--el-color-primary-dark-2);
+  --el-button-hover-border-color: var(--el-color-primary-dark-2);
+  --el-button-hover-text-color: var(--on-accent);
 }
 [data-theme="light"] .el-button--primary.is-disabled,
 [data-theme="light"] .el-button--primary.is-disabled:hover {

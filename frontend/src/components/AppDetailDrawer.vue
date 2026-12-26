@@ -5,7 +5,6 @@ import type { ManagedApp } from "../api/apps"
 import {
   categoriesText,
   freqOverrideText,
-  graceHoursLeft,
   quotaPercent as quotaPercentOf,
   quotaTone as quotaToneOf,
 } from "../lib/appDisplay"
@@ -19,6 +18,7 @@ import { formatDateTime } from "../lib/time"
 const open = defineModel<boolean>({ default: false })
 const props = defineProps<{
   app: ManagedApp | null
+  graceHours: number | null
   /** 今日消耗（计费条）；用量联查不可用时为 null。 */
   consumed: number | null
   /** 服务端口径成功率（services/stats.py）；无数据为 null。 */
@@ -109,11 +109,11 @@ const rateText = computed(() =>
             >
           </span>
         </div>
-        <div v-if="detail.old_key_prefix && detail.old_key_expires_at" class="apps-key-grace">
+        <div v-if="graceHours !== null && detail.old_key_prefix && detail.old_key_expires_at" class="apps-key-grace">
           <code>{{ detail.old_key_prefix }}••••</code>
           <small
             >旧 Key 宽限期至 {{ formatDateTime(detail.old_key_expires_at) }}（余
-            {{ graceHoursLeft(detail) }}h），到期自动失效</small
+            {{ graceHours }}h），到期自动失效</small
           >
           <span class="apps-key-act">
             <el-button

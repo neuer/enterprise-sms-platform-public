@@ -48,6 +48,7 @@ class _UatClientMixin:
     rollback: RollbackStack
     _tokens: dict[str, str]
     _account_ids: dict[str, int]
+    _admission_nonces: dict[str, int]
     admission_snapshot_ttl_s: float
 
     def phone(self, namespace: int, index: int) -> str:
@@ -513,13 +514,16 @@ class _UatClientMixin:
 
         _e2e().wait_until(case_id, pending, timeout_s=30, interval_s=0.5)
 
-    def _refresh_admission_snapshot(self, case_id: str, nonce: int) -> None:
+    def _refresh_admission_snapshot(self, case_id: str) -> None:
         """用 1 条 verify 触发 persist。号码落在 900+，避开 UAT-26 的 0-499。
 
         persist 在 authorize 拒答之前就会跑。进程内 CLOSED 缓存可能先 503，
         仍算一次刷新，不能把 200 当成 hold-complete 的前置条件。
         """
 
+        # 同一用例可能多次等待 OPEN。跨等待窗口续用序号，避免幂等回放跳过准入刷新。
+        nonce = self._admission_nonces.get(case_id, 0)
+        self._admission_nonces[case_id] = nonce + 1
         self.api_send(
             case_id,
             app="app-iam",
@@ -570,12 +574,11 @@ class _UatClientMixin:
         if first not in {"ready", "short", "hold"}:
             self._seed_completed_admission_hold()
             first = ""
-        nonce = 0
         open_since: float | None = None
         next_refresh: float | None = None
 
         def persist_until_open() -> bool | None:
-            nonlocal first, nonce, open_since, next_refresh
+            nonlocal first, open_since, next_refresh
             # 直接使用首次观察，避免短快照在两次 Compose 查询间过期。
             current = first or readiness()
             first = ""
@@ -595,8 +598,7 @@ class _UatClientMixin:
             # 同一缓存期只触发一次小请求。持续不可用时也不会耗尽探针号码。
             if next_refresh is not None and now < next_refresh:
                 return None
-            self._refresh_admission_snapshot(case_id, nonce)
-            nonce += 1
+            self._refresh_admission_snapshot(case_id)
             next_refresh = now + self.admission_snapshot_ttl_s
             if checking and readiness() == "ready":
                 return True

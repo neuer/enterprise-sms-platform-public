@@ -78,7 +78,7 @@
   <main>
     <section class="card" id="connection">
       <h2>连接</h2>
-      <label for="apiBase">API 地址（同源时留空；跨域地址需要平台开启 CORS）</label>
+      <label for="apiBase">API 地址（同源时留空，也可填写 /api/v1）</label>
       <input id="apiBase" inputmode="url" placeholder="/api/v1" autocomplete="off">
       <label for="apiKey">API Key（仅本页内存，不写入任何存储）</label>
       <div class="row">
@@ -96,10 +96,10 @@
         <option value="verify">verify 验证码</option>
         <option value="notice" selected>notice 通知</option>
       </select>
-      <label for="contentMode">内容来源</label>
-      <div class="row">
-        <button id="modeContent" type="button" class="primary">直接内容</button>
-        <button id="modeTemplate" type="button">模板</button>
+      <label id="contentMode">内容来源</label>
+      <div class="row" role="group" aria-labelledby="contentMode">
+        <button id="modeContent" type="button" class="primary" aria-pressed="true">直接内容</button>
+        <button id="modeTemplate" type="button" aria-pressed="false">模板</button>
       </div>
       <div id="contentPanel">
         <label for="content">内容（≤500 字符）</label>
@@ -108,7 +108,7 @@
       <div id="templatePanel" hidden>
         <label for="templateId">平台模板 ID（非厂商编号）</label>
         <input id="templateId" type="number" min="1" inputmode="numeric" placeholder="如 12">
-        <label for="templateParams">模板参数（逗号分隔）</label>
+        <label for="templateParams">模板参数（英文逗号分隔，保留空位）</label>
         <input id="templateParams" placeholder="参数1,参数2" autocomplete="off">
         <p class="hint">模板是全局资源；请填写平台模板编号，且模板须已审核通过。</p>
       </div>
@@ -120,7 +120,7 @@
       <div class="row">
         <div style="flex:1;min-width:220px">
           <label for="bizId">biz_id（必填，1–32 位稳定业务幂等键）</label>
-          <input id="bizId" maxlength="32" autocomplete="off">
+          <input id="bizId" autocomplete="off">
         </div>
         <div style="flex:1;min-width:220px">
           <label for="scheduledAt">定时发送（可选，上海时区）</label>
@@ -132,7 +132,7 @@
         <button id="sendBtn" type="button" class="primary">发送</button>
         <button id="selfCheck" type="button">自检连接</button>
       </div>
-      <div id="sendFeedback" class="muted"></div>
+      <div id="sendFeedback" class="muted" role="status"></div>
     </section>
 
     <section class="card" id="batch">
@@ -146,7 +146,7 @@
         <button id="resendFailed" type="button">重发失败</button>
       </div>
       <div class="row" style="margin-top:8px">
-        <input id="rescheduleAt" type="datetime-local" style="flex:1;min-width:180px">
+        <input id="rescheduleAt" type="datetime-local" aria-label="改期时间（上海时区）" style="flex:1;min-width:180px">
         <button id="rescheduleBtn" type="button">改期到所选时间</button>
       </div>
     </section>
@@ -179,7 +179,7 @@
     });
 
     function apiBase() {
-      return $("apiBase").value.trim().replace(/\/+$/, "");
+      return $("apiBase").value.trim().replace(/\/+$/, "").replace(/\/api\/v1$/, "");
     }
 
     function apiKey() {
@@ -226,6 +226,12 @@
       line.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
 
+    function rejectSend(text, kind = "warn") {
+      showStatus(text, kind);
+      showFeedback(text, kind);
+      $("result").textContent = "本次未发起请求";
+    }
+
     function showResult(label, response) {
       const ok = response.status >= 200 && response.status < 300;
       showStatus(`${label} → HTTP ${response.status}${response.data && response.data.code ? " " + response.data.code : ""}`, ok ? "ok" : "danger");
@@ -259,7 +265,13 @@
     }
 
     function templateParams() {
-      return $("templateParams").value.split(",").map((item) => item.trim()).filter(Boolean);
+      const value = $("templateParams").value;
+      return value.trim() ? value.split(",").map((item) => item.trim()) : [];
+    }
+
+    // 超长粘贴只需检查上限附近的码点，不把整个输入展开成数组。
+    function exceedsLimit(value, limit) {
+      return value.length > 2 * limit || (value.length > limit && Array.from(value).length > limit);
     }
 
     let contentMode = "content";
@@ -267,6 +279,8 @@
       contentMode = mode;
       $("modeContent").className = mode === "content" ? "primary" : "";
       $("modeTemplate").className = mode === "template" ? "primary" : "";
+      $("modeContent").setAttribute("aria-pressed", String(mode === "content"));
+      $("modeTemplate").setAttribute("aria-pressed", String(mode === "template"));
       $("contentPanel").hidden = mode !== "content";
       $("templatePanel").hidden = mode !== "template";
     }
@@ -301,13 +315,15 @@
 
     async function doSend() {
       const { list, invalid } = refreshMobileCount();
-      if (!list.length) { showStatus("请至少输入一个手机号", "warn"); return; }
-      if (invalid.length) { showStatus(`存在 ${invalid.length} 个非法手机号`, "danger"); return; }
-      if (list.length > 10000) { showStatus("手机号超过 10000 个", "danger"); return; }
-      if (!apiKey()) { showStatus("请先填写 API Key", "warn"); return; }
-      const bizId = $("bizId").value.trim();
-      if (!bizId) { showStatus("请填写必填业务幂等键 biz_id", "warn"); return; }
-      if (bizId.length > 32) { showStatus("biz_id 不能超过 32 位", "danger"); return; }
+      if (!list.length) return rejectSend("请至少输入一个手机号");
+      if (invalid.length) return rejectSend(`存在 ${invalid.length} 个非法手机号`, "danger");
+      if (list.length > 10000) return rejectSend("手机号超过 10000 个", "danger");
+      if (!apiKey()) return rejectSend("请先填写 API Key");
+      const bizId = $("bizId").value;
+      if (!bizId.trim()) return rejectSend("请填写必填业务幂等键 biz_id");
+      // maxlength 会在粘贴时截断幂等键。保留原值，按接口的 Unicode 码点上限拒绝整次提交。
+      if (exceedsLimit(bizId, 32)) return rejectSend("biz_id 不能超过 32 位", "danger");
+      if (bizId !== bizId.trim()) return rejectSend("请核对并移除 biz_id 首尾的空白字符");
       const payload = {
         category: $("category").value,
         mobiles: list,
@@ -317,12 +333,16 @@
       };
       if (contentMode === "content") {
         const content = $("content").value;
-        if (!content) { showStatus("请填写内容", "warn"); return; }
+        if (!content) return rejectSend("请填写内容");
+        if (exceedsLimit(content, 500)) return rejectSend("内容不能超过 500 字符", "danger");
         payload.content = content;
       } else {
-        const templateId = Number($("templateId").value);
-        if (!Number.isInteger(templateId) || templateId < 1) { showStatus("模板 ID 无效", "warn"); return; }
-        payload.template_id = templateId;
+        const rawId = $("templateId").value.trim().replace(/^0+/, "");
+        if (!/^[1-9]\d{0,18}$/.test(rawId) || BigInt(rawId) > 9223372036854775807n) return rejectSend("模板 ID 无效");
+        // 超出 JS 精确整数范围时仍按 JSON 数字原值提交，防止舍入后误选其他模板。
+        if (Number.isSafeInteger(Number(rawId))) payload.template_id = Number(rawId);
+        else if (typeof JSON.rawJSON === "function") payload.template_id = JSON.rawJSON(rawId);
+        else return rejectSend("当前浏览器不能精确提交此模板 ID，请升级浏览器");
         payload.template_params = templateParams();
       }
       $("sendBtn").disabled = true;
@@ -431,18 +451,20 @@
       } catch (error) { showError("重发失败", error); }
     }
 
-    $("toggleKey").addEventListener("click", () => {
-      const input = $("apiKey");
-      input.type = input.type === "password" ? "text" : "password";
-      $("toggleKey").textContent = input.type === "password" ? "显示" : "隐藏";
-    });
+    function setKeyVisible(visible) {
+      $("apiKey").type = visible ? "text" : "password";
+      $("toggleKey").textContent = visible ? "隐藏" : "显示";
+    }
+    $("toggleKey").addEventListener("click", () => setKeyVisible($("apiKey").type === "password"));
     $("clearKey").addEventListener("click", () => {
       state.key = "";
       $("apiKey").value = "";
+      setKeyVisible(false);
       showStatus("API Key 已从内存清空", "warn");
     });
     $("apiKey").addEventListener("input", (event) => {
       state.key = event.target.value;
+      if (!state.key) setKeyVisible(false);
     });
     $("mobiles").addEventListener("input", refreshMobileCount);
     $("modeContent").addEventListener("click", () => setContentMode("content"));

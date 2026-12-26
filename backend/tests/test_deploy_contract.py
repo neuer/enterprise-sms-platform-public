@@ -183,6 +183,26 @@ def test_api_uses_two_workers_in_image_and_compose_contracts() -> None:
     assert api_command[api_command.index("--workers") + 1] == "2"
 
 
+def test_private_checkout_modes_do_not_block_non_root_runtime_assets() -> None:
+    """umask 077 检出的配置与 Vite 原样复制的 public 文件也必须能由运行用户读取。"""
+    api = read_repo_text("backend/Dockerfile")
+    web = read_repo_text("frontend/Dockerfile")
+    assert (
+        "chmod 0644 /app/alembic.ini /app/schema.sql /app/VERSION"
+        in api.split("COPY VERSION ./VERSION")[1].split("USER sms")[0]
+    )
+
+    build, runtime = web.split("FROM nginx:", 1)
+    assets = build.split("npm run build", 1)[1]
+    assert "find /app/dist -type d -exec chmod 0755 {} +" in assets
+    assert "find /app/dist -type f -exec chmod 0644 {} +" in assets
+    config = runtime.rsplit("COPY ", 1)[1].split("USER 101:101")[0]
+    assert (
+        "chmod 0644 /etc/nginx/nginx.conf /etc/nginx/browser-security-headers.conf "
+        "/etc/nginx/runtime-upstreams/active-api.conf /etc/nginx/trusted-proxies.conf"
+    ) in " ".join(config.replace("\\", "").split())
+
+
 def test_web_healthcheck_uses_wget_available_in_the_final_nginx_image() -> None:
     assert load_compose()["services"]["web"]["healthcheck"] == {
         "test": ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/"],

@@ -28,7 +28,7 @@
   --ink-soft: var(--tx-2);
   --muted: var(--tx-3);
   /* 表格行悬停必须不透明：固定列叠在横向滚动内容之上，半透明会透出底下的单元格。 */
-  --row-hover: color-mix(in srgb, var(--panel) 96%, var(--tx-hi));
+  --row-hover: color-mix(in srgb, var(--panel) 97%, var(--tx-hi));
   --sans: "Noto Sans SC Variable", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, sans-serif;
   --serif: "Noto Serif SC Variable", "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif;
   --mono: "IBM Plex Mono", monospace;
@@ -52,6 +52,9 @@
   /* 文字级朱红 / 蓝：深色面板上的柔和变体，明亮主题回到 --verm / --slate 本色（均 AA） */
   --verm-text: #ef9b89;
   --slate-text: #6f9bcf;
+  /* 半透明徽章叠在选中行或面板上时，文字混入当前主题的高对比色。 */
+  --verm-on-tint: color-mix(in srgb, var(--verm-text) 70%, var(--tx-hi));
+  --amber-on-tint: color-mix(in srgb, var(--amber) 80%, var(--tx-hi));
   --shadow-drawer: -16px 0 48px rgba(0, 0, 0, 0.4);
   /* 表格横向滚动时固定列的投影：提示其下还有被遮住的列 */
   --table-fixed-shadow: rgba(0, 0, 0, 0.6);
