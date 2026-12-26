@@ -121,7 +121,8 @@ async def test_pepper_bound_key_survives_data_hmac_rotation_and_legacy_sha256(
     repository = SqlAppRepository(db_settings)
     key_repository = SqlApiKeyRepository(db_settings)
     nonce = uuid4().hex
-    modern_key = f"modern-{nonce}-with-enough-entropy"
+    # 有效的已登记密钥与停用占位记录可能前缀相同，不能仅依靠前缀判断。
+    modern_key = f"revoked0-{nonce}-with-enough-entropy"
     legacy_key = f"legacy-{nonce}-with-enough-entropy"
     rotated_key = f"rotated-{nonce}-with-enough-entropy"
     issued_v1 = issue_api_key_record(modern_key, settings=pepper_v1)
@@ -161,6 +162,8 @@ async def test_pepper_bound_key_survives_data_hmac_rotation_and_legacy_sha256(
 
         hmac_auth = ApiKeyAuthenticator(key_repository, settings=hmac_rotated)
         assert (await hmac_auth.authenticate(modern_key)).app_id == app_id
+        current = await repository.get(app_id)
+        assert current and current["api_key_prefix"] == modern_key[:8]
 
         await authorized_app_write(
             repository,
@@ -176,6 +179,9 @@ async def test_pepper_bound_key_survives_data_hmac_rotation_and_legacy_sha256(
         pepper_auth = ApiKeyAuthenticator(key_repository, settings=pepper_rotated)
         assert (await pepper_auth.authenticate(modern_key)).app_id == app_id
         assert (await pepper_auth.authenticate(rotated_key)).app_id == app_id
+        grace = await repository.get(app_id)
+        assert grace and grace["old_key_prefix"] == modern_key[:8]
+        assert grace["old_key_expires_at"] == now + timedelta(hours=72)
 
         await authorized_app_write(
             repository, "revoke_old_key", app_id, actor="integration", ip="127.0.0.1"

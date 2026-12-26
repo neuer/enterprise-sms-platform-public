@@ -22,7 +22,7 @@ import {
   onSessionClearing,
   useSessionOriginGuard,
 } from "../../composables/useSessionGenerationGuard"
-import { oldKeyGrace } from "../../lib/appDisplay"
+import { oldKeyGrace, showRotationHint } from "../../lib/appDisplay"
 import { copyText } from "../../lib/clipboard"
 import { useConfirmActions } from "../../lib/confirm"
 import { errorText } from "../../lib/error"
@@ -218,8 +218,9 @@ export function useAppManagement(options: AppManagementOptions) {
     rotatingKeyId.value = item.id
     let secretRevealed = false
     try {
-      const graceHint =
-        keyGraceHours.value === null
+      const graceHint = showRotationHint(item)
+        ? "停用时已吊销的 Key 无法恢复。"
+        : keyGraceHours.value === null
           ? "旧 Key 将进入当前配置的宽限期。"
           : `旧 Key 将进入 ${keyGraceHours.value} 小时宽限期。`
       if (
@@ -242,7 +243,9 @@ export function useAppManagement(options: AppManagementOptions) {
       reveal(
         "这是当前最终 API Key（仅展示一次）",
         result.api_key,
-        `请立即复制并安全保存，确认保存后再关闭。旧 Key 宽限期至 ${formatDateTime(result.old_key_expires_at)}`,
+        showRotationHint(item)
+          ? "请立即复制并安全保存新 Key。停用时已吊销的 Key 无法恢复。"
+          : `请立即复制并安全保存，确认保存后再关闭。旧 Key 宽限期至 ${formatDateTime(result.old_key_expires_at)}`,
       )
       await load()
     } catch (error) {
@@ -373,7 +376,7 @@ export function useAppManagement(options: AppManagementOptions) {
       if (
         !(await confirmAuditedAction({
           title: "确认启用",
-          body: `启用应用 ${item.name}？`,
+          body: `启用应用 ${item.name}？停用时已吊销的 Key 无法恢复，启用后请轮换 Key。`,
           auditNote: "启用行为与操作人将写入审计日志。",
           confirmText: "确认启用",
           danger: false,
@@ -409,7 +412,7 @@ export function useAppManagement(options: AppManagementOptions) {
         config,
       )
       if (!result || !isCurrent()) return
-      ElMessage.success(`应用 ${item.name} 已启用 · 本次操作已记入审计`)
+      ElMessage.success(`应用 ${item.name} 已启用，请轮换 Key 后再接入 · 本次操作已记入审计`)
       await load()
     } catch (error) {
       if (isCurrent() && !isSessionAbortError(error)) ElMessage.error(errorText(error, "启用失败"))

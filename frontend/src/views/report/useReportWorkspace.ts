@@ -98,8 +98,11 @@ export function useReportWorkspace() {
         "报表及仪表盘的消息数、受理计费估算与成功率为每 5 分钟聚合的统计快照，当日数据可能滞后。单批次状态请查看批次列表。",
       )
     }
+    if (session.canApprove && !session.isAdmin) {
+      hints.push(session.dept.trim() ? "报表覆盖全平台，明细导出仅限本部门。" : "当前账号缺少部门信息，无法导出。")
+    }
     if (groupBy.value === "app") {
-      hints.push("「应用」维度仅统计 API 应用发送，Web 手工发送按「部门」维度归集。")
+      hints.push("「应用」维度仅统计 API 应用发送，Web 手工发送按「部门」维度归集。明细导出包含 Web 手工发送。")
     }
     return hints
   })

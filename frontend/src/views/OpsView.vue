@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, reactive, toRefs, watch, nextTick, onMounted, onBeforeUnmount } from "vue"
+import { ref, reactive, toRefs, watch, nextTick, onMounted } from "vue"
 import { useRoute, useRouter } from "vue-router"
 import CallbackView from "./CallbackView.vue"
+import { vRevealSelection } from "../lib/directives"
 import { useOpsQueue } from "../composables/useOpsQueue"
 import OpsAlertsTab from "./ops/OpsAlertsTab.vue"
 import OpsRawTab from "./ops/OpsRawTab.vue"
@@ -39,18 +40,6 @@ const activeTab = ref<TabName>(tabFromQuery(route.query.tab))
 
 const visitedTabs = ref<TabName[]>([activeTab.value])
 const tabBar = ref<HTMLElement>()
-let tabObserver: ResizeObserver | undefined
-
-/** 只移动页签条，避免切换面板或改变窗口宽度时带动整页滚动。 */
-function revealActiveTab(): void {
-  const bar = tabBar.value
-  const selected = bar?.querySelector<HTMLElement>('[aria-selected="true"]')
-  if (!bar || !selected) return
-  const { left, right } = bar.getBoundingClientRect()
-  const tab = selected.getBoundingClientRect()
-  if (tab.left < left) bar.scrollLeft += Math.floor(tab.left - left)
-  else if (tab.right > right) bar.scrollLeft += Math.ceil(tab.right - right)
-}
 
 function selectTab(tab: TabName): void {
   activeTab.value = tab
@@ -79,16 +68,9 @@ watch(
     activeTab.value = next
   },
 )
-watch(activeTab, revealActiveTab, { flush: "post" })
 onMounted(() => {
-  revealActiveTab()
-  if (tabBar.value && typeof ResizeObserver !== "undefined") {
-    tabObserver = new ResizeObserver(revealActiveTab)
-    tabObserver.observe(tabBar.value)
-  }
   void queueState.load()
 })
-onBeforeUnmount(() => tabObserver?.disconnect())
 </script>
 <template>
   <section class="page-heading ops-heading">
@@ -119,7 +101,7 @@ onBeforeUnmount(() => tabObserver?.disconnect())
     </div>
   </section>
 
-  <nav ref="tabBar" class="ops-tabs" role="tablist" aria-label="运维中心模块">
+  <nav ref="tabBar" v-reveal-selection="activeTab" class="ops-tabs" role="tablist" aria-label="运维中心模块">
     <button
       v-for="tab in OPS_TAB_ITEMS"
       :id="`ops-tab-${tab.name}`"

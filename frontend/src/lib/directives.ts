@@ -43,3 +43,32 @@ export const vRowActivate: Directive<HTMLElement, ActivateHandler> = {
     delete store[CALLBACK]
   },
 }
+
+const selectionObservers = new WeakMap<HTMLElement, ResizeObserver>()
+
+/** 只横移控件本身，切换、重置和缩放都不改变页面滚动位置或键盘焦点。 */
+function revealSelection(bar: HTMLElement): void {
+  const selected = bar.querySelector<HTMLElement>('button[aria-selected="true"], button[aria-pressed="true"]')
+  if (!selected) return
+  const { left, right } = bar.getBoundingClientRect()
+  const item = selected.getBoundingClientRect()
+  if (item.left < left) bar.scrollLeft += Math.floor(item.left - left)
+  else if (item.right > right) bar.scrollLeft += Math.ceil(item.right - right)
+}
+
+export const vRevealSelection: Directive<HTMLElement, string> = {
+  mounted(bar) {
+    revealSelection(bar)
+    if (typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(() => revealSelection(bar))
+    observer.observe(bar)
+    selectionObservers.set(bar, observer)
+  },
+  updated(bar, { value, oldValue }) {
+    if (value !== oldValue) revealSelection(bar)
+  },
+  unmounted(bar) {
+    selectionObservers.get(bar)?.disconnect()
+    selectionObservers.delete(bar)
+  },
+}

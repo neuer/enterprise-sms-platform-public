@@ -718,6 +718,13 @@ describe("管理员治理页面", () => {
     }
     let apps = [app, disabledApp]
     const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/admin/apps/2/rotate-key") && init?.method === "POST") {
+        apps = [app, { ...app, id: 2, name: disabledApp.name, api_key_prefix: "freshkey" }]
+        return response({
+          api_key: "synthetic-rotated",
+          old_key_expires_at: new Date(Date.now() + 60_000).toISOString(),
+        })
+      }
       if (url.endsWith("/admin/apps/2") && init?.method === "PUT") {
         const enabledApp = { ...disabledApp, status: 1 as const }
         apps = [app, enabledApp]
@@ -790,6 +797,18 @@ describe("管理员治理页面", () => {
     })
     expect(wrapper.find("[data-testid='enable-app-2']").exists()).toBe(false)
     expect(wrapper.get("[data-testid='disable-app-2']").text()).toContain("停用")
+    expect(vnodeText(confirm.mock.calls.at(-1)?.[0])).toContain("轮换")
+    expect(wrapper.text()).not.toContain("revoked0")
+    expect(wrapper.get(".apps-key-line").text()).toContain("需轮换")
+    expect(wrapper.get(".apps-key-cell .apps-key-tag--revoked").text()).toContain("需轮换")
+
+    await wrapper.get("[data-testid='rotate-key-2']").trigger("click")
+    await authorizeOpenDialog(wrapper)
+    expect(vnodeText(confirm.mock.calls.at(-1)?.[0])).not.toContain("宽限期")
+    expect(wrapper.text()).toContain("synthetic-rotated")
+    expect(wrapper.text()).not.toContain("旧 Key 宽限期至")
+    expect(wrapper.get(".apps-key-line").text()).toContain("freshkey")
+    expect(wrapper.find("[data-testid='revoke-old-key-2']").exists()).toBe(false)
 
     wrapper.unmount()
     vi.unstubAllGlobals()

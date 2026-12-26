@@ -99,7 +99,7 @@ afterEach(() => {
 })
 
 describe("Track 4 回归：角色映射 Step-Up 本地预检 (P2-2)", () => {
-  it("空白、超长、大小写重复、含手机号及审批人缺部门均本地拦截且不弹出 Step-Up", async () => {
+  it("目录组和各角色的授权部门均在 Step-Up 前校验", async () => {
     const fetchMock = vi.fn((input: string) => {
       const url = String(input)
       if (url.endsWith("/auth-providers/ad")) return Promise.resolve(jsonResponse(adProviderFixture))
@@ -158,8 +158,29 @@ describe("Track 4 回归：角色映射 Step-Up 本地预检 (P2-2)", () => {
 
     expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/admin/step-up"))).toBe(false)
 
-    // 修正为合法（含 12 位连续非手机号数字）后可正常打开 Step-Up
-    await wrapper.get("[data-testid='mapping-group-1']").setValue("CN=Group-123456789012,DC=example,DC=com")
+    const secondGroup = wrapper.get("[data-testid='mapping-group-1']")
+    const secondDept = wrapper.get("[data-testid='mapping-dept-1']")
+    await secondGroup.setValue("CN=Group-123456789012,DC=example,DC=com")
+    for (const role of ["viewer", "operator", "admin"]) {
+      await wrapper.getComponent("[data-testid='mapping-role-1']").setValue(role)
+      await secondDept.setValue("   ")
+      await wrapper.get("[data-testid='save-role-mappings']").trigger("click")
+      expect(stepUpCtrl.state.open).toBe(false)
+      expect(errorSpy).toHaveBeenLastCalledWith(expect.stringContaining("第 2 条角色映射的授权部门"))
+    }
+    for (const [dept, hint] of [
+      ["𠮷".repeat(129), "128"],
+      ["团队-1" + "2".repeat(10), "手机号"],
+      ["团队-1" + "２".repeat(10), "手机号"],
+    ]) {
+      await secondDept.setValue(dept)
+      await wrapper.get("[data-testid='save-role-mappings']").trigger("click")
+      expect(stepUpCtrl.state.open).toBe(false)
+      expect(errorSpy).toHaveBeenLastCalledWith(expect.stringContaining(hint))
+    }
+    // 按 Unicode 码点计算两项边界，连续 12 位数字不作为独立号码。
+    await secondGroup.setValue("𠮷".repeat(255))
+    await secondDept.setValue("𠮷".repeat(116) + "123456789012")
     await wrapper.get("[data-testid='save-role-mappings']").trigger("click")
     await flushPromises()
     expect(stepUpCtrl.state.open).toBe(true)

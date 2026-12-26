@@ -94,6 +94,7 @@ export function createSessionStore(doc: SessionDocument = defaultSessionDocument
       role: (doc.getSessionUser()?.role ?? null) as UserRole | null,
       sessionMode: (doc.sessionMode ?? null) as SessionMode | null,
       sessionInstanceId: doc.getSessionInstanceId() ?? "",
+      restoringInstanceId: "",
       providers: [] as AuthProvider[],
     }),
     getters: {
@@ -116,6 +117,7 @@ export function createSessionStore(doc: SessionDocument = defaultSessionDocument
         this.role = null
         this.sessionMode = null
         this.sessionInstanceId = ""
+        this.restoringInstanceId = ""
         doc.clearAccessSession()
       },
       apply(token: string, user: PlatformUser, mode: SessionMode = "refresh", sessionInstanceId?: string) {
@@ -176,7 +178,7 @@ export function createSessionStore(doc: SessionDocument = defaultSessionDocument
       applyRemoteSessionRetired(raw: unknown): boolean {
         const message = parseSessionRetiredMessage(raw)
         if (!message) return false
-        if (this.sessionInstanceId !== message.target_instance_id) return false
+        if ((this.sessionInstanceId || this.restoringInstanceId) !== message.target_instance_id) return false
         if (!doc.rememberEventId(message.event_id)) return false
         this.clear()
         return true
@@ -199,14 +201,25 @@ export function createSessionStore(doc: SessionDocument = defaultSessionDocument
         if (this.token) return true
         if (isAccessOnlySessionMode() || this.sessionMode === "access_only") return false
         const origin = doc.captureOrigin()
+        // 首次恢复仍没有内存身份。只订阅发起时的实例，不能把迟到响应绑定到另一页的新登录。
+        const published = doc.readPublishedInstance()
         try {
           return await doc.withSessionGeneration({ origin }, async ({ isLive, signal }) => {
             if (this.token) return true
-            const result = await refreshRequest(signal)
-            if (!isLive()) return false
-            const instance = doc.getSessionInstanceId() ?? doc.readPublishedInstance() ?? createSessionInstanceId()
-            this.apply(result.token, result.user, result.session_mode, instance)
-            return true
+            this.restoringInstanceId = published ?? ""
+            try {
+              const result = await refreshRequest(signal)
+              if (!isLive()) return false
+              if (doc.readPublishedInstance() !== published) {
+                doc.clearRefreshTabBinding()
+                return false
+              }
+              const instance = origin.sessionInstanceId ?? published ?? createSessionInstanceId()
+              this.apply(result.token, result.user, result.session_mode, instance)
+              return true
+            } finally {
+              this.restoringInstanceId = ""
+            }
           })
         } catch (error) {
           if (isSessionAbort(error)) return false

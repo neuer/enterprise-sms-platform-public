@@ -19,7 +19,12 @@ import {
   resetAccessSessionModule,
   setAccessSession,
 } from "../src/api/sessionTokens"
-import { encodeSessionRetiredMessage } from "../src/api/sessionSignals"
+import {
+  encodeSessionRetiredMessage,
+  publishSessionInstance,
+  readPublishedSessionInstance,
+  unpublishSessionInstance,
+} from "../src/api/sessionSignals"
 import { SESSION_CLEAR_SIGNAL_KEY, useSessionStore } from "../src/stores/session"
 
 function retireSignal(session: { sessionInstanceId: string }, eventId = "d".repeat(32)): string {
@@ -272,6 +277,43 @@ describe("会话代际与跨标签页 Refresh 写回", () => {
     expect(getAccessToken()).toBe("resume-access")
     expect(getAccessToken()).not.toBe("pre-resume-access")
   })
+
+  it.each(["replaced", "removed", "retired", "published", "unchanged"] as const)(
+    "首次 Cookie 恢复只允许发起时的会话写回（%s）",
+    async (change) => {
+      const session = useSessionStore()
+      const original = "a".repeat(32)
+      const next = "c".repeat(32)
+      if (change !== "published") publishSessionInstance(original)
+      const held = holdRefresh()
+      vi.stubGlobal("fetch", held.fetch)
+      const pending = session.restoreFromCookie()
+      await waitForHeldRefresh(held)
+      expect(session.isAuthenticated).toBe(false)
+      expect(session.applyRemoteSessionRetired(retireSignal({ sessionInstanceId: next }))).toBe(false)
+      if (change === "replaced" || change === "published") publishSessionInstance(next)
+      if (change === "removed") unpublishSessionInstance(original)
+      if (change === "retired") {
+        // 元数据更新失败时，定向事件本身仍足以让在途恢复作废。
+        expect(session.applyRemoteSessionRetired(retireSignal({ sessionInstanceId: original }))).toBe(true)
+        expect(held.refreshSignals[0]?.aborted).toBe(true)
+      }
+      const published = readPublishedSessionInstance()
+      held.releaseRefresh(staleRefreshBody())
+      await expect(pending).resolves.toBe(change === "unchanged")
+      expect(readPublishedSessionInstance()).toBe(published)
+      expect(localStorage.getItem(SESSION_CLEAR_SIGNAL_KEY)).toBeNull()
+      if (change === "unchanged") {
+        expect(session.sessionInstanceId).toBe(original)
+        expect(session.isAuthenticated).toBe(true)
+        return
+      }
+      expect(getAccessToken()).toBeNull()
+      expect(getSessionUser()).toBeNull()
+      expect(session.isAuthenticated).toBe(false)
+      expect(sessionStorage.getItem(REFRESH_TAB_ID_KEY)).toBeNull()
+    },
+  )
 
   it("Cookie 恢复过程中代际失效则丢弃后到的 Refresh 写回", async () => {
     const session = useSessionStore()

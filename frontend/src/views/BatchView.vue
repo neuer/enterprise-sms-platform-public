@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { vRowActivate } from "../lib/directives"
+import { vRevealSelection, vRowActivate } from "../lib/directives"
 import { usePagedList } from "../composables/usePagedList"
 import { useBatchFilters } from "./batch/useBatchFilters"
 import { useMobileResults } from "../composables/useMobileResults"
@@ -377,6 +377,7 @@ const { mobileResults, mobileAttrs } = useMobileResults("批次列表", loading)
   </form>
 
   <FilterSeg
+    v-reveal-selection="statusGroup"
     :model-value="statusGroup"
     :options="statusChipOptions"
     class="filter-seg--chips"

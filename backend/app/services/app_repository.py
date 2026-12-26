@@ -39,6 +39,14 @@ callback_url, allowed_ips, ip_allowlist_exempt_until,
 unlimited_quota_exempt_until, admission_exempt_note,
 callback_report_enabled, status, created_at, updated_at,
 api_key_prefix,
+CASE WHEN api_key_prev_prefix='revoked0' AND api_key_prev_hash_algorithm='legacy_sha256'
+     THEN ARRAY(
+         SELECT CAST(log.action AS text) FROM audit_log AS log
+         WHERE log.object_type='app' AND log.object_id=CAST(app.id AS text)
+           AND log.action IN ('app_create','app_disable','app_rotate_key')
+         ORDER BY log.id DESC LIMIT 2
+     ) = ARRAY['app_rotate_key','app_disable']
+     ELSE false END AS old_key_revoked,
 api_key_prev_prefix AS old_key_prefix,
 api_key_prev_expires AS old_key_expires_at,
 (callback_secret_enc IS NOT NULL) AS callback_secret_configured,
@@ -76,6 +84,10 @@ def _is_app_name_conflict(error: IntegrityError) -> bool:
 
 def _safe_row(row: RowMapping) -> AppRow:
     result: AppRow = dict(row)
+    # 旧格式有效 Key 也可能同前缀。只有审计证实停用后首次轮换时才隐藏旧槽的占位记录。
+    if result.pop("old_key_revoked", False):
+        result["old_key_prefix"] = None
+        result["old_key_expires_at"] = None
     categories = result.get("allowed_categories")
     if isinstance(categories, str):
         result["allowed_categories"] = [

@@ -8,17 +8,20 @@ import type { SendResult, WebMessagePayload } from "../src/api/webMessages"
 import { ApiRequestError } from "../src/api/client"
 
 const api = vi.hoisted(() => ({
+  listTemplates: vi.fn().mockResolvedValue([]),
+  listSigns: vi.fn().mockResolvedValue([]),
   sendWebMessage: vi.fn(),
   previewBilling: vi.fn().mockResolvedValue(null),
 }))
 vi.mock("../src/api/webMessages", () => api)
-vi.mock("../src/api/templates", () => ({ listTemplates: vi.fn().mockResolvedValue([]) }))
-vi.mock("../src/api/signs", () => ({ listSigns: vi.fn().mockResolvedValue([]) }))
+vi.mock("../src/api/templates", () => ({ listTemplates: api.listTemplates }))
+vi.mock("../src/api/signs", () => ({ listSigns: api.listSigns }))
 import SendView from "../src/views/SendView.vue"
 
 type Editor = {
   form: {
     content: string
+    contentMode: "content" | "template"
     mobilesText: string
     remark: string
     scheduleEnabled: boolean
@@ -41,8 +44,8 @@ function result(batch = "synthetic-batch"): SendResult {
     quota_cost: 1,
   } as SendResult
 }
-async function setup() {
-  const wrapper = mount(SendView, { global: { plugins: [ElementPlus, createViewRouter()] } })
+async function setup(router = createViewRouter()) {
+  const wrapper = mount(SendView, { global: { plugins: [ElementPlus, router] } })
   await flushPromises()
   const vm = wrapper.vm as unknown as Editor
   vm.form.content = "合成通知"
@@ -56,6 +59,71 @@ beforeEach(() => {
 })
 
 describe("提交快照与草稿生命周期", () => {
+  it.each(["accepted", "unknown", "error"])("迟到的模板响应不覆盖已编辑的草稿与 %s 回执", async (end) => {
+    const router = createViewRouter()
+    await router.push("/send?template_id=7")
+    let release!: () => void
+    api.listTemplates.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+      if (end === "error") throw new Error("模板读取失败")
+      return [{ id: 7, name: "通知", content: "模板正文", vendor_state: "approved", var_specs: [] }]
+    })
+    const { wrapper, vm } = await setup(router)
+    try {
+      if (end === "accepted") api.sendWebMessage.mockResolvedValueOnce(result())
+      else api.sendWebMessage.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      await vm.submit()
+      release()
+      await flushPromises()
+      expect(vm.form.contentMode).toBe("content")
+      expect(vm.form.content).toBe("合成通知")
+      if (end !== "accepted") {
+        expect(wrapper.text()).toContain("受理结果尚未确认")
+        api.sendWebMessage.mockResolvedValueOnce(result())
+        await vm.submit()
+        expect(api.sendWebMessage.mock.calls[1][0]).toEqual(api.sendWebMessage.mock.calls[0][0])
+      }
+      expect(vm.sendResult?.batch_no).toBe("synthetic-batch")
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it("模板和签名区分加载、失败与空列表，重试保留草稿", async () => {
+    let release!: () => void
+    const delayed = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const unavailable = async () => {
+      await delayed
+      throw new TypeError("Failed to fetch")
+    }
+    api.listTemplates.mockImplementationOnce(unavailable)
+    api.listSigns.mockImplementationOnce(unavailable)
+    const { wrapper, vm } = await setup()
+    try {
+      vm.form.contentMode = "template"
+      await wrapper.vm.$nextTick()
+      expect(wrapper.text()).toContain("正在加载")
+      expect(wrapper.text()).not.toContain("当前没有已审核模板")
+      release()
+      await flushPromises()
+      expect(wrapper.text()).not.toContain("当前没有已审核模板")
+      await wrapper.get('[data-testid="templates-retry"]').trigger("click")
+      await wrapper.get('[data-testid="signs-retry"]').trigger("click")
+      await flushPromises()
+      expect(wrapper.text()).toContain("当前没有已审核模板")
+      expect(wrapper.find('[data-testid="templates-retry"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="signs-retry"]').exists()).toBe(false)
+      expect(vm.form.content).toBe("合成通知")
+      expect(api.sendWebMessage).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it("响应丢失后明确提示未知，人工确认复用冻结请求并展示服务端历史摘要", async () => {
     api.sendWebMessage.mockRejectedValueOnce(new TypeError("Failed to fetch"))
     const { wrapper, vm } = await setup()

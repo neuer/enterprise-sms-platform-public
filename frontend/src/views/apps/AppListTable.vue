@@ -4,7 +4,12 @@ import { computed } from "vue"
 import type { ManagedApp } from "../../api/apps"
 import CategoryTag from "../../components/CategoryTag.vue"
 import EmptyState from "../../components/EmptyState.vue"
-import { callbackDisplay, quotaPercent as quotaPercentOf, quotaTone as quotaToneOf } from "../../lib/appDisplay"
+import {
+  callbackDisplay,
+  quotaPercent as quotaPercentOf,
+  quotaTone as quotaToneOf,
+  showRotationHint,
+} from "../../lib/appDisplay"
 import { vRowActivate } from "../../lib/directives"
 import { formatNumber } from "../../lib/format"
 import { roleNames } from "../../lib/labels"
@@ -100,14 +105,15 @@ function quotaTone(app: ManagedApp): "" | "warn" | "over" {
       <el-table-column label="密钥" min-width="200">
         <template #default="{ row }">
           <div class="apps-key-cell">
-            <template v-if="row.status === 1">
+            <span v-if="row.status === 0" class="apps-key-tag apps-key-tag--revoked">已随停用吊销</span>
+            <span v-else-if="showRotationHint(row)" class="apps-key-tag apps-key-tag--revoked">重新启用后需轮换</span>
+            <template v-else>
               <span class="apps-key-prefix">{{ row.api_key_prefix }}••••</span>
               <span v-if="graceHours.has(row.id)" class="apps-key-tag apps-key-tag--grace">
                 旧 Key 宽限 · 余 {{ graceHours.get(row.id) }}h
               </span>
               <span v-else class="apps-key-tag">单 Key 运行</span>
             </template>
-            <span v-else class="apps-key-tag apps-key-tag--revoked">已随停用吊销</span>
           </div>
         </template>
       </el-table-column>
