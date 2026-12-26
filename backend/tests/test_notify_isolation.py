@@ -26,26 +26,20 @@ def test_empty_and_existing_roles() -> None:
     assert "rolsuper" in provision and "pg_auth_members" in provision
 
 
-def test_new_mock_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_missing_channel_mock_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CHANNEL_MOCK", raising=False)
     with pytest.raises(ValueError, match="CHANNEL_MOCK"):
-        Settings(environment="development", debug=True, auth_mock=True, vendor_mock=True)
-    with pytest.raises(ValueError, match="CHANNEL_MOCK"):
         Settings(
-            environment="test", debug=True, auth_mock=True, vendor_mock=True, channel_mock=False
+            _env_file=None, environment="development", debug=True, auth_mock=True, vendor_mock=True
         )
-    with pytest.raises(ValueError, match="production"):
-        Settings(
-            environment="production",
-            debug=False,
-            auth_mock=False,
-            vendor_mock=False,
-            channel_mock=True,
-            trusted_hosts="sms.example.test",
-        )
-    for key in ("DB_CHANNEL_PASSWORD", "CHANNEL_ENDPOINT_PRIVATE_KEY", "CHANNEL_MOKC"):
-        with pytest.raises(RuntimeError, match=key):
-            reject_unknown_runtime_environment({key: "not-a-credential"})
+
+
+@pytest.mark.parametrize(
+    "key", ["DB_CHANNEL_PASSWORD", "CHANNEL_ENDPOINT_PRIVATE_KEY", "CHANNEL_MOKC"]
+)
+def test_unknown_channel_settings_are_rejected(key: str) -> None:
+    with pytest.raises(RuntimeError, match=key):
+        reject_unknown_runtime_environment({key: "not-a-credential"})
 
 
 def test_component_isolation(tmp_path: Path) -> None:

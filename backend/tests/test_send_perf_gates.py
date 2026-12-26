@@ -11,10 +11,10 @@ from app.services.send_admission import SendAdmissionFacts, decide
 from app.services.usage_ledger.frequency_subjects import (
     _ensure_frequency_subjects_many,
 )
+from tests.support.frequency_sql import RecordingConnection, decision_item
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "scripts"
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(SCRIPTS))
 
 from perf_capacity import (  # noqa: E402
@@ -26,7 +26,6 @@ from perf_capacity import (  # noqa: E402
     scenario_recipient_count,
     validate_report_payload,
 )
-from test_frequency_batch_sql import RecordingConnection, decision_item  # noqa: E402
 
 
 def _metrics(recipient_count: int, *, sql_count: int = 8, p99_ms: float = 900) -> dict[str, object]:

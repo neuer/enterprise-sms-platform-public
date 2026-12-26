@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import errno
-import inspect
 import os
 import random
 from collections.abc import AsyncIterator, Iterator
@@ -25,7 +24,6 @@ from app.services.crypto import (
 from app.services.raw_spill import (
     CAPTURE_COMPLETE,
     CAPTURE_COMPLETE_TOO_LARGE,
-    CAPTURE_FRAME_OVERHEAD_BYTES,
     CAPTURE_TRUNCATED,
     CONTROL_FRAME_COUNT,
     DATA_FRAME_OVERHEAD_BYTES,
@@ -148,21 +146,29 @@ def test_data_frame_overhead_matches_sme2_envelope() -> None:
     ) == DATA_FRAME_OVERHEAD_BYTES
 
 
-def test_reservation_formula_is_internal_frame_contract() -> None:
-    source = inspect.getsource(capture_reservation_bytes)
-    assert "INTERNAL_FRAME_SIZE" in source
-    assert "DATA_FRAME_OVERHEAD_BYTES" in source
-    assert "CONTROL_FRAME" in source
-    assert "DIRECTORY_METADATA_BYTES" in source
-    assert "16 * 1024" not in source
-    assert "16384" not in source
-    assert "aiter_raw" not in inspect.getsource(capture_reservation_bytes)
-    assert capture_reservation_bytes(RECOVERY_CAPTURE_BYTES) == (
-        RECOVERY_CAPTURE_BYTES + CAPTURE_FRAME_OVERHEAD_BYTES
-    )
-    assert capture_reservation_bytes(RECOVERY_CAPTURE_BYTES) < (
-        RECOVERY_CAPTURE_BYTES + 1024 * 1024
-    )
+def test_empty_capture_has_no_valid_reservation() -> None:
+    with pytest.raises(ValueError, match="positive"):
+        max_internal_frames(0)
+    with pytest.raises(ValueError, match="positive"):
+        capture_reservation_bytes(0)
+
+
+@pytest.mark.parametrize(
+    ("capture_bytes", "frames", "reserved_bytes"),
+    [
+        (1, 1, 67_108),
+        (65_535, 1, 67_108),
+        (65_536, 1, 67_108),
+        (65_537, 2, 132_680),
+        (64 * 1024 * 1024, 1024, 67_147_264),
+    ],
+)
+def test_reservation_rounds_up_to_whole_internal_frames(
+    capture_bytes: int, frames: int, reserved_bytes: int,
+) -> None:
+    # 每帧 65,536 字节载荷加 36 字节信封，头、两条控制帧和目录共 1,536 字节。
+    assert max_internal_frames(capture_bytes) == frames
+    assert capture_reservation_bytes(capture_bytes) == reserved_bytes
 
 
 @pytest.mark.parametrize("kind", CHUNK_KINDS)

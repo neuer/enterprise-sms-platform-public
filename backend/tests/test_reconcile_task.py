@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import inspect
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from time import monotonic
 from types import SimpleNamespace
 from typing import Any
@@ -22,6 +21,9 @@ CORRUPT_POLICY_VALUE = "not-a-cidr;token=leak-me-not-policy"
 
 class _ReconcileProbe:
     def __init__(self) -> None:
+        self.policy_reads: list[str | None] = []
+        self.crypto_loads: list[str | None] = []
+        self.replays: list[tuple[int, bool]] = []
         self.succeeded: list[str] = []
         self.succeeded_at: dict[str, list[float]] = defaultdict(list)
         self.alerts: list[dict[str, object]] = []
@@ -55,14 +57,29 @@ def _install_reconcile_probe(
     """安装三域探测桩；raw-replay 走真实函数以便注入其仓储/Redis/密钥前置。"""
 
     probe = _ReconcileProbe()
-    crypto_calls = {"n": 0}
-    settings = SimpleNamespace(redis_control_url="redis://control")
+    settings = SimpleNamespace(redis_control_url="redis://control", database_url="fake-db")
+    active_domain: str | None = None
+    run_domain = task_module._run_domain
+
+    async def observe_domain(
+        name: str,
+        operation: Callable[[], Awaitable[int]],
+        settings: object,
+        failures: list[BaseException],
+    ) -> int:
+        nonlocal active_domain
+        active_domain = name
+        try:
+            return await run_domain(name, operation, settings, failures)
+        finally:
+            active_domain = None
 
     class DefaultPolicyLoader:
         def __init__(self, loaded_settings: object) -> None:
             assert loaded_settings is settings
 
         async def load(self) -> object:
+            probe.policy_reads.append(active_domain)
             if failed_site in {"policy_invalid", "policy_db_read"}:
                 _raise_preflight(
                     "uncertain",
@@ -141,24 +158,16 @@ def _install_reconcile_probe(
             ip: str,
             system_producer: bool = False,
         ) -> int:
+            probe.replays.append((raw_id, system_producer))
+            probe.mark("raw-replay")
             return 1
 
     def from_settings(loaded_settings: object) -> object:
-        crypto_calls["n"] += 1
-        if (
-            failed_domain == "uncertain"
-            and failed_site == "crypto_secret"
-            and crypto_calls["n"] == 1
-        ):
-            assert error_factory is not None
-            raise error_factory()
-        if (
-            failed_domain == "raw-replay"
-            and failed_site == "crypto_secret"
-            and crypto_calls["n"] >= 2
-        ):
-            assert error_factory is not None
-            raise error_factory()
+        probe.crypto_loads.append(active_domain)
+        if active_domain is not None:
+            _raise_preflight(
+                active_domain, "crypto_secret", failed_domain, failed_site, error_factory
+            )
         return "crypto"
 
     def redis_client(url: object) -> object:
@@ -167,13 +176,7 @@ def _install_reconcile_probe(
         )
         return "redis"
 
-    original_replay = task_module._replay_stale_raw
-
-    async def tracked_replay(loaded_settings: object) -> int:
-        count = await original_replay(loaded_settings)
-        probe.mark("raw-replay")
-        return count
-
+    monkeypatch.setattr(task_module, "_run_domain", observe_domain)
     monkeypatch.setattr(task_module, "get_settings", lambda: settings)
     monkeypatch.setattr(task_module.CryptoService, "from_settings", from_settings)
     monkeypatch.setattr(
@@ -191,7 +194,6 @@ def _install_reconcile_probe(
     monkeypatch.setattr(task_module, "ReplyIngestService", lambda *a, **k: object())
     monkeypatch.setattr(task_module, "SqlReportRepository", lambda loaded: object())
     monkeypatch.setattr(task_module, "SqlReplyRepository", lambda loaded: object())
-    monkeypatch.setattr(task_module, "_replay_stale_raw", tracked_replay)
     return probe
 
 
@@ -551,14 +553,18 @@ async def test_replay_stale_raw_isolates_poison_and_alerts_once_exhausted(
     assert alerts[0]["level"] == "crit"
 
 
-def test_reconcile_loads_policy_only_inside_uncertain_domain() -> None:
+@pytest.mark.asyncio
+async def test_reconcile_loads_policy_only_inside_uncertain_domain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from app.tasks import reconcile as task_module
 
-    source = inspect.getsource(task_module._reconcile)
-    assert source.index("get_settings()") < source.index("async def uncertain")
-    assert source.index("async def uncertain") < source.index("SqlRuntimePolicyLoader")
-    assert source.index("SqlRuntimePolicyLoader") < source.index("for name, operation")
-    assert source.index("CryptoService.from_settings") > source.index("async def uncertain")
+    probe = _install_reconcile_probe(monkeypatch, task_module)
+    assert await task_module._reconcile() == 4
+    assert probe.policy_reads == ["uncertain"]
+    assert probe.crypto_loads == ["uncertain", "raw-replay"]
+    assert probe.replays == [(11, True)]
+    assert probe.alerts == []
 
 
 @pytest.mark.asyncio
@@ -649,6 +655,7 @@ async def test_reconcile_preflight_fault_matrix_isolates_each_domain(
         await task_module._reconcile()
 
     assert probe.succeeded == [domain for domain in RECONCILE_DOMAINS if domain != failed_domain]
+    assert probe.replays == ([] if failed_domain == "raw-replay" else [(11, True)])
     assert [alert["detail"] for alert in probe.alerts] == [
         {"domain": failed_domain, "error_type": error_type}
     ]
@@ -707,21 +714,26 @@ async def test_corrupt_runtime_policy_does_not_block_delivery_raw_uat(
 async def test_policy_db_read_failure_still_runs_raw_replay(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """让真实策略加载器在 SQL 执行时失败，确认其他恢复域仍实际运行。"""
+    from app.services import runtime_policy
     from app.tasks import reconcile as task_module
+    from tests.support.fake_db import FakeConnection, FakeEngine
 
+    connection = FakeConnection(failure=RuntimeError(f"sys_config unavailable {PREFLIGHT_LEAK}"))
+    monkeypatch.setattr(runtime_policy, "database_engine", lambda _: FakeEngine(connection))
     probe = _install_reconcile_probe(
-        monkeypatch,
-        task_module,
-        failed_domain="uncertain",
-        failed_site="policy_db_read",
-        error_factory=lambda: RuntimeError(f"sys_config unavailable {PREFLIGHT_LEAK}"),
+        monkeypatch, task_module, policy_loader=runtime_policy.SqlRuntimePolicyLoader
     )
 
     with pytest.raises(task_module.ReconcilePartialFailure, match="reconcile domains failed: 1"):
         await task_module._reconcile()
 
-    assert "raw-replay" in probe.succeeded
-    assert "uncertain" not in probe.succeeded
+    assert any("sys_config" in sql for sql, _ in connection.calls)
+    assert probe.succeeded == ["delivery-recovery", "raw-replay"]
+    assert probe.replays == [(11, True)]
+    assert [alert["detail"] for alert in probe.alerts] == [
+        {"domain": "uncertain", "error_type": "RuntimeError"}
+    ]
 
 
 @pytest.mark.asyncio

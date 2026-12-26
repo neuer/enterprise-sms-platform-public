@@ -17,9 +17,7 @@ from app.services.template_management import (
     TemplateRecord,
 )
 from tests.support.crypto_fixtures import make_crypto
-from tests.test_blacklist import FakeCache as FakeBlacklistCache
-from tests.test_blacklist import FakeRepository as FakeBlacklistRepository
-from tests.test_send_pipeline import (
+from tests.support.send_pipeline import (
     ADMIN,
     FakeIdempotency,
     FakePublisher,
@@ -27,6 +25,8 @@ from tests.test_send_pipeline import (
     FakeUsageLedger,
     crypto,
 )
+from tests.test_blacklist import FakeCache as FakeBlacklistCache
+from tests.test_blacklist import FakeRepository as FakeBlacklistRepository
 
 
 @pytest.mark.asyncio

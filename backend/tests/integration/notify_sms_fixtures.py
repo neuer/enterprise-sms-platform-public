@@ -16,9 +16,10 @@ from app.notify.release import disabled_flags
 from app.services.crypto import EncryptionContext, get_crypto_service
 from app.services.notify import orders
 from app.services.notify.contracts import NotifyReceipt, NotifySend
-from tests.integration.notify_fixtures import Lab
-from tests.integration.test_notify_bridge_postgres import Projection
-from tests.integration.test_notify_orders_postgres import payload, refresh_leases
+from tests.integration.notify_bridge_fixtures import Projection
+from tests.integration.notify_fixtures import Lab, refresh_leases
+from tests.support.blacklist_redis import SnapshotRedis
+from tests.support.notify_request import payload
 
 
 class Control(Projection):
@@ -80,9 +81,7 @@ async def sms_lab(
     length: int = 58,
     free: int = 1,
 ) -> SmsLab:
-    from tests.test_blacklist import _SnapshotRedis
-
-    cache = _SnapshotRedis()
+    cache = SnapshotRedis()
     monkeypatch.setattr("app.services.pipeline_repository.redis_client", lambda *_: cache)
     admission = Admission()
     control = Control()

@@ -179,7 +179,7 @@ async def test_restart_takeover_during_capture_preserves_bytes_and_stops_old_wor
     from app.services.report_ingest import ReportIngestService
     from app.services.report_repository import SqlReportRepository
     from tests.support.crypto_fixtures import make_crypto
-    from tests.test_raw_spill_artifact_state import (
+    from tests.support.raw_spill_fixtures import (
         FakeAlerts,
         FakeRepository,
         RecordingGateway,

@@ -135,17 +135,17 @@ def tracked_files() -> list[str]:
     return [item.decode("utf-8") for item in completed.stdout.split(b"\0") if item]
 
 
-def test_issue_427_paths_are_classified_full_and_not_skipped() -> None:
-    raw = classify_paths(["backend/app/services/raw_spill.py"])
-    ops = classify_paths(["backend/app/services/ops_repository.py"])
-    app = classify_paths(["frontend/src/App.vue"])
-
-    assert (raw.backend, raw.g2, raw.security, raw.full_fallback) == (True, True, True, False)
-    assert raw.categories == frozenset({"backend-critical"})
-    assert (ops.backend, ops.g2, ops.security, ops.full_fallback) == (True, True, True, False)
-    assert ops.categories == frozenset({"backend-critical"})
-    assert (app.frontend, app.security, app.g2, app.full_fallback) == (True, True, False, False)
-    assert app.categories == frozenset({"frontend-security"})
+@pytest.mark.parametrize(
+    "path", ["backend/app/services/raw_spill.py", "backend/app/services/ops_repository.py"]
+)
+def test_issue_427_replay_paths_require_backend_protection(path: str) -> None:
+    # 策略变更只触发本文件，独立验证仍会启动真实后端门禁。
+    assert protected_change_category(path) == "backend-critical"
+    assert path not in REVIEWED_ORDINARY_EXACT
+    result = classify_paths([path])
+    assert result.backend and result.g2 and result.security
+    assert result.categories == frozenset({"backend-critical"})
+    assert not result.full_fallback
 
 
 @pytest.mark.parametrize("path", FRONTEND_SESSION_SECURITY_PATHS)
@@ -171,9 +171,6 @@ def test_issue_454_session_paths_are_frontend_security_not_backend_critical(
 def test_ops_repository_uses_existing_backend_critical_postgres_gate() -> None:
     """ops 仓储走既有 backend-critical，由 backend/G2 附带真实 PostgreSQL 测试。"""
 
-    assert protected_change_category("backend/app/services/ops_repository.py") == (
-        "backend-critical"
-    )
     ci_yml = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     postgres_gate = (ROOT / "scripts" / "verify_vendor_postgres_recovery.sh").read_text(
         encoding="utf-8"
@@ -191,7 +188,13 @@ def test_ops_repository_uses_existing_backend_critical_postgres_gate() -> None:
 
 
 def test_app_vue_uses_existing_frontend_security_gate() -> None:
-    assert protected_change_category("frontend/src/App.vue") == "frontend-security"
+    path = "frontend/src/App.vue"
+    assert protected_change_category(path) == "frontend-security"
+    assert path not in REVIEWED_ORDINARY_EXACT
+    result = classify_paths([path])
+    assert result.frontend and result.security and not result.g2
+    assert result.categories == frozenset({"frontend-security"})
+    assert not result.full_fallback
     frontend_job = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "npm run test:coverage" in frontend_job
     assert "check_frontend_coverage.py" in frontend_job
@@ -271,9 +274,6 @@ def test_reverse_enum_does_not_filter_by_manifest_membership_first(
 def test_reviewed_ordinary_is_an_explicit_downgrade() -> None:
     assert security_domain_category("backend/app/services/dashboard.py") is None
     assert protected_change_category("backend/app/services/dashboard.py") is None
-    assert "backend/app/services/raw_spill.py" not in REVIEWED_ORDINARY_EXACT
-    assert "backend/app/services/ops_repository.py" not in REVIEWED_ORDINARY_EXACT
-    assert "frontend/src/App.vue" not in REVIEWED_ORDINARY_EXACT
     for path in ISSUE_427_FRONTEND_SECURITY_VIEWS:
         assert path not in REVIEWED_ORDINARY_EXACT
     for path in ISSUE_427_CAPABILITY_SECURITY_VIEWS:

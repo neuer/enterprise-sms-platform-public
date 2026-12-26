@@ -12,7 +12,7 @@ from app.services.notify.config import Template
 from app.services.notify.contracts import NotifySend
 from app.services.pipeline.acceptance import prepare_otp
 from app.services.template import otp_slot
-from tests.integration.test_notify_orders_postgres import payload
+from tests.support.notify_request import payload
 
 
 def verification() -> dict:

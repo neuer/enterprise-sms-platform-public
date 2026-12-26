@@ -26,7 +26,7 @@ from app.core.auth.service import (
     RateLimited,
 )
 from app.core.auth.transition_sync import AuthTransitionReconciler
-from tests.test_auth import FakeKeyValue, RecordingSecurityEvents
+from tests.support.auth_guard import LoginGuardStore, RecordingSecurityEvents
 
 _GUARD_ERRORS = (AccountLocked, RateLimited, SessionStateUnavailable)
 
@@ -117,11 +117,11 @@ class FailOnce(RecordingSecurityEvents):
         await super().ensure_transition(transition)
 
 
-def _transition_id(store: FakeKeyValue, key: str) -> str:
+def _transition_id(store: LoginGuardStore, key: str) -> str:
     return str(store.values[key])
 
 
-async def _lock_once(store: FakeKeyValue, writer: RecordingSecurityEvents, ip: str) -> str:
+async def _lock_once(store: LoginGuardStore, writer: RecordingSecurityEvents, ip: str) -> str:
     guard = LoginGuard(store, security_events=writer)
     for _ in range(4):
         await guard.record_failure("user01", ip, "local")
@@ -130,7 +130,7 @@ async def _lock_once(store: FakeKeyValue, writer: RecordingSecurityEvents, ip: s
     return _transition_id(store, "auth:lock:user:user01")
 
 
-async def _pending_lock(store: FakeKeyValue, writer: FailOnce, ip: str) -> str:
+async def _pending_lock(store: LoginGuardStore, writer: FailOnce, ip: str) -> str:
     guard = LoginGuard(store, security_events=writer)
     for _ in range(4):
         await guard.record_failure("user01", ip, "local")
@@ -140,7 +140,7 @@ async def _pending_lock(store: FakeKeyValue, writer: FailOnce, ip: str) -> str:
 
 
 def _reconciler(
-    store: FakeKeyValue,
+    store: LoginGuardStore,
     writer: RecordingSecurityEvents,
     alerter: RecordingAlerter | None = None,
 ) -> AuthTransitionReconciler:
@@ -157,7 +157,7 @@ def _audit_key(transition_id: str) -> str:
 
 
 def _put_hash_only(
-    store: FakeKeyValue,
+    store: LoginGuardStore,
     *,
     ip: str,
     created_at_ms: int = 4242,
@@ -216,7 +216,7 @@ def _assert_cursor_walk(
         current, _keys = store.pages[cursor]
 
 
-class ScriptedHashScanStore(FakeKeyValue):
+class ScriptedHashScanStore(LoginGuardStore):
     """按预设不透明游标序列返回 SCAN 页，覆盖超过 8 次调用的尾部。"""
 
     def __init__(self, pages: dict[str, tuple[str, tuple[str, ...]]]) -> None:
@@ -272,7 +272,7 @@ def _reset_metrics() -> None:
 
 @pytest.mark.asyncio
 async def test_transition_create_writes_envelope_state_and_due_atomically() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = RecordingSecurityEvents()
     lock = await _lock_once(store, writer, "10.0.1.1")
     audit = store.values[store._audit_key(lock)]
@@ -293,7 +293,7 @@ async def test_transition_create_writes_envelope_state_and_due_atomically() -> N
 
 @pytest.mark.asyncio
 async def test_transition_immutable_fields_cannot_be_overwritten() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = RecordingSecurityEvents()
     lock = await _lock_once(store, writer, "10.0.1.2")
     created = store.values[store._audit_key(lock)]["created_at_ms"]
@@ -311,7 +311,7 @@ async def test_transition_immutable_fields_cannot_be_overwritten() -> None:
 
 @pytest.mark.asyncio
 async def test_non_terminal_transition_payload_does_not_expire_before_settlement() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = FailOnce()
     lock = await _pending_lock(store, writer, "10.0.1.3")
     assert store.values[store._audit_key(lock)]["state"] == "pending"
@@ -320,7 +320,7 @@ async def test_non_terminal_transition_payload_does_not_expire_before_settlement
 
 @pytest.mark.asyncio
 async def test_due_member_without_hash_is_not_recreated() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     orphan_id = str(uuid4())
     store._due()[orphan_id] = 0
     writer = RecordingSecurityEvents()
@@ -332,7 +332,7 @@ async def test_due_member_without_hash_is_not_recreated() -> None:
 
 @pytest.mark.asyncio
 async def test_due_member_without_hash_never_writes_default_audit() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     orphan_id = str(uuid4())
     store._due()[orphan_id] = 0
     writer = RecordingSecurityEvents()
@@ -348,7 +348,7 @@ async def test_due_member_without_hash_never_writes_default_audit() -> None:
 
 @pytest.mark.asyncio
 async def test_incomplete_envelope_is_moved_to_dead_letter() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     tid = str(uuid4())
     store.values[store._audit_key(tid)] = {"state": "pending", "action": "auth_ip_banned"}
     store._due()[tid] = 0
@@ -365,7 +365,7 @@ async def test_incomplete_envelope_is_moved_to_dead_letter() -> None:
 
 @pytest.mark.asyncio
 async def test_ip_ban_orphan_never_becomes_account_lock() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = RecordingSecurityEvents()
     guard = LoginGuard(store, security_events=writer)
     for index in range(20):
@@ -384,7 +384,7 @@ async def test_ip_ban_orphan_never_becomes_account_lock() -> None:
 
 @pytest.mark.asyncio
 async def test_missing_provider_ip_count_or_result_fails_closed() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     tid = str(uuid4())
     store.values[store._audit_key(tid)] = {
         "transition_id": tid,
@@ -408,7 +408,7 @@ async def test_missing_provider_ip_count_or_result_fails_closed() -> None:
 
 @pytest.mark.asyncio
 async def test_hash_without_due_is_repaired_from_original_schedule() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = FailOnce()
     lock = await _pending_lock(store, writer, "10.0.1.6")
     original_score = store.values[store._audit_key(lock)]["next_retry_at_ms"]
@@ -425,7 +425,7 @@ async def test_hash_without_due_is_repaired_from_original_schedule() -> None:
 
 @pytest.mark.asyncio
 async def test_ack_removes_due_and_applies_terminal_retention_atomically() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = RecordingSecurityEvents()
     lock = await _lock_once(store, writer, "10.0.1.7")
     key = store._audit_key(lock)
@@ -436,7 +436,7 @@ async def test_ack_removes_due_and_applies_terminal_retention_atomically() -> No
 
 @pytest.mark.asyncio
 async def test_fail_requeues_due_without_resetting_created_at() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = FailOnce()
     lock = await _pending_lock(store, writer, "10.0.1.8")
     audit = store.values[store._audit_key(lock)]
@@ -448,7 +448,7 @@ async def test_fail_requeues_due_without_resetting_created_at() -> None:
 
 @pytest.mark.asyncio
 async def test_dead_removes_due_and_preserves_original_envelope() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = RecordingSecurityEvents()
     lock = await _lock_once(store, writer, "10.0.1.9")
     key = store._audit_key(lock)
@@ -483,7 +483,7 @@ async def test_dead_removes_due_and_preserves_original_envelope() -> None:
 
 @pytest.mark.asyncio
 async def test_reconcile_after_more_than_24_hours_preserves_original_event() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = FailOnce()
     lock = await _pending_lock(store, writer, "10.0.1.10")
     store.values["__now_ms"] = AUDIT_RECOVERY_TTL_S * 1000 + 5_000
@@ -497,7 +497,7 @@ async def test_reconcile_after_more_than_24_hours_preserves_original_event() -> 
 
 @pytest.mark.asyncio
 async def test_redis_partial_restore_due_only() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     tid = str(uuid4())
     store._due()[tid] = 0
     writer = RecordingSecurityEvents()
@@ -509,7 +509,7 @@ async def test_redis_partial_restore_due_only() -> None:
 
 @pytest.mark.asyncio
 async def test_redis_partial_restore_hash_only() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = FailOnce()
     lock = await _pending_lock(store, writer, "10.0.1.11")
     store.values.pop(AUDIT_DUE_KEY, None)
@@ -522,7 +522,7 @@ async def test_redis_partial_restore_hash_only() -> None:
 
 @pytest.mark.asyncio
 async def test_redis_failover_and_snapshot_skew_integrity_contract() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     due_only = str(uuid4())
     store._due()[due_only] = 0
     writer = FailOnce()
@@ -539,7 +539,7 @@ async def test_redis_failover_and_snapshot_skew_integrity_contract() -> None:
 
 @pytest.mark.asyncio
 async def test_eviction_or_manual_hash_delete_generates_alert_not_fake_audit() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = RecordingSecurityEvents()
     lock = await _lock_once(store, writer, "10.0.1.13")
     store.values.pop(store._audit_key(lock))
@@ -601,7 +601,7 @@ async def test_real_redis_wrong_type_does_not_block_pending_hash_tail() -> None:
 
     url = urlsplit(os.environ["AUTH_GUARD_REDIS_URL"])._replace(path="/1").geturl()
     client = Redis.from_url(url, decode_responses=True)
-    fixture = FakeKeyValue()
+    fixture = LoginGuardStore()
     healthy = _put_hash_only(fixture, ip="10.0.6.8")
     poison = str(uuid4())
     writer = RecordingSecurityEvents()

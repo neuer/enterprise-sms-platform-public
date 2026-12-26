@@ -11,7 +11,7 @@ from app.services.raw_spill import RawSpillStore
 from app.services.reply_ingest import ReplyIngestService
 from app.services.report_ingest import ReportIngestService
 from tests.support.crypto_fixtures import make_crypto
-from tests.test_raw_spill_artifact_state import (
+from tests.support.raw_spill_fixtures import (
     FakeAlerts,
     FakeRepository,
     RecordingGateway,

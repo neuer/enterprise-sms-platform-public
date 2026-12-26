@@ -21,22 +21,10 @@ from app.core.broker_authorization import (
 )
 from app.core.worker_probe import PROBE_TASK, channel_ready
 from app.settings import Settings
+from tests.support.notify_channel import channel_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 REF = Reference(UUID(int=1), UUID(int=2), 1)
-
-
-def channel_settings(tmp_path: Path) -> Settings:
-    path = tmp_path / "broker"
-    path.write_bytes(b"synthetic")
-    path.chmod(0o600)
-    return Settings(
-        _env_file=None,
-        sms_component="channel",
-        redis_broker_role="channel",
-        db_runtime_role="channel",
-        redis_broker_password_file=path,
-    )
 
 
 def test_dedicated_registry_and_parameters(tmp_path: Path) -> None:

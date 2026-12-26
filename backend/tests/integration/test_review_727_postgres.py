@@ -475,7 +475,7 @@ async def test_retired_market_outbox_replay_never_reaches_gateway(
     from app.services.outbox_repository import SqlOutboxRepository, enqueue_outbox
     from app.tasks import send
     from tests.integration.outbox_isolation import isolated_outbox
-    from tests.test_send_worker import FakeBucket, FakeGateway, FakeStore
+    from tests.support.send_worker import FakeBucket, FakeGateway, FakeStore
 
     url = make_url(os.environ["SECURITY_SESSION_POSTGRES_DSN"])
     repository = SqlOutboxRepository(SimpleNamespace(database_url=url))

@@ -20,7 +20,7 @@ from app.core.auth.transition_sync import (
     AuthTransitionReconciler,
     require_writer_lease_budget,
 )
-from tests.test_auth import FakeKeyValue, RecordingSecurityEvents
+from tests.support.auth_guard import LoginGuardStore, RecordingSecurityEvents
 
 _GUARD_ERRORS = (AccountLocked, RateLimited, SessionStateUnavailable)
 
@@ -39,14 +39,14 @@ class CountingWriter(RecordingSecurityEvents):
         await super().ensure_transition(transition)
 
 
-def _lock_ttl(store: FakeKeyValue, username: str = "user01") -> int | None:
+def _lock_ttl(store: LoginGuardStore, username: str = "user01") -> int | None:
     key = f"auth:lock:user:{username}"
     return 900 if key in store.values else None
 
 
 @pytest.mark.asyncio
 async def test_lock_transition_writer_called_once_after_ack() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = CountingWriter()
     guard = LoginGuard(store, security_events=writer)
     for _ in range(5):
@@ -61,7 +61,7 @@ async def test_lock_transition_writer_called_once_after_ack() -> None:
 
 @pytest.mark.asyncio
 async def test_ban_transition_writer_called_once_after_ack() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = CountingWriter()
     guard = LoginGuard(store, security_events=writer)
     for index in range(20):
@@ -77,7 +77,7 @@ async def test_ban_transition_writer_called_once_after_ack() -> None:
 
 @pytest.mark.asyncio
 async def test_audited_transition_rejection_performs_zero_database_writes() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = CountingWriter()
     guard = LoginGuard(store, security_events=writer)
     for _ in range(5):
@@ -92,7 +92,7 @@ async def test_audited_transition_rejection_performs_zero_database_writes() -> N
 
 @pytest.mark.asyncio
 async def test_pending_transition_before_retry_at_performs_zero_database_writes() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = CountingWriter()
     writer.fail_times = 1
     guard = LoginGuard(store, security_events=writer)
@@ -108,7 +108,7 @@ async def test_pending_transition_before_retry_at_performs_zero_database_writes(
 
 @pytest.mark.asyncio
 async def test_writer_failure_sets_bounded_retry_backoff() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = CountingWriter()
     writer.fail_times = 1
     guard = LoginGuard(store, security_events=writer)
@@ -128,7 +128,7 @@ async def test_writer_failure_sets_bounded_retry_backoff() -> None:
 
 @pytest.mark.asyncio
 async def test_only_one_concurrent_request_claims_writer_lease() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = CountingWriter()
     guard = LoginGuard(store, security_events=writer)
     for _ in range(5):
@@ -142,7 +142,7 @@ async def test_only_one_concurrent_request_claims_writer_lease() -> None:
 
 @pytest.mark.asyncio
 async def test_expired_writer_lease_can_be_fenced_and_recovered() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     store.values["__now_ms"] = 0
     writer = CountingWriter()
     writer.fail_times = 100
@@ -172,7 +172,7 @@ async def test_expired_writer_lease_can_be_fenced_and_recovered() -> None:
 
 @pytest.mark.asyncio
 async def test_stale_writer_ack_cannot_mark_new_lease_audited() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     store.values["auth:audit:transition:8a5a77a4-286f-4d81-9a64-5379e30df986"] = {
         "state": "writing",
         "lease_id": "new-lease",
@@ -194,7 +194,7 @@ async def test_stale_writer_ack_cannot_mark_new_lease_audited() -> None:
 
 @pytest.mark.asyncio
 async def test_database_insert_committed_but_ack_lost_is_deduplicated_and_acked() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = CountingWriter()
     guard = LoginGuard(store, security_events=writer)
     original_eval = store.eval
@@ -222,7 +222,7 @@ async def test_database_insert_committed_but_ack_lost_is_deduplicated_and_acked(
 
 @pytest.mark.asyncio
 async def test_transition_audit_retry_does_not_extend_lock_or_ban_ttl() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = CountingWriter()
     writer.fail_times = 1
     guard = LoginGuard(store, security_events=writer)
@@ -239,7 +239,7 @@ async def test_transition_audit_retry_does_not_extend_lock_or_ban_ttl() -> None:
 
 @pytest.mark.asyncio
 async def test_retry_backoff_uses_redis_time_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     store.values["__now_ms"] = 4_000
     monkeypatch.setattr("app.core.auth.service.monotonic", lambda: 9_999)
     writer = CountingWriter()
@@ -261,7 +261,7 @@ async def test_retry_backoff_uses_redis_time_only(monkeypatch: pytest.MonkeyPatc
 async def test_api_clock_skew_does_not_change_retry_semantics(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     store.values["__now_ms"] = 0
     monkeypatch.setattr("time.time", lambda: 1_000_000)
     writer = CountingWriter()
@@ -300,7 +300,7 @@ def test_writer_lease_budget_exceeds_database_timeout_budget() -> None:
 
 @pytest.mark.asyncio
 async def test_slow_database_writer_keeps_or_renews_exclusive_lease() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
 
     class LeaseProbe(CountingWriter):
         def __init__(self) -> None:
@@ -324,7 +324,7 @@ async def test_slow_database_writer_keeps_or_renews_exclusive_lease() -> None:
 
 @pytest.mark.asyncio
 async def test_stale_writer_fail_cannot_override_new_owner() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     store.values["auth:audit:transition:8a5a77a4-286f-4d81-9a64-5379e30df987"] = {
         "state": "writing",
         "lease_id": "new-lease",
@@ -349,7 +349,7 @@ async def test_stale_writer_fail_cannot_override_new_owner() -> None:
 
 @pytest.mark.asyncio
 async def test_reconciler_persists_transition_without_followup_login_traffic() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = CountingWriter()
     writer.fail_times = 1
     guard = LoginGuard(store, security_events=writer)
@@ -368,7 +368,7 @@ async def test_reconciler_persists_transition_without_followup_login_traffic() -
 
 @pytest.mark.asyncio
 async def test_pending_transition_survives_business_lock_ttl() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = CountingWriter()
     writer.fail_times = 1
     guard = LoginGuard(store, security_events=writer)
@@ -386,7 +386,7 @@ async def test_pending_transition_survives_business_lock_ttl() -> None:
 
 @pytest.mark.asyncio
 async def test_transition_enters_dead_state_only_after_documented_limit() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = CountingWriter()
     writer.fail_times = 100
     guard = LoginGuard(store, security_events=writer)
@@ -417,7 +417,7 @@ async def test_transition_enters_dead_state_only_after_documented_limit() -> Non
 
 @pytest.mark.asyncio
 async def test_lock_and_ban_claims_are_both_settled_when_first_write_fails() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     writer = CountingWriter()
     writer.fail_times = 1
     store.values["auth:fail:user:user01"] = 4

@@ -13,7 +13,7 @@ from app.services.uncertain_resolution import (
     _load_source_api_app,
     _row,
 )
-from tests.test_send_pipeline import (
+from tests.support.send_pipeline import (
     FakeIdempotency,
     FakePublisher,
     FakeStore,

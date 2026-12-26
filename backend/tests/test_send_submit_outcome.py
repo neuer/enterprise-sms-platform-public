@@ -2,20 +2,9 @@
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 from typing import Any
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-from test_send_worker import (  # noqa: E402
-    FakeBucket,
-    FakeGateway,
-    FakeStore,
-    chunk,
-)
 
 from app.tasks.send import (
     ChunkTaskResult,
@@ -28,6 +17,12 @@ from app.tasks.send import (
 from app.vendor.codes import SAFE_TO_FAILOVER_CODES, policy_for
 from app.vendor.routing import PRIMARY_VENDOR_ID, VendorHealth, VendorRouter
 from app.vendor.zhihui import VendorApiError, VendorTransportError
+from tests.support.send_worker import (
+    FakeBucket,
+    FakeGateway,
+    FakeStore,
+    chunk,
+)
 from tests.vendor_failover_r5_support import two_vendor_registry
 
 

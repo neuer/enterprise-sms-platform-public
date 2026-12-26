@@ -71,6 +71,7 @@ async def test_raw_replay_claim_is_atomic_and_reclaims_only_stale_leases() -> No
     assert "processed=false" in normalized_sql
     assert "capture_state IN ('complete')" in normalized_sql
     assert "replay_eligibility IN ('automatic')" in normalized_sql
+    assert "complete_too_large" not in normalized_sql
     assert "processing_lease_id" in normalized_sql
     assert "processing_lease_epoch=processing_lease_epoch+1" in normalized_sql
     assert "processing_lease_expires_at" in normalized_sql
@@ -80,35 +81,6 @@ async def test_raw_replay_claim_is_atomic_and_reclaims_only_stale_leases() -> No
     assert params["raw_id"] == 9
     assert params["lease_id"]
     assert params["lease_seconds"] == 15 * 60
-
-
-@pytest.mark.asyncio
-async def test_system_raw_replay_claim_only_allows_automatic_complete() -> None:
-    repo, connection = repository(
-        [
-            FakeResult(
-                [
-                    {
-                        "id": 9,
-                        "source": "report",
-                        "payload_enc": b"ciphertext",
-                        "payload_sha256": "a" * 64,
-                        "key_version": 2,
-                        "processed": False,
-                        "http_status": 200,
-                        "content_encoding": "identity",
-                        "claimed": True,
-                    }
-                ]
-            )
-        ]
-    )
-    claim = await repo.claim_raw_for_replay(9, allow_manual=False)
-    assert claim is not None and claim.claimed is True
-    sql = " ".join(connection.calls[0][0].split())
-    assert "capture_state IN ('complete')" in sql
-    assert "replay_eligibility IN ('automatic')" in sql
-    assert "complete_too_large" not in sql
 
 
 @pytest.mark.asyncio

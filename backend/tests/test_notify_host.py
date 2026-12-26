@@ -13,8 +13,8 @@ import pytest
 from app.core.auth.host import Signature, resolve
 from app.core.errors import ApiError
 from app.services.notify.contracts import NotifySend
-from tests.integration.test_notify_orders_postgres import payload
 from tests.notify_host_fixture import Host, packed
+from tests.support.notify_request import payload
 
 
 @pytest.fixture

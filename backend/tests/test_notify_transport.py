@@ -5,9 +5,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import os
-import socket
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from time import monotonic
 from uuid import uuid4
 
@@ -16,59 +13,13 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
 from app.channels import invocation, transport, wecom
-from app.channels.invocation import Invocation, Material, PolicyError, open_target
+from app.channels.invocation import Material, PolicyError, open_target
 from app.channels.transport import MockReply, MockWire
 from app.notify.envelope import CHANNEL, HOST, seal, target_aad
 from app.notify.plan import encode
-from app.settings import get_settings
-
-
-@pytest.fixture(autouse=True)
-def no_sockets(monkeypatch):
-    def fail(*args, **kwargs):
-        pytest.fail("test opened network")
-
-    monkeypatch.setattr(socket.socket, "connect", fail)
-    monkeypatch.setattr(socket, "getaddrinfo", fail)
-    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", fail)
-
-
-@pytest.fixture
-def config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    key = tmp_path / "wecom"
-    key.touch(mode=0o600)
-    key.write_bytes(encode({"mock": True}))
-    monkeypatch.setattr(wecom, "_CREDENTIALS", key)
-    return get_settings().model_copy(
-        update={
-            "environment": "test",
-            "sms_component": "channel",
-            "db_runtime_role": "channel",
-            "redis_broker_role": "channel",
-            "channel_mock": True,
-            "notify_flags": {"channel": True},
-            "notify_approved_flags": frozenset({"channel"}),
-        }
-    )
-
-
-def permit(**kw):
-    now = datetime.now(UTC)
-    return Invocation.after_commit(
-        **dict(
-            {
-                "decision": "invoke",
-                "confirmed": True,
-                "attempt_id": uuid4(),
-                "channel": "wecom_app",
-                "bucket": "wecom-app-default",
-                "started": now,
-                "deadline": now + timedelta(seconds=25),
-                "before_begin": monotonic(),
-            },
-            **kw,
-        )
-    )
+from tests.support.notify_transport import config as config
+from tests.support.notify_transport import no_sockets as no_sockets
+from tests.support.notify_transport import permit
 
 
 @pytest.fixture

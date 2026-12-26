@@ -12,7 +12,7 @@ from app.notify.source import is_bridged, native_only
 from app.tasks.send import SendWorker, SubmitOutcome
 from app.tasks.send_repository import SqlChunkStore
 from tests.support.fake_db import FakeConnection, FakeEngine, FakeResult
-from tests.test_send_worker import FakeBucket, FakeGateway, FakeStore, chunk
+from tests.support.send_worker import FakeBucket, FakeGateway, FakeStore, chunk
 
 
 class Connection(FakeConnection):

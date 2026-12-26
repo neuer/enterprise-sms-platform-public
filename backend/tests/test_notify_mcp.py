@@ -8,7 +8,6 @@ import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -20,44 +19,13 @@ from app.core.errors import ApiError
 from app.mcp import transport, wire
 from app.mcp.actions import action
 from app.mcp.catalog import Page, shrink
-from app.mcp.wire import CAPABILITIES, DIAGNOSE, NS, PREVIEW, SEND, TEMPLATES, VERSION, Answer
+from app.mcp.wire import CAPABILITIES, DIAGNOSE, PREVIEW, SEND, TEMPLATES, VERSION, Answer
 from app.notify.admission import Slots
 from app.notify.plan import encode
-
-
-def message(
-    method: str = "tools/call",
-    name: str = CAPABILITIES,
-    args: dict[str, Any] | None = None,
-    rid: Any = 1,
-    version: str = VERSION,
-) -> dict[str, Any]:
-    params: dict[str, Any] = {
-        "_meta": {
-            NS + "protocolVersion": version,
-            NS + "clientInfo": {"name": "local", "version": "1"},
-            NS + "clientCapabilities": {},
-        }
-    }
-    if method == "tools/call":
-        params.update(name=name, arguments={} if args is None else args)
-    return {"jsonrpc": "2.0", "id": rid, "method": method, "params": params}
-
-
-def headers(
-    key: str, method: str = "tools/call", name: str = CAPABILITIES, version: str = VERSION
-) -> dict[str, str]:
-    h = {
-        "host": "mock.invalid",
-        "authorization": "Bearer " + key,
-        "content-type": "application/json",
-        "accept": "application/json, text/event-stream",
-        "mcp-method": method,
-        "mcp-protocol-version": version,
-    }
-    if method == "tools/call":
-        h["mcp-name"] = name
-    return h
+from tests.support.notify_mcp import (
+    headers,
+    message,
+)
 
 
 @pytest.fixture

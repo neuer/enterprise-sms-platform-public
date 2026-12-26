@@ -16,7 +16,7 @@ from app.services.send_admission_repository import SqlSendAdmissionRepository
 from app.services.sign import format_sign_name
 from app.tasks import log_task_failure
 from app.tasks.send import ChunkPayload, SendWorker
-from tests.test_send_worker import FakeBucket, FakeGateway, FakeStore
+from tests.support.send_worker import FakeBucket, FakeGateway, FakeStore
 
 
 @pytest.mark.asyncio

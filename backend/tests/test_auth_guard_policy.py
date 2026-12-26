@@ -10,8 +10,8 @@ from app.core.auth.observability import reset_auth_observability
 from app.core.auth.providers import AuthProviderRegistry
 from app.core.auth.service import AuthService, LoginGuard, RateLimited
 from app.services.runtime_policy import InvalidRuntimePolicy
-from tests.test_auth import (
-    FakeKeyValue,
+from tests.support.auth_guard import LoginGuardStore
+from tests.support.auth_providers import (
     FakeProviderRepository,
     RecordingProviderKind,
     provider_record,
@@ -29,7 +29,7 @@ class CountingPolicyLoader:
 
 
 def _service(
-    store: FakeKeyValue,
+    store: LoginGuardStore,
     loader: CountingPolicyLoader,
     *,
     valid: str = "correct",
@@ -51,7 +51,7 @@ def _reset_metrics() -> None:
 
 @pytest.mark.asyncio
 async def test_banned_ip_admission_performs_zero_policy_database_reads() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     store.values["auth:ban:ip:10.0.0.8"] = "8a5a77a4-286f-4d81-9a64-5379e30df986"
     loader = CountingPolicyLoader()
     service = _service(store, loader)
@@ -64,7 +64,7 @@ async def test_banned_ip_admission_performs_zero_policy_database_reads() -> None
 
 @pytest.mark.asyncio
 async def test_prehash_burst_rejection_performs_zero_policy_database_reads() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     store.values["auth:prehash:bucket:ip:10.0.0.9"] = 5
     loader = CountingPolicyLoader()
     service = _service(store, loader)
@@ -77,7 +77,7 @@ async def test_prehash_burst_rejection_performs_zero_policy_database_reads() -> 
 
 @pytest.mark.asyncio
 async def test_prehash_window_rejection_performs_zero_policy_database_reads() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     store.values["auth:prehash:window:ip:10.0.0.10"] = 20
     loader = CountingPolicyLoader()
     service = _service(store, loader)
@@ -90,7 +90,7 @@ async def test_prehash_window_rejection_performs_zero_policy_database_reads() ->
 
 @pytest.mark.asyncio
 async def test_successful_login_performs_zero_auth_policy_database_reads() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     loader = CountingPolicyLoader()
     service = _service(store, loader)
 
@@ -102,7 +102,7 @@ async def test_successful_login_performs_zero_auth_policy_database_reads() -> No
 
 @pytest.mark.asyncio
 async def test_invalid_credentials_loads_auth_policy_at_most_once_per_attempt() -> None:
-    store = FakeKeyValue()
+    store = LoginGuardStore()
     loader = CountingPolicyLoader()
     service = _service(store, loader)
 

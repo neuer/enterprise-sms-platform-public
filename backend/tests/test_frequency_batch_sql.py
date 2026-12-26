@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import hashlib
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 
@@ -15,65 +14,11 @@ from app.services.usage_ledger.frequency_subjects import (
     _ensure_frequency_subject,
     _ensure_frequency_subjects_many,
 )
-
-
-def digest(label: str) -> str:
-    return hashlib.sha256(label.encode()).hexdigest()
-
-
-def decision_item(label: str, *, versions: int = 1) -> FrequencyDecisionItem:
-    aliases = {version: digest(f"{label}:{version}") for version in range(1, versions + 1)}
-    return FrequencyDecisionItem(aliases[versions], aliases)
-
-
-class _Result:
-    def __init__(self, rows: list[dict[str, object]] | None = None) -> None:
-        self._rows = rows or []
-
-    def mappings(self) -> list[dict[str, object]]:
-        return self._rows
-
-
-class RecordingConnection:
-    def __init__(self) -> None:
-        self.statements: list[str] = []
-        self.aliases: dict[str, UUID] = {}
-        self.subjects: dict[UUID, str] = {}
-        self.bound: list[str] = []
-
-    async def execute(self, statement: object, parameters: dict[str, object] | None = None):
-        sql = str(statement)
-        self.statements.append(sql)
-        params = parameters or {}
-        if "FROM usage_frequency_alias" in sql and "SELECT phone_hmac" in sql:
-            wanted = set(params["digests"])
-            return _Result(
-                [
-                    {"phone_hmac": hmac, "subject_id": subject_id}
-                    for hmac, subject_id in self.aliases.items()
-                    if hmac in wanted
-                ]
-            )
-        if "FROM usage_frequency_subject" in sql and "SELECT id,projection_hmac" in sql:
-            wanted = set(params["subject_ids"])
-            return _Result(
-                [
-                    {"id": subject_id, "projection_hmac": hmac}
-                    for subject_id, hmac in self.subjects.items()
-                    if subject_id in wanted
-                ]
-            )
-        if "INSERT INTO usage_frequency_subject" in sql:
-            self.subjects.update(zip(params["ids"], params["digests"], strict=True))
-            return _Result()
-        if "INSERT INTO usage_frequency_alias" in sql:
-            for subject, _version, hmac in zip(
-                params["subject_ids"], params["versions"], params["digests"], strict=True
-            ):
-                self.bound.append(hmac)
-                self.aliases.setdefault(hmac, subject)
-            return _Result()
-        raise AssertionError(f"unexpected SQL: {sql}")
+from tests.support.frequency_sql import (
+    RecordingConnection,
+    decision_item,
+    digest,
+)
 
 
 @pytest.mark.asyncio
@@ -123,8 +68,8 @@ async def test_existing_subjects_are_reused_with_one_alias_lookup_chunk() -> Non
     for item in items:
         subject_id = uuid4()
         connection.subjects[subject_id] = item.hmac_aliases[1]
-        for digest in item.hmac_aliases.values():
-            connection.aliases[digest] = subject_id
+        for alias in item.hmac_aliases.values():
+            connection.aliases[alias] = subject_id
 
     resolved, merged = await _ensure_frequency_subjects_many(connection, items)
 

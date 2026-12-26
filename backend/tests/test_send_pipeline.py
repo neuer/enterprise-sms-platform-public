@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import json
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
-from uuid import UUID, uuid4
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -61,11 +59,21 @@ from app.services.send_inflight import (
     release_unbound_acceptance_reservation,
     reserve_in_flight_chunks,
 )
-from app.services.usage_ledger.common import UsageProjectionUnavailable, UsageReservation
+from app.services.usage_ledger.common import UsageProjectionUnavailable
 from app.services.usage_subject import UsageSubject
+from tests.support.crypto_fixtures import make_rotated_crypto
 from tests.support.fake_db import FakeConnection, FakeResult
 
-ADMIN = SecurityPrincipal(1, 10, "admin", "平台部", "admin")
+# D132 冻结的 test_pipeline_claim_cleanup 仍从本模块导入这些替身。
+from tests.support.send_pipeline import (
+    ADMIN,
+    FakeIdempotency,
+    FakePublisher,
+    FakeStore,
+    FakeUsageLedger,
+    crypto,
+)
+
 OPERATOR = SecurityPrincipal(2, 20, "operator01", "平台部", "operator")
 SYSTEM_RESEND_SUBJECT = UsageSubject(
     kind="system_effect",
@@ -384,138 +392,8 @@ async def test_split_expand_does_not_lock_reservation_before_balance() -> None:
     }
 
 
-def crypto() -> CryptoService:
-    key = base64.b64encode(b"x" * 32).decode()
-    return CryptoService.from_secret_values(key, key)
-
-
 def rotated_crypto() -> CryptoService:
-    first = base64.b64encode(b"x" * 32).decode()
-    second = base64.b64encode(b"y" * 32).decode()
-    ring = json.dumps({"active_version": 2, "keys": {"1": first, "2": second}})
-    return CryptoService.from_secret_values(ring, ring)
-
-
-class FakeIdempotency:
-    def __init__(
-        self,
-        existing: str | None = None,
-        *,
-        stored_request_hash: str | None = None,
-        stored_key_version: int = 1,
-    ) -> None:
-        self.existing = existing
-        self.stored_request_hash = stored_request_hash
-        self.stored_key_version = stored_key_version
-        self.remembered: list[tuple[IdempotencyScope, str, str]] = []
-        self.released: list[str] = []
-        self.lookup_calls: list[tuple[IdempotencyScope, str]] = []
-        self.inspect_view: Any = None
-
-    async def lookup(self, scope: IdempotencyScope, biz_id: str) -> str | None:
-        self.lookup_calls.append((scope, biz_id))
-        return self.existing
-
-    async def request_fingerprint(
-        self, scope: IdempotencyScope, biz_id: str
-    ) -> IdempotencyFingerprint | None:
-        if self.stored_request_hash is None:
-            return None
-        return IdempotencyFingerprint(self.stored_request_hash, self.stored_key_version)
-
-    def claim_key(self, scope: IdempotencyScope, biz_id: str) -> str:
-        return f"idem:claim:{scope.key}:{biz_id}"
-
-    def frequency_result_key(self, scope: IdempotencyScope, biz_id: str) -> str:
-        return f"idem:freq:{scope.key}:{biz_id}"
-
-    def quota_result_key(self, scope: IdempotencyScope, biz_id: str, date_key: str) -> str:
-        return f"idem:quota:{scope.key}:{biz_id}:{date_key}"
-
-    async def remember(self, scope: IdempotencyScope, biz_id: str, batch_no: str) -> None:
-        self.remembered.append((scope, biz_id, batch_no))
-
-    async def inspect(self, scope: IdempotencyScope, biz_id: str) -> Any:
-        return self.inspect_view
-
-    async def claim(self, scope: IdempotencyScope, biz_id: str, **_kwargs: object) -> str | None:
-        return "claim-token"
-
-    async def wait(self, scope: IdempotencyScope, biz_id: str) -> str | None:
-        return self.existing
-
-    async def release(self, scope: IdempotencyScope, biz_id: str, token: str) -> None:
-        self.released.append(token)
-
-    async def renew(self, scope: IdempotencyScope, biz_id: str, token: str) -> bool:
-        return True
-
-    async def heartbeat(
-        self,
-        scope: IdempotencyScope,
-        biz_id: str,
-        token: str,
-        lost: asyncio.Event,
-    ) -> None:
-        await asyncio.Event().wait()
-
-
-class FakeStore:
-    def __init__(self) -> None:
-        self.commands: list[Any] = []
-        self.unbound_releases: list[tuple[int, int, int]] = []
-        self.sensitive_hits_result: list[str] = []
-        self.sensitive_audits: list[tuple[ActorPrincipal, int]] = []
-        self.response = BatchResponse(
-            "existing",
-            True,
-            1,
-            0,
-            0,
-            0,
-            1,
-            1,
-            "queued",
-            None,
-            None,
-        )
-
-    async def response_for(self, batch_no: str) -> BatchResponse:
-        return self.response
-
-    async def blacklisted(self, phone_hmacs: set[str]) -> set[str]:
-        return set()
-
-    async def sensitive_hits(self, content: str) -> list[str]:
-        return self.sensitive_hits_result
-
-    async def audit_sensitive_hit(self, principal: ActorPrincipal, hit_count: int) -> None:
-        self.sensitive_audits.append((principal, hit_count))
-
-    async def save(self, command: Any) -> StoredBatch:
-        self.commands.append(command)
-        return StoredBatch("new-batch", False)
-
-    async def reserve_in_flight_chunks(
-        self, app_id: int, estimated: int, limit: int,
-    ) -> InFlightReservation:
-        if estimated > limit:
-            raise InFlightLimitExceeded("应用在途分片已达上限")
-        return InFlightReservation(id=1, generation=1, estimated_chunks=estimated)
-
-    async def release_in_flight_reservation(
-        self, reservation_id: int, generation: int, reason: str,
-    ) -> bool:
-        return True
-
-    async def release_unbound_acceptance_reservation(
-        self, reservation_id: int, generation: int, app_id: int
-    ) -> bool:
-        self.unbound_releases.append((reservation_id, generation, app_id))
-        return True
-
-    async def resolve_ambiguous_acceptance_commit(self, **_kwargs: object) -> object:
-        return AcceptCommitResolution("UNKNOWN")
+    return make_rotated_crypto(b"x", b"y")
 
 
 class FailingStore(FakeStore):
@@ -527,9 +405,13 @@ class FailingStore(FakeStore):
 
 
 class IdempotentStore(FakeStore):
+    def __init__(self, batch_no: str) -> None:
+        super().__init__()
+        self.batch_no = batch_no
+
     async def save(self, command: Any) -> StoredBatch:
         self.commands.append(command)
-        return StoredBatch("existing", True)
+        return StoredBatch(self.batch_no, True)
 
 
 class BlockAllStore(FakeStore):
@@ -548,77 +430,12 @@ class HistoricalBlacklistStore(FakeStore):
         return {self.blocked} & phone_hmacs
 
 
-class FakePublisher:
-    def __init__(self) -> None:
-        self.events: list[tuple[str, str]] = []
-
-    async def enqueue(self, batch_no: str, queue: str) -> None:
-        self.events.append((batch_no, queue))
-
-
-class FakeUsageLedger:
-    def __init__(self, *, allowed: bool = True, reused: bool = False) -> None:
-        self.reservation_id = uuid4()
-        self.allowed = allowed
-        self.reused = reused
-        self.started: list[dict[str, Any]] = []
-        self.frequency: list[dict[str, Any]] = []
-        self.quota: list[dict[str, Any]] = []
-        self.releases: list[tuple[UUID, str]] = []
-
-    async def start_reservation(self, **values: Any) -> UsageReservation:
-        self.started.append(values)
-        return UsageReservation(self.reservation_id, self.reused)
-
-    async def allow_frequency(
-        self,
-        reservation_id: UUID,
-        category: str,
-        **values: Any,
-    ) -> bool:
-        self.frequency.append({"reservation_id": reservation_id, "category": category, **values})
-        return self.allowed
-
-    async def allow_frequency_many(
-        self,
-        reservation_id: UUID,
-        category: str,
-        *,
-        app_id: int,
-        items: Any,
-        limits: Any,
-        now: Any = None,
-    ) -> list[bool]:
-        results = []
-        for item in items:
-            results.append(
-                await self.allow_frequency(
-                    reservation_id,
-                    category,
-                    app_id=app_id,
-                    phone_hmac=item.phone_hmac,
-                    hmac_aliases=dict(item.hmac_aliases),
-                    limits=limits,
-                    now=now,
-                )
-            )
-        return results
-
-    async def reserve_quota(self, reservation_id: UUID, **values: Any) -> None:
-        self.quota.append({"reservation_id": reservation_id, **values})
-
-    async def request_release(self, reservation_id: UUID, *, event_id: str) -> bool:
-        self.releases.append((reservation_id, event_id))
-        return True
-
-    async def request_unlinked_release(
-        self,
-        reservation_id: UUID,
-        *,
-        event_id: str,
-    ) -> bool:
-        self.releases.append((reservation_id, event_id))
-        return True
+def _assert_only_unlinked_release(ledger: FakeUsageLedger, reason: str) -> None:
+    """只能为这笔未绑定的预留请求一次补偿，禁止走普通释放。"""
+    assert ledger.releases == []
+    assert ledger.unlinked_releases == [
+        (ledger.reservation_id, f"usage:{ledger.reservation_id}:{reason}")
+    ]
 
 
 @pytest.mark.asyncio
@@ -645,11 +462,13 @@ async def test_usage_ledger_replaces_redis_counters_and_commits_stable_reference
     assert ledger.quota[0]["cost"] == 1
     assert store.commands[0].usage_reservation_id == ledger.reservation_id
     assert ledger.releases == []
+    assert ledger.unlinked_releases == []
 
 
 @pytest.mark.asyncio
-async def test_database_save_failure_creates_durable_usage_release_request() -> None:
-    ledger = FakeUsageLedger()
+@pytest.mark.parametrize("reused", [False, True], ids=["new-reservation", "reused-reservation"])
+async def test_database_save_failure_creates_durable_usage_release_request(reused: bool) -> None:
+    ledger = FakeUsageLedger(reused=reused)
     pipeline = SendPipeline(
         store=FailingStore(),
         idempotency=FakeIdempotency(),
@@ -670,107 +489,59 @@ async def test_database_save_failure_creates_durable_usage_release_request() -> 
             ),
         )
 
-    assert ledger.releases == [
-        (
-            ledger.reservation_id,
-            f"usage:{ledger.reservation_id}:acceptance-failed",
-        )
-    ]
+    assert len(ledger.quota) == 1
+    _assert_only_unlinked_release(ledger, "acceptance-failed")
+
+
+async def _accept_same_request(store: IdempotentStore, ledger: FakeUsageLedger) -> BatchResponse:
+    app = ApiAppContext(7, "app", "研发部", frozenset({"notice"}))
+    request = SendRequest(
+        "notice",
+        ["13800138000"],
+        content="通知",
+        biz_id="idempotent-race",
+    )
+    policy = policy_for_category(request.category, app.allowed_categories)
+    idem = FakeIdempotency()
+    pipeline = SendPipeline(
+        store=store,
+        idempotency=idem,
+        crypto=crypto(),
+        publisher=FakePublisher(),
+        usage_ledger=ledger,
+        config=PipelineConfig(),
+    )
+    idem.stored_request_hash = pipeline._request_hash(request, app, policy, key_version=1)
+    return await pipeline.accept(app, request)
 
 
 @pytest.mark.asyncio
 async def test_database_idempotent_reuse_releases_new_usage_facts_once() -> None:
     ledger = FakeUsageLedger()
-    store = IdempotentStore()
-    app = ApiAppContext(7, "app", "研发部", frozenset({"notice"}))
-    request = SendRequest(
-        "notice",
-        ["13800138000"],
-        content="通知",
-        biz_id="idempotent-race",
-    )
-    policy = policy_for_category(request.category, app.allowed_categories)
-    pipeline = SendPipeline(
-        store=store,
-        idempotency=FakeIdempotency(),
-        crypto=crypto(),
-        publisher=FakePublisher(),
-        usage_ledger=ledger,
-        config=PipelineConfig(),
-    )
-    pipeline.idempotency = FakeIdempotency(
-        stored_request_hash=pipeline._request_hash(request, app, policy, key_version=1),
-    )
+    store = IdempotentStore("stored-batch")
 
-    result = await pipeline.accept(app, request)
+    result = await _accept_same_request(store, ledger)
 
+    assert store.response_queries == ["stored-batch"]
+    assert result.batch_no == "stored-batch"
     assert result.idempotent is True
-    assert ledger.releases == [
-        (
-            ledger.reservation_id,
-            f"usage:{ledger.reservation_id}:idempotent-reuse",
-        )
-    ]
+    assert len(ledger.quota) == 1
+    _assert_only_unlinked_release(ledger, "idempotent-reuse")
 
 
 @pytest.mark.asyncio
 async def test_database_idempotent_reuse_keeps_original_usage_facts() -> None:
     ledger = FakeUsageLedger(reused=True)
-    app = ApiAppContext(7, "app", "研发部", frozenset({"notice"}))
-    request = SendRequest(
-        "notice",
-        ["13800138000"],
-        content="通知",
-        biz_id="idempotent-race",
-    )
-    policy = policy_for_category(request.category, app.allowed_categories)
-    pipeline = SendPipeline(
-        store=IdempotentStore(),
-        idempotency=FakeIdempotency(),
-        crypto=crypto(),
-        publisher=FakePublisher(),
-        usage_ledger=ledger,
-        config=PipelineConfig(),
-    )
-    pipeline.idempotency = FakeIdempotency(
-        stored_request_hash=pipeline._request_hash(request, app, policy, key_version=1),
-    )
+    store = IdempotentStore("original-batch")
 
-    result = await pipeline.accept(app, request)
+    result = await _accept_same_request(store, ledger)
 
+    assert store.response_queries == ["original-batch"]
+    assert result.batch_no == "original-batch"
     assert result.idempotent is True
+    assert len(ledger.quota) == 1
     assert ledger.releases == []
-
-
-@pytest.mark.asyncio
-async def test_reused_usage_reservation_failure_still_requests_release() -> None:
-    ledger = FakeUsageLedger(reused=True)
-    pipeline = SendPipeline(
-        store=FailingStore(),
-        idempotency=FakeIdempotency(),
-        crypto=crypto(),
-        publisher=FakePublisher(),
-        usage_ledger=ledger,
-        config=PipelineConfig(),
-    )
-
-    with pytest.raises(RuntimeError, match="database unavailable"):
-        await pipeline.accept(
-            ApiAppContext(7, "app", "研发部", frozenset({"notice"})),
-            SendRequest(
-                "notice",
-                ["13800138000"],
-                content="通知",
-                biz_id="orphan-retry",
-            ),
-        )
-
-    assert ledger.releases == [
-        (
-            ledger.reservation_id,
-            f"usage:{ledger.reservation_id}:acceptance-failed",
-        )
-    ]
+    assert ledger.unlinked_releases == []
 
 
 @pytest.mark.asyncio
@@ -792,7 +563,7 @@ async def test_frequency_filtered_request_releases_all_partial_usage_facts() -> 
         )
 
     assert ledger.quota == []
-    assert ledger.releases[0][1].endswith(":all-filtered")
+    _assert_only_unlinked_release(ledger, "all-filtered")
 
 
 @pytest.mark.asyncio
@@ -1227,54 +998,18 @@ async def test_in_flight_query_failure_fails_closed() -> None:
         )
 
 
-@pytest.mark.asyncio
-async def test_unbound_inflight_reservation_releases_on_accept_failure() -> None:
-    class TrackingStore(FailingStore):
-        def __init__(self) -> None:
-            super().__init__()
-            self.releases: list[tuple[int, int, str]] = []
-
-        async def reserve_in_flight_chunks(
-            self, app_id: int, estimated: int, limit: int
-        ) -> InFlightReservation:
-            assert app_id == 7
-            assert estimated == 1
-            assert limit >= 1
-            return InFlightReservation(id=41, generation=1, estimated_chunks=estimated)
-
-        async def release_in_flight_reservation(
-            self, reservation_id: int, generation: int, reason: str
-        ) -> bool:
-            self.releases.append((reservation_id, generation, reason))
-            return True
-
-    store = TrackingStore()
-    pipeline = SendPipeline(
-        usage_ledger=FakeUsageLedger(),
-        store=store,
-        idempotency=FakeIdempotency(),
-        crypto=crypto(),
-        publisher=FakePublisher(),
-        config=PipelineConfig(),
-    )
-    with pytest.raises(RuntimeError, match="database unavailable"):
-        await pipeline.accept(
-            ApiAppContext(7, "app", "研发部", frozenset({"notice"})),
-            SendRequest("notice", ["13800138000"], content="通知", biz_id="inflight-1"),
-        )
-    assert store.releases == []
-    assert store.unbound_releases == [(41, 1, 7)]
-
-
 class _ReservedFailingStore(FailingStore):
-    def __init__(self) -> None:
+    def __init__(self, resolution: AcceptCommitResolution) -> None:
         super().__init__()
         self.releases: list[tuple[int, int, str]] = []
-        self.resolution: AcceptCommitResolution | None = None
+        self.resolution = resolution
+        self.save_attempted = False
+        self.reservations: list[tuple[int, int, int]] = []
 
     async def reserve_in_flight_chunks(
         self, app_id: int, estimated: int, limit: int
     ) -> InFlightReservation:
+        self.reservations.append((app_id, estimated, limit))
         return InFlightReservation(id=41, generation=1, estimated_chunks=estimated)
 
     async def release_in_flight_reservation(
@@ -1283,23 +1018,27 @@ class _ReservedFailingStore(FailingStore):
         self.releases.append((reservation_id, generation, reason))
         return True
 
-    async def resolve_ambiguous_acceptance_commit(self, **_kwargs: object) -> object:
-        assert self.resolution is not None
+    async def save(self, command: Any) -> StoredBatch:
+        self.save_attempted = True
+        return await super().save(command)
+
+    async def resolve_ambiguous_acceptance_commit(
+        self, **_kwargs: object
+    ) -> AcceptCommitResolution:
         return self.resolution
 
 
 @pytest.mark.asyncio
 async def test_ambiguous_commit_keeps_bound_inflight_reservation() -> None:
-    store = _ReservedFailingStore()
-    store.resolution = AcceptCommitResolution(
-        "BOUND_TO_EXPECTED_BATCH",
-        batch_no="existing",
+    store = _ReservedFailingStore(
+        AcceptCommitResolution("BOUND_TO_EXPECTED_BATCH", batch_no="existing")
     )
     app = ApiAppContext(7, "app", "研发部", frozenset({"notice"}))
     request = SendRequest("notice", ["13800138000"], content="通知", biz_id="bound-1")
     policy = policy_for_category(request.category, app.allowed_categories)
+    ledger = FakeUsageLedger()
     pipeline = SendPipeline(
-        usage_ledger=FakeUsageLedger(),
+        usage_ledger=ledger,
         store=store,
         idempotency=FakeIdempotency(
             stored_request_hash="pending",
@@ -1313,17 +1052,19 @@ async def test_ambiguous_commit_keeps_bound_inflight_reservation() -> None:
         request, app, policy, key_version=1
     )
     result = await pipeline.accept(app, request)
+    assert store.response_queries == ["existing"]
     assert result.batch_no == "existing"
+    _assert_only_unlinked_release(ledger, "idempotent-reuse")
     assert store.releases == []
     assert store.unbound_releases == []
 
 
 @pytest.mark.asyncio
 async def test_unknown_commit_does_not_release_inflight() -> None:
-    store = _ReservedFailingStore()
-    store.resolution = AcceptCommitResolution("UNKNOWN")
+    store = _ReservedFailingStore(AcceptCommitResolution("UNKNOWN"))
+    ledger = FakeUsageLedger()
     pipeline = SendPipeline(
-        usage_ledger=FakeUsageLedger(),
+        usage_ledger=ledger,
         store=store,
         idempotency=FakeIdempotency(),
         crypto=crypto(),
@@ -1335,16 +1076,19 @@ async def test_unknown_commit_does_not_release_inflight() -> None:
             ApiAppContext(7, "app", "研发部", frozenset({"notice"})),
             SendRequest("notice", ["13800138000"], content="通知", biz_id="unk-1"),
         )
+    assert store.response_queries == []
+    assert ledger.releases == []
+    assert ledger.unlinked_releases == []
     assert store.releases == []
     assert store.unbound_releases == []
 
 
 @pytest.mark.asyncio
 async def test_conflicting_bound_commit_does_not_release_inflight() -> None:
-    store = _ReservedFailingStore()
-    store.resolution = AcceptCommitResolution("BOUND_TO_CONFLICTING_BATCH")
+    store = _ReservedFailingStore(AcceptCommitResolution("BOUND_TO_CONFLICTING_BATCH"))
+    ledger = FakeUsageLedger()
     pipeline = SendPipeline(
-        usage_ledger=FakeUsageLedger(),
+        usage_ledger=ledger,
         store=store,
         idempotency=FakeIdempotency(),
         crypto=crypto(),
@@ -1356,14 +1100,16 @@ async def test_conflicting_bound_commit_does_not_release_inflight() -> None:
             ApiAppContext(7, "app", "研发部", frozenset({"notice"})),
             SendRequest("notice", ["13800138000"], content="通知", biz_id="conf-1"),
         )
+    assert store.response_queries == []
+    assert ledger.releases == []
+    assert ledger.unlinked_releases == []
     assert store.releases == []
     assert store.unbound_releases == []
 
 
 @pytest.mark.asyncio
 async def test_unbound_commit_resolution_still_releases_inflight() -> None:
-    store = _ReservedFailingStore()
-    store.resolution = AcceptCommitResolution("UNBOUND")
+    store = _ReservedFailingStore(AcceptCommitResolution("UNBOUND"))
     pipeline = SendPipeline(
         usage_ledger=FakeUsageLedger(),
         store=store,
@@ -1377,6 +1123,10 @@ async def test_unbound_commit_resolution_still_releases_inflight() -> None:
             ApiAppContext(7, "app", "研发部", frozenset({"notice"})),
             SendRequest("notice", ["13800138000"], content="通知", biz_id="unb-1"),
         )
+    (reservation,) = store.reservations
+    app_id, estimated, limit = reservation
+    assert (app_id, estimated) == (7, 1)
+    assert limit >= 1
     assert store.releases == []
     assert store.unbound_releases == [(41, 1, 7)]
 
@@ -1955,7 +1705,7 @@ async def test_replaced_claim_stops_frequency_loop_before_quota_and_storage() ->
         )
     assert len(ledger.frequency) == 200
     assert ledger.quota == []
-    assert ledger.releases
+    _assert_only_unlinked_release(ledger, "acceptance-failed")
     assert store.commands == []
     assert publisher.events == []
 
@@ -1983,7 +1733,7 @@ async def test_quota_projection_failure_stops_storage_and_requests_release() -> 
             SendRequest("notice", ["13800138000"], content="通知", biz_id="quota-race"),
         )
     assert ledger.quota == []
-    assert ledger.releases
+    _assert_only_unlinked_release(ledger, "acceptance-failed")
     assert store.commands == []
     assert publisher.events == []
 
@@ -2024,7 +1774,7 @@ async def test_claim_loss_after_reserve_requests_release_without_save_or_publish
         )
 
     assert len(ledger.quota) == 1
-    assert ledger.releases
+    _assert_only_unlinked_release(ledger, "acceptance-failed")
     assert store.commands == []
     assert publisher.events == []
 
@@ -2315,6 +2065,7 @@ async def test_all_filtered_reserves_no_quota_so_no_refund_is_needed() -> None:
         )
     assert ledger.quota == []
     assert ledger.releases == []
+    assert ledger.unlinked_releases == []
 
 
 @pytest.mark.asyncio
@@ -2399,69 +2150,14 @@ async def test_small_web_notice_at_threshold_waits_for_approval() -> None:
 
 
 @pytest.mark.asyncio
-async def test_storage_failure_requests_release_of_reserved_usage() -> None:
-    ledger = FakeUsageLedger()
-    pipeline = SendPipeline(
-        usage_ledger=ledger,
-        store=FailingStore(),
-        idempotency=FakeIdempotency(),
-        crypto=crypto(),
-        publisher=FakePublisher(),
-        config=PipelineConfig(),
-    )
-    with pytest.raises(RuntimeError, match="database unavailable"):
-        await pipeline.accept(
-            ApiAppContext(1, "app", "研发部", frozenset({"notice"})),
-            SendRequest("notice", ["13800138000"], content="系统通知", biz_id="storage-failed"),
-        )
-    assert len(ledger.quota) == 1
-    assert ledger.releases == [
-        (ledger.reservation_id, f"usage:{ledger.reservation_id}:acceptance-failed")
-    ]
-
-
-@pytest.mark.asyncio
-async def test_save_commit_then_raise_returns_fact_and_only_requests_unlinked_release() -> None:
-    class CommitThenRaiseIdempotency(FakeIdempotency):
-        def __init__(self) -> None:
-            super().__init__()
-            self.lookups = 0
-
-        async def lookup(self, scope: IdempotencyScope, biz_id: str) -> str | None:
-            self.lookups += 1
-            return "committed-batch" if self.lookups >= 3 else None
-
-    store = FailingStore()
-    app = ApiAppContext(1, "app", "研发部", frozenset({"notice"}))
-    request = SendRequest("notice", ["13800138000"], content="通知", biz_id="commit-race")
-    policy = policy_for_category(request.category, app.allowed_categories)
-    ledger = FakeUsageLedger()
-    pipeline = SendPipeline(
-        usage_ledger=ledger,
-        store=store,
-        idempotency=CommitThenRaiseIdempotency(),
-        crypto=crypto(),
-        publisher=FakePublisher(),
-        config=PipelineConfig(),
-    )
-    assert isinstance(pipeline.idempotency, FakeIdempotency)
-    pipeline.idempotency.stored_request_hash = pipeline._request_hash(
-        request, app, policy, key_version=1
-    )
-    result = await pipeline.accept(app, request)
-    assert result.batch_no == "existing"
-    assert ledger.releases == [
-        (ledger.reservation_id, f"usage:{ledger.reservation_id}:idempotent-reuse")
-    ]
-
-
-@pytest.mark.asyncio
+@pytest.mark.parametrize("error_type", [RuntimeError, ConnectionError])
 async def test_refund_failure_does_not_mask_storage_error(
+    error_type: type[Exception],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     class BrokenLedger(FakeUsageLedger):
         async def request_unlinked_release(self, reservation_id: UUID, *, event_id: str) -> bool:
-            raise RuntimeError("usage release unavailable")
+            raise error_type("usage release unavailable")
 
     pipeline = SendPipeline(
         usage_ledger=BrokenLedger(),
@@ -2534,8 +2230,7 @@ async def test_frequency_batch_uses_allow_frequency_many_and_ownership_check() -
             SendRequest("verify", phones, content="验证码123456", biz_id="freq-batch"),
         )
     assert ledger.many_calls >= 1
-    assert ledger.releases
-    assert ledger.releases[0][1].endswith(":acceptance-failed")
+    _assert_only_unlinked_release(ledger, "acceptance-failed")
 
 
 @pytest.mark.asyncio
@@ -2683,7 +2378,7 @@ async def test_legacy_fingerprint_still_matches_same_request() -> None:
 async def test_idempotent_fingerprint_conflict_releases_new_usage() -> None:
     ledger = FakeUsageLedger()
     pipeline = SendPipeline(
-        store=IdempotentStore(),
+        store=IdempotentStore("conflicting-batch"),
         idempotency=FakeIdempotency(stored_request_hash="other-hash"),
         crypto=crypto(),
         publisher=FakePublisher(),
@@ -2700,44 +2395,7 @@ async def test_idempotent_fingerprint_conflict_releases_new_usage() -> None:
                 biz_id="conflict-after-save",
             ),
         )
-    assert ledger.releases
-    assert ledger.releases[0][1].endswith(":idempotent-reuse")
-
-
-@pytest.mark.asyncio
-async def test_unbound_commit_fact_releases_usage_without_cache_lookup() -> None:
-    class LookupBoom(FakeIdempotency):
-        def __init__(self) -> None:
-            super().__init__()
-            self.lookups = 0
-
-        async def lookup(self, scope: IdempotencyScope, biz_id: str) -> str | None:
-            self.lookups += 1
-            if self.lookups >= 3:
-                raise RuntimeError("idempotency lookup unavailable")
-            return None
-
-    ledger = FakeUsageLedger()
-    pipeline = SendPipeline(
-        store=FailingStore(),
-        idempotency=LookupBoom(),
-        crypto=crypto(),
-        publisher=FakePublisher(),
-        usage_ledger=ledger,
-        config=PipelineConfig(),
-    )
-    with pytest.raises(RuntimeError, match="database unavailable"):
-        await pipeline.accept(
-            ApiAppContext(7, "app", "研发部", frozenset({"notice"})),
-            SendRequest(
-                "notice",
-                ["13800138000"],
-                content="通知",
-                biz_id="lookup-boom",
-            ),
-        )
-    assert ledger.releases
-    assert ledger.releases[0][1].endswith(":acceptance-failed")
+    _assert_only_unlinked_release(ledger, "idempotent-reuse")
 
 
 @pytest.mark.asyncio
@@ -3015,21 +2673,8 @@ async def test_accept_replay_consumes_replay_limit_only() -> None:
     assert limiter.checked == 0
 
 
-class _UnboundAfterSaveStore(_ReservedFailingStore):
-    """落库失败且 reservation 未绑定；之后幂等记录才出现同 biz_id 批次。"""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.save_attempted = False
-        self.resolution = AcceptCommitResolution("UNBOUND")
-
-    async def save(self, command: Any) -> StoredBatch:
-        self.save_attempted = True
-        raise RuntimeError("database unavailable")
-
-
 class _LookupAfterSaveIdempotency(FakeIdempotency):
-    def __init__(self, store: _UnboundAfterSaveStore) -> None:
+    def __init__(self, store: _ReservedFailingStore) -> None:
         super().__init__()
         self.store = store
 
@@ -3040,18 +2685,21 @@ class _LookupAfterSaveIdempotency(FakeIdempotency):
 
 def _unbound_after_save_pipeline(
     usage_ledger: FakeUsageLedger,
-) -> tuple[SendPipeline, _UnboundAfterSaveStore, ApiAppContext, SendRequest]:
-    store = _UnboundAfterSaveStore()
+) -> tuple[SendPipeline, _ReservedFailingStore, ApiAppContext, SendRequest]:
+    store = _ReservedFailingStore(AcceptCommitResolution("UNBOUND"))
     app = ApiAppContext(7, "app", "研发部", frozenset({"notice"}))
     request = SendRequest("notice", ["13800138000"], content="通知", biz_id="unbound-hit")
+    idem = _LookupAfterSaveIdempotency(store)
     pipeline = SendPipeline(
         store=store,
-        idempotency=_LookupAfterSaveIdempotency(store),
+        idempotency=idem,
         crypto=crypto(),
         publisher=FakePublisher(),
         config=PipelineConfig(),
         usage_ledger=usage_ledger,
     )
+    policy = policy_for_category(request.category, app.allowed_categories)
+    idem.stored_request_hash = pipeline._request_hash(request, app, policy, key_version=1)
     return pipeline, store, app, request
 
 
@@ -3059,18 +2707,54 @@ def _unbound_after_save_pipeline(
 async def test_unbound_commit_lookup_hit_reuses_batch_and_releases_new_usage() -> None:
     ledger = FakeUsageLedger()
     pipeline, store, app, request = _unbound_after_save_pipeline(ledger)
-    policy = policy_for_category(request.category, app.allowed_categories)
-    assert isinstance(pipeline.idempotency, FakeIdempotency)
-    pipeline.idempotency.stored_request_hash = pipeline._request_hash(
-        request, app, policy, key_version=1
-    )
 
     result = await pipeline.accept(app, request)
 
-    assert result.batch_no == "existing"
-    assert [event for _id, event in ledger.releases] == [
-        f"usage:{ledger.reservation_id}:idempotent-reuse"
-    ]
+    assert store.save_attempted
+    assert store.response_queries == ["committed-batch"]
+    assert result.batch_no == "committed-batch"
+    assert result.idempotent is True
+    _assert_only_unlinked_release(ledger, "idempotent-reuse")
+    assert store.releases == []
+    assert store.unbound_releases == [(41, 1, 7)]
+
+
+@pytest.mark.asyncio
+async def test_unbound_commit_lookup_hit_preserves_original_usage() -> None:
+    ledger = FakeUsageLedger(reused=True)
+    pipeline, store, app, request = _unbound_after_save_pipeline(ledger)
+
+    result = await pipeline.accept(app, request)
+
+    assert store.save_attempted
+    assert store.response_queries == ["committed-batch"]
+    assert result.batch_no == "committed-batch"
+    assert result.idempotent is True
+    assert ledger.releases == []
+    assert ledger.unlinked_releases == []
+    assert store.releases == []
+    assert store.unbound_releases == [(41, 1, 7)]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_save_lookup_hit_preserves_original_usage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ledger = FakeUsageLedger(reused=True)
+    pipeline, store, app, request = _unbound_after_save_pipeline(ledger)
+
+    async def cancelled_save(command: object) -> StoredBatch:
+        store.save_attempted = True
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(store, "save", cancelled_save)
+    with pytest.raises(asyncio.CancelledError):
+        await pipeline.accept(app, request)
+
+    assert store.save_attempted
+    assert store.response_queries == []
+    assert ledger.releases == []
+    assert ledger.unlinked_releases == []
     assert store.releases == []
     assert store.unbound_releases == [(41, 1, 7)]
 
@@ -3079,8 +2763,6 @@ async def test_unbound_commit_lookup_hit_reuses_batch_and_releases_new_usage() -
 async def test_unbound_commit_lookup_hit_with_other_request_compensates_and_conflicts() -> None:
     ledger = FakeUsageLedger()
     pipeline, store, app, request = _unbound_after_save_pipeline(ledger)
-    policy = policy_for_category(request.category, app.allowed_categories)
-    stored_hash = pipeline._request_hash(request, app, policy, key_version=1)
     original_fingerprint = pipeline.idempotency.request_fingerprint
 
     async def changes_after_save(scope: IdempotencyScope, biz_id: str) -> Any:
@@ -3088,73 +2770,51 @@ async def test_unbound_commit_lookup_hit_with_other_request_compensates_and_conf
             return IdempotencyFingerprint("0" * 64, 1)
         return await original_fingerprint(scope, biz_id)
 
-    assert isinstance(pipeline.idempotency, FakeIdempotency)
-    pipeline.idempotency.stored_request_hash = stored_hash
     pipeline.idempotency.request_fingerprint = changes_after_save  # type: ignore[method-assign]
 
     with pytest.raises(IdempotencyConflict):
         await pipeline.accept(app, request)
 
-    assert [event for _id, event in ledger.releases] == [
-        f"usage:{ledger.reservation_id}:acceptance-failed"
-    ]
+    assert store.save_attempted
+    assert store.response_queries == []
+    _assert_only_unlinked_release(ledger, "acceptance-failed")
     assert store.releases == []
     assert store.unbound_releases == [(41, 1, 7)]
 
 
 @pytest.mark.asyncio
-async def test_idempotent_store_hit_releases_new_ledger_reservation() -> None:
-    store = IdempotentStore()
+async def test_lookup_failure_after_unbound_save_preserves_storage_error() -> None:
+    store = _ReservedFailingStore(AcceptCommitResolution("UNBOUND"))
+
+    class LookupBoom(FakeIdempotency):
+        async def lookup(self, scope: IdempotencyScope, biz_id: str) -> str | None:
+            if store.save_attempted:
+                self.lookup_calls.append((scope, biz_id))
+                raise RuntimeError("idempotency lookup unavailable")
+            return None
+
     ledger = FakeUsageLedger()
-    app = ApiAppContext(1, "app", "研发部", frozenset({"notice"}))
-    request = SendRequest("notice", ["13800138000"], content="通知", biz_id="store-hit")
-    policy = policy_for_category(request.category, app.allowed_categories)
+    idem = LookupBoom()
     pipeline = SendPipeline(
-        usage_ledger=ledger,
         store=store,
-        idempotency=FakeIdempotency(),
+        idempotency=idem,
         crypto=crypto(),
         publisher=FakePublisher(),
+        usage_ledger=ledger,
         config=PipelineConfig(),
-    )
-    assert isinstance(pipeline.idempotency, FakeIdempotency)
-    pipeline.idempotency.stored_request_hash = pipeline._request_hash(
-        request, app, policy, key_version=1
-    )
-
-    result = await pipeline.accept(app, request)
-
-    assert result.batch_no == "existing"
-    assert len(ledger.quota) == 1
-    assert ledger.releases == [
-        (ledger.reservation_id, f"usage:{ledger.reservation_id}:idempotent-reuse")
-    ]
-
-
-@pytest.mark.asyncio
-async def test_usage_release_failure_is_logged_without_masking_original_error(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    class BrokenReleaseLedger(FakeUsageLedger):
-        async def request_unlinked_release(self, reservation_id: UUID, *, event_id: str) -> bool:
-            raise ConnectionError("ledger down")
-
-    pipeline = SendPipeline(
-        store=FailingStore(),
-        idempotency=FakeIdempotency(),
-        crypto=crypto(),
-        publisher=FakePublisher(),
-        config=PipelineConfig(),
-        usage_ledger=BrokenReleaseLedger(),
     )
 
     with pytest.raises(RuntimeError, match="database unavailable"):
         await pipeline.accept(
-            ApiAppContext(1, "app", "研发部", frozenset({"notice"})),
-            SendRequest("notice", ["13800138000"], content="通知", biz_id="release-failed"),
+            ApiAppContext(7, "app", "研发部", frozenset({"notice"})),
+            SendRequest("notice", ["13800138000"], content="通知", biz_id="lookup-boom"),
         )
 
-    assert "usage reservation release fact unavailable" in caplog.text
+    assert (IdempotencyScope("app", "7"), "lookup-boom") in idem.lookup_calls
+    assert store.response_queries == []
+    _assert_only_unlinked_release(ledger, "acceptance-failed")
+    assert store.releases == []
+    assert store.unbound_releases == [(41, 1, 7)]
 
 
 @pytest.mark.parametrize("arguments", [{}, {"usage_ledger": None}])

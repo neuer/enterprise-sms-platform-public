@@ -1,7 +1,6 @@
 """备用短信只有一个可以激活的组合。"""
 
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -9,7 +8,8 @@ from pydantic import ValidationError
 from app.notify.release import disabled_flags
 from app.services.notify.contracts import NotifySend
 from app.services.notify.fallback import enabled, proven
-from tests.integration.test_notify_orders_postgres import payload
+from tests.support.notify_channel import configure_fallback
+from tests.support.notify_request import mixed, payload
 
 
 @pytest.mark.parametrize(
@@ -37,23 +37,9 @@ def test_paid_requires_unique_definitive_refusal(status, counts):
     )
 
 
-def configure(cfg: Any, app_id: int) -> None:
-    flags = disabled_flags()
-    flags.update(
-        dict.fromkeys(
-            ["rest_v2", "approval", "channel", "publisher", "sms_bridge", "paid_fallback"], True
-        )
-    )
-    cfg.notify_flags = flags
-    cfg.notify_approved_flags = frozenset(k for k, v in flags.items() if v)
-    cfg.notify_fallback_app_id = app_id
-    cfg.channel_mock = cfg.vendor_mock = True
-    cfg.is_production = False
-
-
 def test_paid_always_bound_to_one_mock_application():
     cfg = SimpleNamespace()
-    configure(cfg, 7)
+    configure_fallback(cfg, 7)
     assert enabled(cfg, 7) and not enabled(cfg, 8)
     for k, v in [
         ("is_production", True),
@@ -62,28 +48,18 @@ def test_paid_always_bound_to_one_mock_application():
         ("notify_fallback_app_id", None),
         ("notify_approved_flags", frozenset()),
     ]:
-        configure(cfg, 7)
+        configure_fallback(cfg, 7)
         setattr(cfg, k, v)
         assert not enabled(cfg, 7)
     for k in disabled_flags():
-        configure(cfg, 7)
+        configure_fallback(cfg, 7)
         cfg.notify_flags[k] = not cfg.notify_flags[k]
         assert not enabled(cfg, 7)
     for k in ["inline", "parallel"]:
-        configure(cfg, 7)
+        configure_fallback(cfg, 7)
         cfg.notify_flags[k] = True
         cfg.notify_approved_flags |= {k}
         assert not enabled(cfg, 7)
-
-
-def mixed(sms: dict, phone: str) -> dict:
-    body = payload()
-    body["auth_envelope"]["service_targets"][0]["channel_coords"]["sms"] = phone
-    body["strategy"].update(
-        mode="fallback", ordered_channels=["wecom_app", "sms"], allow_sms=True, max_sms_segments=4
-    )
-    body["content_spec"] = dict(kind="mixed", primary=body["content_spec"], sms=sms)
-    return body
 
 
 def test_single_target_strategy_cannot_be_widened():

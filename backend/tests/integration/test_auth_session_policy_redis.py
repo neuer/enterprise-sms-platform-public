@@ -12,7 +12,7 @@ import pytest
 from redis.asyncio import Redis
 
 from app.core.auth.backends import SessionStateUnavailable
-from app.core.auth.jwt import JWT_AUDIENCE, JwtClaims, JwtService
+from app.core.auth.jwt import JWT_AUDIENCE, JwtService
 from app.core.auth.service import RedisKeyValue
 from app.core.auth.session_policy import (
     AD_SESSION_POLICY_KEY,
@@ -22,26 +22,12 @@ from app.core.auth.session_policy import (
     publish_auth_session_policy,
 )
 from tests.integration.auth_flow_fixtures import PrefixedRedisKeyValue
-from tests.test_auth import TAB_ID
-from tests.test_auth_ad_deadline import SECRET
+from tests.support.auth_session import SECRET, TAB_ID, unbound_ad_claims
 
 pytestmark = pytest.mark.skipif(
     "AUTH_GUARD_REDIS_URL" not in os.environ,
     reason="requires isolated Redis 7",
 )
-
-
-def _unbound_ad_claims() -> JwtClaims:
-    return JwtClaims(
-        account_id=8,
-        identity_id=18,
-        provider_code="ad",
-        login_name="ad.user",
-        display_name="目录用户",
-        dept="研发部",
-        role="operator",
-        security_version=1,
-    )
 
 
 def _decode(token: str) -> dict[str, Any]:
@@ -69,8 +55,8 @@ async def test_real_redis_issue_binds_shared_policy_revision() -> None:
         policy = await load_auth_session_policy(store)
         assert policy.revision == 8
         assert policy.min_accepted_policy_revision == 8
-        left = await first.issue_pair(_unbound_ad_claims(), TAB_ID)
-        right = await second.issue_pair(_unbound_ad_claims(), TAB_ID)
+        left = await first.issue_pair(unbound_ad_claims(), TAB_ID)
+        right = await second.issue_pair(unbound_ad_claims(), TAB_ID)
         assert _decode(left.token)["auth_policy_version"] == 8
         assert _decode(right.token)["auth_policy_version"] == 8
         assert _decode(left.token)["reauth_deadline"] == started.timestamp() + 15 * 60
@@ -94,7 +80,7 @@ async def test_real_redis_missing_policy_fails_closed_without_family() -> None:
     try:
         await client.ping()
         with pytest.raises(SessionStateUnavailable):
-            await service.issue_pair(_unbound_ad_claims(), TAB_ID)
+            await service.issue_pair(unbound_ad_claims(), TAB_ID)
         assert await client.exists(store._key(AD_SESSION_POLICY_KEY)) == 0
         assert not any("refresh-family" in key for key in store.keys)
     finally:

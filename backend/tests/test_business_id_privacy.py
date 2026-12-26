@@ -10,7 +10,7 @@ from app.api.web_messages import WebSendRequest
 from app.core.sensitive_text import reject_phone_business_id
 from app.services.idempotency import IdempotencyCoordinator, IdempotencyScope
 from tests import business_ids
-from tests.test_send_pipeline import FakeUsageLedger
+from tests.support.send_pipeline import FakeUsageLedger
 
 PHONE = "199" + "0" * 7 + "1"
 UNSAFE_HEX = PHONE + "a" * 21
@@ -93,7 +93,7 @@ async def test_direct_pipeline_rejects_before_idempotency_or_storage(
 ) -> None:
     from app.core.apikey import ApiAppContext
     from app.services.pipeline import PipelineConfig, SendPipeline, SendRequest
-    from tests.test_send_pipeline import (
+    from tests.support.send_pipeline import (
         FakePublisher,
         FakeStore,
         crypto,

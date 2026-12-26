@@ -214,7 +214,6 @@ async def test_resume_repository_binds_live_principal_before_update(
     assert "claim" not in payload
     assert "realtime_claim" not in payload
     assert "phone" not in str(audit_params).lower()
-    assert "phone" not in str(audit_params).lower()
 
 
 @pytest.mark.asyncio

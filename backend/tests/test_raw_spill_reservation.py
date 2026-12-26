@@ -47,67 +47,19 @@ from app.settings import (
 )
 from app.vendor.zhihui import RawPulledPayload, ZhihuiClient
 from tests.support.crypto_fixtures import make_crypto
-from tests.support.raw_spill_fixtures import leftover_spill_names
+from tests.support.raw_spill_fixtures import (
+    FakeAlerts,
+    FixedIdRepository,
+    RecordingGateway,
+    empty_payload,
+    feed_sink,
+    leftover_spill_names,
+)
 
 
 def sparse_file(path: Path, size: int) -> None:
     with path.open("wb") as handle:
         handle.truncate(size)
-
-
-class FakeRepository:
-    def __init__(self) -> None:
-        self.events: list[tuple[str, Any]] = []
-
-    async def persist_raw(self, **values: Any) -> int:
-        self.events.append(("persist_raw", values))
-        return 12
-
-    async def update_metadata(self, raw_id: int, *, custom_ids: list[str], item_count: int) -> None:
-        self.events.append(("metadata", (raw_id, custom_ids, item_count)))
-
-    async def filter_known_custom_ids(self, custom_ids: list[str]) -> list[str]:
-        return custom_ids
-
-    async def apply_report(self, raw_id: int, report: Any) -> None:
-        self.events.append(("apply", report))
-
-    async def failure_rate_candidate(self, batch_id: int) -> None:
-        return None
-
-    async def persist_unmatched(self, raw_id: int, report: Any) -> None:
-        self.events.append(("unmatched", report))
-
-    async def store_reply(self, raw_id: int, reply: Any) -> None:
-        self.events.append(("store", reply))
-
-    async def mark_processed(self, raw_id: int) -> None:
-        self.events.append(("processed", raw_id))
-
-    async def mark_error(self, raw_id: int, error: str) -> None:
-        self.events.append(("error", error))
-
-
-class FakeAlerts:
-    def __init__(self) -> None:
-        self.events: list[dict[str, Any]] = []
-
-    async def emit(self, **values: Any) -> None:
-        self.events.append(values)
-
-
-class RecordingGateway:
-    def __init__(self, result: RawPulledPayload) -> None:
-        self.result = result
-        self.calls = 0
-
-    async def get_report_raw(self, body_sink: Any | None = None) -> RawPulledPayload:
-        self.calls += 1
-        return _feed_sink(body_sink, self.result)
-
-    async def get_reply_raw(self, body_sink: Any | None = None) -> RawPulledPayload:
-        self.calls += 1
-        return _feed_sink(body_sink, self.result)
 
 
 class HoldGateway:
@@ -126,13 +78,13 @@ class HoldGateway:
         self.calls += 1
         self.started.set()
         await self.release.wait()
-        return _feed_sink(body_sink, self.result)
+        return feed_sink(body_sink, self.result)
 
     async def get_reply_raw(self, body_sink: Any | None = None) -> RawPulledPayload:
         self.calls += 1
         self.started.set()
         await self.release.wait()
-        return _feed_sink(body_sink, self.result)
+        return feed_sink(body_sink, self.result)
 
 
 class BoomGateway:
@@ -165,33 +117,6 @@ class _RawStream(httpx.AsyncByteStream):
     async def __aiter__(self) -> AsyncIterator[bytes]:
         for chunk in self.chunks:
             yield chunk
-
-
-def _feed_sink(body_sink: Any | None, result: RawPulledPayload) -> RawPulledPayload:
-    if body_sink is None:
-        return result
-    announce = getattr(body_sink, "announce", None)
-    if callable(announce):
-        announce(
-            http_status=result.status_code,
-            content_encoding=result.content_encoding,
-            protocol_invalid=result.protocol_invalid,
-        )
-    if result.raw_payload:
-        body_sink.feed(result.raw_payload)
-    finish = getattr(body_sink, "finish", None)
-    if callable(finish):
-        finish(
-            complete=True,
-            http_status=result.status_code,
-            content_encoding=result.content_encoding,
-            protocol_invalid=result.protocol_invalid,
-        )
-    return result
-
-
-def empty_payload() -> RawPulledPayload:
-    return RawPulledPayload(json.dumps({"code": 0, "msg": None, "data": []}).encode(), 200)
 
 
 def test_reservation_constants_match_settings_floor() -> None:
@@ -235,7 +160,7 @@ async def test_near_quota_skips_vendor_and_alerts(tmp_path: Path) -> None:
     alerts = FakeAlerts()
     with pytest.raises(SpillQuotaExceeded):
         await ReportIngestService(
-            gateway, FakeRepository(), make_crypto(b"r"), alerts=alerts, spill=store
+            gateway, FixedIdRepository(), make_crypto(b"r"), alerts=alerts, spill=store
         ).poll_once()
     assert gateway.calls == 0
     assert any(item["alert_type"] == "vendor_raw_spill_quota_exceeded" for item in alerts.events)
@@ -330,13 +255,17 @@ async def test_overlapping_report_reply_poll_does_not_call_second_vendor(
     reply_alerts = FakeAlerts()
     report_task = asyncio.create_task(
         ReportIngestService(
-            report_gateway, FakeRepository(), make_crypto(b"r"), alerts=report_alerts, spill=store
+            report_gateway,
+            FixedIdRepository(),
+            make_crypto(b"r"),
+            alerts=report_alerts,
+            spill=store,
         ).poll_once()
     )
     await started.wait()
     with pytest.raises(SpillQuotaExceeded):
         await ReplyIngestService(
-            reply_gateway, FakeRepository(), make_crypto(b"r"), alerts=reply_alerts, spill=store
+            reply_gateway, FixedIdRepository(), make_crypto(b"r"), alerts=reply_alerts, spill=store
         ).poll_once()
     assert reply_gateway.calls == 0
     assert any(
@@ -364,7 +293,7 @@ async def test_disk_full_on_stream_create_skips_vendor(
     alerts = FakeAlerts()
     with pytest.raises(SpillQuotaExceeded):
         await ReportIngestService(
-            gateway, FakeRepository(), make_crypto(b"r"), alerts=alerts, spill=store
+            gateway, FixedIdRepository(), make_crypto(b"r"), alerts=alerts, spill=store
         ).poll_once()
     assert gateway.calls == 0
     assert leftover_spill_names(tmp_path, ".reserve", ".stream", ".stream.tmp") == []
@@ -398,7 +327,7 @@ async def test_exception_before_body_releases_reservation(tmp_path: Path) -> Non
     gateway = BoomGateway()
     with pytest.raises(RuntimeError, match="vendor transport failed"):
         await ReportIngestService(
-            gateway, FakeRepository(), make_crypto(b"r"), alerts=FakeAlerts(), spill=store
+            gateway, FixedIdRepository(), make_crypto(b"r"), alerts=FakeAlerts(), spill=store
         ).poll_once()
     assert gateway.calls == 1
     assert leftover_spill_names(tmp_path, ".reserve", ".stream", ".stream.tmp") == []
@@ -410,7 +339,7 @@ async def test_announce_then_exception_before_feed_keeps_stream_and_lease(
 ) -> None:
     store = RawSpillStore(tmp_path)
     gateway = AnnounceThenBoomGateway()
-    repository = FakeRepository()
+    repository = FixedIdRepository()
     service = ReportIngestService(
         gateway, repository, make_crypto(b"r"), alerts=FakeAlerts(), spill=store
     )
@@ -452,7 +381,7 @@ async def test_successful_poll_releases_reservation(tmp_path: Path) -> None:
     store = RawSpillStore(tmp_path)
     await ReportIngestService(
         RecordingGateway(empty_payload()),
-        FakeRepository(),
+        FixedIdRepository(),
         make_crypto(b"r"),
         alerts=FakeAlerts(),
         spill=store,
@@ -545,7 +474,7 @@ def test_kill_recovery_releases_reservation_after_persist(tmp_path: Path) -> Non
     recovered = asyncio.run(
         ReportIngestService(
             None,  # type: ignore[arg-type]
-            FakeRepository(),
+            FixedIdRepository(),
             make_crypto(b"r"),
             alerts=FakeAlerts(),
             spill=store,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import secrets
 from collections.abc import AsyncIterator
@@ -12,6 +13,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -24,12 +26,15 @@ from app.core.auth.principal_context import audit_principal_scope
 from app.core.correlation import correlation_scope
 from app.core.runtime_resources import close_runtime_resources
 from app.notify.plan import encode
+from app.notify.pressure import record
+from app.notify.release import disabled_flags
 from app.services.admin_step_up import admin_intent
 from app.services.notify.config import Handover, parse_command
 from app.services.notify.management import configure, parameters
 from tests.integration.audit_fixtures import _create_admin
 from tests.integration.auth_flow_fixtures import _create_local, _restore_signing_key, set_role_login
 from tests.integration.pipeline_postgres_fixtures import insert_app_on_conn
+from tests.support.notify_channel import APPROVED_WEBHOOK
 
 
 def request(key: str, ip: str = "127.0.0.1", *, mcp: bool = False) -> Request:
@@ -96,6 +101,76 @@ class Lab:
         )
 
 
+def enable_parallel(sample: Lab) -> None:
+    sample.settings.notify_flags = {
+        **disabled_flags(),
+        **{
+            k: True
+            for k in (
+                "rest_v2",
+                "channel",
+                "publisher",
+                "approval",
+                "inline",
+                "parallel",
+                "sms_bridge",
+            )
+        },
+    }
+    sample.settings.notify_approved_flags = frozenset(
+        k for k, v in sample.settings.notify_flags.items() if v
+    )
+    sample.settings.is_production = False
+    sample.settings.notify_channel_targets = encode(
+        [dict(APPROVED_WEBHOOK, app_id=sample.aid)]
+    ).decode()
+
+
+async def refresh_leases(lab: Lab) -> None:
+    """ASGITransport 不启动 lifespan，显式产生一次独立监控进程心跳。"""
+    async with lab.db.begin() as db:
+        await record(db, "control", (True, True))
+        await record(db, "broker", (True, True))
+
+
+@pytest.fixture
+def channel_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> X25519PrivateKey:
+    """每个用例独立生成通道密钥，仅替换本次规划所需的文件。"""
+    private = X25519PrivateKey.generate()
+    for name, data in (
+        ("_BINDING", os.urandom(32)),
+        ("_PUBLIC", private.public_key().public_bytes_raw()),
+    ):
+        key = tmp_path / name
+        key.touch(mode=0o600)
+        key.write_bytes(base64.b64encode(data))
+        monkeypatch.setattr("app.services.notify.planning." + name, key)
+    return private
+
+
+async def counts(lab: Lab) -> dict[str, int]:
+    """读取受理涉及的事实行数，供无副作用与幂等性对照。"""
+    names = (
+        "notify_order",
+        "notify_leg",
+        "notify_outbox",
+        "notify_target_pacer",
+        "notify_leg_target_secret",
+        "notify_idempotency",
+        "notify_intent_guard",
+        "notify_intent_biz_map",
+        "notify_order_jti",
+        "sms_batch",
+        "usage_reservation",
+        "outbox_event",
+    )
+    async with lab.db.connect() as db:
+        return {
+            n: int((await db.execute(text("SELECT count(*) FROM " + n))).scalar_one())
+            for n in names
+        }
+
+
 async def _actor(owner: AsyncEngine, role: str, dept: str) -> JwtClaims:
     login = "ql-" + uuid4().hex[:12]
     aid, iid, _, _ = await _create_local(owner, login)
@@ -117,7 +192,6 @@ async def lab(
     password = secrets.token_hex(24)
     signing = secrets.token_bytes(32)
     pepper = tmp_path / "pepper"
-    import base64
 
     pepper.touch(mode=0o600)
     pepper.write_bytes(base64.b64encode(secrets.token_bytes(32)))

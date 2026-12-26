@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -34,17 +35,97 @@ def _environment_without_docker_public_session() -> dict[str, str]:
     return environment
 
 
-def test_spec_consistency_tracks_only_active_contracts() -> None:
-    checker = (ROOT / "scripts/check_spec_consistency.py").read_text(encoding="utf-8")
+SPEC_CHECKER = ROOT / "scripts/check_spec_consistency.py"
 
-    for active in ("AGENTS.md", "CLAUDE.md", "MAINTENANCE.md", "PRD.md", "PROGRESS.md"):
-        assert f'"{active}"' in checker
-    assert "全部 38 条" not in checker
-    assert "tasks.find(" not in checker
-    assert "npm run typecheck && npm run build:g2" in checker
-    assert "required_uat_cases.issubset" in checker
-    assert "progress_sections" in checker
-    assert "PR 与 CI 事实以 GitHub 为准" in checker
+
+def _replace_spec_input(monkeypatch: pytest.MonkeyPatch, relative: str, content: str) -> None:
+    """只替换指定输入，检查器及其他活动契约仍使用工作树原件。"""
+    original = Path.read_text
+    target = ROOT / relative
+
+    def read(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path == target:
+            return content
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+
+
+def _assert_spec_rejected(capsys: pytest.CaptureFixture[str], reason: str) -> None:
+    with pytest.raises(SystemExit) as error:
+        runpy.run_path(str(SPEC_CHECKER))
+    assert error.value.code == 1
+    assert reason in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "name", ["AGENTS.md", "CLAUDE.md", "MAINTENANCE.md", "PRD.md", "PROGRESS.md"]
+)
+def test_spec_requires_active_document(
+    name: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    original = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda path: path != ROOT / name and original(path))
+    _assert_spec_rejected(capsys, f"缺少必需文件: {name}")
+
+
+def _uat_table(numbers: range) -> str:
+    return "".join(f"| {number:02d} | sample |\n" for number in numbers)
+
+
+@pytest.mark.parametrize("last_case", [28, 29])
+def test_spec_accepts_core_uat_and_extensions(
+    monkeypatch: pytest.MonkeyPatch, last_case: int
+) -> None:
+    _replace_spec_input(monkeypatch, "docs/UAT.md", _uat_table(range(1, last_case + 1)))
+    runpy.run_path(str(SPEC_CHECKER))
+
+
+@pytest.mark.parametrize(
+    ("uat", "reason"),
+    [
+        pytest.param(_uat_table(range(1, 28)), "核心用例 01-28", id="missing-28"),
+        pytest.param(
+            _uat_table(range(1, 29)) + "| 28 | duplicate |", "编号不得重复", id="duplicate-28"
+        ),
+    ],
+)
+def test_spec_rejects_missing_or_duplicate_core_uat(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], uat: str, reason: str
+) -> None:
+    _replace_spec_input(monkeypatch, "docs/UAT.md", uat)
+    _assert_spec_rejected(capsys, reason)
+
+
+def test_spec_requires_typecheck_before_frontend_build(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    package = json.loads((ROOT / "frontend/package.json").read_text(encoding="utf-8"))
+    package["scripts"]["build"] = "npm run build:g2"
+    _replace_spec_input(monkeypatch, "frontend/package.json", json.dumps(package))
+    _assert_spec_rejected(capsys, "frontend build 必须先执行 typecheck")
+
+
+def test_spec_requires_delivery_evidence_source(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    maintenance = (ROOT / "MAINTENANCE.md").read_text(encoding="utf-8")
+    _replace_spec_input(
+        monkeypatch, "MAINTENANCE.md", maintenance.replace("PR 与 CI 事实以 GitHub 为准", "")
+    )
+    _assert_spec_rejected(capsys, "动态交付证据的事实源")
+
+
+@pytest.mark.parametrize("field", ["影响：", "失败关闭边界：", "解除条件："])
+def test_spec_requires_fields_on_each_active_blocker(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], field: str
+) -> None:
+    fields = "影响：甲\n失败关闭边界：乙\n解除条件：丙\n"
+    progress = (
+        "# PROGRESS.md — 活跃外部阻塞\n## A\n" + fields + "## B\n" + fields.replace(field, "")
+    )
+    _replace_spec_input(monkeypatch, "PROGRESS.md", progress)
+    _assert_spec_rejected(capsys, f"第 2 个阻塞缺少字段: {field}")
 
 
 def test_local_and_mock_gate_scripts_use_secured_compose_wrapper() -> None:
@@ -1369,7 +1450,7 @@ def test_spec_consistency_and_nginx_pinned_image_checks_in_process(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """在测试进程内验证规格一致性脚本与 Nginx/Python 固定摘要提取。"""
-    namespace = runpy.run_path(str(ROOT / "scripts/check_spec_consistency.py"))
+    namespace = runpy.run_path(str(SPEC_CHECKER))
     captured = capsys.readouterr()
     assert namespace["errors"] == []
     assert "规格一致性检查通过" in captured.out

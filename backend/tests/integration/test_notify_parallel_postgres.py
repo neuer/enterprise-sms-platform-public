@@ -15,20 +15,19 @@ from app.core.correlation import correlation_scope
 from app.core.errors import ApiError
 from app.notify import backlog, results
 from app.notify.plan import encode
-from app.notify.release import disabled_flags
 from app.services.notify import coordinator, orders, review
 from app.services.notify.contracts import NotifySend
 from tests.integration.auth_flow_fixtures import SECURITY_SESSION_POSTGRES_MARK
 from tests.integration.auth_flow_fixtures import flow_owner as flow_owner
-from tests.integration.notify_fixtures import Lab
+from tests.integration.notify_delivery_fixtures import Run
+from tests.integration.notify_delivery_fixtures import run as run
+from tests.integration.notify_fixtures import Lab, counts, enable_parallel, refresh_leases
+from tests.integration.notify_fixtures import channel_keys as channel_keys
 from tests.integration.notify_fixtures import lab as lab
+from tests.integration.notify_review_fixtures import act, quota, work
 from tests.integration.notify_sms_fixtures import sms_lab
-from tests.integration.test_notify_delivery_postgres import Run
-from tests.integration.test_notify_delivery_postgres import run as run
-from tests.integration.test_notify_orders_postgres import channel_keys as channel_keys
-from tests.integration.test_notify_orders_postgres import counts, payload, refresh_leases
-from tests.integration.test_notify_review_postgres import act, quota, work
-from tests.test_notify_parallel import APPROVED
+from tests.support.notify_channel import APPROVED_WEBHOOK
+from tests.support.notify_request import payload
 
 pytestmark = [
     SECURITY_SESSION_POSTGRES_MARK,
@@ -37,32 +36,9 @@ pytestmark = [
 ]
 
 
-def switches(sample: Lab) -> None:
-    sample.settings.notify_flags = {
-        **disabled_flags(),
-        **{
-            k: True
-            for k in (
-                "rest_v2",
-                "channel",
-                "publisher",
-                "approval",
-                "inline",
-                "parallel",
-                "sms_bridge",
-            )
-        },
-    }
-    sample.settings.notify_approved_flags = frozenset(
-        k for k, v in sample.settings.notify_flags.items() if v
-    )
-    sample.settings.is_production = False
-    sample.settings.notify_channel_targets = encode([dict(APPROVED, app_id=sample.aid)]).decode()
-
-
 async def test_parallel_webhook_registry_and_partial(run: Run, monkeypatch):
     sample = run.lab
-    switches(sample)
+    enable_parallel(sample)
     await sample.write(
         "policy.advance",
         **sample.proposal(version=2, owner_generation=1, channels=["webhook", "wecom_app"]),
@@ -142,7 +118,7 @@ async def test_parallel_webhook_registry_and_partial(run: Run, monkeypatch):
     run.delivery.settings = run.delivery.settings.model_copy(
         update={
             "notify_channel_targets": encode(
-                [dict(APPROVED, app_id=sample.aid, path="/v2/duty/other")]
+                [dict(APPROVED_WEBHOOK, app_id=sample.aid, path="/v2/duty/other")]
             ).decode()
         }
     )
@@ -159,7 +135,7 @@ async def test_parallel_webhook_registry_and_partial(run: Run, monkeypatch):
 
 async def test_review_checks_all_recipients_in_one_snapshot(lab: Lab, monkeypatch) -> None:
     """同桶多人审批仅做一次积压核算，三级投影仍须覆盖所有密文字节。"""
-    switches(lab)
+    enable_parallel(lab)
     await lab.write(
         "policy.advance",
         **lab.proposal(
@@ -220,7 +196,7 @@ async def test_review_checks_all_recipients_in_one_snapshot(lab: Lab, monkeypatc
 
 
 async def test_inline_twenty_recipients_and_rejections(lab: Lab):
-    switches(lab)
+    enable_parallel(lab)
     await lab.write(
         "policy.advance",
         **lab.proposal(
@@ -307,7 +283,7 @@ async def test_inline_draft_rechecks_switch_but_allows_closure(
     lab: Lab, action: Literal["reject", "cancel"]
 ) -> None:
     """停用受限正文不得激活已有草稿，仍可驳回或取消并释放占用。"""
-    switches(lab)
+    enable_parallel(lab)
     await lab.write(
         "policy.advance",
         **lab.proposal(
@@ -339,7 +315,7 @@ async def test_inline_draft_rechecks_switch_but_allows_closure(
 
 async def test_mixed_rechecks_both_templates_and_admits_one_sms(lab: Lab, monkeypatch):
     fake = await sms_lab(lab, monkeypatch, category="notice", free=0)
-    switches(lab)
+    enable_parallel(lab)
     await lab.write(
         "policy.advance",
         **lab.proposal(
@@ -398,7 +374,7 @@ async def test_mixed_rechecks_both_templates_and_admits_one_sms(lab: Lab, monkey
     await lab.write("budget.advance", version=3, daily_segments=draft.sms_segments)
     # 余额恢复也不能绕过已关闭的并行开关，恢复后仍应能批准原计划。
     await assert_paused(lab, draft, "parallel")
-    switches(lab)
+    enable_parallel(lab)
     await refresh_leases(lab)
     approved = await act(lab, draft, approver)
     assert [leg.status for leg in approved.legs] == ["ready", "ready"]

@@ -12,9 +12,9 @@ from app.channels import bot, wecom
 from app.channels.invocation import DENIED, UNKNOWN, Material, PolicyError
 from app.channels.transport import MockReply, MockWire
 from app.notify.plan import encode
-from tests.test_notify_transport import config as config
-from tests.test_notify_transport import no_sockets as no_sockets
-from tests.test_notify_transport import permit
+from tests.support.notify_transport import config as config
+from tests.support.notify_transport import no_sockets as no_sockets
+from tests.support.notify_transport import permit
 
 
 def pace(values: list[int], count: int = 20) -> dict[str, object]:

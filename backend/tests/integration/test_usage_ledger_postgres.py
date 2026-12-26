@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine, make_url
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from app.services.freq import FrequencyLimits
 from app.services.pipeline_repository import SqlPipelineStore
@@ -1150,6 +1150,106 @@ async def _create_test_app(connection: Any, name: str) -> int:
     return int(result.scalar_one())
 
 
+async def _insert_frequency_pair(
+    connection: AsyncConnection, *, v1: tuple[UUID, str], v2: tuple[UUID, str]
+) -> None:
+    """在调用方事务内建立两个独立的频控主体，分别绑定轮换前后的别名。"""
+    subject_a, digest_a = v1
+    subject_b, digest_b = v2
+    params = {"id_a": subject_a, "digest_a": digest_a, "id_b": subject_b, "digest_b": digest_b}
+    await connection.execute(
+        text("""
+            INSERT INTO usage_frequency_subject(id,projection_hmac)
+            VALUES(:id_a,:digest_a),(:id_b,:digest_b)
+        """),
+        params,
+    )
+    await connection.execute(
+        text("""
+            INSERT INTO usage_frequency_alias(subject_id,key_version,phone_hmac)
+            VALUES(:id_a,1,:digest_a),(:id_b,2,:digest_b)
+        """),
+        params,
+    )
+
+
+async def _restore_source_alias(connection: AsyncConnection, subject: UUID, digest: str) -> None:
+    """在同一事务重建一次被合并的源主体，供再次合并场景使用。"""
+    await connection.execute(
+        text(
+            """
+            INSERT INTO usage_frequency_subject(id,projection_hmac)
+            VALUES(:id,:hmac)
+            """
+        ),
+        {"id": subject, "hmac": digest},
+    )
+    await connection.execute(
+        text(
+            """
+            UPDATE usage_frequency_alias
+            SET subject_id=:source_id
+            WHERE phone_hmac=:digest
+            """
+        ),
+        {"source_id": subject, "digest": digest},
+    )
+
+
+async def _delete_frequency_pair(
+    connection: AsyncConnection, digest_a: str, digest_b: str
+) -> None:
+    """只清理此对摘要对应的主体和 verify、历史营销投影。"""
+    await connection.execute(
+        text(
+            """
+            DELETE FROM usage_frequency_subject
+            WHERE projection_hmac=ANY(CAST(:digests AS char(64)[]))
+            """
+        ),
+        {"digests": [digest_a, digest_b]},
+    )
+    await connection.execute(
+        text(
+            """
+            DELETE FROM usage_projection
+            WHERE dimension_key LIKE ANY(CAST(:patterns AS text[]))
+            """
+        ),
+        {
+            "patterns": [
+                f"freq:v:{digest_a}:%",
+                f"freq:v:{digest_b}:%",
+                f"freq:m:%:{digest_a}:d",
+                f"freq:m:%:{digest_b}:d",
+            ]
+        },
+    )
+
+
+async def _delete_merge_inputs(
+    connection: AsyncConnection, digest_a: str, digest_b: str, app_ids: list[int]
+) -> None:
+    await connection.execute(
+        text(
+            """
+            DELETE FROM usage_frequency_entry
+            WHERE subject_id IN (
+              SELECT id FROM usage_frequency_subject
+              WHERE projection_hmac=ANY(CAST(:digests AS char(64)[]))
+            )
+            """
+        ),
+        {"digests": [digest_a, digest_b]},
+    )
+    await _delete_frequency_pair(connection, digest_a, digest_b)
+    if app_ids:
+        await connection.execute(
+            text("DELETE FROM app WHERE id=ANY(CAST(:ids AS bigint[]))"),
+            {"ids": app_ids},
+        )
+
+
 @pytest.mark.asyncio
 async def test_frequency_subject_merge_combines_live_same_window_projections() -> None:
     database_url = make_url(os.environ["OUTBOX_POSTGRES_DSN"])
@@ -1170,51 +1270,6 @@ async def test_frequency_subject_merge_combines_live_same_window_projections() -
         hmac_aliases={1: digest_a, 2: digest_b},
     )
 
-    async def cleanup() -> None:
-        async with engine.begin() as connection:
-            await connection.execute(
-                text(
-                    """
-                    DELETE FROM usage_frequency_entry
-                    WHERE subject_id IN (
-                      SELECT id FROM usage_frequency_subject
-                      WHERE projection_hmac=ANY(CAST(:digests AS char(64)[]))
-                    )
-                    """
-                ),
-                {"digests": [digest_a, digest_b]},
-            )
-            await connection.execute(
-                text(
-                    """
-                    DELETE FROM usage_frequency_subject
-                    WHERE projection_hmac=ANY(CAST(:digests AS char(64)[]))
-                    """
-                ),
-                {"digests": [digest_a, digest_b]},
-            )
-            await connection.execute(
-                text(
-                    """
-                    DELETE FROM usage_projection
-                    WHERE dimension_key LIKE ANY(CAST(:patterns AS text[]))
-                    """
-                ),
-                {
-                    "patterns": [
-                        f"freq:v:{digest_a}:%",
-                        f"freq:v:{digest_b}:%",
-                        f"freq:m:%:{digest_a}:d",
-                        f"freq:m:%:{digest_b}:d",
-                    ]
-                },
-            )
-            if app_ids:
-                await connection.execute(
-                    text("DELETE FROM app WHERE id=ANY(CAST(:ids AS bigint[]))"),
-                    {"ids": app_ids},
-                )
-
     try:
         async with engine.begin() as connection:
             same_app = await _create_test_app(connection, f"freq-merge-s-{uuid4().hex[:8]}")
@@ -1222,36 +1277,8 @@ async def test_frequency_subject_merge_combines_live_same_window_projections() -
             window_app = await _create_test_app(connection, f"freq-merge-w-{uuid4().hex[:8]}")
             expired_app = await _create_test_app(connection, f"freq-merge-e-{uuid4().hex[:8]}")
             app_ids.extend((same_app, source_only_app, window_app, expired_app))
-            await connection.execute(
-                text(
-                    """
-                    INSERT INTO usage_frequency_subject(id,projection_hmac)
-                    VALUES(:id_a,:hmac_a),(:id_b,:hmac_b)
-                    """
-                ),
-                {
-                    "id_a": subject_a,
-                    "hmac_a": digest_a,
-                    "id_b": subject_b,
-                    "hmac_b": digest_b,
-                },
-            )
-            await connection.execute(
-                text(
-                    """
-                    INSERT INTO usage_frequency_alias(
-                      subject_id,key_version,phone_hmac
-                    ) VALUES
-                      (:id_a,1,:digest_a),
-                      (:id_b,2,:digest_b)
-                    """
-                ),
-                {
-                    "id_a": subject_a,
-                    "id_b": subject_b,
-                    "digest_a": digest_a,
-                    "digest_b": digest_b,
-                },
+            await _insert_frequency_pair(
+                connection, v1=(subject_a, digest_a), v2=(subject_b, digest_b)
             )
             for digest in (digest_a, digest_b):
                 await _insert_frequency_projection(
@@ -1387,25 +1414,7 @@ async def test_frequency_subject_merge_combines_live_same_window_projections() -
         assert f"freq:v:{digest_b}:m" not in redis.values
 
         async with engine.begin() as connection:
-            await connection.execute(
-                text(
-                    """
-                    INSERT INTO usage_frequency_subject(id,projection_hmac)
-                    VALUES(:id,:hmac)
-                    """
-                ),
-                {"id": subject_b, "hmac": digest_b},
-            )
-            await connection.execute(
-                text(
-                    """
-                    UPDATE usage_frequency_alias
-                    SET subject_id=:source_id
-                    WHERE phone_hmac=:digest
-                    """
-                ),
-                {"source_id": subject_b, "digest": digest_b},
-            )
+            await _restore_source_alias(connection, subject_b, digest_b)
             await _insert_frequency_projection(
                 connection,
                 dimension_key=f"freq:v:{digest_b}:m",
@@ -1463,7 +1472,8 @@ async def test_frequency_subject_merge_combines_live_same_window_projections() -
         assert int(final_subjects or 0) == 1
         assert int(final_minute or 0) == 3
     finally:
-        await cleanup()
+        async with engine.begin() as connection:
+            await _delete_merge_inputs(connection, digest_a, digest_b, app_ids)
         await engine.dispose()
 
 
@@ -1489,86 +1499,13 @@ async def test_frequency_subject_merge_keeps_newest_live_window() -> None:
         hmac_aliases={1: digest_a, 2: digest_b},
     )
 
-    async def cleanup() -> None:
-        async with engine.begin() as connection:
-            await connection.execute(
-                text(
-                    """
-                    DELETE FROM usage_frequency_entry
-                    WHERE subject_id IN (
-                      SELECT id FROM usage_frequency_subject
-                      WHERE projection_hmac=ANY(CAST(:digests AS char(64)[]))
-                    )
-                    """
-                ),
-                {"digests": [digest_a, digest_b]},
-            )
-            await connection.execute(
-                text(
-                    """
-                    DELETE FROM usage_frequency_subject
-                    WHERE projection_hmac=ANY(CAST(:digests AS char(64)[]))
-                    """
-                ),
-                {"digests": [digest_a, digest_b]},
-            )
-            await connection.execute(
-                text(
-                    """
-                    DELETE FROM usage_projection
-                    WHERE dimension_key LIKE ANY(CAST(:patterns AS text[]))
-                    """
-                ),
-                {
-                    "patterns": [
-                        f"freq:v:{digest_a}:%",
-                        f"freq:v:{digest_b}:%",
-                        f"freq:m:%:{digest_a}:d",
-                        f"freq:m:%:{digest_b}:d",
-                    ]
-                },
-            )
-            if app_ids:
-                await connection.execute(
-                    text("DELETE FROM app WHERE id=ANY(CAST(:ids AS bigint[]))"),
-                    {"ids": app_ids},
-                )
-
     try:
         async with engine.begin() as connection:
             same_app = await _create_test_app(connection, f"freq-new-s-{uuid4().hex[:8]}")
             reverse_app = await _create_test_app(connection, f"freq-new-r-{uuid4().hex[:8]}")
             app_ids.extend((same_app, reverse_app))
-            await connection.execute(
-                text(
-                    """
-                    INSERT INTO usage_frequency_subject(id,projection_hmac)
-                    VALUES(:id_a,:hmac_a),(:id_b,:hmac_b)
-                    """
-                ),
-                {
-                    "id_a": subject_a,
-                    "hmac_a": digest_a,
-                    "id_b": subject_b,
-                    "hmac_b": digest_b,
-                },
-            )
-            await connection.execute(
-                text(
-                    """
-                    INSERT INTO usage_frequency_alias(
-                      subject_id,key_version,phone_hmac
-                    ) VALUES
-                      (:id_a,1,:digest_a),
-                      (:id_b,2,:digest_b)
-                    """
-                ),
-                {
-                    "id_a": subject_a,
-                    "id_b": subject_b,
-                    "digest_a": digest_a,
-                    "digest_b": digest_b,
-                },
+            await _insert_frequency_pair(
+                connection, v1=(subject_a, digest_a), v2=(subject_b, digest_b)
             )
             await _insert_frequency_projection(
                 connection,
@@ -1694,25 +1631,7 @@ async def test_frequency_subject_merge_keeps_newest_live_window() -> None:
         assert f"freq:v:{digest_b}:m" not in redis.values
 
         async with engine.begin() as connection:
-            await connection.execute(
-                text(
-                    """
-                    INSERT INTO usage_frequency_subject(id,projection_hmac)
-                    VALUES(:id,:hmac)
-                    """
-                ),
-                {"id": subject_b, "hmac": digest_b},
-            )
-            await connection.execute(
-                text(
-                    """
-                    UPDATE usage_frequency_alias
-                    SET subject_id=:source_id
-                    WHERE phone_hmac=:digest
-                    """
-                ),
-                {"source_id": subject_b, "digest": digest_b},
-            )
+            await _restore_source_alias(connection, subject_b, digest_b)
             await _insert_frequency_projection(
                 connection,
                 dimension_key=f"freq:v:{digest_b}:m",
@@ -1748,7 +1667,8 @@ async def test_frequency_subject_merge_keeps_newest_live_window() -> None:
         assert str(final_minute["window_key"]) == current_minute
         assert not bool(source_exists)
     finally:
-        await cleanup()
+        async with engine.begin() as connection:
+            await _delete_merge_inputs(connection, digest_a, digest_b, app_ids)
         await engine.dispose()
 
 
@@ -1774,31 +1694,7 @@ async def test_frequency_subject_merge_rejects_future_window_clock_skew() -> Non
 
     async def cleanup() -> None:
         async with engine.begin() as connection:
-            await connection.execute(
-                text(
-                    """
-                    DELETE FROM usage_frequency_subject
-                    WHERE projection_hmac=ANY(CAST(:digests AS char(64)[]))
-                    """
-                ),
-                {"digests": [digest_a, digest_b]},
-            )
-            await connection.execute(
-                text(
-                    """
-                    DELETE FROM usage_projection
-                    WHERE dimension_key LIKE ANY(CAST(:patterns AS text[]))
-                    """
-                ),
-                {
-                    "patterns": [
-                        f"freq:v:{digest_a}:%",
-                        f"freq:v:{digest_b}:%",
-                        f"freq:m:%:{digest_a}:d",
-                        f"freq:m:%:{digest_b}:d",
-                    ]
-                },
-            )
+            await _delete_frequency_pair(connection, digest_a, digest_b)
             if app_id is not None:
                 await connection.execute(
                     text("DELETE FROM app WHERE id=:app_id"),
@@ -1808,36 +1704,8 @@ async def test_frequency_subject_merge_rejects_future_window_clock_skew() -> Non
     try:
         async with engine.begin() as connection:
             app_id = await _create_test_app(connection, f"freq-skew-{uuid4().hex[:8]}")
-            await connection.execute(
-                text(
-                    """
-                    INSERT INTO usage_frequency_subject(id,projection_hmac)
-                    VALUES(:id_a,:hmac_a),(:id_b,:hmac_b)
-                    """
-                ),
-                {
-                    "id_a": subject_a,
-                    "hmac_a": digest_a,
-                    "id_b": subject_b,
-                    "hmac_b": digest_b,
-                },
-            )
-            await connection.execute(
-                text(
-                    """
-                    INSERT INTO usage_frequency_alias(
-                      subject_id,key_version,phone_hmac
-                    ) VALUES
-                      (:id_a,1,:digest_a),
-                      (:id_b,2,:digest_b)
-                    """
-                ),
-                {
-                    "id_a": subject_a,
-                    "id_b": subject_b,
-                    "digest_a": digest_a,
-                    "digest_b": digest_b,
-                },
+            await _insert_frequency_pair(
+                connection, v1=(subject_a, digest_a), v2=(subject_b, digest_b)
             )
             await _insert_frequency_projection(
                 connection,
@@ -2117,31 +1985,7 @@ async def test_expired_source_projection_merge_completes_terminal_release() -> N
                 ),
                 {"ids": reservation_ids},
             )
-            await connection.execute(
-                text(
-                    """
-                    DELETE FROM usage_frequency_subject
-                    WHERE projection_hmac=ANY(CAST(:digests AS char(64)[]))
-                    """
-                ),
-                {"digests": [digest_a, digest_b]},
-            )
-            await connection.execute(
-                text(
-                    """
-                    DELETE FROM usage_projection
-                    WHERE dimension_key LIKE ANY(CAST(:patterns AS text[]))
-                    """
-                ),
-                {
-                    "patterns": [
-                        f"freq:v:{digest_a}:%",
-                        f"freq:v:{digest_b}:%",
-                        f"freq:m:%:{digest_a}:d",
-                        f"freq:m:%:{digest_b}:d",
-                    ]
-                },
-            )
+            await _delete_frequency_pair(connection, digest_a, digest_b)
             if app_id is not None:
                 await connection.execute(
                     text("DELETE FROM app WHERE id=:app_id"),
@@ -2158,36 +2002,8 @@ async def test_expired_source_projection_merge_completes_terminal_release() -> N
                     f"freq:m:{app_id}:{digest_b}:d",
                 )
             )
-            await connection.execute(
-                text(
-                    """
-                    INSERT INTO usage_frequency_subject(id,projection_hmac)
-                    VALUES(:id_a,:hmac_a),(:id_b,:hmac_b)
-                    """
-                ),
-                {
-                    "id_a": subject_a,
-                    "hmac_a": digest_a,
-                    "id_b": subject_b,
-                    "hmac_b": digest_b,
-                },
-            )
-            await connection.execute(
-                text(
-                    """
-                    INSERT INTO usage_frequency_alias(
-                      subject_id,key_version,phone_hmac
-                    ) VALUES
-                      (:id_a,1,:digest_a),
-                      (:id_b,2,:digest_b)
-                    """
-                ),
-                {
-                    "id_a": subject_a,
-                    "id_b": subject_b,
-                    "digest_a": digest_a,
-                    "digest_b": digest_b,
-                },
+            await _insert_frequency_pair(
+                connection, v1=(subject_a, digest_a), v2=(subject_b, digest_b)
             )
             await _insert_frequency_projection(
                 connection,
@@ -2574,36 +2390,8 @@ async def test_expired_source_merge_and_release_are_safe_under_concurrency() -> 
     try:
         async with engine.begin() as connection:
             app_id = await _create_test_app(connection, f"freq-con-{uuid4().hex[:8]}")
-            await connection.execute(
-                text(
-                    """
-                    INSERT INTO usage_frequency_subject(id,projection_hmac)
-                    VALUES(:id_a,:hmac_a),(:id_b,:hmac_b)
-                    """
-                ),
-                {
-                    "id_a": subject_a,
-                    "hmac_a": digest_a,
-                    "id_b": subject_b,
-                    "hmac_b": digest_b,
-                },
-            )
-            await connection.execute(
-                text(
-                    """
-                    INSERT INTO usage_frequency_alias(
-                      subject_id,key_version,phone_hmac
-                    ) VALUES
-                      (:id_a,1,:digest_a),
-                      (:id_b,2,:digest_b)
-                    """
-                ),
-                {
-                    "id_a": subject_a,
-                    "id_b": subject_b,
-                    "digest_a": digest_a,
-                    "digest_b": digest_b,
-                },
+            await _insert_frequency_pair(
+                connection, v1=(subject_a, digest_a), v2=(subject_b, digest_b)
             )
             await _insert_frequency_projection(
                 connection,
