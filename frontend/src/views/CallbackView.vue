@@ -3,6 +3,7 @@ import { onMounted } from "vue"
 
 import EmptyState from "../components/EmptyState.vue"
 import FilterSeg from "../components/FilterSeg.vue"
+import { useMobileResults } from "../composables/useMobileResults"
 import ListPagination from "../components/ListPagination.vue"
 import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import MobileFilterToggle from "../components/MobileFilterToggle.vue"
@@ -56,6 +57,8 @@ onMounted(() => {
   void loadApps()
   void load()
 })
+
+const { mobileResults, mobileAttrs } = useMobileResults("回调任务列表", loading)
 </script>
 
 <template>
@@ -161,7 +164,7 @@ onMounted(() => {
 
   <LoadErrorAlert class="callback-alert" :message="errorMessage" @retry="load" />
 
-  <section class="callback-results">
+  <section v-if="!errorMessage" class="callback-results">
     <template v-if="items.length || loading">
       <el-table v-loading="loading" :data="items" row-key="id" class="callback-table" @row-click="openDetail">
         <el-table-column label="任务 / 应用" min-width="168">
@@ -238,8 +241,8 @@ onMounted(() => {
         </el-table-column>
       </el-table>
 
-      <div class="callback-mobile-list">
-        <article v-for="item in items" :key="item.id">
+      <div ref="mobileResults" v-bind="mobileAttrs" v-loading="loading" class="callback-mobile-list">
+        <article v-for="item in items" :key="item.id" :inert="loading ? true : undefined">
           <header>
             <strong
               >{{ item.app_name }} <small>CB-{{ item.id }}</small></strong
@@ -307,6 +310,7 @@ onMounted(() => {
 
     <ListPagination
       v-model:page="page"
+      :mobile-results="mobileResults"
       :total="total"
       unit="项"
       :count-tail="`· dead 总计 ${formatNumber(deadTotal)}`"

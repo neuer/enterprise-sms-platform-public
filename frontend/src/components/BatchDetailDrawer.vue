@@ -1,14 +1,8 @@
 <script setup lang="ts">
 import { ref, watch } from "vue"
 import { decryptMessagePhone, type BatchItem, type BatchMessage } from "../api/queries"
-import {
-  activeOf,
-  buildCompose as composeOf,
-  channelLabel,
-  composePct,
-  describeCompose,
-  terminalUnsent,
-} from "../lib/batchDisplay"
+import BatchComposition from "./BatchComposition.vue"
+import { activeOf, channelLabel, terminalUnsent } from "../lib/batchDisplay"
 import { formatNumber, formatPercent } from "../lib/format"
 import { DEFAULT_PAGE_SIZE, DISPLAY_STATUS_OPTIONS, STATUS_LABELS } from "../lib/labels"
 import { codePointLength } from "../lib/codePoints"
@@ -157,61 +151,37 @@ async function revealPhone(messageId: number): Promise<string> {
       >
 
       <section class="batch-hero">
-        <div class="compose compose--lg" role="img" :aria-label="describeCompose(selected, composeOf(selected))">
-          <i class="compose-p" :style="{ width: composePct(composeOf(selected).pending, selected) }"></i>
-          <i class="compose-s" :style="{ width: composePct(composeOf(selected).sent, selected) }"></i>
-          <i class="compose-d" :style="{ width: composePct(composeOf(selected).delivered, selected) }"></i>
-          <i class="compose-f" :style="{ width: composePct(composeOf(selected).failed, selected) }"></i>
-          <i class="compose-u" :style="{ width: composePct(composeOf(selected).unknown, selected) }"></i>
-          <i class="compose-o" :style="{ width: composePct(composeOf(selected).other, selected) }"></i>
-          <i class="compose-x" :style="{ width: composePct(terminalUnsent(composeOf(selected)), selected) }"></i>
-        </div>
+        <BatchComposition class="compose--lg" :row="selected" />
         <div class="batch-hero-nums">
           <div
-            ><span>待处理</span><b>{{ formatNumber(composeOf(selected).pending) }}</b
-            ><small>{{
-              selected.total > 0 ? formatPercent(composeOf(selected).pending / selected.total) : "—"
-            }}</small></div
+            ><span>待处理</span><b>{{ formatNumber(selected.pending) }}</b
+            ><small>{{ selected.total > 0 ? formatPercent(selected.pending / selected.total) : "—" }}</small></div
           >
           <div
-            ><span>已提交</span><b>{{ formatNumber(composeOf(selected).sent) }}</b
-            ><small>{{
-              selected.total > 0 ? formatPercent(composeOf(selected).sent / selected.total) : "—"
-            }}</small></div
+            ><span>已提交</span><b>{{ formatNumber(selected.sent) }}</b
+            ><small>{{ selected.total > 0 ? formatPercent(selected.sent / selected.total) : "—" }}</small></div
           >
           <div
-            ><span>送达</span><b>{{ formatNumber(composeOf(selected).delivered) }}</b
-            ><small>{{
-              selected.total > 0 ? formatPercent(composeOf(selected).delivered / selected.total) : "—"
-            }}</small></div
+            ><span>送达</span><b>{{ formatNumber(selected.delivered) }}</b
+            ><small>{{ selected.total > 0 ? formatPercent(selected.delivered / selected.total) : "—" }}</small></div
           >
           <div
-            ><span>失败</span
-            ><b :class="{ 'is-failed': composeOf(selected).failed > 0 }">{{
-              formatNumber(composeOf(selected).failed)
-            }}</b
-            ><small>{{
-              selected.total > 0 ? formatPercent(composeOf(selected).failed / selected.total) : "—"
-            }}</small></div
+            ><span>失败</span><b :class="{ 'is-failed': selected.failed > 0 }">{{ formatNumber(selected.failed) }}</b
+            ><small>{{ selected.total > 0 ? formatPercent(selected.failed / selected.total) : "—" }}</small></div
           >
           <div
-            ><span>未知</span><b>{{ formatNumber(composeOf(selected).unknown) }}</b
-            ><small>{{
-              selected.total > 0 ? formatPercent(composeOf(selected).unknown / selected.total) : "—"
-            }}</small></div
+            ><span>未知</span><b>{{ formatNumber(selected.unknown) }}</b
+            ><small>{{ selected.total > 0 ? formatPercent(selected.unknown / selected.total) : "—" }}</small></div
           >
           <div
-            ><span>其他</span><b>{{ formatNumber(composeOf(selected).other) }}</b
-            ><small>{{
-              selected.total > 0 ? formatPercent(composeOf(selected).other / selected.total) : "—"
-            }}</small></div
+            ><span>其他</span><b>{{ formatNumber(selected.other) }}</b
+            ><small>{{ selected.total > 0 ? formatPercent(selected.other / selected.total) : "—" }}</small></div
           >
         </div>
-        <p v-if="terminalUnsent(composeOf(selected)) > 0" class="batch-note" data-testid="unsent-terminal"
-          >未下发已终止 {{ formatNumber(terminalUnsent(composeOf(selected))) }}：取消
-          {{ formatNumber(composeOf(selected).cancelled) }}，驳回 {{ formatNumber(composeOf(selected).rejected) }}，过期
-          {{ formatNumber(composeOf(selected).expired) }}，待核对
-          {{ formatNumber(composeOf(selected).needs_review) }}。这些号码不再计入待处理。</p
+        <p v-if="terminalUnsent(selected) > 0" class="batch-note" data-testid="unsent-terminal"
+          >未下发已终止 {{ formatNumber(terminalUnsent(selected)) }}：取消 {{ formatNumber(selected.cancelled) }}，驳回
+          {{ formatNumber(selected.rejected) }}，过期 {{ formatNumber(selected.expired) }}，待核对
+          {{ formatNumber(selected.needs_review) }}。这些号码不再计入待处理。</p
         >
         <p class="batch-hero-quotas"
           >受理 <b>{{ formatNumber(selected.total) }}</b> · 计费条 <b>{{ formatNumber(selected.quota_cost) }}</b> · 单条
@@ -220,10 +190,9 @@ async function revealPhone(messageId: number): Promise<string> {
       </section>
 
       <p v-if="selected.status === 'sending' && activeOf(selected) > 0" class="batch-note"
-        >仍有 {{ formatNumber(activeOf(selected)) }} 条未终态（待处理 {{ formatNumber(composeOf(selected).pending) }} +
-        已提交
+        >仍有 {{ formatNumber(activeOf(selected)) }} 条未终态（待处理 {{ formatNumber(selected.pending) }} + 已提交
         {{
-          formatNumber(composeOf(selected).sent)
+          formatNumber(selected.sent)
         }}），批次保持发送中，直至提交完成、结果核对、回执到达或报告超时。构成非成功率。</p
       >
       <p v-if="selected.deferred_reason === 'market_window'" class="batch-note is-warn">此批次按原营销时间窗顺延。</p>

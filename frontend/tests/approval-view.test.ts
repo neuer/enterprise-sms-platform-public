@@ -129,6 +129,25 @@ afterEach(() => {
 })
 
 describe("审批中心", () => {
+  it("切换审批状态读取失败时不沿用旧单，按新状态重新加载", async () => {
+    const counts = { pending: 1, approved: 0, rejected: 0, expired: 0, pending_urgent: 0 }
+    const fetch = stubApprovalsFetch({ list: { total: 1, counts, items: [makeItem()] } })
+    const wrapper = mountApproverView()
+    await flushPromises()
+    expect(wrapper.find("[data-testid^='approval-row-']").exists()).toBe(true)
+    fetch.mockResolvedValueOnce(new Response(null, { status: 503 }))
+    await wrapper.get("[data-testid='approval-status-rejected']").trigger("click")
+    await flushPromises()
+    expect(wrapper.find(".approval-rows").exists()).toBe(false)
+    expect(wrapper.find(".approval-list-foot").exists()).toBe(false)
+    fetch.mockResolvedValueOnce(new Response(JSON.stringify({ total: 0, counts, items: [] })))
+    await wrapper.get(".approval-error button").trigger("click")
+    await flushPromises()
+    expect(latestPage(listCalls(fetch))).toContain("status=rejected")
+    expect(wrapper.find(".approval-rows").exists()).toBe(true)
+    expect(wrapper.find("[data-testid^='approval-row-']").exists()).toBe(false)
+  })
+
   it("渲染四态计数徽章、临期角标与头部 pill，并同步导航角标", async () => {
     const counts: ApprovalCounts = { pending: 12, approved: 46, rejected: 7, expired: 3, pending_urgent: 3 }
     const fetchMock = stubApprovalsFetch({

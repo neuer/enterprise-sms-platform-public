@@ -334,6 +334,7 @@
 }
 
 .workspace .reply-phone-error,
+.workspace .ops-phone-error,
 .workspace .notify-input-error {
   color: var(--verm-text);
   font-size: var(--fs-xs);
@@ -747,6 +748,24 @@
 }
 
 @media (max-width: 760px) {
+  .mobile-results {
+    /* 预留固定顶栏与翻页时尚未结束的滚动余量。 */
+    scroll-margin-top: 88px;
+  }
+
+  .mobile-results[aria-busy="true"] {
+    min-height: 96px;
+  }
+
+  /* 长列表不能把加载指示器留在数屏以外。 */
+  .mobile-results > .el-loading-mask .el-loading-spinner,
+  .ops-panel > .el-loading-mask .el-loading-spinner,
+  .notify-results > .el-loading-mask .el-loading-spinner {
+    position: sticky;
+    top: min(40vh, 50%);
+    margin-top: 0;
+  }
+
   .notify-mobile-list,
   .callback-mobile-list,
   .audit-mobile-list,

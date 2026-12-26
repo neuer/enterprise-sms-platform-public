@@ -811,10 +811,13 @@
   .timeline-panel {
     padding: 14px 10px;
   }
-  .timeline-event,
-  .timeline-event.incoming {
+  .timeline-event {
     width: calc(100% - 26px);
     margin-left: 20px;
+  }
+  .timeline-event.incoming {
+    width: calc(100% - 38px);
+    margin-left: 32px;
   }
 }
 

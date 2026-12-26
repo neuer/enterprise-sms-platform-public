@@ -14,6 +14,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SecretStr, field_validator
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as SqlAlchemyTimeoutError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Receive, Scope, Send
@@ -296,11 +297,12 @@ class ReportingModel(BaseModel):
 async def get_export_service(_actor: WebActor) -> ExportService:
     settings = get_settings()
     repository = SqlExportRepository(settings)
-    return ExportService(
-        repository,
-        CryptoService.from_settings(settings),
-        retention_days=await repository.retention_days(),
-    )
+    crypto = CryptoService.from_settings(settings)
+    try:
+        retention_days = await repository.retention_days()
+    except (TimeoutError, SqlAlchemyTimeoutError):
+        raise ApiError(503, "DEPENDENCY_UNAVAILABLE", "导出状态暂不可用") from None
+    return ExportService(repository, crypto, retention_days=retention_days)
 
 
 def get_export_step_up_service(
@@ -587,6 +589,8 @@ async def get_export(
         )
     except ExportNotFound as error:
         raise ApiError(404, "NOT_FOUND", str(error), None) from None
+    except (TimeoutError, SqlAlchemyTimeoutError):
+        raise ApiError(503, "DEPENDENCY_UNAVAILABLE", "导出状态暂不可用") from None
 
 
 @router.post(

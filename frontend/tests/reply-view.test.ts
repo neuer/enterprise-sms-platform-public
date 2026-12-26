@@ -142,13 +142,15 @@ describe("回复查询", () => {
     await flushPromises()
     expect(fetch).toHaveBeenCalledTimes(1)
 
-    await wrapper.get("[data-testid='reply-filter-phone']").setValue("12345")
-    // el-form-item 的 error 展示经 100ms refDebounced，等待其生效
-    await new Promise((resolve) => setTimeout(resolve, 120))
-    await flushPromises()
-    expect(wrapper.text()).toContain("手机号须为 11 位以 1 开头的数字")
-    await wrapper.get("form.reply-filter-bar").trigger("submit")
-    await flushPromises()
+    const field = wrapper.get("[data-testid='reply-filter-phone']")
+    expect(field.attributes("maxlength")).toBeUndefined()
+    for (const value of ["12345", "1".repeat(12)]) {
+      await field.setValue(value)
+      expect(field.attributes("aria-invalid")).toBe("true")
+      expect(wrapper.text()).toContain("手机号须为 11 位以 1 开头的数字")
+      await wrapper.get("form.reply-filter-bar").trigger("submit")
+      await flushPromises()
+    }
 
     expect(warning).toHaveBeenCalledWith("手机号须为 11 位以 1 开头的数字")
     expect(fetch).toHaveBeenCalledTimes(1)

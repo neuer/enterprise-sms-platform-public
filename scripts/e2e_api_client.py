@@ -605,4 +605,4 @@ class _UatClientMixin:
             open_since = None
             return None
 
-        _e2e().wait_until(case_id, persist_until_open, timeout_s=75, interval_s=0.5)
+        _e2e().wait_until(f"{case_id}/admission", persist_until_open, timeout_s=75, interval_s=0.5)

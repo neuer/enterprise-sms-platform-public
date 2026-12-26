@@ -3,6 +3,7 @@ import { computed, ref } from "vue"
 import { ElDatePickerPanel } from "element-plus"
 
 import { dateForShanghaiDayStart, formatDateTime, shanghaiCivilToApi, shanghaiDateKey } from "../lib/time"
+import { DATE_PICKER_POPPER_OPTIONS } from "../lib/datePicker"
 
 const props = defineProps<{ disabled: boolean; placeholder: string; label: string }>()
 const model = defineModel<string>({ required: true })
@@ -51,6 +52,7 @@ function applyCalendar() {
         :show-arrow="false"
         width="320"
         popper-class="el-picker__popper qingluan-date-popper schedule-popper"
+        :popper-options="DATE_PICKER_POPPER_OPTIONS"
         @before-enter="openCalendar"
       >
         <template #reference>

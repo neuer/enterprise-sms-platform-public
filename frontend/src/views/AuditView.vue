@@ -7,6 +7,7 @@ import {
   trailingShanghaiRange,
   type ShanghaiCivilRange,
 } from "../lib/time"
+import { DATE_PICKER_POPPER_OPTIONS } from "../lib/datePicker"
 import { vRowActivate } from "../lib/directives"
 import { computed, nextTick, onMounted, reactive, ref } from "vue"
 
@@ -14,6 +15,7 @@ import { ElMessage } from "element-plus"
 
 import { listAuditActions, listAudits, type AuditItem } from "../api/admin"
 import EmptyState from "../components/EmptyState.vue"
+import { useMobileResults } from "../composables/useMobileResults"
 import ListPagination from "../components/ListPagination.vue"
 
 import LoadErrorAlert from "../components/LoadErrorAlert.vue"
@@ -236,6 +238,8 @@ onMounted(() => {
   void load()
   void loadActions()
 })
+
+const { mobileResults, mobileAttrs } = useMobileResults("审计事件列表", loading)
 </script>
 
 <template>
@@ -317,6 +321,7 @@ onMounted(() => {
         :value-format="SHANGHAI_CIVIL_VALUE_FORMAT"
         format="YYYY-MM-DD HH:mm"
         popper-class="qingluan-date-popper"
+        :popper-options="DATE_PICKER_POPPER_OPTIONS"
         start-placeholder="开始时间"
         end-placeholder="结束时间"
         range-separator="至"
@@ -395,7 +400,7 @@ onMounted(() => {
 
   <LoadErrorAlert class="audit-alert" :message="errorMessage" @retry="load" />
 
-  <section class="audit-results">
+  <section v-if="!errorMessage" class="audit-results">
     <template v-if="items.length || loading">
       <el-table v-loading="loading" :data="items" row-key="id" class="audit-table" @row-click="detail"
         ><el-table-column label="稳定主体" min-width="150"
@@ -440,8 +445,8 @@ onMounted(() => {
           ></el-table-column
         ></el-table
       >
-      <div class="audit-mobile-list"
-        ><article v-for="item in items" :key="item.id"
+      <div ref="mobileResults" v-bind="mobileAttrs" v-loading="loading" class="audit-mobile-list"
+        ><article v-for="item in items" :key="item.id" :inert="loading ? true : undefined"
           ><header
             ><code>{{ item.action }}</code
             ><time>{{ formatDateTime(item.created_at) }}</time></header
@@ -458,7 +463,13 @@ onMounted(() => {
     <div v-else class="audit-empty-action">
       <EmptyState title="暂无审计事件" description="全部写操作与敏感读取都会在此留下不可变记录。" />
     </div>
-    <ListPagination v-model:page="page" :total="total" testid="audit-pagination" @change="load" />
+    <ListPagination
+      v-model:page="page"
+      :mobile-results="mobileResults"
+      :total="total"
+      testid="audit-pagination"
+      @change="load"
+    />
   </section>
 
   <el-drawer

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { rangeToIsoParams, SHANGHAI_CIVIL_VALUE_FORMAT, type ShanghaiCivilRange } from "../../lib/time"
+import { DATE_PICKER_POPPER_OPTIONS } from "../../lib/datePicker"
 
 import { usePagedList } from "../../composables/usePagedList"
 
+import { useMobileResults } from "../../composables/useMobileResults"
 import ListPagination from "../../components/ListPagination.vue"
 
 import FilterSeg from "../../components/FilterSeg.vue"
@@ -223,6 +225,8 @@ onSessionClearing(
 )
 
 onMounted(() => currentAlertPolling.start())
+
+const { mobileResults, mobileAttrs } = useMobileResults("历史告警列表", loading)
 </script>
 <template>
   <div>
@@ -257,7 +261,7 @@ onMounted(() => currentAlertPolling.start())
 
       <template v-if="alertMode === 'current'">
         <el-alert
-          v-if="currentAlerts && !currentAlerts.complete"
+          v-if="!errorMessage && currentAlerts && !currentAlerts.complete"
           data-testid="current-alert-incomplete"
           class="ops-alert"
           type="warning"
@@ -266,7 +270,7 @@ onMounted(() => currentAlertPolling.start())
           :description="`以下来源暂时无法确认：${currentUnknownText}。未显示为正常，请先恢复数据源。`"
           show-icon
         />
-        <div v-if="currentAlerts" class="ops-current-summary" data-testid="current-alert-summary">
+        <div v-if="currentAlerts && !errorMessage" class="ops-current-summary" data-testid="current-alert-summary">
           <div
             ><span>当前未恢复</span><strong>{{ formatNumber(currentAlerts.items.length) }}</strong></div
           >
@@ -278,7 +282,7 @@ onMounted(() => currentAlertPolling.start())
           >
           <p>刷新于 {{ formatDateTime(currentAlerts.refreshed_at) }} · 页面可见时每 60 秒更新</p>
         </div>
-        <section class="ops-results">
+        <section v-if="!errorMessage" class="ops-results">
           <el-table :data="currentAlerts?.items ?? []" row-key="key" class="ops-table">
             <el-table-column label="等级" width="88"
               ><template #default="{ row }"
@@ -378,6 +382,7 @@ onMounted(() => currentAlertPolling.start())
               format="YYYY-MM-DD HH:mm"
               :value-format="SHANGHAI_CIVIL_VALUE_FORMAT"
               popper-class="qingluan-date-popper"
+              :popper-options="DATE_PICKER_POPPER_OPTIONS"
               range-separator="至"
               start-placeholder="开始时间"
               end-placeholder="结束时间"
@@ -391,7 +396,7 @@ onMounted(() => currentAlertPolling.start())
             >服务端分页过滤；每条为去重后的触发快照，不表示异常仍在持续。“配置路由”也不等同于外部渠道已经送达。</p
           >
         </form>
-        <section class="ops-results">
+        <section v-if="!errorMessage" class="ops-results">
           <el-table :data="alerts" row-key="id" class="ops-table ops-clickable-table" @row-click="openAlertDetail"
             ><el-table-column label="等级" width="88"
               ><template #default="{ row }"
@@ -423,8 +428,8 @@ onMounted(() => currentAlertPolling.start())
               ></el-table-column
             ><template #empty><EmptyState :title="alertEmpty.title" :description="alertEmpty.description" /></template
           ></el-table>
-          <div class="ops-mobile-list"
-            ><article v-for="item in alerts" :key="item.id"
+          <div ref="mobileResults" v-bind="mobileAttrs" class="ops-mobile-list"
+            ><article v-for="item in alerts" :key="item.id" :inert="loading ? true : undefined"
               ><header
                 ><el-tag :type="levelTag(item.level)">{{ levelLabel(item.level) }}</el-tag
                 ><time>{{ formatDateTime(item.created_at) }}</time></header
@@ -438,6 +443,7 @@ onMounted(() => currentAlertPolling.start())
           /></div>
           <ListPagination
             v-model:page="alertPage"
+            :mobile-results="mobileResults"
             :total="alertTotal"
             :page-size="DEFAULT_PAGE_SIZE"
             testid="ops-alert-pagination"

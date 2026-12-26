@@ -11,6 +11,7 @@ import {
 } from "../api/blacklist"
 import EmptyState from "../components/EmptyState.vue"
 import FilterSeg from "../components/FilterSeg.vue"
+import { useMobileResults } from "../composables/useMobileResults"
 import ListPagination from "../components/ListPagination.vue"
 import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import PhoneMask from "../components/PhoneMask.vue"
@@ -212,6 +213,8 @@ async function remove(item: BlacklistItem): Promise<void> {
 }
 
 onMounted(() => void load())
+
+const { mobileResults, mobileAttrs } = useMobileResults("黑名单列表", loading)
 </script>
 
 <template>
@@ -260,7 +263,7 @@ onMounted(() => void load())
 
   <LoadErrorAlert class="blacklist-alert" :message="errorMessage" @retry="load" />
 
-  <section class="blacklist-results">
+  <section v-if="!errorMessage" class="blacklist-results">
     <el-table v-loading="loading" :data="items" row-key="phone_hmac" class="blacklist-table">
       <el-table-column label="号码" width="150">
         <template #default="{ row }"><PhoneMask :value="row.phone_mask" /></template>
@@ -296,8 +299,8 @@ onMounted(() => void load())
       <template #empty><EmptyState :title="emptyState.title" :description="emptyState.description" /></template>
     </el-table>
 
-    <div v-loading="loading" class="blacklist-mobile-list">
-      <article v-for="item in items" :key="item.phone_hmac">
+    <div ref="mobileResults" v-loading="loading" v-bind="mobileAttrs" class="blacklist-mobile-list">
+      <article v-for="item in items" :key="item.phone_hmac" :inert="loading ? true : undefined">
         <header>
           <PhoneMask :value="item.phone_mask" />
           <el-tag :type="sourceType(item.source)" effect="plain" size="small">{{ sourceLabel(item.source) }}</el-tag>
@@ -319,7 +322,13 @@ onMounted(() => void load())
       <EmptyState v-if="!loading && !items.length" :title="emptyState.title" :description="emptyState.description" />
     </div>
 
-    <ListPagination v-model:page="page" :total="total" testid="blacklist-pagination" @change="load" />
+    <ListPagination
+      v-model:page="page"
+      :mobile-results="mobileResults"
+      :total="total"
+      testid="blacklist-pagination"
+      @change="load"
+    />
   </section>
 
   <el-drawer v-model="drawerOpen" class="blacklist-drawer" size="min(440px, 92vw)" :teleported="false" destroy-on-close>

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { rangeToIsoParams, SHANGHAI_CIVIL_VALUE_FORMAT, type ShanghaiCivilRange } from "../../lib/time"
+import { DATE_PICKER_POPPER_OPTIONS } from "../../lib/datePicker"
 
 import { usePagedList } from "../../composables/usePagedList"
 
+import { useMobileResults } from "../../composables/useMobileResults"
 import ListPagination from "../../components/ListPagination.vue"
 
 import { ElMessage } from "element-plus"
@@ -68,39 +70,33 @@ const unmatchedList = usePagedList({
 const { items: unmatched, total: unmatchedTotal, page: unmatchedPage } = unmatchedList
 const loading = unmatchedList.loading
 const errorMessage = unmatchedList.errorMessage
-async function load(_tab?: string): Promise<void> {
-  if (props.active) await unmatchedList.load()
-}
-function reloadFromFirstPage(_tab?: string): void {
-  unmatchedList.search()
+const phoneError = computed(() => phoneProblem(unmatchedPhone.value.trim()))
+
+function validPhone(): boolean {
+  if (!phoneError.value) return true
+  ElMessage.warning(phoneError.value)
+  return false
 }
 
-function unmatchedPhoneProblem(): string | null {
-  const value = unmatchedPhone.value.trim()
-  return phoneProblem(value) ?? null
+/** 重试和翻页也要校验当前输入，避免改了页码却仍显示原页数据。 */
+function load(page = unmatchedPage.value): void {
+  if (!props.active || !validPhone()) return
+  unmatchedPage.value = page
+  void unmatchedList.load()
 }
 
 function searchUnmatched(): void {
-  const issue = unmatchedPhoneProblem()
-  if (issue) {
-    ElMessage.warning(issue)
-    return
-  }
-  reloadFromFirstPage("unmatched")
+  if (validPhone()) unmatchedList.search()
 }
 
 function resetUnmatched(): void {
   unmatchedPhone.value = ""
   unmatchedRange.value = null
-  reloadFromFirstPage("unmatched")
+  unmatchedList.search()
 }
 
 async function exportUnmatched(): Promise<void> {
-  const issue = unmatchedPhoneProblem()
-  if (issue) {
-    ElMessage.warning(issue)
-    return
-  }
+  if (!validPhone()) return
   const created = await startExportTask(() =>
     createUnmatchedExport(
       {
@@ -133,8 +129,10 @@ onSessionClearing(clearUnmatchedState, { runOnDispose: true })
 watch(
   () => props.active,
   (active) => {
-    if (active) void load()
-    else {
+    if (active) {
+      // 保留未输入完的号码和内联提示，切回页签不主动提交无效条件。
+      if (!phoneError.value) load()
+    } else {
       unmatchedList.cancel()
       // 密码框挂载在 body，切到其他页签时需主动撤销本次输入。
       cancelExportPassword()
@@ -142,6 +140,8 @@ watch(
   },
   { immediate: true },
 )
+
+const { mobileResults, mobileAttrs } = useMobileResults("无主报告列表", loading)
 </script>
 <template>
   <div>
@@ -172,12 +172,15 @@ watch(
           <el-input
             v-model="unmatchedPhone"
             class="ops-phone"
-            maxlength="11"
+            inputmode="numeric"
+            :aria-invalid="!!phoneError"
+            :aria-describedby="phoneError ? 'unmatched-phone-error' : undefined"
             clearable
             placeholder="手机号精确查询"
             data-testid="ops-unmatched-phone"
             aria-label="无主报告手机号"
           />
+          <small v-if="phoneError" id="unmatched-phone-error" class="ops-phone-error">{{ phoneError }}</small>
         </label>
         <div class="ops-fld"
           ><span>报告时间</span>
@@ -191,6 +194,7 @@ watch(
             format="YYYY-MM-DD HH:mm"
             :value-format="SHANGHAI_CIVIL_VALUE_FORMAT"
             popper-class="qingluan-date-popper"
+            :popper-options="DATE_PICKER_POPPER_OPTIONS"
             range-separator="至"
             start-placeholder="开始时间"
             end-placeholder="结束时间"
@@ -240,7 +244,7 @@ watch(
           ></template
         ></el-alert
       >
-      <section class="ops-results">
+      <section v-if="!errorMessage" class="ops-results">
         <el-table :data="unmatched" row-key="id" class="ops-table"
           ><el-table-column label="号码" width="140"
             ><template #default="{ row }"><PhoneMask :value="row.phone_mask" /></template></el-table-column
@@ -259,8 +263,8 @@ watch(
           ><template #empty
             ><EmptyState :title="unmatchedEmpty.title" :description="unmatchedEmpty.description" /></template
         ></el-table>
-        <div class="ops-mobile-list"
-          ><article v-for="item in unmatched" :key="item.id"
+        <div ref="mobileResults" v-bind="mobileAttrs" class="ops-mobile-list"
+          ><article v-for="item in unmatched" :key="item.id" :inert="loading ? true : undefined"
             ><header><PhoneMask :value="item.phone_mask" /><el-tag type="warning">无主报告</el-tag></header
             ><code>{{ item.custom_id || "—" }}</code
             ><p>{{ item.report_desc || "未知结果" }} · {{ formatDateTime(item.report_time) }}</p></article
@@ -270,12 +274,13 @@ watch(
             :description="unmatchedEmpty.description"
         /></div>
         <ListPagination
-          v-model:page="unmatchedPage"
+          :mobile-results="mobileResults"
+          :page="unmatchedPage"
           :total="unmatchedTotal"
           :page-size="DEFAULT_PAGE_SIZE"
           testid="ops-unmatched-pagination"
           unit="条"
-          @change="load('unmatched')"
+          @update:page="load"
         ></ListPagination>
       </section>
     </section>

@@ -5,6 +5,7 @@ import type { NotifyGroup } from "../api/notifyOrders"
 import CategoryTag from "../components/CategoryTag.vue"
 import EmptyState from "../components/EmptyState.vue"
 import FilterSeg from "../components/FilterSeg.vue"
+import { useMobileResults } from "../composables/useMobileResults"
 import ListPagination from "../components/ListPagination.vue"
 import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import StatusTag from "../components/StatusTag.vue"
@@ -69,6 +70,8 @@ const emptyState = computed(() => {
     description: "本部门权限范围内的通知单创建后会出现在这里。",
   }
 })
+
+const { mobileResults, mobileAttrs } = useMobileResults("通知单列表", pending)
 </script>
 
 <template>
@@ -202,8 +205,8 @@ const emptyState = computed(() => {
       </template>
     </el-table>
 
-    <div v-else class="notify-mobile-list">
-      <article v-for="row in rows" :key="row.order_no">
+    <div v-else ref="mobileResults" v-bind="mobileAttrs" class="notify-mobile-list">
+      <article v-for="row in rows" :key="row.order_no" :inert="pending ? true : undefined">
         <header>
           <span
             ><strong>{{ row.application }}</strong> · {{ row.principal }}</span
@@ -243,7 +246,14 @@ const emptyState = computed(() => {
       />
     </div>
 
-    <ListPagination v-model:page="page" :total="total" testid="notify-pagination" unit="张" @change="void load()">
+    <ListPagination
+      v-model:page="page"
+      :mobile-results="mobileResults"
+      :total="total"
+      testid="notify-pagination"
+      unit="张"
+      @change="void load()"
+    >
       <small v-if="updated && !mobile" class="mono-num">每 30 秒刷新 · {{ formatHms(updated) }}</small>
     </ListPagination>
   </section>

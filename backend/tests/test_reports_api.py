@@ -9,6 +9,7 @@ from uuid import UUID
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import TimeoutError as SqlAlchemyTimeoutError
 
 from app.api import reports as module
 from app.core.auth.accounts import SecurityPrincipal
@@ -274,6 +275,45 @@ def test_decrypted_download_requires_task_bound_single_use_step_up() -> None:
     assert downloaded.status_code == 200
     assert step_up.consumes == [("one-use-export-token", PUBLIC_ID, 11, "127.0.0.1")]
     assert any(call[0] == "download" for call in service.calls)
+
+
+@pytest.mark.parametrize("stage", ["retention_days", "get"])
+@pytest.mark.parametrize("timeout", [TimeoutError, SqlAlchemyTimeoutError])
+def test_export_polling_timeout_returns_dependency_error(
+    monkeypatch: pytest.MonkeyPatch, stage: str, timeout: type[Exception],
+) -> None:
+    client, service, _ = make_client()
+
+    async def unavailable(*_args: object, **_kwargs: object) -> None:
+        raise timeout("private database diagnostics")
+
+    if stage == "retention_days":
+        del client.app.dependency_overrides[module.get_export_service]  # type: ignore[attr-defined]
+        monkeypatch.setattr(module.CryptoService, "from_settings", lambda _settings: object())
+        monkeypatch.setattr(module.SqlExportRepository, stage, unavailable)
+    else:
+        monkeypatch.setattr(service, stage, unavailable)
+    response = client.get(
+        f"/api/v1/web/reports/export/{PUBLIC_ID}", headers={"Authorization": "Bearer jwt"},
+    )
+    assert response.status_code == 503
+    assert response.json() == {
+        "code": "DEPENDENCY_UNAVAILABLE", "message": "导出状态暂不可用", "detail": None,
+    }
+    assert not service.calls
+
+
+def test_export_polling_does_not_hide_unrelated_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, service, _ = make_client()
+
+    async def failed(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("unexpected failure")
+
+    monkeypatch.setattr(service, "get", failed)
+    with pytest.raises(RuntimeError, match="unexpected failure"):
+        client.get(
+            f"/api/v1/web/reports/export/{PUBLIC_ID}", headers={"Authorization": "Bearer jwt"},
+        )
 
 
 def test_integer_export_identifier_is_not_an_external_compatibility_route() -> None:

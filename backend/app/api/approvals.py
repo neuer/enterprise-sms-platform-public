@@ -7,6 +7,7 @@ from typing import Annotated, Literal, cast
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import TimeoutError as SqlAlchemyTimeoutError
 
 from app.api.auth import ERROR_RESPONSE
 from app.api.authorization import ApproverActor
@@ -117,18 +118,21 @@ async def list_approvals(
     dept_pattern = f"%{dept}%" if dept is not None else None
     keyword = f"%{q}%" if q is not None else None
     try:
-        result = await repository.list_page(
-            status=status,
-            dept=dept_pattern,
-            category=category,
-            q=keyword,
-            sort=effective_sort,
-            page=page,
-            size=size,
-        )
-    except ValueError as error:
-        raise ApiError(400, "INVALID_PARAM", str(error), None) from None
-    counts = await repository.counts(dept=dept_pattern, category=category, q=keyword)
+        try:
+            result = await repository.list_page(
+                status=status,
+                dept=dept_pattern,
+                category=category,
+                q=keyword,
+                sort=effective_sort,
+                page=page,
+                size=size,
+            )
+        except ValueError as error:
+            raise ApiError(400, "INVALID_PARAM", str(error), None) from None
+        counts = await repository.counts(dept=dept_pattern, category=category, q=keyword)
+    except (TimeoutError, SqlAlchemyTimeoutError):
+        raise ApiError(503, "DEPENDENCY_UNAVAILABLE", "审批列表暂不可用") from None
     return {
         "total": result["total"],
         "counts": counts,

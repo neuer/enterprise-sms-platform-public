@@ -16,7 +16,7 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 from e2e_api_client import _UatClientMixin  # noqa: E402
-from e2e_api_contracts import UatFailure, _e2e  # noqa: E402
+from e2e_api_contracts import HttpResponse, UatFailure, _e2e  # noqa: E402
 
 
 class _UatSendCasesMixin(_UatClientMixin):
@@ -206,6 +206,7 @@ class _UatSendCasesMixin(_UatClientMixin):
             raise UatFailure("UAT-10 notice audit mismatch")
 
     def case_11(self) -> None:
+        """验证阈值、本人回避及同一审批版本不可重复决策。"""
         # 独立分片也必须等真实 OPEN，不能依赖前一个发送场景预热。
         self.login("operator01")
         self._wait_admission_ready_for_volume("11")
@@ -234,27 +235,23 @@ class _UatSendCasesMixin(_UatClientMixin):
             "expected_generation": generation,
         }
 
+        def decide(username: str) -> HttpResponse:
+            return self._request(
+                self.api,
+                "POST",
+                f"/api/v1/web/approvals/{approval_id}/decision",
+                payload=decision,
+                headers=self._bearer(username),
+            )
+
         original_role, original_override = self._operator_role()
         self.rollback.defer(lambda: self._set_role(original_role, original_override))
         self._set_role("approver", True)
         self.login("operator01", refresh=True)
-        self_response = self._request(
-            self.api,
-            "POST",
-            f"/api/v1/web/approvals/{approval_id}/decision",
-            payload=decision,
-            headers=self._bearer("operator01"),
-        )
-        self._expect("11", self_response, 403, code="SELF_APPROVAL_DENIED")
+        self._expect("11", decide("operator01"), 403, code="SELF_APPROVAL_DENIED")
         self._set_role(original_role, original_override)
-        approved = self._request(
-            self.api,
-            "POST",
-            f"/api/v1/web/approvals/{approval_id}/decision",
-            payload=decision,
-            headers=self._bearer("approver01"),
-        )
-        self._expect("11", approved, 200)
+        self._expect("11", decide("approver01"), 200)
+        self._expect("11", decide("approver01"), 409, code="STATE_CONFLICT")
 
     def case_12(self) -> None:
         # 登录可能等待认证准入；完成后复用隔离 UAT 的发送准备逻辑。

@@ -2,6 +2,7 @@
 import { vRowActivate } from "../lib/directives"
 import { usePagedList } from "../composables/usePagedList"
 import { useBatchFilters } from "./batch/useBatchFilters"
+import { useMobileResults } from "../composables/useMobileResults"
 import ListPagination from "../components/ListPagination.vue"
 import FilterSeg from "../components/FilterSeg.vue"
 import BatchDetailDrawer from "../components/BatchDetailDrawer.vue"
@@ -16,18 +17,13 @@ import MoreFilterPopover from "../components/MoreFilterPopover.vue"
 import StatusTag from "../components/StatusTag.vue"
 import { getBatch, getBatchMessages, cancelBatch, listBatches, rescheduleBatch, type BatchItem } from "../api/queries"
 import { CATEGORY_LABELS, DEFAULT_PAGE_SIZE } from "../lib/labels"
-import {
-  buildCompose,
-  channelLabel,
-  composePct,
-  describeCompose,
-  shortBatchNo,
-  terminalUnsent,
-} from "../lib/batchDisplay"
+import BatchComposition from "../components/BatchComposition.vue"
+import { channelLabel, shortBatchNo } from "../lib/batchDisplay"
 import { useConfirmActions } from "../lib/confirm"
 import { formatNumber } from "../lib/format"
 import ScheduleDateTimePicker from "../components/ScheduleDateTimePicker.vue"
 import { formatDateTime, formatDateTimeMinute, SHANGHAI_CIVIL_VALUE_FORMAT } from "../lib/time"
+import { DATE_PICKER_POPPER_OPTIONS } from "../lib/datePicker"
 import { useBatchResendOps } from "./batch/useBatchResendOps"
 import { useBatchScheduleOps } from "./batch/useBatchScheduleOps"
 import { errorText } from "../lib/error"
@@ -73,11 +69,6 @@ const {
   listQuery,
   clearFilters,
 } = useBatchFilters(isAdmin)
-
-/** 列表行构成随 items 一次预计算：渲染期每行 7+ 处引用同一构成，改查表不再重复组装。 */
-const composeMap = computed(() => new Map(items.value.map((row) => [row.batch_no, buildCompose(row)])))
-const composeOf = (row: BatchItem) => composeMap.value.get(row.batch_no) ?? buildCompose(row)
-const composeText = (row: BatchItem) => describeCompose(row, composeOf(row))
 
 function selectGroup(key: string): void {
   if (statusGroup.value === key) return
@@ -268,6 +259,8 @@ watch(
   },
   { flush: "sync" },
 )
+
+const { mobileResults, mobileAttrs } = useMobileResults("批次列表", loading)
 </script>
 
 <template>
@@ -315,6 +308,7 @@ watch(
         format="YYYY-MM-DD HH:mm"
         :value-format="SHANGHAI_CIVIL_VALUE_FORMAT"
         popper-class="qingluan-date-popper"
+        :popper-options="DATE_PICKER_POPPER_OPTIONS"
         start-placeholder="创建开始"
         end-placeholder="创建结束"
         range-separator="至"
@@ -404,7 +398,7 @@ watch(
   </FilterSeg>
 
   <LoadErrorAlert :message="errorMessage" class="batch-error" @retry="load()" />
-  <div class="batch-ledger">
+  <div v-if="!errorMessage" class="batch-ledger">
     <el-table v-loading="loading" :data="items" row-key="batch_no" class="query-table" @row-click="openBatch">
       <el-table-column label="批次 / 时间" min-width="248">
         <template #default="{ row }">
@@ -460,15 +454,7 @@ watch(
               row.status === "scheduled" ? "待进入流水线" : "待审批"
             }}</span>
           </div>
-          <div class="compose" role="img" :aria-label="composeText(row)">
-            <i class="compose-p" :style="{ width: composePct(composeOf(row).pending, row) }"></i>
-            <i class="compose-s" :style="{ width: composePct(composeOf(row).sent, row) }"></i>
-            <i class="compose-d" :style="{ width: composePct(composeOf(row).delivered, row) }"></i>
-            <i class="compose-f" :style="{ width: composePct(composeOf(row).failed, row) }"></i>
-            <i class="compose-u" :style="{ width: composePct(composeOf(row).unknown, row) }"></i>
-            <i class="compose-o" :style="{ width: composePct(composeOf(row).other, row) }"></i>
-            <i class="compose-x" :style="{ width: composePct(terminalUnsent(composeOf(row)), row) }"></i>
-          </div>
+          <BatchComposition :row="row" />
         </template>
       </el-table-column>
       <el-table-column label="状态" width="112" fixed="right">
@@ -496,22 +482,14 @@ watch(
       </el-table-column>
       <template #empty><EmptyState title="没有符合筛选条件的批次" description="调整筛选条件后重新查询。" /></template>
     </el-table>
-    <div class="query-mobile-list">
-      <article v-for="item in items" :key="item.batch_no">
+    <div ref="mobileResults" v-bind="mobileAttrs" v-loading="loading" class="query-mobile-list">
+      <article v-for="item in items" :key="item.batch_no" :inert="loading ? true : undefined">
         <header>
           <code>{{ item.batch_no }}</code>
           <StatusTag :status="item.status" />
         </header>
         <p class="cell-content">{{ item.content }}</p>
-        <div class="compose" role="img" :aria-label="composeText(item)">
-          <i class="compose-p" :style="{ width: composePct(composeOf(item).pending, item) }"></i>
-          <i class="compose-s" :style="{ width: composePct(composeOf(item).sent, item) }"></i>
-          <i class="compose-d" :style="{ width: composePct(composeOf(item).delivered, item) }"></i>
-          <i class="compose-f" :style="{ width: composePct(composeOf(item).failed, item) }"></i>
-          <i class="compose-u" :style="{ width: composePct(composeOf(item).unknown, item) }"></i>
-          <i class="compose-o" :style="{ width: composePct(composeOf(item).other, item) }"></i>
-          <i class="compose-x" :style="{ width: composePct(terminalUnsent(composeOf(item)), item) }"></i>
-        </div>
+        <BatchComposition :row="item" />
         <p class="query-mobile-meta">
           {{ CATEGORY_LABELS[item.category] }} · {{ channelLabel[item.channel] || item.channel }} · {{ item.dept }} ·
           送达 {{ formatNumber(item.delivered) }}/{{ formatNumber(item.total)
@@ -531,6 +509,7 @@ watch(
     </div>
     <ListPagination
       v-model:page="page"
+      :mobile-results="mobileResults"
       :total="total"
       :page-size="DEFAULT_PAGE_SIZE"
       unit="个批次"

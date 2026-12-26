@@ -5,6 +5,7 @@ import { getApproval, type ApprovalSort, type ApprovalStatus } from "../api/appr
 import ApprovalList from "../components/ApprovalList.vue"
 import FilterSeg from "../components/FilterSeg.vue"
 import ListPagination from "../components/ListPagination.vue"
+import { useMobileResults } from "../composables/useMobileResults"
 import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import MobileFilterToggle from "../components/MobileFilterToggle.vue"
 import {
@@ -61,6 +62,7 @@ const {
   startWorkspace,
 } = useApprovalWorkspace(getApproval)
 
+const { mobileResults, mobileAttrs } = useMobileResults("审批记录", loading)
 const filtersCollapsed = ref(true)
 const collapsedActiveCount = computed(
   () =>
@@ -211,21 +213,30 @@ onMounted(() => {
 
   <LoadErrorAlert :message="errorMessage" class="approval-error" @retry="load()" />
 
-  <ApprovalList
-    v-loading="loading"
-    :status="status"
-    :items="items"
-    :now="now"
-    :loading="loading"
-    :deciding-id="decidingId"
-    :current-account-id="session.accountId"
-    :can-approve="session.canApprove"
-    @detail="showDetail"
-    @quick="onQuick"
-    @stale="onStaleReview"
-  />
+  <div v-if="!errorMessage" ref="mobileResults" v-bind="mobileAttrs" v-loading="loading">
+    <ApprovalList
+      :inert="loading ? true : undefined"
+      :status="status"
+      :items="items"
+      :now="now"
+      :loading="loading"
+      :deciding-id="decidingId"
+      :current-account-id="session.accountId"
+      :can-approve="session.canApprove"
+      @detail="showDetail"
+      @quick="onQuick"
+      @stale="onStaleReview"
+    />
+  </div>
 
-  <ListPagination v-model:page="page" :total="total" class="approval-list-foot" @change="load">
+  <ListPagination
+    v-if="!errorMessage"
+    v-model:page="page"
+    :mobile-results="mobileResults"
+    :total="total"
+    class="approval-list-foot"
+    @change="load"
+  >
     <template #after>
       <span class="approval-poll-status">
         <i></i>30s 轮询中<template v-if="lastUpdatedAt"> · 上次更新 {{ formatHms(lastUpdatedAt) }}</template>

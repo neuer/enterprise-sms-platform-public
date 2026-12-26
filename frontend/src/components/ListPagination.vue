@@ -22,8 +22,17 @@ const props = withDefaults(
     showCount?: boolean
     /** 追加在计数文案后的片段（如「· dead 总计 3」）；自带前导空格拼接。 */
     countTail?: string
+    /** 手机翻页时回到本列表的起点，不影响筛选、轮询及其他列表。 */
+    mobileResults?: HTMLElement | null
   }>(),
-  { pageSize: DEFAULT_PAGE_SIZE, unit: "条", testid: undefined, showCount: true, countTail: undefined },
+  {
+    pageSize: DEFAULT_PAGE_SIZE,
+    unit: "条",
+    testid: undefined,
+    showCount: true,
+    countTail: undefined,
+    mobileResults: null,
+  },
 )
 
 const emit = defineEmits<{ "update:page": [value: number]; change: [] }>()
@@ -35,6 +44,13 @@ const pageCount = computed(() => Math.max(1, Math.ceil(props.total / props.pageS
 function onPageChange(next: number): void {
   emit("update:page", next)
   emit("change")
+}
+
+function focusMobileResults(): void {
+  const results = props.mobileResults
+  if (!isMobile.value || !results) return
+  results.focus({ preventScroll: true })
+  results.scrollIntoView({ block: "start" })
 }
 </script>
 
@@ -52,6 +68,8 @@ function onPageChange(next: number): void {
       :total="total"
       :layout="isMobile ? 'prev, slot, next' : 'prev, pager, next'"
       @current-change="onPageChange"
+      @prev-click="focusMobileResults"
+      @next-click="focusMobileResults"
     >
       <span v-if="isMobile" class="list-pagination-pages">{{ page }} / {{ pageCount }}</span>
     </el-pagination>
