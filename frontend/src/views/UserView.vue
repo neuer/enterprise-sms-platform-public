@@ -8,6 +8,7 @@ import { passwordPolicyRequest, type PasswordPolicy, type UserRole } from "../ap
 import { listUsers, revokeUserSessions, updateUserStatus, type ManagedUser, type UserSyncStatus } from "../api/users"
 import EmptyState from "../components/EmptyState.vue"
 import FilterSeg from "../components/FilterSeg.vue"
+import { useMobileResults } from "../composables/useMobileResults"
 import ListPagination from "../components/ListPagination.vue"
 import MobileFilterToggle from "../components/MobileFilterToggle.vue"
 import UserCreateDrawer from "../components/UserCreateDrawer.vue"
@@ -271,6 +272,8 @@ onMounted(() => {
   void load()
   void loadPolicy()
 })
+
+const { mobileResults, mobileAttrs } = useMobileResults("用户列表", loading)
 </script>
 
 <template>
@@ -367,7 +370,7 @@ onMounted(() => {
 
   <LoadErrorAlert class="user-alert" :message="errorMessage" @retry="load" />
 
-  <section class="user-results">
+  <section v-if="!errorMessage" class="user-results">
     <template v-if="users.length || loading">
       <el-table
         v-loading="loading"
@@ -456,8 +459,8 @@ onMounted(() => {
         </el-table-column>
       </el-table>
 
-      <div class="user-mobile-list">
-        <article v-for="user in users" :key="user.account_id">
+      <div ref="mobileResults" v-bind="mobileAttrs" v-loading="loading" class="user-mobile-list">
+        <article v-for="user in users" :key="user.account_id" :inert="loading ? true : undefined">
           <header>
             <div
               ><strong class="user-name">{{ user.display_name || user.username }}</strong
@@ -531,7 +534,7 @@ onMounted(() => {
       <el-button data-testid="empty-create-local-user" type="primary" @click="openCreate">创建本地账号</el-button>
     </div>
 
-    <ListPagination v-model:page="page" :total="total" unit="名用户" @change="load" />
+    <ListPagination v-model:page="page" :mobile-results="mobileResults" :total="total" unit="名用户" @change="load" />
   </section>
   <UserCreateDrawer
     ref="createDrawer"

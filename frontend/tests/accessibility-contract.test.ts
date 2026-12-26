@@ -216,13 +216,17 @@ describe("无障碍样式契约", () => {
     const shared = readFileSync(resolve(process.cwd(), "src/components/ScheduleDateTimePicker.vue"), "utf8")
     expect(shared).toContain("<ElDatePickerPanel")
     expect(shared).toMatch(/<el-popover\b[^>]*popper-class="[^"]*\bqingluan-date-popper\b[^"]*"/)
+    expect(shared).toContain(':popper-options="DATE_PICKER_POPPER_OPTIONS"')
     expect(shared).toContain(':aria-label="label"')
     const views = datePickerViews.join("\n")
     const regular = views.match(/<el-date-picker\b[\s\S]*?\/>/g) ?? []
     const scheduling = views.match(/<ScheduleDateTimePicker\b[\s\S]*?\/>/g) ?? []
     expect(regular.length + scheduling.length).toBe(9)
     expect(scheduling).toHaveLength(2)
-    for (const picker of regular) expect(picker).toContain('popper-class="qingluan-date-popper"')
+    for (const picker of regular) {
+      expect(picker).toContain('popper-class="qingluan-date-popper"')
+      expect(picker).toContain(':popper-options="DATE_PICKER_POPPER_OPTIONS"')
+    }
     for (const picker of scheduling) expect(picker).toMatch(/\blabel="[^"]+上海时间[^"]*"/)
   })
 
@@ -237,24 +241,25 @@ describe("无障碍样式契约", () => {
     )
   })
 
-  it("日期选择弹层在窄屏内纵向排布", () => {
+  it("双月日历放不下或可用高度不足时，弹层在视口内独立滚动并保留确认操作", () => {
+    const fixed = css.split("@media (max-width: 773px), (max-height: 520px) {")[1]?.split("\n}")[0] ?? ""
     expect(css).toMatch(
-      /@media \(max-width: 640px\)[\s\S]*\.qingluan-date-popper\.el-picker__popper[^}]*position:\s*fixed\s*!important[^}]*inset:\s*8px 8px auto\s*!important/s,
+      /@media \(max-width: 663px\) \{[\s\S]*\.qingluan-date-popper \.el-date-range-picker__content[^}]*display:\s*block[^}]*width:\s*100%/s,
     )
+    expect(fixed).toMatch(
+      /\.qingluan-date-popper\.el-picker__popper[^}]*position:\s*fixed\s*!important[^}]*inset:\s*8px 8px auto\s*!important/s,
+    )
+    expect(fixed).toMatch(/max-height:\s*calc\(100dvh - 16px\)[^}]*overflow-y:\s*auto/)
+    expect(fixed).toMatch(/\.el-picker-panel__body[^}]*width:\s*100%[^}]*min-width:\s*0/s)
+    expect(fixed).toMatch(/\.el-picker-panel__sidebar\s*\{[^}]*position:\s*static[^}]*display:\s*grid/s)
+    expect(fixed).toMatch(/\.el-picker-panel__sidebar\s*\+\s*\.el-picker-panel__body[^}]*margin-left:\s*0/s)
+    expect(fixed).toMatch(/\.el-picker-panel__footer[^}]*position:\s*sticky[^}]*bottom:\s*0/s)
+    const narrow = css.split("@media (max-width: 663px) {")[1]?.split("\n}")[0] ?? ""
+    expect(narrow).toMatch(/\.qingluan-date-popper \.el-date-range-picker__time-header[^}]*display:\s*grid/s)
+    expect(narrow).toMatch(/\.qingluan-date-popper \.el-date-range-picker__editors-wrap[^}]*display:\s*grid/s)
     expect(css).toMatch(
-      /@media \(max-width: 640px\)[\s\S]*\.qingluan-date-popper \.el-date-range-picker__content[^}]*display:\s*block[^}]*width:\s*100%/s,
+      /@media \(min-width: 480px\) and \(max-width: 663px\) \{\s*\.qingluan-date-popper \.el-date-range-picker__editors-wrap[^}]*grid-template-columns:\s*minmax\([^)]+\) minmax\([^)]+\)/s,
     )
-    expect(css).toMatch(
-      /@media \(max-width: 640px\)[\s\S]*\.qingluan-date-popper \.el-date-range-picker__time-header[^}]*display:\s*grid/s,
-    )
-    expect(css).toMatch(
-      /@media \(max-width: 640px\)[\s\S]*\.qingluan-date-popper \.el-date-range-picker__editors-wrap[^}]*display:\s*grid/s,
-    )
-    expect(css).toMatch(
-      /@media \(max-width: 640px\)[\s\S]*\.qingluan-date-popper \.el-picker-panel__body[^}]*width:\s*100%[^}]*min-width:\s*0/s,
-    )
-    expect(css).toMatch(
-      /@media \(max-width: 640px\)[\s\S]*\.qingluan-date-popper \.el-picker-panel__footer[^}]*position:\s*sticky[^}]*bottom:\s*0/s,
-    )
+    expect(css).toMatch(/@media \(max-height: 420px\) \{[^}]*\.el-picker-panel__footer[^}]*padding-block:\s*4px/s)
   })
 })

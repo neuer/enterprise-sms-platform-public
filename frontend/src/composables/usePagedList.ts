@@ -78,8 +78,11 @@ export function usePagedList<R extends PagedListResult<unknown>>(
     const token = ++loadToken
     const signal = read.start()
     const requestedPage = page.value
-    if (!loadOptions.silent) loading.value = true
-    errorMessage.value = ""
+    // 静默轮询没有加载遮罩。上次读取失败时，不能提前撤掉错误条并露出旧页。
+    if (!loadOptions.silent) {
+      loading.value = true
+      errorMessage.value = ""
+    }
     if (options.clearOnLoad) items.value = []
     try {
       const result = await options.fetcher(requestedPage, signal)
@@ -100,6 +103,7 @@ export function usePagedList<R extends PagedListResult<unknown>>(
       if (!needsCorrection) {
         items.value = result.items
         options.onLoaded?.(result)
+        errorMessage.value = ""
       }
       if (needsCorrection) await load({ silent: loadOptions.silent, correction: true })
     } catch (error) {

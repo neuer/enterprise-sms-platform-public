@@ -460,6 +460,49 @@ describe("统一运维中心", () => {
     vi.restoreAllMocks()
   })
 
+  it.each([
+    ["alerts", "alerts?", "ops-alert-level-info"],
+    ["raw", "raw-logs?", "ops-raw-processed-false"],
+    ["outbox", "outbox/events?", "ops-outbox-state-dead"],
+  ])("%s 切换筛选失败时隐藏旧记录，恢复后才展示新结果", async (key, path, selector) => {
+    let failed = false
+    const fetch = vi.fn(async (url: string, init?: RequestInit) =>
+      failed && url.includes(path)
+        ? response({ code: "UNAVAILABLE", message: "稍后重试" }, 503)
+        : response(result(url, init?.method || "GET")),
+    )
+    vi.stubGlobal("fetch", fetch)
+    const wrapper = await mountOps({ tab: key })
+    try {
+      await flushPromises()
+      if (key === "alerts") {
+        await wrapper
+          .findAll("button")
+          .find((item) => item.text() === "告警历史")!
+          .trigger("click")
+        await flushPromises()
+      }
+      const panel = wrapper.get(`#ops-panel-${key}`)
+      expect(panel.find(".ops-mobile-list article").exists()).toBe(true)
+      failed = true
+      await panel.get(`[data-testid='${selector}']`).trigger("click")
+      await flushPromises()
+      expect(panel.find(".ops-results").exists()).toBe(false)
+      expect(panel.find(".outbox-stats").exists()).toBe(false)
+      failed = false
+      await wrapper.get(".ops-alert button").trigger("click")
+      await flushPromises()
+      expect(panel.find(".ops-mobile-list article").exists()).toBe(true)
+      const calls = fetch.mock.calls.map(([url]) => url).filter((url) => url.includes(path))
+      expect(calls).toHaveLength(3)
+      expect(calls[2]).toBe(calls[1])
+      expect(calls[0]).not.toBe(calls[1])
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it("告警行可打开详情抽屉查看结构化 detail", async () => {
     const fetch = vi.fn(async (input: string, init?: RequestInit) => response(result(input, init?.method || "GET")))
     vi.stubGlobal("fetch", fetch)
@@ -590,11 +633,21 @@ describe("统一运维中心", () => {
     const unmatchedCalls = () => fetch.mock.calls.filter(([url]) => String(url).includes("/unmatched-reports")).length
     expect(unmatchedCalls()).toBe(1)
 
-    await wrapper.get("[data-testid='ops-unmatched-phone']").setValue("12345")
+    const field = wrapper.get("[data-testid='ops-unmatched-phone']")
+    expect(field.attributes("maxlength")).toBeUndefined()
+    await field.setValue("1".repeat(11) + "x")
+    expect(field.attributes("aria-invalid")).toBe("true")
+    expect(wrapper.text()).toContain("手机号须为 11 位以 1 开头的数字")
     await wrapper.get("[data-testid='ops-unmatched-search']").trigger("click")
     await flushPromises()
     expect(warning).toHaveBeenCalledWith("手机号须为 11 位以 1 开头的数字")
     expect(unmatchedCalls()).toBe(1)
+
+    const pager = wrapper.get("[data-testid='ops-unmatched-pagination']")
+    await pager.get(".btn-next").trigger("click")
+    await flushPromises()
+    expect(unmatchedCalls()).toBe(1)
+    expect(pager.get('[aria-current="true"]').text()).toBe("1")
 
     await wrapper
       .findAll("button")
@@ -602,6 +655,12 @@ describe("统一运维中心", () => {
       .trigger("click")
     await flushPromises()
     expect(unmatchedCalls()).toBe(1)
+
+    await field.setValue("")
+    await pager.get(".btn-next").trigger("click")
+    await flushPromises()
+    expect(unmatchedCalls()).toBe(2)
+    expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body)).page).toBe(2)
 
     wrapper.unmount()
     vi.unstubAllGlobals()
@@ -780,6 +839,52 @@ describe("统一运维中心", () => {
   })
 })
 
+it("运维页签键盘切换和窗口变窄时仅横向滚动，让选中项完整可见", async () => {
+  const fetch = vi.fn(async (input: string, init?: RequestInit) =>
+    response(result(String(input), init?.method || "GET")),
+  )
+  vi.stubGlobal("fetch", fetch)
+  let resize: (() => void) | undefined
+  const disconnect = vi.fn()
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(element: Element) {
+        if (element.matches(".ops-tabs")) resize = () => this.callback([], this as unknown as ResizeObserver)
+      }
+      unobserve() {}
+      disconnect = disconnect
+    },
+  )
+  const wrapper = await mountOps({ tab: "queue" }, { attach: true })
+  try {
+    await flushPromises()
+    const bar = wrapper.get<HTMLElement>(".ops-tabs").element
+    const last = wrapper.get<HTMLButtonElement>("#ops-tab-outbox")
+    const first = wrapper.get<HTMLButtonElement>("#ops-tab-alerts")
+    let width = 358
+    bar.getBoundingClientRect = () => new DOMRect(16, 100, width, 44)
+    last.element.getBoundingClientRect = () => new DOMRect(317 - bar.scrollLeft, 100, 74, 44)
+    first.element.getBoundingClientRect = () => new DOMRect(16 - bar.scrollLeft, 100, 44, 44)
+    await wrapper.get("#ops-tab-queue").trigger("keydown", { key: "ArrowRight" })
+    await flushPromises()
+    expect(document.activeElement).toBe(last.element)
+    expect(bar.scrollLeft).toBe(17)
+    width = 300
+    resize!()
+    expect(bar.scrollLeft).toBe(75)
+    await last.trigger("keydown", { key: "ArrowRight" })
+    await flushPromises()
+    expect(document.activeElement).toBe(first.element)
+    expect(bar.scrollLeft).toBe(0)
+  } finally {
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+  }
+  expect(disconnect).toHaveBeenCalled()
+})
+
 it("无主报告切到其他页签后完全隐藏，切回保留筛选且只展示当前面板", async () => {
   const fetch = vi.fn(async (input: string, init?: RequestInit) =>
     response(result(String(input), init?.method || "GET")),
@@ -800,6 +905,13 @@ it("无主报告切到其他页签后完全隐藏，切回保留筛选且只展�
     expect(wrapper.get("#ops-panel-jobs").isVisible()).toBe(false)
     expect(wrapper.get("#ops-panel-unmatched").isVisible()).toBe(true)
     expect(wrapper.get<HTMLInputElement>("[data-testid='ops-unmatched-phone']").element.value).toBe("123")
+    const searches = () => fetch.mock.calls.filter(([url]) => String(url).endsWith("/unmatched-reports"))
+    expect(searches()).toHaveLength(1)
+    await field.setValue("1".repeat(11))
+    await wrapper.get("[data-testid='ops-unmatched-search']").trigger("click")
+    await flushPromises()
+    expect(searches()).toHaveLength(2)
+    expect(JSON.parse(String(searches()[1][1]?.body)).phone).toBe("1".repeat(11))
   } finally {
     wrapper.unmount()
     vi.unstubAllGlobals()

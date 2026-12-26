@@ -44,6 +44,30 @@ describe("ListPagination 手机页码", () => {
     const wrapper = mount(ListPagination, { props: { page: 1, total: 0 }, global: { plugins: [ElementPlus] } })
     expect(wrapper.get(".list-pagination-pages").text()).toBe("1 / 1")
   })
+
+  it.each([
+    [390, ".btn-next", 4, true],
+    [760, ".btn-prev", 2, true],
+    [761, ".btn-next", 4, false],
+  ] as const)("在 %i px 点击 %s 只在手机上把焦点放到新页卡片区", async (width, selector, next, mobile) => {
+    viewport(width)
+    const mobileResults = document.createElement("div")
+    mobileResults.scrollIntoView = vi.fn()
+    const focus = vi.spyOn(mobileResults, "focus")
+    const wrapper = mount(ListPagination, {
+      props: { page: 3, total: 640, mobileResults },
+      global: { plugins: [ElementPlus] },
+    })
+    await wrapper.get(selector).trigger("click")
+    expect(wrapper.emitted("update:page")).toEqual([[next]])
+    expect(wrapper.emitted("change")).toEqual([[]])
+    expect(mobileResults.scrollIntoView).toHaveBeenCalledTimes(mobile ? 1 : 0)
+    expect(focus).toHaveBeenCalledTimes(mobile ? 1 : 0)
+    // 搜索、刷新和总数缩小触发的页码回写不抢焦点。
+    await wrapper.setProps({ page: 1, total: 1 })
+    expect(mobileResults.scrollIntoView).toHaveBeenCalledTimes(mobile ? 1 : 0)
+    expect(focus).toHaveBeenCalledTimes(mobile ? 1 : 0)
+  })
 })
 
 describe("MobileFilterToggle", () => {

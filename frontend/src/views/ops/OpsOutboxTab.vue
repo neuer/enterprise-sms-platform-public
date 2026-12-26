@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { usePagedList } from "../../composables/usePagedList"
 
+import { useMobileResults } from "../../composables/useMobileResults"
 import ListPagination from "../../components/ListPagination.vue"
 
 import FilterSeg from "../../components/FilterSeg.vue"
@@ -137,6 +138,8 @@ watch(
   },
   { immediate: true },
 )
+
+const { mobileResults, mobileAttrs } = useMobileResults("投递事件列表", loading)
 </script>
 <template>
   <div>
@@ -170,7 +173,7 @@ watch(
         </div>
         <p class="ops-privacy">点选即重查；事件由业务事务写入，dispatcher 按租约逐步投递，重推不二次投递已完成事件。</p>
       </form>
-      <div v-if="outboxStats" class="outbox-stats" data-testid="outbox-stats">
+      <div v-if="outboxStats && !errorMessage" class="outbox-stats" data-testid="outbox-stats">
         <article
           ><span>待投递</span><strong>{{ formatNumber(outboxStats.pending) }}</strong></article
         >
@@ -190,7 +193,7 @@ watch(
           ><span>最老积压</span><strong>{{ formatDuration(outboxStats.oldest_age_seconds) }}</strong></article
         >
       </div>
-      <section class="ops-results">
+      <section v-if="!errorMessage" class="ops-results">
         <el-table :data="outboxEvents" row-key="id" class="ops-table"
           ><el-table-column label="事件" min-width="140"
             ><template #default="{ row }"
@@ -235,8 +238,8 @@ watch(
             ></el-table-column
           ><template #empty><EmptyState :title="outboxEmpty.title" :description="outboxEmpty.description" /></template
         ></el-table>
-        <div class="ops-mobile-list"
-          ><article v-for="item in outboxEvents" :key="item.id"
+        <div ref="mobileResults" v-bind="mobileAttrs" class="ops-mobile-list"
+          ><article v-for="item in outboxEvents" :key="item.id" :inert="loading ? true : undefined"
             ><header
               ><strong>{{ item.event_type }}</strong
               ><el-tag :type="outboxStateMeta(item.state).tag">{{ outboxStateMeta(item.state).label }}</el-tag></header
@@ -263,6 +266,7 @@ watch(
         /></div>
         <ListPagination
           v-model:page="outboxPage"
+          :mobile-results="mobileResults"
           :total="outboxTotal"
           :page-size="DEFAULT_PAGE_SIZE"
           testid="ops-outbox-pagination"

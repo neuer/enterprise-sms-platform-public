@@ -140,8 +140,12 @@ class _UatOpsCasesMixin(_UatClientMixin):
             raise UatFailure("UAT-18 resend was not submitted once")
 
     def case_19(self) -> None:
+        """只用本轮绑定增量及实际 Send 验证模板，拒绝的请求不得产生批次。"""
         wait_until = _e2e().wait_until
         content = "尊敬的{1}，验证码{2}"
+        baseline = self.mock_state().get("template_contents")
+        if not isinstance(baseline, list):
+            raise UatFailure("UAT-19 mock template baseline missing")
         created = self._expect(
             "19",
             self._request(
@@ -159,16 +163,18 @@ class _UatOpsCasesMixin(_UatClientMixin):
             200,
         )
         template_id = created.get("id")
-        if not isinstance(template_id, int):
+        if type(template_id) is not int or template_id <= 0:
             raise UatFailure("UAT-19 template id missing")
 
         def template_bound() -> bool | None:
             contents = self.mock_state().get("template_contents")
-            if not isinstance(contents, list):
-                raise UatFailure("UAT-19 mock template state missing")
-            return True if "尊敬的{s10}，验证码{s6}" in contents else None
+            if contents == baseline:
+                return None
+            if contents != [*baseline, "尊敬的{s10}，验证码{s6}"]:
+                raise UatFailure("UAT-19 template binding mismatch")
+            return True
 
-        wait_until("19", template_bound, timeout_s=15, interval_s=0.25)
+        wait_until("19/bind", template_bound, timeout_s=15, interval_s=0.25)
 
         def template_syncable() -> bool | None:
             current = self._expect(
@@ -191,7 +197,7 @@ class _UatOpsCasesMixin(_UatClientMixin):
             )
 
         # Mock 收到 BindTemplate 早于 worker 提交本地厂商编号；同步前必须等本地可同步。
-        wait_until("19", template_syncable, timeout_s=15, interval_s=0.25)
+        wait_until("19/vendor-id", template_syncable, timeout_s=15, interval_s=0.25)
         self._expect(
             "19",
             self._request(
@@ -216,7 +222,7 @@ class _UatOpsCasesMixin(_UatClientMixin):
             )
             return True if current.get("vendor_state") == "approved" else None
 
-        wait_until("19", template_approved, timeout_s=15, interval_s=0.25)
+        wait_until("19/approval", template_approved, timeout_s=15, interval_s=0.25)
         valid = self._request(
             self.api,
             "POST",
@@ -230,7 +236,19 @@ class _UatOpsCasesMixin(_UatClientMixin):
             },
             headers=self._api_key("app-iam"),
         )
-        self._expect("19", valid, 200)
+        result = self._expect("19", valid, 200)
+        batch_no = result.get("batch_no")
+        accepted = result.get("accepted")
+        if (
+            not isinstance(batch_no, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", batch_no)
+            or type(accepted) is not int
+            or accepted != 1
+        ):
+            raise UatFailure("UAT-19 template acceptance mismatch")
+        if self.wait_send("19/send", batch_no).get("content") != "尊敬的用户，验证码123456":
+            raise UatFailure("UAT-19 rendered content mismatch")
+        invalid_biz_id = f"u19-{self.run_id}-bad"
         invalid = self._request(
             self.api,
             "POST",
@@ -240,11 +258,17 @@ class _UatOpsCasesMixin(_UatClientMixin):
                 "mobiles": [self.phone(19, 1)],
                 "template_id": template_id,
                 "template_params": ["超过十个字符的模板参数值", "123456"],
-                "biz_id": f"u19-{self.run_id}-bad",
+                "biz_id": invalid_biz_id,
             },
             headers=self._api_key("app-iam"),
         )
         self._expect("19", invalid, 422, code="TEMPLATE_PARAM_MISMATCH")
+        if self._probe().psql_count(
+            "SELECT count(*) FROM sms_batch WHERE biz_id=:'biz_id'", biz_id=invalid_biz_id
+        ):
+            raise UatFailure("UAT-19 rejected request created a batch")
+        if len(self._send_calls(batch_no)) != 1:
+            raise UatFailure("UAT-19 duplicate vendor send")
 
     def case_20(self) -> None:
         wait_until = _e2e().wait_until

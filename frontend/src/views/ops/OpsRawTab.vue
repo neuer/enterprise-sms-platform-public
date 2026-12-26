@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { usePagedList } from "../../composables/usePagedList"
 
+import { useMobileResults } from "../../composables/useMobileResults"
 import ListPagination from "../../components/ListPagination.vue"
 
 import FilterSeg from "../../components/FilterSeg.vue"
@@ -210,6 +211,8 @@ watch(
   },
   { immediate: true },
 )
+
+const { mobileResults, mobileAttrs } = useMobileResults("原始报文列表", loading)
 </script>
 <template>
   <div>
@@ -243,7 +246,7 @@ watch(
         </div>
         <p class="ops-privacy">点选即重查；拉走即消费，完整响应先以 AES-GCM 密文落库，页面只展示无 PII 元数据。</p>
       </form>
-      <section class="ops-results">
+      <section v-if="!errorMessage" class="ops-results">
         <el-table :data="rawLogs" row-key="id" class="ops-table"
           ><el-table-column label="RAW" width="80"
             ><template #default="{ row }"
@@ -293,8 +296,8 @@ watch(
             ></el-table-column
           ><template #empty><EmptyState :title="rawEmpty.title" :description="rawEmpty.description" /></template
         ></el-table>
-        <div class="ops-mobile-list"
-          ><article v-for="item in rawLogs" :key="item.id"
+        <div ref="mobileResults" v-bind="mobileAttrs" class="ops-mobile-list"
+          ><article v-for="item in rawLogs" :key="item.id" :inert="loading ? true : undefined"
             ><header
               ><strong class="mono-num">RAW-{{ item.id }} · {{ RAW_SOURCE_LABELS[item.source] ?? item.source }}</strong
               ><el-tag :type="replayStatus(item).tag">{{ replayStatus(item).label }}</el-tag></header
@@ -323,6 +326,7 @@ watch(
         /></div>
         <ListPagination
           v-model:page="rawPage"
+          :mobile-results="mobileResults"
           :total="rawTotal"
           :page-size="DEFAULT_PAGE_SIZE"
           testid="ops-raw-pagination"

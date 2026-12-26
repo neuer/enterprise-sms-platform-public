@@ -197,7 +197,7 @@ watch(
           ><small>预期间隔由 beat 与 API 启动时读取，修改后需重启两个容器 · 共 {{ jobs.length }} 项</small></div
         ></header
       >
-      <section class="ops-results">
+      <section v-if="!errorMessage" class="ops-results">
         <el-table :data="jobs" row-key="job_name" class="ops-table"
           ><el-table-column label="任务" min-width="180"
             ><template #default="{ row }"

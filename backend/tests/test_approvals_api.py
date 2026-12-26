@@ -7,6 +7,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import TimeoutError as SqlAlchemyTimeoutError
 
 import app.api.approvals as api
 from app.core.auth.jwt import JwtClaims
@@ -159,6 +160,38 @@ def test_non_approver_is_forbidden() -> None:
     assert response.status_code == 403
     assert response.json()["code"] == "FORBIDDEN"
     assert repository.list_calls == []
+
+
+@pytest.mark.parametrize("method", ["list_page", "counts"])
+@pytest.mark.parametrize("timeout", [TimeoutError, SqlAlchemyTimeoutError])
+def test_approval_polling_timeout_returns_dependency_error(
+    monkeypatch: pytest.MonkeyPatch, method: str, timeout: type[Exception],
+) -> None:
+    repository = FakeApprovalRepository()
+
+    async def unavailable(**_kwargs: object) -> None:
+        raise timeout("private database diagnostics")
+
+    monkeypatch.setattr(repository, method, unavailable)
+    response = TestClient(make_query_app(repository, FakeAuditor())).get(
+        "/api/v1/web/approvals", headers={"Authorization": "Bearer jwt"},
+    )
+    assert response.status_code == 503
+    assert response.json() == {
+        "code": "DEPENDENCY_UNAVAILABLE", "message": "审批列表暂不可用", "detail": None,
+    }
+
+
+def test_counts_error_is_not_reflected_as_a_query_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    repository = FakeApprovalRepository()
+
+    async def malformed_counts(**_kwargs: object) -> None:
+        raise ValueError("invalid internal count")
+
+    monkeypatch.setattr(repository, "counts", malformed_counts)
+    client = TestClient(make_query_app(repository, FakeAuditor()))
+    with pytest.raises(ValueError, match="invalid internal count"):
+        client.get("/api/v1/web/approvals", headers={"Authorization": "Bearer jwt"})
 
 
 def test_list_response_carries_counts_and_never_decrypts_content() -> None:

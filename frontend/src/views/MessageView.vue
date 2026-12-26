@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { CATEGORY_OPTIONS, DISPLAY_STATUS_OPTIONS, BLACKLIST_SOURCE_LABELS } from "../lib/labels"
 import { rangeToIsoParams, SHANGHAI_CIVIL_VALUE_FORMAT, type ShanghaiCivilRange } from "../lib/time"
+import { DATE_PICKER_POPPER_OPTIONS } from "../lib/datePicker"
 import { computed, ref } from "vue"
 
 import { ElMessage } from "element-plus"
@@ -10,6 +11,7 @@ import EmptyState from "../components/EmptyState.vue"
 
 import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import FilterSeg from "../components/FilterSeg.vue"
+import { useMobileResults } from "../composables/useMobileResults"
 import ListPagination from "../components/ListPagination.vue"
 import MobileFilterToggle from "../components/MobileFilterToggle.vue"
 import PhoneMask from "../components/PhoneMask.vue"
@@ -218,6 +220,8 @@ async function revealSearched(): Promise<string> {
   const result = await decryptMessagePhone(decryptId.value)
   return result.phone
 }
+
+const { mobileResults, mobileAttrs } = useMobileResults("消息列表", loading)
 </script>
 
 <template>
@@ -241,11 +245,12 @@ async function revealSearched(): Promise<string> {
         class="message-filter-phone"
         data-testid="message-filter-phone"
         placeholder="输入 11 位手机号"
-        maxlength="11"
         inputmode="numeric"
+        :aria-invalid="!!phoneError"
+        :aria-describedby="phoneError ? 'message-phone-error' : undefined"
         clearable
       />
-      <small v-if="phoneError" class="message-phone-error">{{ phoneError }}</small>
+      <small v-if="phoneError" id="message-phone-error" class="message-phone-error">{{ phoneError }}</small>
     </label>
     <div class="message-fld">
       <span>时间范围（可选）</span>
@@ -258,6 +263,7 @@ async function revealSearched(): Promise<string> {
         format="YYYY-MM-DD HH:mm"
         :value-format="SHANGHAI_CIVIL_VALUE_FORMAT"
         popper-class="qingluan-date-popper"
+        :popper-options="DATE_PICKER_POPPER_OPTIONS"
         start-placeholder="开始时间"
         end-placeholder="结束时间"
         range-separator="至"
@@ -375,8 +381,8 @@ async function revealSearched(): Promise<string> {
           : '输入完整手机号后，这里会出现该号码跨批次的收发轨迹；切换到时间线可一屏还原「我们发了什么、用户回了什么」。'
       "
     />
-    <div class="query-mobile-list">
-      <article v-for="item in items" :key="item.id">
+    <div ref="mobileResults" v-bind="mobileAttrs" v-loading="loading" class="query-mobile-list">
+      <article v-for="item in items" :key="item.id" :inert="loading ? true : undefined">
         <header>
           <CategoryTag v-if="isCategory(item.category)" :category="item.category" />
           <span v-else>{{ CATEGORY_LABELS[item.category] || item.category }}</span>
@@ -393,6 +399,7 @@ async function revealSearched(): Promise<string> {
     <ListPagination
       v-if="searched"
       v-model:page="page"
+      :mobile-results="mobileResults"
       :total="total"
       class="message-pager"
       testid="message-pagination"

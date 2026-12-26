@@ -868,6 +868,7 @@ paths:
     get:
       tags: [approval]
       summary: 待审批/已审批列表（不含正文；正文走详情端点）
+      description: 审批列表或分类计数读取超时时返回平台错误 503 DEPENDENCY_UNAVAILABLE，不返回不完整的列表。
       security: [{ BearerAuth: [] }]
       parameters:
         - { name: status, in: query, required: false, schema: { type: string, enum: [pending, approved, rejected, expired], default: pending } }
@@ -2153,6 +2154,7 @@ paths:
     post:
       tags: [admin]
       summary: 创建无主报告对账导出任务（密文文件，下载时流式解密）
+      description: 读取导出保留期限超时时返回平台错误 503 DEPENDENCY_UNAVAILABLE，尚未创建任务。
       security: [{ BearerAuth: [] }]
       requestBody:
         required: true
@@ -2339,12 +2341,13 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '423': { description: 错误凭据达到账号失败阈值（ACCOUNT_LOCKED）；正确凭据重验后可恢复, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '429': { description: RATE_LIMITED, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-        '503': { description: 认证源或授权存储暂不可用, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '503': { description: 认证源、授权存储或导出状态暂不可用, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
 
   /api/v1/web/reports/export/{public_id}:
     get:
       tags: [reports]
       summary: 查询导出任务状态（稳定主体和显式角色/部门授权矩阵）
+      description: 读取导出保留期限或任务状态超时时返回平台错误 503 DEPENDENCY_UNAVAILABLE。可按同一任务标识重新查询。
       security: [{ BearerAuth: [] }]
       parameters:
         - { name: public_id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -2356,6 +2359,7 @@ paths:
     post:
       tags: [reports]
       summary: 明细导出（异步，≤10万行；含明文手机号需权限并记审计）
+      description: 读取导出保留期限超时时返回平台错误 503 DEPENDENCY_UNAVAILABLE，尚未创建任务。
       security: [{ BearerAuth: [] }]
       requestBody:
         required: true

@@ -13,6 +13,7 @@ import { useMobileLayout } from "../composables/useMobileLayout"
 import { formatNumber } from "../lib/format"
 import { CATEGORY_OPTIONS } from "../lib/labels"
 import { shanghaiDateKey } from "../lib/time"
+import { DATE_PICKER_POPPER_OPTIONS } from "../lib/datePicker"
 import {
   audienceOptions,
   composeWidth,
@@ -152,6 +153,7 @@ onMounted(() => void load())
         v-model="dateRange"
         type="daterange"
         popper-class="qingluan-date-popper"
+        :popper-options="DATE_PICKER_POPPER_OPTIONS"
         value-format="YYYY-MM-DD"
         range-separator="→"
         title="清空后恢复近 30 天"

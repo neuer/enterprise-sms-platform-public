@@ -412,10 +412,11 @@ def test_uat_07_and_17_cover_scheduled_ci_races(
     assert mock_17.calls[7][1]["payload"] == {"send_latency_ms": 50}
 
 
-def test_uat_19_waits_for_local_vendor_binding_before_manual_sync(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    waits = _install_recording_wait(monkeypatch)
+def _template_case(
+    *, new_content: str = "尊敬的{s10}，验证码{s6}", rendered: str = "尊敬的用户，验证码123456",
+    rejected_batches: int = 0, sends: int = 1,
+) -> tuple[UatSuite, FakeHttp, RecordingProbe]:
+    batch = "c" * 32
     api = FakeHttp(
         [
             HttpResponse(200, {"id": 31}),
@@ -425,18 +426,34 @@ def test_uat_19_waits_for_local_vendor_binding_before_manual_sync(
             HttpResponse(202, {}),
             HttpResponse(200, {"vendor_state": "pending", "vendor_template_id": "vt-31"}),
             HttpResponse(200, {"vendor_state": "approved", "vendor_template_id": "vt-31"}),
-            HttpResponse(200, {}),
+            HttpResponse(200, {"batch_no": batch, "accepted": 1}),
             HttpResponse(422, {"code": "TEMPLATE_PARAM_MISMATCH"}),
         ]
     )
+    history = ["尊敬的{s10}，验证码{s6}"]
+    call = {"customId": batch[:24] + "00000001", "content": rendered}
     mock = FakeHttp(
         [
-            HttpResponse(200, {"template_contents": []}),
-            HttpResponse(200, {"template_contents": ["尊敬的{s10}，验证码{s6}"]}),
+            HttpResponse(200, {"template_contents": history}),
+            HttpResponse(200, {"template_contents": history}),
+            HttpResponse(200, {"template_contents": [*history, new_content]}),
+            HttpResponse(200, {"send_calls": [call]}),
+            HttpResponse(200, {"send_calls": [call] * sends}),
         ]
     )
-    suite = UatSuite(api, mock, {"app-iam": "iam-key"}, run_id="fixed-run")
+    probe = RecordingProbe(counts=[rejected_batches])
+    suite = UatSuite(
+        api, mock, {"app-iam": "iam-key"}, run_id="fixed-run", probe=cast(ComposeProbe, probe),
+    )
     suite._tokens["admin01"] = "admin-token"
+    return suite, api, probe
+
+
+def test_uat_19_waits_for_local_vendor_binding_before_manual_sync(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits = _install_recording_wait(monkeypatch)
+    suite, api, probe = _template_case()
 
     suite.case_19()
 
@@ -454,7 +471,60 @@ def test_uat_19_waits_for_local_vendor_binding_before_manual_sync(
         ("POST", "/api/v1/messages/send"),
         ("POST", "/api/v1/messages/send"),
     ]
-    assert waits == [("19", 15, 0.25), ("19", 15, 0.25), ("19", 15, 0.25)]
+    assert waits == [
+        ("19/bind", 15, 0.25),
+        ("19/vendor-id", 15, 0.25),
+        ("19/approval", 15, 0.25),
+        ("19/send", 15, 0.2),
+    ]
+    assert probe.count_calls == [
+        ("SELECT count(*) FROM sms_batch WHERE biz_id=:'biz_id'", {"biz_id": "u19-fixed-run-bad"})
+    ]
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        ("bind", "binding mismatch"),
+        ("render", "rendered content mismatch"),
+        ("duplicate", "duplicate vendor send"),
+        ("rejection", "rejected request created a batch"),
+    ],
+)
+def test_uat_19_rejects_stale_binding_or_incorrect_delivery(
+    monkeypatch: pytest.MonkeyPatch, failure: str, reason: str,
+) -> None:
+    _install_recording_wait(monkeypatch)
+    if failure == "bind":
+        suite, api, _ = _template_case(new_content="尊敬的{s1}，验证码{s2}")
+    elif failure == "render":
+        suite, api, _ = _template_case(rendered="未替换{1}")
+    elif failure == "duplicate":
+        suite, api, _ = _template_case(sends=2)
+    else:
+        suite, api, _ = _template_case(rejected_batches=1)
+    with pytest.raises(UatFailure, match=reason):
+        suite.case_19()
+    if failure == "bind":
+        assert len(api.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        {"batch_no": "c" * 32, "accepted": True},
+        {"batch_no": "c" * 24 + "xxxxxxxx", "accepted": 1},
+    ],
+)
+def test_uat_19_rejects_an_invalid_receipt_before_matching_send(
+    monkeypatch: pytest.MonkeyPatch, receipt: dict[str, object],
+) -> None:
+    _install_recording_wait(monkeypatch)
+    suite, api, _ = _template_case()
+    api.responses[-2] = HttpResponse(200, receipt)
+    with pytest.raises(UatFailure, match="template acceptance mismatch"):
+        suite.case_19()
+    assert len(api.responses) == 1
 
 
 def test_key_file_requires_fixed_apps_without_echoing_values(tmp_path: Path) -> None:
@@ -971,6 +1041,40 @@ def test_approval_threshold_does_not_send_before_admission_is_ready(
     assert not http.calls
 
 
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(409, "STATE_CONFLICT"), (409, "OTHER_CONFLICT"), (200, None)],
+)
+def test_approval_case_requires_same_decision_to_conflict(
+    monkeypatch: pytest.MonkeyPatch, status: int, code: str | None,
+) -> None:
+    batch = "a" * 32
+    http = FakeHttp([
+        HttpResponse(200, {"batch_no": batch, "status": "pending_approval"}),
+        HttpResponse(200, {"items": [{"id": 19, "batch_no": batch, "generation": 2}]}),
+        HttpResponse(200, {"token": "new", "user": {"account_id": 7}}),
+        HttpResponse(403, {"code": "SELF_APPROVAL_DENIED"}),
+        HttpResponse(200, {}),
+        HttpResponse(status, {"code": code}),
+    ])
+    suite = UatSuite(http, None, {}, run_id="approval")
+    suite._tokens.update({"operator01": "op", "admin01": "admin", "approver01": "approver"})
+    monkeypatch.setattr(suite, "_wait_admission_ready_for_volume", lambda *_args: None)
+    monkeypatch.setattr(suite, "_operator_role", lambda: ("operator", False))
+    monkeypatch.setattr(suite, "_set_role", lambda *_args: None)
+    if code == "STATE_CONFLICT":
+        suite.case_11()
+    else:
+        with pytest.raises(UatFailure, match="expected HTTP 409"):
+            suite.case_11()
+    assert not http.responses
+    assert http.calls[-1] == http.calls[-2]
+    assert http.calls[-1][0] == ("POST", "/api/v1/web/approvals/19/decision")
+    assert http.calls[-1][1]["payload"] == {
+        "action": "approve", "reason": None, "expected_generation": 2,
+    }
+
+
 def test_billing_needs_fresh_admission_before_reading_quota(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1022,7 +1126,7 @@ def test_billing_checks_single_large_request_after_refresh(
             suite.case_13()
     else:
         suite.case_13()
-    assert waits == [("13", 75, 0.5)]
+    assert waits == [("13/admission", 75, 0.5)]
     assert len(api.calls) == 2
     refresh, billing = [cast(dict[str, object], call[1]["payload"]) for call in api.calls]
     assert refresh["category"] == "verify" and refresh["mobiles"] == [suite.phone(13, 900)]
@@ -1197,7 +1301,7 @@ def test_volume_case_waits_for_open_or_expired_recovery_hold(
 
     suite._wait_admission_ready_for_volume("08")
 
-    assert waits == [("08", 75, 0.5)]
+    assert waits == [("08/admission", 75, 0.5)]
     open_sql, _ = probe.value_calls[0]
     assert "state='open' AND valid_until > now()" in open_sql
     assert "FROM send_admission_state WHERE scope='send'" in open_sql
@@ -1433,7 +1537,7 @@ def test_volume_refreshes_short_open_before_waiting_for_process_cache(
         clock=lambda: next(ticks),
     )
     suite._wait_admission_ready_for_volume("12")
-    assert waits == [("12", 75, 0.5)]
+    assert waits == [("12/admission", 75, 0.5)]
     assert not probe.executed
     assert len(probe.value_calls) == 6
     assert "valid_until > now() + interval '8 seconds'" in probe.value_calls[0][0]
@@ -1462,7 +1566,7 @@ def test_volume_recheck_uses_a_fresh_probe_in_the_same_case(
     for case in ("26", "26", "13"):
         suite._wait_admission_ready_for_volume(case)
 
-    assert waits == [("26", 75, 0.5), ("26", 75, 0.5), ("13", 75, 0.5)]
+    assert waits == [("26/admission", 75, 0.5)] * 2 + [("13/admission", 75, 0.5)]
     requests = [cast(dict[str, object], call[1]["payload"]) for call in api.calls]
     assert len({body["biz_id"] for body in requests}) == 3
     assert [body["mobiles"] for body in requests] == [
@@ -1480,9 +1584,9 @@ def test_volume_does_not_rewrite_or_refresh_active_hold(monkeypatch: pytest.Monk
     probe = RecordingProbe(values=["hold"] * 9)
     suite = UatSuite(api, None, {"app-iam": "iam-key"}, probe=cast(ComposeProbe, probe))
 
-    with pytest.raises(UatFailure, match="UAT-13 timeout"):
+    with pytest.raises(UatFailure, match="UAT-13/admission timeout"):
         suite.case_13()
-    assert waits == [("13", 75, 0.5)]
+    assert waits == [("13/admission", 75, 0.5)]
     assert not probe.executed and not api.calls and not probe.redis_keys
     assert "hold_until > now()" in probe.value_calls[0][0]
 
@@ -1520,7 +1624,7 @@ def test_volume_does_not_accept_successful_probe_without_fresh_open(
         probe=cast(ComposeProbe, probe),
         clock=lambda: next(ticks),
     )
-    with pytest.raises(UatFailure, match="UAT-13 timeout"):
+    with pytest.raises(UatFailure, match="UAT-13/admission timeout"):
         suite.case_13()
     assert len(api.calls) == 1 and not probe.redis_keys and not probe.executed
 
@@ -1540,7 +1644,7 @@ def test_volume_failed_final_read_invalidates_the_previous_window(
         probe=cast(ComposeProbe, probe),
         clock=lambda: next(ticks),
     )
-    with pytest.raises(UatFailure, match="UAT-13 timeout"):
+    with pytest.raises(UatFailure, match="UAT-13/admission timeout"):
         suite._wait_admission_ready_for_volume("13")
     assert len(api.calls) == 1 and not probe.executed
 
@@ -1560,7 +1664,7 @@ def test_volume_limits_probes_while_admission_is_unavailable(
         probe=cast(ComposeProbe, probe),
         clock=lambda: next(ticks),
     )
-    with pytest.raises(UatFailure, match="UAT-13 timeout"):
+    with pytest.raises(UatFailure, match="UAT-13/admission timeout"):
         suite.case_13()
     assert 1 <= len(api.calls) <= 15 and len(probe.executed) == 1 and not probe.redis_keys
     for i, (_, kwargs) in enumerate(api.calls):

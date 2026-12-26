@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { rangeToIsoParams, SHANGHAI_CIVIL_VALUE_FORMAT, type ShanghaiCivilRange } from "../lib/time"
+import { DATE_PICKER_POPPER_OPTIONS } from "../lib/datePicker"
 
 import { ElMessage } from "element-plus"
 
@@ -13,6 +14,7 @@ import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 
 import FilterSeg from "../components/FilterSeg.vue"
 
+import { useMobileResults } from "../composables/useMobileResults"
 import ListPagination from "../components/ListPagination.vue"
 import MobileFilterToggle from "../components/MobileFilterToggle.vue"
 
@@ -166,6 +168,8 @@ function clearReplyState(): void {
 onSessionClearing(clearReplyState, { runOnDispose: true })
 
 onMounted(load)
+
+const { mobileResults, mobileAttrs } = useMobileResults("回复列表", loading)
 </script>
 
 <template>
@@ -189,11 +193,12 @@ onMounted(load)
         class="reply-filter-phone"
         data-testid="reply-filter-phone"
         placeholder="输入 11 位手机号"
-        maxlength="11"
         clearable
         inputmode="numeric"
+        :aria-invalid="!!phoneError"
+        :aria-describedby="phoneError ? 'reply-phone-error' : undefined"
       />
-      <small v-if="phoneError" class="reply-phone-error">{{ phoneError }}</small>
+      <small v-if="phoneError" id="reply-phone-error" class="reply-phone-error">{{ phoneError }}</small>
     </label>
     <div class="reply-fld">
       <span>回复时间（可选）</span>
@@ -206,6 +211,7 @@ onMounted(load)
         format="YYYY-MM-DD HH:mm"
         :value-format="SHANGHAI_CIVIL_VALUE_FORMAT"
         popper-class="qingluan-date-popper"
+        :popper-options="DATE_PICKER_POPPER_OPTIONS"
         start-placeholder="开始时间"
         end-placeholder="结束时间"
         range-separator="至"
@@ -239,7 +245,7 @@ onMounted(load)
 
   <LoadErrorAlert :message="errorMessage" @retry="load" />
 
-  <section class="reply-results">
+  <section v-if="!errorMessage" class="reply-results">
     <el-table v-loading="loading" :data="items" row-key="id" class="reply-table">
       <el-table-column label="回复时间" width="178">
         <template #default="{ row }"
@@ -297,8 +303,8 @@ onMounted(load)
       </template>
     </el-table>
 
-    <div v-loading="loading" class="reply-mobile-list">
-      <article v-for="item in items" :key="item.id" class="reply-mobile-item">
+    <div ref="mobileResults" v-loading="loading" v-bind="mobileAttrs" class="reply-mobile-list">
+      <article v-for="item in items" :key="item.id" :inert="loading ? true : undefined" class="reply-mobile-item">
         <header>
           <PhoneMask :value="item.phone" />
           <time class="mono-time">{{ formatDateTime(item.reply_time) }}</time>
@@ -332,6 +338,6 @@ onMounted(load)
       <EmptyState v-if="!loading && !items.length" :title="emptyState.title" :description="emptyState.description" />
     </div>
 
-    <ListPagination v-model:page="page" :total="total" @change="load" />
+    <ListPagination v-model:page="page" :mobile-results="mobileResults" :total="total" @change="load" />
   </section>
 </template>

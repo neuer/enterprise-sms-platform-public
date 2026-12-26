@@ -299,15 +299,17 @@
   background: var(--surface-soft);
 }
 
-@media (max-width: 640px) {
+/* 双月日历 648px，快捷栏 110px，两侧各留 8px。短窗口中允许在弹层内滚动。 */
+@media (max-width: 773px), (max-height: 520px) {
   .qingluan-date-popper.el-picker__popper {
     position: fixed !important;
     inset: 8px 8px auto !important;
     width: auto !important;
     height: auto !important;
-    max-width: none;
+    max-width: 648px;
     max-height: calc(100vh - 16px);
-    margin: 0 !important;
+    max-height: calc(100dvh - 16px);
+    margin: 0 auto !important;
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-color: var(--line-2) transparent;
@@ -317,6 +319,10 @@
 
   .qingluan-date-popper.el-picker__popper > .el-popper__arrow {
     display: none;
+  }
+
+  .qingluan-date-popper.schedule-popper {
+    max-width: 320px;
   }
 
   .qingluan-date-popper .el-date-range-picker {
@@ -329,6 +335,40 @@
     min-width: 0;
   }
 
+  .qingluan-date-popper .el-picker-panel__sidebar {
+    position: static;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    width: 100%;
+    padding: 4px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .qingluan-date-popper .el-picker-panel__shortcut {
+    min-height: 44px;
+    padding: 0 4px;
+    text-align: center;
+  }
+
+  .qingluan-date-popper .el-picker-panel__sidebar + .el-picker-panel__body {
+    margin-left: 0;
+  }
+
+  .qingluan-date-popper .el-picker-panel__footer {
+    position: sticky;
+    z-index: 2;
+    bottom: 0;
+  }
+}
+
+@media (max-width: 420px) {
+  .qingluan-date-popper .el-picker-panel__sidebar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 663px) {
   .qingluan-date-popper .el-date-range-picker__content {
     display: block;
     float: none;
@@ -361,12 +401,6 @@
     width: 100%;
   }
 
-  .qingluan-date-popper .el-picker-panel__footer {
-    position: sticky;
-    z-index: 2;
-    bottom: 0;
-  }
-
   .qingluan-date-popper .el-date-range-picker__content.is-left {
     border-right: 0;
     border-bottom: 1px solid var(--line);
@@ -378,6 +412,24 @@
 
   .qingluan-date-popper .el-date-table td {
     height: 40px;
+  }
+}
+
+/* 小屏横放时保留首行日期，输入框与确认按钮仍保有触控高度。 */
+@media (min-width: 480px) and (max-width: 663px) {
+  .qingluan-date-popper .el-date-range-picker__editors-wrap {
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  }
+}
+
+@media (max-height: 420px) {
+  .qingluan-date-popper .el-date-range-picker__time-header,
+  .qingluan-date-popper .el-picker-panel__footer {
+    padding-block: 4px;
+  }
+
+  .qingluan-date-popper .el-picker-panel__content {
+    padding-top: 4px;
   }
 }
 

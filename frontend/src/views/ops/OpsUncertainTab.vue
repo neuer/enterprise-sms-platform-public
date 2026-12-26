@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { usePagedList } from "../../composables/usePagedList"
 
+import { useMobileResults } from "../../composables/useMobileResults"
 import ListPagination from "../../components/ListPagination.vue"
 
 import { ElMessage } from "element-plus"
@@ -155,6 +156,8 @@ watch(
   },
   { immediate: true },
 )
+
+const { mobileResults, mobileAttrs } = useMobileResults("结果未知列表", loading)
 </script>
 <template>
   <div>
@@ -175,7 +178,7 @@ watch(
           ></div
         ></header
       >
-      <section class="ops-results">
+      <section v-if="!errorMessage" class="ops-results">
         <el-table :data="uncertain" row-key="chunk_id" class="ops-table"
           ><el-table-column label="批次号" min-width="160"
             ><template #default="{ row }"
@@ -228,8 +231,8 @@ watch(
           ><template #empty
             ><EmptyState :title="UNCERTAIN_EMPTY.title" :description="UNCERTAIN_EMPTY.description" /></template
         ></el-table>
-        <div class="ops-mobile-list"
-          ><article v-for="item in uncertain" :key="item.chunk_id"
+        <div ref="mobileResults" v-bind="mobileAttrs" class="ops-mobile-list"
+          ><article v-for="item in uncertain" :key="item.chunk_id" :inert="loading ? true : undefined"
             ><header
               ><code class="batch-code">{{ item.batch_no }}</code
               ><StatusTag :status="item.status" /></header
@@ -265,6 +268,7 @@ watch(
         /></div>
         <ListPagination
           v-model:page="uncertainPage"
+          :mobile-results="mobileResults"
           :total="uncertainTotal"
           :page-size="DEFAULT_PAGE_SIZE"
           testid="ops-uncertain-pagination"

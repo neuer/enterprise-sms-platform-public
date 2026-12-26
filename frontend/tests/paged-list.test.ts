@@ -131,6 +131,27 @@ describe("usePagedList", () => {
     expect(list.loading.value).toBe(false)
   })
 
+  it("失败后的静默刷新在新结果到达前不重新显示已失效的页", async () => {
+    const retry = deferred<{ items: Row[]; total: number }>()
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce({ items: [{ id: 1 }], total: 2 })
+      .mockRejectedValueOnce(new Error("暂时不可用"))
+      .mockImplementationOnce(() => retry.promise)
+    const list = usePagedList({ fetcher, errorMessage: "列表加载失败" })
+    await list.load()
+    list.page.value = 2
+    await list.load()
+    const refresh = list.load({ silent: true })
+    expect(list.loading.value).toBe(false)
+    expect(list.errorMessage.value).toBe("暂时不可用")
+    retry.resolve({ items: [{ id: 2 }], total: 2 })
+    await refresh
+    expect(list.errorMessage.value).toBe("")
+    expect(list.items.value).toEqual([{ id: 2 }])
+    expect(list.page.value).toBe(2)
+  })
+
   it("fetcher 返回 null 视为静默丢弃：items 保持、loading 收敛", async () => {
     let respond: { items: Row[]; total: number } | null = { items: [{ id: 1 }], total: 1 }
     const list = usePagedList({ fetcher: async () => respond, errorMessage: "列表加载失败" })

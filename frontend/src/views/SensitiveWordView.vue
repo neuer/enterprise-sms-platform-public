@@ -12,6 +12,7 @@ import {
 import AdminStepUpDialog from "../components/AdminStepUpDialog.vue"
 import EmptyState from "../components/EmptyState.vue"
 import FilterSeg from "../components/FilterSeg.vue"
+import { useMobileResults } from "../composables/useMobileResults"
 import ListPagination from "../components/ListPagination.vue"
 import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import { useAdminStepUp } from "../composables/useAdminStepUp"
@@ -274,6 +275,8 @@ onMounted(() => {
   void load()
   void loadPolicy()
 })
+
+const { mobileResults, mobileAttrs } = useMobileResults("敏感词库", loading)
 </script>
 
 <template>
@@ -310,7 +313,7 @@ onMounted(() => {
     </div>
   </section>
 
-  <LoadErrorAlert class="sensitive-alert" :message="policyError" @retry="loadPolicy" />
+  <LoadErrorAlert class="sensitive-alert" :message="policyError" retry-text="重新加载策略" @retry="loadPolicy" />
 
   <form class="sensitive-filter-bar" @submit.prevent="search">
     <label class="sensitive-fld">
@@ -335,10 +338,10 @@ onMounted(() => {
     >
   </form>
 
-  <LoadErrorAlert class="sensitive-alert" :message="errorMessage" @retry="load" />
+  <LoadErrorAlert class="sensitive-alert" :message="errorMessage" retry-text="重新加载词库" @retry="load" />
 
-  <section v-loading="loading" class="sensitive-results">
-    <div v-if="items.length" class="sensitive-wall" data-testid="sensitive-wall">
+  <section v-if="!errorMessage" ref="mobileResults" v-loading="loading" v-bind="mobileAttrs" class="sensitive-results">
+    <div v-if="items.length" class="sensitive-wall" data-testid="sensitive-wall" :inert="loading ? true : undefined">
       <el-tooltip
         v-for="item in items"
         :key="item.id"
@@ -363,7 +366,14 @@ onMounted(() => {
     <EmptyState v-else-if="!loading" :title="emptyState.title" :description="emptyState.description" />
 
     <!-- 每页 60 为词条墙密度的刻意决策，见 api/sensitiveWords.ts -->
-    <ListPagination v-model:page="page" :page-size="60" :total="total" testid="sensitive-pagination" @change="load" />
+    <ListPagination
+      v-model:page="page"
+      :mobile-results="mobileResults"
+      :page-size="60"
+      :total="total"
+      testid="sensitive-pagination"
+      @change="load"
+    />
   </section>
 
   <el-drawer v-model="drawerOpen" class="sensitive-drawer" size="min(440px, 92vw)" :teleported="false" destroy-on-close>

@@ -57,7 +57,7 @@ describe("批次与号码查询", () => {
     }
   })
 
-  it("展示批次列表并在右侧抽屉加载掩码明细", async () => {
+  it("批次翻页时保护旧卡片，完成后允许在右侧抽屉加载掩码明细", async () => {
     const batch = {
       batch_no: "BATCH-1",
       category: "notice",
@@ -80,12 +80,22 @@ describe("批次与号码查询", () => {
       failed: 1,
       unknown: 0,
       other: 0,
+      cancelled: 0,
+      rejected: 0,
+      expired: 0,
+      needs_review: 0,
       scheduled_at: null,
       created_at: "2026-07-12T08:00:00+08:00",
     }
+    let finishPage!: (value: Response) => void
+    const nextPage = new Promise<Response>((resolve) => {
+      finishPage = resolve
+    })
     const fetch = vi
       .fn()
-      .mockResolvedValueOnce(response({ total: 1, items: [batch] }))
+      .mockResolvedValueOnce(response({ total: 21, items: [{ ...batch, batch_no: "OLD" }] }))
+      .mockReturnValueOnce(nextPage)
+      .mockResolvedValueOnce(response({ total: 21, items: [batch] }))
       .mockResolvedValueOnce(response(batch))
       .mockResolvedValueOnce(
         response({
@@ -114,9 +124,40 @@ describe("批次与号码查询", () => {
     expect(wrapper.find(".query-total").exists()).toBe(false)
     expect(wrapper.find(".query-table-card").exists()).toBe(false)
     expect(wrapper.text()).toContain("当前口径 · 系统管理员")
-    expect(wrapper.text()).toContain("共 1 个批次 · 每页 20")
+    expect(wrapper.text()).toContain("共 21 个批次 · 每页 20")
     expect(wrapper.text()).toContain("批次列表")
+    const cards = wrapper.get(".query-mobile-list")
+    await wrapper.get(".list-pagination .btn-next").trigger("click")
+    await flushPromises()
+    expect(cards.text()).toContain("OLD")
+    expect(cards.attributes("aria-busy")).toBe("true")
+    expect(cards.find(".el-loading-mask").exists()).toBe(true)
+    expect(cards.get("article").element.hasAttribute("inert")).toBe(true)
+    finishPage(new Response(null, { status: 503 }))
+    await flushPromises()
+    expect(wrapper.text()).not.toContain("OLD")
+    expect(wrapper.find(".query-mobile-list").exists()).toBe(false)
+    await wrapper.get(".batch-error button").trigger("click")
+    await flushPromises()
+    const fresh = wrapper.get(".query-mobile-list")
+    expect(fresh.attributes("aria-busy")).toBe("false")
+    expect(fresh.get("article").element.hasAttribute("inert")).toBe(false)
+    expect(fresh.text()).not.toContain("OLD")
     expect(wrapper.text()).toContain("BATCH-1")
+    const bars = wrapper.findAll('.compose[role="img"]')
+    expect(bars).toHaveLength(2)
+    for (const bar of bars) {
+      expect(bar.attributes("aria-label")).toContain("送达 1，失败 1，未知 0，其他 0")
+      expect(bar.findAll("i").map((part) => part.element.style.width)).toEqual([
+        "0%",
+        "0%",
+        "50%",
+        "50%",
+        "0%",
+        "0%",
+        "0%",
+      ])
+    }
     expect(wrapper.find(".category-tag--notice").exists()).toBe(true)
     expect(wrapper.find(".status-tag--completed").exists()).toBe(true)
     const chips = wrapper.get("[data-testid='batch-status-chips']").text()
@@ -131,6 +172,7 @@ describe("批次与号码查询", () => {
     expect(wrapper.text()).toContain("计费条")
     expect(wrapper.text()).toContain("构成 = 占受理总数的份额，不是成功率")
     expect(wrapper.find(".batch-facts").exists()).toBe(true)
+    expect(wrapper.get(".batch-hero .compose--lg").attributes("aria-label")).toBe(bars[0].attributes("aria-label"))
     expect(wrapper.find(".batch-meta").exists()).toBe(false)
     expect(wrapper.find(".el-alert").exists()).toBe(false)
     expect(wrapper.text()).not.toContain(`${Math.round((1 / 2) * 100)}%`)
@@ -139,8 +181,10 @@ describe("批次与号码查询", () => {
     await wrapper.get("[data-testid='batch-phone-decrypt-9']").trigger("click")
     await flushPromises()
     expect(wrapper.text()).toContain("13800138000")
-    expect(fetch.mock.calls[1][0]).toBe("/api/v1/messages/batches/BATCH-1")
-    expect(fetch.mock.calls[2][0]).toBe("/api/v1/messages/batches/BATCH-1/details?page=1&size=20")
+    expect(fetch.mock.calls[1][0]).toBe("/api/v1/web/batches?page=2&size=20")
+    expect(fetch.mock.calls[2][0]).toBe("/api/v1/web/batches?page=2&size=20")
+    expect(fetch.mock.calls[3][0]).toBe("/api/v1/messages/batches/BATCH-1")
+    expect(fetch.mock.calls[4][0]).toBe("/api/v1/messages/batches/BATCH-1/details?page=1&size=20")
     vi.unstubAllGlobals()
   })
 
@@ -747,6 +791,26 @@ describe("批次与号码查询", () => {
     await trace.trigger("click")
     await flushPromises()
     expect(fetch.mock.calls[3][0]).toContain("batch_no=BATCH-0")
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+  })
+
+  it("粘贴多个号码不可截成首个号码发起精确查询", async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal("fetch", fetch)
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useSessionStore().role = "viewer"
+    const wrapper = mount(MessageView, { global: { plugins: [pinia, ElementPlus] } })
+    const input = wrapper.get<HTMLInputElement>("[data-testid='message-filter-phone']")
+    // jsdom 的 setValue 不执行原生 maxlength 截断，须同时检查实际输入元素。
+    expect(input.attributes("maxlength")).toBeUndefined()
+    await input.setValue(Array(2).fill("1".repeat(11)).join(","))
+    await wrapper.get("form.message-search").trigger("submit")
+    await flushPromises()
+    expect(input.attributes("aria-invalid")).toBe("true")
+    expect(wrapper.text()).toContain("手机号须为 11 位以 1 开头的数字")
+    expect(fetch).not.toHaveBeenCalled()
     wrapper.unmount()
     vi.unstubAllGlobals()
   })
