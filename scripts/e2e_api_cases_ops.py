@@ -24,6 +24,59 @@ from e2e_api_contracts import (  # noqa: E402
 )
 
 
+def _verify_batch_callbacks(
+    attempts: list[object], *, secret: str, batch_no: str, event_id: str
+) -> None:
+    """逐次核对首次投递、五次自动重试和一次人工重推，错误中不回显原文。"""
+
+    if len(attempts) != 7:
+        raise UatFailure("UAT-20 callback attempt count mismatch")
+    now_s = int(time.time())
+    snapshot = None
+    for index, item in enumerate(attempts, 1):
+        label = f"UAT-20 callback attempt {index}"
+        if not isinstance(item, dict):
+            raise UatFailure(f"{label} missing")
+        raw_body = item.get("raw_body")
+        timestamp = item.get("timestamp")
+        signature = item.get("signature")
+        if (
+            not isinstance(raw_body, str)
+            or not isinstance(timestamp, str)
+            or not isinstance(signature, str)
+            or not signature.isascii()
+        ):
+            raise UatFailure(f"{label} signature fields missing")
+        if not verify_callback_signature(
+            secret, raw_body=raw_body, timestamp=timestamp, signature=signature, now_s=now_s
+        ):
+            raise UatFailure(f"{label} signature invalid")
+        for offset in (-301, 301):
+            if verify_callback_signature(
+                secret,
+                raw_body=raw_body,
+                timestamp=timestamp,
+                signature=signature,
+                now_s=int(timestamp) + offset,
+            ):
+                raise UatFailure(f"{label} stale callback signature accepted")
+        try:
+            body = json.loads(raw_body)
+        except ValueError:
+            raise UatFailure(f"{label} invalid JSON") from None
+        if (
+            not isinstance(body, dict)
+            or body.get("event") != "batch.finished"
+            or body.get("event_id") != event_id
+            or body.get("batch_no") != batch_no
+        ):
+            raise UatFailure(f"{label} event mismatch")
+        if snapshot is None:
+            snapshot = body
+        elif snapshot != body:
+            raise UatFailure(f"{label} snapshot changed")
+
+
 class _UatOpsCasesMixin(_UatClientMixin):
     """承载 UAT-18 至 UAT-26 回调、隐私保护与异常告警用例。"""
 
@@ -199,14 +252,13 @@ class _UatOpsCasesMixin(_UatClientMixin):
         initial_failures = initial_mock.get("callback_failures")
         initial_status = initial_mock.get("callback_status")
         initial_callback_count = initial_mock.get("callback_count")
-        if not all(
-            isinstance(value, int)
-            for value in (initial_failures, initial_status, initial_callback_count)
+        if (
+            type(initial_failures) is not int
+            or type(initial_status) is not int
+            or type(initial_callback_count) is not int
+            or initial_callback_count < 0
         ):
             raise UatFailure("UAT-20 mock snapshot missing")
-        assert isinstance(initial_failures, int)
-        assert isinstance(initial_status, int)
-        assert isinstance(initial_callback_count, int)
         self.rollback.defer(
             lambda: self._mock_config(
                 "20",
@@ -298,8 +350,9 @@ class _UatOpsCasesMixin(_UatClientMixin):
             "20-callback-task", callback_task, timeout_s=15, interval_s=0.5
         )
         task_id = task.get("id")
-        if not isinstance(task_id, int):
-            raise UatFailure("UAT-20 callback task id missing")
+        event_id = task.get("event_id")
+        if not isinstance(task_id, int) or not isinstance(event_id, str) or not event_id:
+            raise UatFailure("UAT-20 callback task or event id missing")
 
         def callback_state() -> dict[str, Any] | None:
             return callback_task(task_id)
@@ -320,12 +373,17 @@ class _UatOpsCasesMixin(_UatClientMixin):
 
         self._trigger_job("20", "dispatch_callbacks")
         for retry_count in range(1, 6):
-            wait_until(
+            current_retry = wait_until(
                 f"20-retry-{retry_count}",
                 retry_ready(retry_count),
                 timeout_s=15,
                 interval_s=0.25,
             )
+            if (
+                current_retry.get("status") != "retrying"
+                or current_retry.get("last_http_code") != 500
+            ):
+                raise UatFailure("UAT-20 unexpected retry result")
             if retry_count < 5:
                 self._probe().psql_execute(
                     "UPDATE callback_task SET next_retry_at=now() "
@@ -341,7 +399,7 @@ class _UatOpsCasesMixin(_UatClientMixin):
             task_id=str(task_id),
         )
         self._trigger_job("20", "dispatch_callbacks")
-        wait_until(
+        dead = wait_until(
             "20-dead",
             lambda: (
                 current
@@ -352,12 +410,27 @@ class _UatOpsCasesMixin(_UatClientMixin):
             timeout_s=15,
             interval_s=0.25,
         )
-        wait_until(
-            "20-alert",
-            lambda: self._alerts("20", "callback_dead") or None,
-            timeout_s=15,
-            interval_s=0.25,
-        )
+        if dead.get("retry_count") != 5 or dead.get("last_http_code") != 500:
+            raise UatFailure("UAT-20 unexpected dead result")
+
+        def matching_alert() -> bool | None:
+            for alert in self._alerts("20", "callback_dead"):
+                detail = alert.get("detail")
+                if (
+                    isinstance(detail, dict)
+                    and detail.get("callback_task_id") == task_id
+                    and detail.get("app_id") == app_id
+                ):
+                    return True
+            return None
+
+        wait_until("20-alert", matching_alert, timeout_s=15, interval_s=0.25)
+        before_replay = self.mock_state()
+        if (
+            before_replay.get("callback_count") != initial_callback_count + 6
+            or before_replay.get("callback_failures") != 0
+        ):
+            raise UatFailure("UAT-20 automatic callback attempt count mismatch")
         self._expect(
             "20",
             self._request(
@@ -370,7 +443,7 @@ class _UatOpsCasesMixin(_UatClientMixin):
         )
         self._trigger_job("20", "dispatch_callbacks")
         try:
-            wait_until(
+            done = wait_until(
                 "20-done",
                 lambda: (
                     current
@@ -403,44 +476,19 @@ class _UatOpsCasesMixin(_UatClientMixin):
                 f"{error} states={json.dumps(states, ensure_ascii=False, sort_keys=True)} "
                 f"mock={json.dumps(mock_summary, sort_keys=True)}"
             ) from None
+        if done.get("last_http_code") != 200:
+            raise UatFailure("UAT-20 unexpected manual retry result")
         callbacks_response = self._request(self.mock, "GET", "/_mock/callbacks")
         if callbacks_response.status != 200 or not isinstance(
             callbacks_response.data, list
         ):
             raise UatFailure("UAT-20 callback evidence missing")
-        callbacks = callbacks_response.data
-        received = (
-            callbacks[-1] if callbacks and isinstance(callbacks[-1], dict) else None
+        _verify_batch_callbacks(
+            callbacks_response.data[initial_callback_count:],
+            secret=callback_secret,
+            batch_no=batch_no,
+            event_id=event_id,
         )
-        if received is None:
-            raise UatFailure("UAT-20 callback evidence missing")
-        raw_body = received.get("raw_body")
-        timestamp = received.get("timestamp")
-        signature = received.get("signature")
-        if not all(isinstance(value, str) for value in (raw_body, timestamp, signature)):
-            raise UatFailure("UAT-20 callback signature fields missing")
-        assert (
-            isinstance(raw_body, str)
-            and isinstance(timestamp, str)
-            and isinstance(signature, str)
-        )
-        now_s = int(time.time())
-        if not verify_callback_signature(
-            callback_secret,
-            raw_body=raw_body,
-            timestamp=timestamp,
-            signature=signature,
-            now_s=now_s,
-        ):
-            raise UatFailure("UAT-20 callback signature invalid")
-        if verify_callback_signature(
-            callback_secret,
-            raw_body=raw_body,
-            timestamp=timestamp,
-            signature=signature,
-            now_s=int(timestamp) + 301,
-        ):
-            raise UatFailure("UAT-20 stale callback signature accepted")
 
     def case_24(self) -> None:
         content = "验证码246810"
