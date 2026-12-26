@@ -19,6 +19,7 @@ import LoadErrorAlert from "../../components/LoadErrorAlert.vue"
 import type { AdminStepUpController } from "../../composables/useAdminStepUp"
 import { useLatestRead } from "../../composables/useLatestRead"
 import { isSessionAbortError, useSessionOriginGuard } from "../../composables/useSessionGenerationGuard"
+import { exceedsCodePoints } from "../../lib/codePoints"
 import { useConfirmActions } from "../../lib/confirm"
 import { errorText } from "../../lib/error"
 import { ROLE_LABELS } from "../../lib/labels"
@@ -266,10 +267,11 @@ async function reloadRoleMappings(): Promise<void> {
   }
 }
 
-const EMBEDDED_PHONE_RE = /(?:^|\D)1\d{10}(?:\D|$)/
+const EMBEDDED_PHONE_RE = /(?:^|\P{Nd})1\p{Nd}{10}(?:\P{Nd}|$)/u
 
 /** 二次认证前本地预检角色映射草稿，避免无效输入消耗一次性 Step-Up 令牌。 */
 function validateRoleMappings(items: EditableRoleMapping[]): ExternalRoleMappingUpdate[] | string {
+  if (items.length > 100) return "目录组角色映射不能超过 100 条"
   const seenGroups = new Set<string>()
   const normalized: ExternalRoleMappingUpdate[] = []
   for (let index = 0; index < items.length; index += 1) {
@@ -278,12 +280,14 @@ function validateRoleMappings(items: EditableRoleMapping[]): ExternalRoleMapping
     const dept = item.dept?.trim() || ""
     const rowLabel = `第 ${index + 1} 条角色映射`
     if (!external_group) return `${rowLabel}的目录组不能为空`
-    if (external_group.length > 255) return `${rowLabel}的目录组长度不能超过 255 个字符`
+    if (exceedsCodePoints(external_group, 255)) return `${rowLabel}的目录组长度不能超过 255 个字符`
     if (EMBEDDED_PHONE_RE.test(external_group)) return `${rowLabel}的目录组不得包含手机号`
     const groupKey = external_group.toLowerCase()
     if (seenGroups.has(groupKey)) return `目录组「${external_group}」存在重复映射（不区分大小写）`
     seenGroups.add(groupKey)
-    if (item.role === "approver" && !dept) return `${rowLabel}为审批人时必须填写授权部门`
+    if (!dept) return `${rowLabel}的授权部门不能为空`
+    if (exceedsCodePoints(dept, 128)) return `${rowLabel}的授权部门长度不能超过 128 个字符`
+    if (EMBEDDED_PHONE_RE.test(dept)) return `${rowLabel}的授权部门不得包含手机号`
     normalized.push({ external_group, role: item.role, dept })
   }
   return normalized
@@ -485,7 +489,9 @@ onMounted(() => {
 
       <section class="role-mapping-panel">
         <header
-          ><div><strong>目录组角色映射</strong><p>AD 账号未人工覆盖时，按最近同步的目录组计算平台角色。</p></div
+          ><div
+            ><strong>目录组角色映射</strong
+            ><p>AD 账号未人工覆盖时，按最近同步的目录组计算平台角色。每条映射均须填写授权部门，最多 100 条。</p></div
           ><el-button :disabled="mappingsSaving" @click="addRoleMapping">添加映射</el-button></header
         >
         <div v-if="roleMappings.length" class="role-mapping-list">

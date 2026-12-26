@@ -1,4 +1,3 @@
-import { ElMessage } from "element-plus"
 import { computed, reactive, ref, shallowRef, toRef, watch } from "vue"
 
 import { ApiRequestError } from "../../api/client"
@@ -68,18 +67,25 @@ export function useSendDraft() {
     return busy.value && submissionAttempt.value.generation === requestGeneration ? "submitting" : "response-unknown"
   })
   const idempotencyKey = ref(newIdempotencyKey())
+  const templateLoadError = ref("")
   const {
     items: templates,
+    loading: templatesLoading,
+    unavailable: templatesUnavailable,
     approved: approvedTemplates,
     load: loadTemplates,
   } = useApprovedResources(listTemplates, (error) => {
-    errorMessage.value = errorText(error, "模板列表加载失败")
+    // 资源错误不能覆盖发送结果未知时的确认提示。
+    templateLoadError.value = errorText(error, "模板列表加载失败")
   })
   const templateParams = ref<string[]>([])
   // 签名是辅助加载：失败不阻断发送，但必须可见，否则用户只看到空下拉而不知原因。
-  const { approved: approvedSigns, load: loadSigns } = useApprovedResources(listSigns, () => {
-    ElMessage.warning("签名列表加载失败，可刷新页面重试。留空不会添加签名。")
-  })
+  const {
+    approved: approvedSigns,
+    loading: signsLoading,
+    unavailable: signsUnavailable,
+    load: loadSigns,
+  } = useApprovedResources(listSigns)
   const selectedTemplate = computed(() => templates.value.find((item) => item.id === Number(form.templateId)) || null)
   const renderedTemplateParts = computed(() =>
     splitPreviewParts(selectedTemplate.value?.content ?? "", templateParams.value),
@@ -378,11 +384,17 @@ export function useSendDraft() {
     errorAdmission,
     sendResult,
     idempotencyKey,
+    hasDraftEdits: () => draftRevision > 0,
     templates,
+    templatesLoading,
+    templatesUnavailable,
+    templateLoadError,
     approvedTemplates,
     loadTemplates,
     templateParams,
     approvedSigns,
+    signsLoading,
+    signsUnavailable,
     loadSigns,
     selectedTemplate,
     renderedTemplateParts,

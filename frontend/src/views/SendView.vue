@@ -33,11 +33,17 @@ const {
   errorMessage,
   errorAdmission,
   sendResult,
+  hasDraftEdits,
   templates,
+  templatesLoading,
+  templatesUnavailable,
+  templateLoadError,
   approvedTemplates,
   loadTemplates,
   templateParams,
   approvedSigns,
+  signsLoading,
+  signsUnavailable,
   loadSigns,
   selectedTemplate,
   renderedTemplateParts,
@@ -118,8 +124,10 @@ const submitLabel = computed(() => {
 })
 
 /** 模板管理「用于发送」入口：/send?template_id=N 预选已审核模板；未通过审核或不存在则不预选。 */
-function applyTemplateQuery(): void {
-  if (busy.value || isDisposed()) return
+async function loadTemplateChoices(): Promise<void> {
+  await loadTemplates()
+  // 迟到的预选会轮换业务编号并清掉受理回执，只允许填充初始空草稿。
+  if (isDisposed() || hasDraftEdits() || inputRejected.value || submissionPhase.value !== "editing") return
   const raw = router.currentRoute.value.query.template_id
   const id = Array.isArray(raw) ? raw[0] : raw
   if (!id) return
@@ -150,7 +158,7 @@ function goBatches(): void {
 onSessionClearing(clearSessionDraft, { runOnDispose: true })
 
 onMounted(() => {
-  void loadTemplates().then(applyTemplateQuery)
+  void loadTemplateChoices()
   void loadSigns()
 })
 
@@ -234,6 +242,13 @@ onBeforeUnmount(() => {
             :disabled="busy"
           />
         </header>
+        <p v-if="templatesLoading" class="preview-state" role="status">正在加载已审核模板…</p>
+        <p v-else-if="templatesUnavailable" class="preview-error" role="alert">
+          {{ templateLoadError }}
+          <el-button link type="primary" data-testid="templates-retry" :disabled="busy" @click="loadTemplateChoices">
+            重试加载模板
+          </el-button>
+        </p>
         <CodePointInput
           v-if="form.contentMode === 'content'"
           ref="bodyInput"
@@ -252,7 +267,8 @@ onBeforeUnmount(() => {
             aria-label="已审核模板"
             filterable
             placeholder="选择已审核模板"
-            :disabled="busy"
+            :loading="templatesLoading"
+            :disabled="busy || templatesLoading || templatesUnavailable"
             @change="selectTemplate"
           >
             <el-option v-for="item in approvedTemplates" :key="item.id" :label="item.name" :value="String(item.id)" />
@@ -283,11 +299,18 @@ onBeforeUnmount(() => {
             </div>
           </template>
           <EmptyState
-            v-else-if="!approvedTemplates.length"
+            v-else-if="!templatesLoading && !templatesUnavailable && !approvedTemplates.length"
             title="当前没有已审核模板"
             description="请先在模板管理中提交并通过厂商审核。"
           />
         </div>
+        <p v-if="signsLoading" class="preview-state" role="status">正在加载签名…</p>
+        <p v-else-if="signsUnavailable" class="preview-error" role="alert">
+          签名列表加载失败，留空不会添加签名。
+          <el-button link type="primary" data-testid="signs-retry" :disabled="busy" @click="loadSigns">
+            重试加载签名
+          </el-button>
+        </p>
         <div class="inline-fields">
           <el-select
             v-model="form.signName"
@@ -295,7 +318,8 @@ onBeforeUnmount(() => {
             aria-label="签名"
             clearable
             placeholder="可选，留空不添加签名"
-            :disabled="busy"
+            :loading="signsLoading"
+            :disabled="busy || signsLoading || signsUnavailable"
           >
             <el-option
               v-for="item in approvedSigns"
