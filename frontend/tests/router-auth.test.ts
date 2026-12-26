@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import { createPinia, setActivePinia } from "pinia"
 import { createMemoryHistory, createRouter } from "vue-router"
 
@@ -114,6 +116,44 @@ describe("认证路由判定", () => {
     expect(routes["/apps"].roles).toEqual(["admin"])
     expect(routes["/blacklist"].roles).toEqual(["admin"])
     expect(routes["/sensitive-words"].roles).toEqual(["admin"])
+  })
+
+  it("验收手册按真实路由列全页面、四角色权限和逐页检查项", () => {
+    const manual = readFileSync(resolve(process.cwd(), "../docs/TEST-MANUAL.md"), "utf8")
+    const pages = router.getRoutes().filter((route) => !route.redirect && !route.aliasOf)
+    const roles = ["viewer", "operator", "approver", "admin"] as const
+    const table = (heading: string) => {
+      const section = manual.split(heading)[1]?.split("\n### ")[0] ?? ""
+      return section
+        .split("\n")
+        .filter((line) => line.startsWith("| "))
+        .map((line) =>
+          line
+            .split("|")
+            .slice(1, -1)
+            .map((cell) => cell.trim()),
+        )
+    }
+    const [header, ...matrix] = table("### 6.1 角色菜单矩阵")
+    const [, ...checks] = table("### 6.2 逐页检查清单")
+    expect(header).toEqual(["页面", ...roles.map((role) => role + "01")])
+    const titles = pages.map((page) => page.meta.title).sort()
+    expect(new Set(titles).size).toBe(pages.length)
+    for (const rows of [matrix, checks]) expect(rows.map(([title]) => title).sort()).toEqual(titles)
+    for (const { meta } of pages) {
+      const access = roles.map((role) => {
+        if (meta.public) return "公共"
+        return resolveRouteAccess(
+          { roles: Array.isArray(meta.roles) ? meta.roles : undefined },
+          { authenticated: true, role },
+        )
+          ? "隐藏"
+          : "可见"
+      })
+      expect(matrix.find(([title]) => title === meta.title)).toEqual([meta.title, ...access])
+      expect(checks.find(([title]) => title === meta.title)?.[1]).toBeTruthy()
+    }
+    expect(manual.match(/共 (\d+) 个页面/)?.[1]).toBe(String(pages.length))
   })
 
   it("侧栏导航由路由元数据派生且与原手写菜单逐条一致", () => {

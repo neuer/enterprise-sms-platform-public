@@ -33,7 +33,7 @@ Mock 以 [vendor-api.md](vendor-api.md) 为准。历史自动验收证据保留�
 ### 1.3 测试范围
 
 - 四角色登录、菜单可见性、路由保护和数据权限；
-- 登录页加 17 个登录后页面，共 18 个页面；
+- 登录页加 18 个登录后页面，共 19 个页面（含通知追踪，兼容跳转和详情抽屉不重复计数）；
 - verify、notice 两类短信的受理、审批、调度、发送和查询；
 - 模板、签名、应用、黑名单、敏感词、用户、参数、回调、运维和审计；
 - 厂商 Mock 的成功、失败、限速、余额不足、超时、报告、回复和回调；
@@ -153,7 +153,7 @@ Web 地址：${TEST_BASE_URL}
 | C1 | Windows/macOS 桌面 | 1440×900 | Chrome | 全量业务与管理页面 |
 | C2 | Windows 桌面 | 1366×768 | Edge | 核心流程与表格/抽屉 |
 | C3 | macOS/iOS | 桌面或手机 | Safari | 登录、发送、查询、报表 |
-| C4 | 手机或设备模拟 | 390×844 | Chrome/Safari | 18 页面导航、卡片布局和触控 |
+| C4 | 手机或设备模拟 | 390×844 | Chrome/Safari | 全部页面导航、卡片布局和触控 |
 
 浏览器缩放保持 100%。关闭会改写请求、注入脚本或自动翻译页面的扩展。
 
@@ -231,7 +231,7 @@ Web 地址：${TEST_BASE_URL}
 ### 4.4 推荐执行顺序
 
 1. 环境冒烟；
-2. 四角色和 18 页面；
+2. 四角色和第 6 节全部页面；
 3. UAT-01、UAT-04、UAT-05～UAT-11、UAT-13～UAT-15、UAT-18～UAT-19、UAT-21～UAT-24、UAT-28；
 4. 独立窗口执行账号失败阈值恢复/IP 限流 UAT-02～UAT-03；
 5. 运维窗口执行 UAT-12、UAT-16～UAT-17、UAT-20、UAT-25～UAT-27、UAT-29；
@@ -842,8 +842,7 @@ Web 地址：${TEST_BASE_URL}
 1. 在 A 让并发请求遇到 access 过期，确认通过 Web Locks 协调刷新并恢复请求；access 和用户快照只保存在页面内存。独立新开的 B 缺少匹配的 tab_id 时，应停留在登录页，不能只凭共享 Cookie 恢复 A 的会话。
 2. 使用共享原会话绑定的标签页副本，在 A 发起 refresh 时由 B 注销原会话。两边最终都必须回到登录页，且不得再用旧 refresh Cookie 恢复会话。
 3. 在已登录页使用浏览器后退进入 BFCache 后，再前进恢复。若该会话已在其他标签页注销，恢复后必须回到登录页，不得显示已登录壳。
-4. TEST-MANUAL #442：标签页 B 已登录且 Refresh 仍在途时，标签页 A 登录另一账号。B 必须回到登录页且不得出现 A 登录前的旧主体；跨标签页失效信号只携带定向会话标识、事件标识、类型和版本，开发者工具不得看到 Access/Refresh 被写入 Web Storage。若 B 的旧 Refresh 在清理后才返回，B 仍不得写回旧 Access Token。浏览器仍可能把已在途 Refresh 的 `Set-Cookie` 覆盖为旧 Cookie（前端无法拦截）；此时 B 必须保持未登录，不得用旧主体继续操作。
-
+4. TEST-MANUAL #442：标签页 B 已登录且 Refresh 仍在途时，标签页 A 登录另一账号。B 必须回到登录页且不得出现 A 登录前的旧主体；跨标签页失效信号只携带定向会话标识、事件标识、类型和版本，开发者工具不得看到 Access/Refresh 被写入 Web Storage。若 B 的旧 Refresh 在清理后才返回，B 仍不得写回旧 Access Token。浏览器仍可能把已在途 Refresh 的 `Set-Cookie` 覆盖为旧 Cookie（前端无法拦截）；此时 B 必须保持未登录，不得用旧主体继续操作。分别在 B 已进入业务页和 B 刷新页面、首次恢复会话尚未完成时测试。后一场景还要覆盖 A 使用 access_only 登录、B 收到旧响应后再次刷新的情况，确认 B 清除原标签页绑定且 A 的新会话仍可使用。
 5. 在不支持 Web Locks 的客户端验证 access_only：不会签发 refresh Cookie，页面刷新、access 过期或 BFCache 恢复后需重新登录。
 
 ### 8.2 厂商 Mock 故障矩阵
@@ -922,7 +921,7 @@ uv run --project backend python scripts/perf_smoke.py \
 
 - API 受理 30 RPS、持续 60 秒，P95 必须 `< 2000 ms`；
 - verify 端到端 P95 必须 `< 2 秒`；
-- bulk 与 verify 混合时实时 lane 不被 bulk 预留耗尽；
+- 按[专项性能手册](PERFORMANCE.md)同时发起每秒 1 个 API verify 和 3 个 Web notice，持续 60 秒。两类均走 realtime，另行验证 bulk 预留；
 - 停止施压后 480 秒内排空；
 - 阶段一 future scheduled 批次全部经正式取消接口回滚，`cancelled_scheduled_batches` 等于受理数，数据库无本轮 `pf-*` scheduled 遗留；
 - 无重复发送、配额负数、uncertain 自动重投、worker 崩溃或敏感日志；
@@ -1005,7 +1004,7 @@ G2 包含规格/硬规则、Ruff、Mypy、后端 pytest 与覆盖率、迁移双
 - 29 项 UAT 全部有执行人、时间、结果和证据；
 - Critical/Major 未关闭缺陷为 0；
 - SEC-01～SEC-07 全部通过；
-- 四角色和 18 页面矩阵通过，桌面与 390 px 无阻断问题；
+- 四角色和第 6 节全部页面矩阵通过，桌面与 390 px 无阻断问题；
 - Mock 故障、配置、账号、队列和任务全部恢复；
 - 日志、审计、导出和存储抽查无 PII/secret 泄露；
 - 自动回归退出码 0，失败用例未被跳过或降级；
@@ -1091,7 +1090,7 @@ G2 包含规格/硬规则、Ruff、Mypy、后端 pytest 与覆盖率、迁移双
 
 二、结果摘要
 - 环境冒烟：
-- 角色与 18 页面：
+- 角色与逐页验收：
 - UAT 29 项：
 - API/Mock/安全/性能/兼容性/恢复：
 - 自动回归：

@@ -8,10 +8,10 @@ import re
 from datetime import UTC, datetime
 from threading import RLock
 from time import monotonic
-from typing import NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from fastapi import FastAPI, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.vendor.mock_catalog import (
     CatalogError,
@@ -115,6 +115,18 @@ def _vendor_time() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
+type ReviewKind = Literal["template", "sign"]
+
+
+class MockReview(BaseModel):
+    """只允许覆盖已绑定编号的审核状态，拒绝任意备注。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    kind: ReviewKind
+    id: int = Field(ge=1)
+    check_type: int = Field(alias="checkType", ge=0, le=2)
+
+
 class MockControl(BaseModel):
     """测试控制面允许的确定性注入项。"""
 
@@ -135,6 +147,7 @@ class MockControl(BaseModel):
     retain_callback_count: int | None = None
     reset: bool = False
     reset_catalog: bool = False
+    review: MockReview | None = None
 
 
 class MockState:
@@ -164,6 +177,7 @@ class MockState:
         self.sign_ids = dict(loaded.snapshot.signs)
 
     def _reset_volatile_unlocked(self) -> None:
+        self.reviews: dict[tuple[ReviewKind, int], int] = {}
         self.next_send_code: int | None = None
         self.next_send_times = 0
         self.latency_ms = 0
@@ -180,6 +194,27 @@ class MockState:
         self.callback_failures = 0
         self.callback_status = 500
         self.callbacks: list[CallbackRecord] = []
+
+    def set_review(self, review: MockReview) -> None:
+        """按类型和编号独立注入，默认通过时移除覆盖，不改持久目录。"""
+        with self.lock:
+            entries = self.template_ids if review.kind == "template" else self.sign_ids
+            if review.id not in entries:
+                raise HTTPException(status_code=404, detail="unknown review id")
+            key = (review.kind, review.id)
+            if review.check_type == 1:
+                self.reviews.pop(key, None)
+            else:
+                self.reviews[key] = review.check_type
+
+    def review_state(self, kind: ReviewKind, item_id: int) -> ReviewState:
+        """在查询批次所持锁内生成审核结果。"""
+        code = self.reviews.get((kind, item_id), 1)
+        return {
+            "id": item_id,
+            "checkType": code,
+            "checkRemark": "模拟审核未通过" if code == 2 else None,
+        }
 
     def reset(self) -> None:
         """日常故障注入：清空易失队列，保留已持久的模板/签名编号。"""
@@ -383,9 +418,7 @@ async def get_template_state(payload: JsonObject) -> VendorEnvelope[list[ReviewS
         return _envelope(None, code=5000, msg="missing templateIds")
     with STATE.lock:
         data: list[ReviewState] = [
-            {"id": item, "checkType": 1, "checkRemark": None}
-            for item in ids
-            if item in STATE.template_ids
+            STATE.review_state("template", item) for item in ids if item in STATE.template_ids
         ]
     return _envelope(data)
 
@@ -411,9 +444,7 @@ async def get_sign_state(payload: JsonObject) -> VendorEnvelope[list[ReviewState
         return _envelope(None, code=5000, msg="missing signIds")
     with STATE.lock:
         data: list[ReviewState] = [
-            {"id": item, "checkType": 1, "checkRemark": None}
-            for item in ids
-            if item in STATE.sign_ids
+            STATE.review_state("sign", item) for item in ids if item in STATE.sign_ids
         ]
     return _envelope(data)
 
@@ -422,6 +453,11 @@ async def get_sign_state(payload: JsonObject) -> VendorEnvelope[list[ReviewState
 async def configure_mock(control: MockControl) -> MockPublicState:
     """应用测试注入；手机号仅可进入进程内队列，不在响应中回显。"""
 
+    if control.review is not None:
+        if control.model_fields_set != {"review"}:
+            raise HTTPException(status_code=422, detail="review must be sent alone")
+        STATE.set_review(control.review)
+        return _public_state()
     if control.reset_catalog:
         try:
             STATE.reset_catalog_state()

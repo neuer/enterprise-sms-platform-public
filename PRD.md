@@ -462,6 +462,7 @@ callback.ready不再贡献全局软降级数量，callback dead不再触发全�
 | 5 | /batches?batch_no=… | 批次详情抽屉 | 统计、明细（mask）、失败重发、取消、详情解密（按角色） | 同批次列表 |
 | 6 | /messages | 号码搜索 | 跨批次检索；**列表/时间线双视图，下行+回复合并事件流，号码状态徽标（v1.5）** | viewer+ |
 | 7 | /approvals | 审批中心 | 待办/已办、通过/驳回（本人单隐藏操作） | approver, admin |
+| 7a | /notify-orders | 通知追踪 | 关闭时提示未开放，开启后按权限查询、取消本人待审单或审批他人待审单 | operator、approver、admin |
 | 8 | /templates | 模板管理 | 列表和详情；operator、admin 可维护并同步模板 | operator、approver、admin |
 | 9 | /signs | 签名管理 | 列表和详情；admin 可申请、关联及同步签名 | operator、approver、admin |
 | 10 | /replies | 回复查询 | 列表；operator、admin 可对可见回复一键加黑 | 所有已登录角色 |

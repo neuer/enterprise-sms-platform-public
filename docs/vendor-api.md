@@ -131,6 +131,7 @@ code=0 成功；非 0 见第 4 节错误码。msg 可能为 null/""/"string"。
    - `1991000****` → 永不生成报告（测 48h unknown）
 4. 控制端点 `POST /_mock/state`（测试专用）：
    ```json
+   {"review":{"kind":"sign","id":1,"checkType":2}} // 单独请求，覆盖已绑定编号的模拟审核状态
    {"next_send_code":5002,"times":1}     // 下1次Send返回该错误码
    {"clear_send_error":true}               // 清除尚未消费的Send错误注入
    {"send_latency_ms":12000}             // 仅 Send 增加延迟；测试客户端超时而厂商仍可完成受理
@@ -144,6 +145,11 @@ code=0 成功；非 0 见第 4 节错误码。msg 可能为 null/""/"string"。
    {"retain_callback_count":3}          // 仅保留callback前3项，用于测试后精确恢复
    {"reset":true}                        // 清空易失故障注入和队列，保留模板/签名目录
    ```
+   `review.kind` 为 `sign` 或 `template`，`id` 为该类资源的厂商编号。
+   `checkType` 取整数 0（待审）、1（恢复默认通过）或 2（拒绝，返回固定模拟原因）。
+   未登记编号返回 404，混用其他控制项或提供自定义备注返回 422。覆盖仅在进程内生效，
+   `reset` 或 Mock 重启即清除，不修改持久目录。平台按正常同步流程读取结果。
+
 5. `GET /_mock/state` 返回当前配置（含 callback_failures/status）、未消费队列长度、Send 调用记录（含实际下发内容，仅测试进程内存保存）、进程内 BindTemplate 内容列表、目录编号/计数和 callback 接收计数（断言用）。目录启用持久化时仅保存编号等元数据；重置目录须与 Mock 测试库配对执行
 6. dev-only callback sink：`POST /_mock/callback` 接收平台 webhook，保存 raw body 与签名头到内存；按 callback_failures/status 确定性失败。`GET /_mock/callbacks` 返回已接收事件，`DELETE /_mock/callbacks` 清空。仓库端到端用例使用的 callback_url 为 `http://mock-vendor:9028/_mock/callback`
 7. `enqueue_report/enqueue_reply` 仅接受 `^1\d{10}$` 测试号；状态端点响应手机号始终 mask，只有 mock 进程内 Send 断言接口可按测试权限核对 OTP 原文

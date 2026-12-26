@@ -174,6 +174,56 @@ def test_template_sign_and_state_endpoints_follow_contract() -> None:
         assert client.get("/_mock/state").json()["template_contents"] == ["验证码{s6}"]
 
 
+def test_review_override_is_scoped_temporary_and_reversible() -> None:
+    with TestClient(mock_module.app) as client:
+        template = post(client, "/Sms/Api/BindTemplate", {"templateContent": "任务已完成"})["data"]
+        sign = post(client, "/Sms/Api/BindSign", {"signName": "【青鸾】"})["data"]
+        assert template == sign  # 同号不同资源不得串状态。
+        control = "/_mock/state"
+
+        def states() -> list[dict[str, Any]]:
+            return [
+                post(client, f"/Sms/Api/Get{kind}State", {f"{kind.lower()}Ids": [item]})["data"][0]
+                for kind, item in (("Template", template), ("Sign", sign))
+            ]
+
+        def review(kind: str, code: int) -> None:
+            payload = {"review": {"kind": kind, "id": sign, "checkType": code}}
+            assert client.post(control, json=payload).status_code == 200
+
+        catalog = client.get(control).json()["catalog"]
+        review("template", 2)
+        review("sign", 0)
+        rejected, pending = states()
+        assert rejected["checkType"] == 2 and rejected["checkRemark"]
+        assert pending == {"id": sign, "checkType": 0, "checkRemark": None}
+        review("template", 1)
+        assert states()[0] == {"id": template, "checkType": 1, "checkRemark": None}
+        review("sign", 2)
+        assert states()[1]["checkType"] == 2
+        assert client.post(control, json={"reset": True}).status_code == 200
+        assert all(row["checkType"] == 1 and row["checkRemark"] is None for row in states())
+        assert client.get(control).json()["catalog"] == catalog
+
+
+def test_review_rejects_unknown_id_and_invalid_input_before_any_reset() -> None:
+    with TestClient(mock_module.app) as client:
+        endpoint = "/_mock/state"
+        assert client.post(endpoint, json={"balance": 37}).status_code == 200
+        valid = {"kind": "sign", "id": 1, "checkType": 2}
+        assert client.post(endpoint, json={"review": valid}).status_code == 404
+        for invalid in (
+            {"id": True},
+            {"checkType": False},
+            {"checkType": 3},
+            {"kind": "other"},
+            {"checkRemark": "x"},
+        ):
+            assert client.post(endpoint, json={"review": valid | invalid}).status_code == 422
+        assert client.post(endpoint, json={"review": valid, "reset": True}).status_code == 422
+        assert client.get(endpoint).json()["balance"] == 37
+
+
 def test_callback_sink_fails_n_times_then_records_success() -> None:
     with TestClient(mock_module.app) as client:
         client.post("/_mock/state", json={"callback_failures": 2, "callback_status": 503})

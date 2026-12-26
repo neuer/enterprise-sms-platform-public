@@ -10,6 +10,7 @@ vi.mock("echarts/components", () => ({ GridComponent: {}, LegendComponent: {}, T
 vi.mock("echarts/renderers", () => ({ CanvasRenderer: {} }))
 
 import ReportTrendChart from "../src/components/ReportTrendChart.vue"
+import { useSessionStore } from "../src/stores/session"
 import ReportView from "../src/views/ReportView.vue"
 
 function response(body: unknown, status = 200) {
@@ -126,6 +127,36 @@ describe("统计报表页", () => {
     expect(wrapper.get(".rank-num small").text()).toContain("消息数 15")
     wrapper.unmount()
     vi.unstubAllGlobals()
+  })
+  it("审批人的全平台统计和本部门导出分开标明，切换维度不改变导出范围", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => response(report)),
+    )
+    const pinia = createPinia()
+    const session = useSessionStore(pinia)
+    session.role = "approver"
+    session.dept = "业务一部"
+    const wrapper = mount(ReportView, { global: { plugins: [pinia, ElementPlus] } })
+    try {
+      await flushPromises()
+      const hint = () => wrapper.get("[data-testid='report-freshness-hint']").text()
+      expect(wrapper.get("[data-testid='report-scope']").text()).toContain("全平台")
+      expect(hint()).toContain("导出仅限本部门")
+      expect(hint()).toContain("明细导出包含 Web 手工发送")
+      await wrapper.get("[data-testid='report-group-dept']").trigger("click")
+      expect(hint()).toContain("导出仅限本部门")
+      expect(hint()).not.toContain("明细导出包含 Web 手工发送")
+      session.dept = " "
+      await flushPromises()
+      expect(hint()).toContain("无法导出")
+      session.role = "admin"
+      await flushPromises()
+      expect(hint()).not.toMatch(/导出仅限本部门|无法导出/)
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
   })
   it("范围含当日时提示聚合快照口径，改选历史范围后隐藏", async () => {
     vi.stubGlobal(
