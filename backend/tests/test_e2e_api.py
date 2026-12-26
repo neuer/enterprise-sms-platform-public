@@ -720,18 +720,43 @@ def test_role_update_uses_account_id_from_login_response() -> None:
     }
 
 
-def test_callback_dead_case_waits_for_alert_after_dead_state_is_visible(
+def _callback_dead_case(
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    waits = _install_recording_wait(monkeypatch)
+    fault: str = "",
+) -> tuple[list[tuple[str, float, float]], FakeHttp]:
+    max_polls = 8
+    waits = _install_recording_wait(monkeypatch, max_polls=max_polls)
     monkeypatch.setattr(time, "sleep", lambda _seconds: None)
     fixed_now = 1_700_000_000
     monkeypatch.setattr(time, "time", lambda: float(fixed_now))
     batch_no = "f" * 32
     custom_id = "f" * 24 + "0001"
-    raw_body = '{"event":"batch.finished"}'
-    ts = str(fixed_now)
-    sig = hmac.new(b"cb-secret", f"{ts}.{raw_body}".encode(), hashlib.sha256).hexdigest()
+    event_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    receipts = [{"raw_body": "older unrelated history"}]
+    for index in range(7):
+        body = {
+            "event": "batch.finished",
+            "event_id": "other" if fault == "event" else event_id,
+            "batch_no": "other" if fault == "batch" else batch_no,
+            "total": 2 if fault == "snapshot" and index == 2 else 1,
+        }
+        raw_body = "invalid" if fault == "json" and index == 1 else json.dumps(body)
+        ts = str(fixed_now - (301 if fault == "expired" and index == 0 else 6 - index))
+        sig = hmac.new(b"cb-secret", f"{ts}.{raw_body}".encode(), hashlib.sha256).hexdigest()
+        receipts.append({"raw_body": raw_body, "timestamp": ts, "signature": sig})
+    if fault == "signature":
+        receipts[4]["signature"] = "0" * 64
+    if fault == "missing":
+        receipts.pop(1)
+    if fault == "extra":
+        receipts.append(receipts[-1])
+    if fault == "header":
+        del receipts[5]["timestamp"]
+    previous = {"id": 1, "detail": {"callback_task_id": 999, "app_id": 9}}
+    matched = {"id": 2, "detail": {"callback_task_id": 77, "app_id": 9}}
+    alerts = [previous] * max_polls if fault == "alert" else [previous, matched]
+    task = {"id": 77, "batch_no": batch_no, "event_id": event_id}
+    done = {**task, "status": "done", "last_http_code": 201 if fault == "manual" else 200}
 
     retry_responses: list[HttpResponse] = []
     for retry_count in range(1, 6):
@@ -742,10 +767,10 @@ def test_callback_dead_case_waits_for_alert_after_dead_state_is_visible(
                     "items": [
                         {"id": 999, "batch_no": batch_no, "retry_count": 0, "status": "dead"},
                         {
-                            "id": 77,
-                            "batch_no": batch_no,
+                            **task,
                             "retry_count": retry_count,
                             "status": "retrying",
+                            "last_http_code": 400 if fault == "retry" and retry_count == 3 else 500,
                         },
                     ]
                 },
@@ -760,14 +785,7 @@ def test_callback_dead_case_waits_for_alert_after_dead_state_is_visible(
             HttpResponse(200, {"id": 9, "api_key": "cb-key", "callback_secret": "cb-secret"}),
             HttpResponse(200, {"batch_no": batch_no}),
             HttpResponse(202, {}),
-            HttpResponse(
-                200,
-                {
-                    "items": [
-                        {"id": 77, "batch_no": batch_no, "retry_count": 0, "status": "pending"}
-                    ]
-                },
-            ),
+            HttpResponse(200, {"items": [{**task, "retry_count": 0, "status": "pending"}]}),
             HttpResponse(202, {}),
             *retry_responses,
             HttpResponse(202, {}),
@@ -776,27 +794,34 @@ def test_callback_dead_case_waits_for_alert_after_dead_state_is_visible(
                 {
                     "items": [
                         {"id": 999, "batch_no": batch_no, "status": "pending"},
-                        {"id": 77, "batch_no": batch_no, "status": "dead"},
+                        {
+                            **task,
+                            "status": "dead",
+                            "retry_count": 5,
+                            "last_http_code": 400 if fault == "dead" else 500,
+                        },
                     ]
                 },
             ),
-            HttpResponse(200, {"items": []}),
-            HttpResponse(200, {"items": [{"id": 1}]}),
+            *(HttpResponse(200, {"items": [alert]}) for alert in alerts),
             HttpResponse(200, {}),
             HttpResponse(202, {}),
-            HttpResponse(200, {"items": [{"id": 77, "batch_no": batch_no, "status": "done"}]}),
+            HttpResponse(200, {"items": [done]}),
         ]
     )
     mock = FakeHttp(
         [
             HttpResponse(
                 200,
-                {"callback_failures": 0, "callback_status": 200, "callback_count": 0},
+                {"callback_failures": 0, "callback_status": 500, "callback_count": 1},
             ),
             HttpResponse(200, {}),
             HttpResponse(200, {"send_calls": [{"customId": custom_id}]}),
             HttpResponse(200, {}),
-            HttpResponse(200, [{"raw_body": raw_body, "timestamp": ts, "signature": sig}]),
+            HttpResponse(
+                200, {"callback_count": 6 if fault == "early" else 7, "callback_failures": 0}
+            ),
+            HttpResponse(200, receipts),
         ]
     )
     probe = RecordingProbe()
@@ -811,6 +836,13 @@ def test_callback_dead_case_waits_for_alert_after_dead_state_is_visible(
     suite._tokens["admin01"] = "admin-token"
 
     suite.case_20()
+    return waits, api
+
+
+def test_callback_dead_case_waits_for_alert_after_dead_state_is_visible(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits, api = _callback_dead_case(monkeypatch)
 
     assert ("20-dead", 15, 0.25) in waits
     assert ("20-alert", 15, 0.25) in waits
@@ -819,6 +851,34 @@ def test_callback_dead_case_waits_for_alert_after_dead_state_is_visible(
         call for call in api.calls if str(call[0][1]).startswith("/api/v1/web/admin/alerts?")
     ]
     assert len(alert_calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        ("signature", "signature invalid"),
+        ("expired", "signature invalid"),
+        ("header", "signature fields missing"),
+        ("json", "invalid JSON"),
+        ("early", "automatic callback attempt count"),
+        ("missing", "attempt count"),
+        ("extra", "attempt count"),
+        ("event", "event mismatch"),
+        ("batch", "event mismatch"),
+        ("snapshot", "snapshot changed"),
+        ("retry", "retry result"),
+        ("dead", "dead result"),
+        ("manual", "manual retry result"),
+        ("alert", "20-alert timeout"),
+    ],
+)
+def test_callback_case_rejects_incomplete_or_unrelated_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+    reason: str,
+) -> None:
+    with pytest.raises(UatFailure, match=reason):
+        _callback_dead_case(monkeypatch, fault)
 
 
 def test_approval_expiration_case_waits_for_alert_after_expired_state_is_visible(
