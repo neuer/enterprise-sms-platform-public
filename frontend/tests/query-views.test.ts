@@ -726,6 +726,37 @@ describe("批次与号码查询", () => {
     vi.unstubAllGlobals()
   })
 
+  it("批次状态横滑到末项后重置，全部按钮回到可视区且不多发查询", async () => {
+    const fetch = vi.fn(async () => response({ total: 0, status_counts: {}, items: [] }))
+    vi.stubGlobal("fetch", fetch)
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useSessionStore().role = "viewer"
+    const wrapper = mountBatch(pinia)
+    try {
+      await flushPromises()
+      const bar = wrapper.get<HTMLElement>("[data-testid='batch-status-chips']").element
+      const all = wrapper.get<HTMLButtonElement>("[data-testid='batch-chip-all']")
+      const last = wrapper.get<HTMLButtonElement>("[data-testid='batch-chip-closed']")
+      bar.getBoundingClientRect = () => new DOMRect(16, 100, 358, 44)
+      all.element.getBoundingClientRect = () => new DOMRect(48 - bar.scrollLeft, 100, 60, 44)
+      last.element.getBoundingClientRect = () => new DOMRect(591 - bar.scrollLeft, 100, 76, 44)
+      bar.scrollLeft = 434
+      await last.trigger("click")
+      await flushPromises()
+      expect(bar.scrollLeft).toBe(434)
+      expect(last.attributes("aria-pressed")).toBe("true")
+      await wrapper.get(".batch-filter-actions button:last-of-type").trigger("click")
+      await flushPromises()
+      expect(all.attributes("aria-pressed")).toBe("true")
+      expect(all.element.getBoundingClientRect().left).toBeGreaterThanOrEqual(bar.getBoundingClientRect().left)
+      expect(fetch).toHaveBeenCalledTimes(3)
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it("筛选条件变更后提示需重新查询", async () => {
     const fetch = vi.fn().mockResolvedValueOnce(response({ total: 0, status_counts: {}, items: [] }))
     vi.stubGlobal("fetch", fetch)

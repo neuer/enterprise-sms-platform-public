@@ -1,6 +1,11 @@
 import type { ManagedApp } from "../api/apps"
 import { CATEGORY_LABELS } from "./labels"
 
+/** 停用后保留的前缀只用于提示轮换，旧 Key 是否可作废仍由服务端返回的宽限信息决定。 */
+export function showRotationHint(app: ManagedApp): boolean {
+  return app.status === 1 && app.api_key_prefix === "revoked0" && !app.old_key_prefix
+}
+
 /** 按到期时刻推导展示值和下次变化的延迟。实际密钥校验由服务端执行。 */
 export function oldKeyGrace(app: ManagedApp, now = Date.now()): { hours: number; nextMs: number } | null {
   if (app.status !== 1 || !app.old_key_prefix || !app.old_key_expires_at) return null

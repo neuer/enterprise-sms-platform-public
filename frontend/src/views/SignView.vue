@@ -13,7 +13,8 @@ import { vRowActivate } from "../lib/directives"
 import { roleNames, VENDOR_REVIEW_LABELS, vendorReviewSub, type VendorReviewSub } from "../lib/labels"
 import { useSignWorkspace } from "./sign/useSignWorkspace"
 
-const EDITOR_FOOTNOTE = "提交后进入厂商人工审核，期间不可修改或删除；审核结果由轮询同步，也可在列表手动同步。"
+const EDITOR_FOOTNOTE =
+  "提交后由厂商审核。审核期间不可修改，未被应用或批次引用时可删除。系统会定期同步审核结果，绑定后也可手动同步。"
 
 const isMobile = useMobileLayout()
 const { confirmAuditedAction, captureCurrent } = useConfirmActions()

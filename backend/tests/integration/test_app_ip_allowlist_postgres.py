@@ -55,7 +55,8 @@ async def test_allowed_ips_persist_and_rotate_grace_revoke_disable_are_enforced(
     key_repository = SqlApiKeyRepository(settings)
     now = datetime.now(UTC).replace(second=0, microsecond=0)
     nonce = audit_safe_nonce(nonce)
-    key1 = f"key-one-{nonce}-with-enough-entropy"
+    # 有效的旧格式 Key 也可能碰巧使用停用占位前缀，仍应能查看并作废。
+    key1 = f"revoked0-{nonce}-with-enough-entropy"
     key2 = f"key-two-{nonce}-with-enough-entropy"
     app_id: int | None = None
 
@@ -112,6 +113,9 @@ async def test_allowed_ips_persist_and_rotate_grace_revoke_disable_are_enforced(
         )
         assert (await authenticator.authenticate(key1)).app_id == app_id
         assert (await authenticator.authenticate(key2)).app_id == app_id
+        grace = await repository.get(app_id)
+        assert grace and grace["old_key_prefix"] == key1[:8]
+        assert grace["old_key_expires_at"] == now + timedelta(hours=72)
 
         expired = ApiKeyAuthenticator(
             key_repository,
@@ -158,6 +162,8 @@ async def test_allowed_ips_persist_and_rotate_grace_revoke_disable_are_enforced(
             ip="127.0.0.1",
         )
         # 禁用会撤销密钥；重新启用必须显式轮换，不能恢复旧钥。
+        enabled = await repository.get(app_id)
+        assert enabled and enabled["api_key_prefix"] == "revoked0"
         with pytest.raises(InvalidApiKey):
             await authenticator.authenticate(key2)
         key3 = f"key-three-{nonce}-with-enough-entropy"
@@ -168,10 +174,16 @@ async def test_allowed_ips_persist_and_rotate_grace_revoke_disable_are_enforced(
             api_key_hash=digest(key3),
             api_key_prefix=key3[:8],
             api_key_hash_algorithm="legacy_sha256",
-            old_key_expires_at=now,
+            old_key_expires_at=now + timedelta(hours=72),
             actor="integration",
             ip="127.0.0.1",
         )
+        rotated = await repository.get(app_id)
+        assert rotated and rotated["api_key_prefix"] == key3[:8]
+        assert rotated["old_key_prefix"] is None and rotated["old_key_expires_at"] is None
+        assert "old_key_revoked" not in rotated
+        with pytest.raises(InvalidApiKey):
+            await authenticator.authenticate(key2)
         context = await authenticator.authenticate(key3)
         assert context.app_id == app_id
         assert context.allowed_ips == ("203.0.113.0/24",)

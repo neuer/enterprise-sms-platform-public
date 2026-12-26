@@ -4,6 +4,7 @@ import { computed } from "vue"
 import type { ManagedApp } from "../api/apps"
 import {
   categoriesText,
+  showRotationHint,
   freqOverrideText,
   quotaPercent as quotaPercentOf,
   quotaTone as quotaToneOf,
@@ -93,8 +94,9 @@ const rateText = computed(() =>
       <section class="app-sec">
         <h3>密钥与回调<small>明文仅创建/轮换当次展示</small></h3>
         <div class="apps-key-line">
-          <code v-if="detail.status === 1">{{ detail.api_key_prefix }}••••</code>
-          <code v-else>已随停用吊销</code>
+          <code v-if="detail.status === 0">已随停用吊销</code>
+          <code v-else-if="showRotationHint(detail)">重新启用后需轮换</code>
+          <code v-else>{{ detail.api_key_prefix }}••••</code>
           <small>当前 API Key</small>
           <span class="apps-key-act">
             <el-button
