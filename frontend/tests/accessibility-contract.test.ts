@@ -77,6 +77,59 @@ describe("无障碍样式契约", () => {
     }
   })
 
+  it("告警条内重试链接与手机黑名单来源标签保留高对比文字色", () => {
+    expect(css).toMatch(
+      /\.el-alert \.el-button\.is-link\.el-button--primary[^}]*--el-button-text-color:\s*var\(--verdi-text\)/s,
+    )
+    expect(css).not.toMatch(/\.blacklist-mobile-list header span\b/)
+    for (const background of ["#302c24", "#16332a"]) {
+      expect(contrast("#71c4ad", background)).toBeGreaterThanOrEqual(4.5)
+    }
+  })
+
+  it("审批与报表的着色徽章和查询、重置按钮的悬停文字达到 AA", () => {
+    expect(css).toContain("--verm-on-tint: color-mix(in srgb, var(--verm-text) 70%, var(--tx-hi))")
+    expect(css).toContain("--amber-on-tint: color-mix(in srgb, var(--amber) 80%, var(--tx-hi))")
+    for (const selector of [
+      ".rate-chip.r",
+      ".export-tag.failed",
+      ".approval-counts-pill .is-hot",
+      ".approval-seg-count.is-hot",
+    ]) {
+      expect(css.split(selector + " {")[1]?.split("}")[0], selector).toContain("color: var(--verm-on-tint)")
+    }
+    expect(css).toMatch(/\.nav-badge\s*\{[^}]*color:\s*var\(--amber-on-tint\)/)
+    expect(css).toMatch(/\.el-button:not\([^)]+\)\s*\{[^}]*--el-button-hover-text-color:\s*var\(--verdi-text\)/)
+    expect(css).toMatch(
+      /\[data-theme="light"\] \.el-button--primary:not\([^)]*\)[^{]*\{[^}]*--el-button-hover-bg-color:\s*var\(--el-color-primary-dark-2\)/,
+    )
+
+    // 在浏览器实测的叠色底上验证文字，包括选中导航和临期审批。
+    for (const [text, surface] of [
+      ["#eeb5a7", "#332c24"],
+      ["#813725", "#e6dbd5"],
+      ["#813725", "#c5dcd4"],
+      ["#813725", "#d5beb4"],
+      ["#725317", "#d8ded2"],
+      ["#f2faf6", "#0c6b57"],
+      ["#71c4ad", "#172d26"],
+      ["#0b6a55", "#e2efec"],
+    ]) {
+      expect(contrast(text, surface)).toBeGreaterThanOrEqual(4.5)
+    }
+  })
+
+  it("表格悬停时弱化辅文和应用密钥标签仍然可读", () => {
+    expect(css).toContain("--row-hover: color-mix(in srgb, var(--panel) 97%, var(--tx-hi))")
+    expect(css).toMatch(/\.apps-key-tag\s*\{[^}]*color:\s*var\(--tx\)/)
+    expect(css).toMatch(/\.apps-key-tag--grace\s*\{[^}]*color:\s*var\(--amber-on-tint\)/)
+    expect(css).toMatch(/\.apps-key-tag--revoked\s*\{[^}]*color:\s*var\(--verm-on-tint\)/)
+    expect(contrast("#84918a", "#1e2924")).toBeGreaterThanOrEqual(4.5)
+    expect(contrast("#c9d2cc", "#29342f")).toBeGreaterThanOrEqual(4.5)
+    expect(contrast("#725317", "#eae4db")).toBeGreaterThanOrEqual(4.5)
+    expect(contrast("#813725", "#eddcd9")).toBeGreaterThanOrEqual(4.5)
+  })
+
   it("在粗指针或移动视口扩大主要交互控件到至少 44px", () => {
     expect(css).toContain("@media (pointer: coarse), (max-width: 760px)")
     expect(css).toContain("min-height: 44px")

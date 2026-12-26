@@ -17,7 +17,6 @@ import pytest_asyncio
 from sqlalchemy import event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.pool import NullPool
 
 import app.services.report_repository as report_repository_module
 from app.core.jobtrack import JobTracker
@@ -324,7 +323,10 @@ async def timeout_env(
         engine = create_async_engine(
             url,
             hide_parameters=True,
-            poolclass=NullPool,
+            # 与运行时一样按引擎复用连接。每例独占引擎，两个连接可并行竞争同一行。
+            pool_size=2,
+            max_overflow=0,
+            pool_pre_ping=True,
             connect_args={"ssl": False, "timeout": 5},
         )
         async with engine.begin() as connection:
@@ -337,9 +339,7 @@ async def timeout_env(
                     text("CREATE TABLE public.alembic_version(version_num varchar(64) PRIMARY KEY)")
                 )
                 await connection.execute(
-                    text(
-                        "INSERT INTO alembic_version VALUES ('0003_retire_import_test_market')"
-                    )
+                    text("INSERT INTO alembic_version VALUES ('0003_retire_import_test_market')")
                 )
             for statement in (item.strip() for item in MINIMAL_SCHEMA.split(";")):
                 if statement:
@@ -1157,6 +1157,12 @@ async def test_round_budget_and_sql_timeout_stop_work_safely(
     timeout_env: tuple[Any, EngineBoundRepository, ReportTimeoutService, str],
 ) -> None:
     engine, repository, service, nonce = timeout_env
+    # 先验证冷连接上的完整流程，避免 asyncpg 首次解析数组类型耗尽故障注入轮的预算。
+    first = await _add_batch(engine, nonce=nonce, index=99, statuses=["sent"])
+    cold = await service.expire_due_reports(**_bounds(batch_limit=1))
+    assert cold.batches_changed == 1
+    assert await _statuses(engine, first) == ["unknown"]
+
     ids = [
         await _add_batch(engine, nonce=nonce, index=100 + index, statuses=["sent"])
         for index in range(4)
@@ -1178,12 +1184,14 @@ async def test_round_budget_and_sql_timeout_stop_work_safely(
         )
     )
     assert result.more_remaining is True
+    # 必须确实进入第二批的阻塞 SQL，不能把第一批刚完成就用完预算视为成功。
+    assert seen[:2] == ids[:2]
     assert await _statuses(engine, ids[0]) == ["unknown"]
-    assert result.batches_changed >= 1
+    assert result.batches_changed == 1
     remaining_sent = 0
     for batch_id in ids:
         remaining_sent += (await _statuses(engine, batch_id)).count("sent")
-    assert remaining_sent >= 1
+    assert remaining_sent == len(ids) - 1
 
 
 @pytest.mark.asyncio

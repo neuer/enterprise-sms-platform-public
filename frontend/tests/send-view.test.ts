@@ -556,11 +556,15 @@ describe("人工发送工作台", () => {
       await flushPromises()
       expect(wrapper.text()).toContain("预检结果不完整")
       expect(wrapper.text()).not.toContain("等待服务端预检")
-      request.mockImplementation(stubPreviewFetch({ ...basePreview, quota_cost: 1 }))
+      const submit = wrapper.get("[data-testid='send-button']")
+      expect(submit.text()).toBe("提交通知")
+      expect(submit.attributes("disabled")).toBeUndefined()
+      request.mockImplementation(stubPreviewFetch({ ...basePreview, quota_cost: 1, approval_required: true }))
       await wrapper.get(".preview-error button").trigger("click")
       await flushPromises()
       expect(wrapper.find(".preview-error").exists()).toBe(false)
       expect(wrapper.get("[data-testid='final-content']").text()).toBe(basePreview.final_content)
+      expect(submit.text()).toContain("提交审批")
       expect(request.mock.calls.filter(([url]) => String(url).endsWith("/billing/preview"))).toHaveLength(2)
       expect(request.mock.calls.some(([url]) => String(url).endsWith("/messages/send"))).toBe(false)
     } finally {
@@ -603,6 +607,7 @@ describe("人工发送工作台", () => {
     vm.form.mobilesText = "13800138000\n13800138001"
     vm.form.content = "维护通知"
     await wrapper.vm.$nextTick()
+    expect(wrapper.get("[data-testid='send-button']").text()).toBe("提交通知")
     await vi.advanceTimersByTimeAsync(650)
     await flushPromises()
 

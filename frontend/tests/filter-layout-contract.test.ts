@@ -150,6 +150,18 @@ describe("全站筛选布局契约", () => {
     expect(css).toMatch(/\.filter-seg\s*\{[^}]*border-radius:\s*7px/s)
   })
 
+  it("回调计数区跟随页头单列布局拉伸，641–760px 横排时给标题留宽", () => {
+    expect(css).not.toMatch(/\.callback-pulse\s*\{[^}]*\bwidth:\s*100%/)
+    expect(css).toMatch(/\.page-heading > div\s*\{[^}]*align-self:\s*stretch/)
+  })
+
+  it("窄屏下敏感词策略单独占一行，两个操作等宽且不再叠加按钮间距", () => {
+    expect(css).toMatch(/@media \(max-width: 480px\)\s*\{\s*\.sensitive-head-ops\s*\{[^}]*display: grid/)
+    expect(css).toMatch(/\.sensitive-head-ops\s*\{[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/)
+    expect(css).toMatch(/\.sensitive-head-ops \.sensitive-policy\s*\{[^}]*grid-column: 1 \/ -1/)
+    expect(css).toMatch(/\.sensitive-head-ops \.el-button \+ \.el-button\s*\{[^}]*margin-left: 0/)
+  })
+
   it("回调任务使用方案 A 单行检索条、常驻规则条与详情抽屉", () => {
     expect(callbackView).toContain("callback-filter-bar")
     expect(callbackView).toContain("<FilterSeg")
@@ -216,6 +228,15 @@ describe("全站筛选布局契约", () => {
     expect(css).toMatch(/\.batch-filter-bar\s*\{[^}]*display:\s*flex/s)
     expect(css).toMatch(/\.filter-seg\s*\{[^}]*border-radius:\s*7px/s)
     expect(css).toMatch(/\.compose\s*\{[^}]*height:\s*5px/s)
+  })
+
+  it("批次与审计共享表单内的更多筛选，横屏空间不足时允许侧向展开", () => {
+    for (const view of [batchView, auditView]) {
+      expect(view).toContain("<MoreFilterPopover")
+      expect(view).toMatch(/<el-popover\b[^>]*:teleported="false"/s)
+      expect(view).toMatch(/:fallback-placements="[^"]*'right'[^"]*'left'/)
+    }
+    expect(css).toMatch(/\.audit-more-trigger\s*\{[^}]*justify-self:\s*start/s)
   })
 
   it("审批中心使用方案 A 单行胶囊筛选条", () => {

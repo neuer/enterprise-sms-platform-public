@@ -12,6 +12,7 @@ import CategoryTag from "../components/CategoryTag.vue"
 import EmptyState from "../components/EmptyState.vue"
 import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import MobileFilterToggle from "../components/MobileFilterToggle.vue"
+import MoreFilterPopover from "../components/MoreFilterPopover.vue"
 import StatusTag from "../components/StatusTag.vue"
 import { getBatch, getBatchMessages, cancelBatch, listBatches, rescheduleBatch, type BatchItem } from "../api/queries"
 import { CATEGORY_LABELS, DEFAULT_PAGE_SIZE } from "../lib/labels"
@@ -321,16 +322,15 @@ watch(
       />
     </div>
     <div class="batch-fld">
-      <el-popover v-model:visible="moreOpen" placement="bottom-end" :width="320" trigger="click">
-        <template #reference>
-          <button
-            type="button"
-            class="batch-more-trigger"
-            :class="{ 'is-more-active': moreActive }"
-            data-testid="batch-more-filters"
-            >更多筛选 ▾<b v-if="moreActiveCount" class="batch-more-count">{{ moreActiveCount }}</b></button
-          >
-        </template>
+      <MoreFilterPopover
+        v-model="moreOpen"
+        class="batch-more-trigger"
+        :class="{ 'is-more-active': moreActive }"
+        data-testid="batch-more-filters"
+      >
+        <template #count
+          ><b v-if="moreActiveCount" class="batch-more-count">{{ moreActiveCount }}</b></template
+        >
         <div class="batch-more">
           <label>测试发送</label>
           <FilterSeg v-model="isTest" :options="isTestOptions" label="测试发送" data-testid="batch-is-test-filter" />
@@ -372,7 +372,7 @@ watch(
             />
           </template>
         </div>
-      </el-popover>
+      </MoreFilterPopover>
     </div>
     <MobileFilterToggle v-model:collapsed="filtersCollapsed" :active-count="collapsedActiveCount" />
     <div class="batch-filter-actions filter-keep">

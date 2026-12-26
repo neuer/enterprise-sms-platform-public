@@ -98,7 +98,7 @@
   align-items: center;
   width: fit-content;
   padding: 0 9px;
-  color: var(--tx-2);
+  color: var(--tx);
   font: var(--fs-xs)/1.9 var(--mono);
   font-variant-numeric: tabular-nums;
   background: var(--hair-2);
@@ -106,12 +106,12 @@
   border-radius: 5px;
 }
 .apps-key-tag--grace {
-  color: var(--amber);
+  color: var(--amber-on-tint);
   background: color-mix(in srgb, var(--amber) 13%, transparent);
   border-color: color-mix(in srgb, var(--amber) 35%, transparent);
 }
 .apps-key-tag--revoked {
-  color: var(--verm-text);
+  color: var(--verm-on-tint);
   background: color-mix(in srgb, var(--verm) 15%, transparent);
   border-color: color-mix(in srgb, var(--verm) 35%, transparent);
 }

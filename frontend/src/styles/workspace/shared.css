@@ -811,13 +811,6 @@
     margin: 0;
   }
 
-  .callback-pulse {
-    width: 100%;
-    padding: 8px 0 0;
-    border-top: 1px solid var(--line-2);
-    border-left: 0;
-  }
-
   .callback-table {
     display: none;
   }
@@ -1085,7 +1078,6 @@
   }
 
   .sign-mobile-list dt,
-  .blacklist-mobile-list header span,
   .blacklist-mobile-list footer time {
     color: var(--muted);
     font-size: var(--fs-2xs);
@@ -1109,6 +1101,12 @@
 
   .page-heading > div {
     align-self: stretch;
+  }
+
+  .callback-pulse {
+    padding: 8px 0 0;
+    border-top: 1px solid var(--line-2);
+    border-left: 0;
   }
 
   .page-heading > :not(div) {

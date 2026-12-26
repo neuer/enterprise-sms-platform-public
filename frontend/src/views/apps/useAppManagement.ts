@@ -1,5 +1,5 @@
 import { ElMessage } from "element-plus"
-import { ref, watch, type Ref, type VNode } from "vue"
+import { ref, shallowRef, watch, type Ref, type VNode } from "vue"
 
 import type { AdminOperation } from "../../api/adminStepUp"
 import {
@@ -22,6 +22,7 @@ import {
   onSessionClearing,
   useSessionOriginGuard,
 } from "../../composables/useSessionGenerationGuard"
+import { oldKeyGrace } from "../../lib/appDisplay"
 import { copyText } from "../../lib/clipboard"
 import { useConfirmActions } from "../../lib/confirm"
 import { errorText } from "../../lib/error"
@@ -46,6 +47,26 @@ export function useAppManagement(options: AppManagementOptions) {
   const listRead = useLatestRead()
 
   const items = ref<ManagedApp[]>([])
+  // 列表和详情共用一个到期计时器。只在剩余小时数变化时重算，不轮询接口。
+  const graceHours = shallowRef(new Map<number, number>())
+  watch(items, (apps, _, onCleanup) => {
+    let timer: number | undefined
+    function refreshGrace() {
+      const now = Date.now()
+      const hours = new Map<number, number>()
+      let nextMs = Infinity
+      for (const app of apps) {
+        const grace = oldKeyGrace(app, now)
+        if (!grace) continue
+        hours.set(app.id, grace.hours)
+        nextMs = Math.min(nextMs, grace.nextMs)
+      }
+      graceHours.value = hours
+      if (hours.size) timer = window.setTimeout(refreshGrace, nextMs)
+    }
+    refreshGrace()
+    onCleanup(() => window.clearTimeout(timer))
+  })
   const loading = ref(false)
   const saving = ref(false)
   const errorMessage = ref("")
@@ -235,6 +256,13 @@ export function useAppManagement(options: AppManagementOptions) {
     item = { ...item }
     if (!item.old_key_prefix || !item.old_key_expires_at || revokingKeyId.value !== null) return
     const isCurrent = captureOrigin()
+    const canRevoke = () => {
+      if (!isCurrent()) return false
+      if (oldKeyGrace(item)) return true
+      ElMessage.info("旧 Key 已到原定失效时间，未提交作废请求")
+      return false
+    }
+    if (!canRevoke()) return
     revokingKeyId.value = item.id
     try {
       if (
@@ -246,11 +274,13 @@ export function useAppManagement(options: AppManagementOptions) {
         }))
       )
         return
+      if (!canRevoke()) return
       const completed = await authorizedAppWrite(
         item,
         "app_revoke_old_key",
         `为「${item.name}」作废旧 Key`,
         async (authorization) => {
+          if (!canRevoke()) return false
           await revokeOldAppKey(item.id, authorization)
           return true
         },
@@ -406,6 +436,7 @@ export function useAppManagement(options: AppManagementOptions) {
   return {
     adminStepUp,
     items,
+    graceHours,
     loading,
     saving,
     errorMessage,

@@ -124,6 +124,7 @@ class UatSuite(_UatSendCasesMixin, _UatOpsCasesMixin):
         self.rollback = RollbackStack()
         self._tokens: dict[str, str] = {}
         self._account_ids: dict[str, int] = {}
+        self._admission_nonces: dict[str, int] = {}
         self.admission_snapshot_ttl_s = 5.1
 
     @classmethod

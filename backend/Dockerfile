@@ -62,10 +62,9 @@ COPY backend/scripts_support ./scripts_support
 COPY schema.sql ./schema.sql
 COPY VERSION ./VERSION
 
-# The release build context is materialized with private directory modes.  The
-# runtime user still needs to traverse the application package and migration
-# trees, so normalize only those copied runtime trees before dropping root.
-RUN python -m compileall -q -j 1 /app/app /app/migrations /app/scripts_support \
+# 私有构建上下文可能来自 umask 077。只规范化随镜像发布的代码和只读资源。
+RUN chmod 0644 /app/alembic.ini /app/schema.sql /app/VERSION \
+    && python -m compileall -q -j 1 /app/app /app/migrations /app/scripts_support \
     && find /app/app /app/migrations /app/scripts_support \
       -type d -exec chmod 0755 {} + \
     && find /app/app /app/migrations /app/scripts_support \

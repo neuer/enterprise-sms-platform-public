@@ -272,6 +272,52 @@ describe("管理员治理页面", () => {
     vi.restoreAllMocks()
   })
 
+  it("宽限期跨小时和自然到期时同步刷新列表与已开详情，不发出作废请求", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
+    const grace = {
+      ...app,
+      old_key_prefix: "old-demo",
+      old_key_expires_at: new Date(Date.now() + 3_601_000).toISOString(),
+    }
+    const fetch = vi.fn(async (url: string) => {
+      if (url.endsWith("/admin/configs")) return response([])
+      if (url.includes("/reports/stats")) return response(EMPTY_USAGE)
+      return response([grace])
+    })
+    vi.stubGlobal("fetch", fetch)
+    const confirm = vi.spyOn(ElMessageBox, "confirm").mockResolvedValue("confirm" as never)
+    const wrapper = mount(AppManagementView, {
+      attachTo: document.body,
+      global: { plugins: [createPinia(), ElementPlus] },
+    })
+    try {
+      await flushPromises()
+      await wrapper.get("[data-testid='app-detail-1']").trigger("click")
+      await flushPromises()
+      expect(wrapper.text()).toContain("旧 Key 宽限 · 余 2h")
+      const calls = fetch.mock.calls.length
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(wrapper.text()).toContain("旧 Key 宽限 · 余 1h")
+      await vi.advanceTimersByTimeAsync(3_599_999)
+      expect(wrapper.get("[data-testid='revoke-old-key-1']").text()).toBe("立即作废")
+      await wrapper.get("[data-testid='revoke-old-key-1']").trigger("click")
+      await flushPromises()
+      expect(wrapper.getComponent(AdminStepUpDialog).props("controller").state.open).toBe(true)
+      await vi.advanceTimersByTimeAsync(1)
+      await authorizeOpenDialog(wrapper)
+      expect(wrapper.text()).toContain("单 Key 运行")
+      expect(wrapper.text()).not.toContain("旧 Key 宽限")
+      expect(wrapper.text()).not.toContain("old-demo")
+      expect(wrapper.find("[data-testid='revoke-old-key-1']").exists()).toBe(false)
+      expect(fetch).toHaveBeenCalledTimes(calls)
+    } finally {
+      wrapper.unmount()
+      confirm.mockRestore()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it("密钥列呈现前缀与三态标签，宽限入口仅旧 Key 存在时出现", async () => {
     const graceApp = {
       ...app,

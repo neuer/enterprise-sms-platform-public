@@ -96,3 +96,22 @@
     grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
   }
 }
+
+@media (max-width: 480px) {
+  .sensitive-head-ops {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .sensitive-head-ops .sensitive-policy {
+    grid-column: 1 / -1;
+    grid-template-columns: max-content max-content;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .sensitive-head-ops .el-button + .el-button {
+    margin-left: 0;
+  }
+}

@@ -72,7 +72,7 @@
 .nav-badge {
   margin-left: auto;
   padding: 1px 6px;
-  color: var(--amber);
+  color: var(--amber-on-tint);
   font: 600 var(--fs-2xs)/1.6 var(--mono);
   background: color-mix(in srgb, var(--amber) 12%, transparent);
   border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent);

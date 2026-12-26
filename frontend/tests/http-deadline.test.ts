@@ -114,6 +114,18 @@ describe("端到端 JSON Deadline", () => {
     })
   })
 
+  it("代理错误的无效 UTF-8 只提示服务状态，合法的错误对象仍原样上交", async () => {
+    const signal = new AbortController().signal
+    const invalid = new Response(new Uint8Array([0xff]), { status: 502 })
+    await expect(readJsonBody(invalid, signal, AUTH_JSON_MAX_BYTES)).rejects.toMatchObject({
+      code: "INVALID_JSON_RESPONSE",
+      message: "服务暂时不可用（HTTP 502）",
+    })
+    const body = { code: "DEPENDENCY_UNAVAILABLE", message: "服务繁忙", detail: null }
+    const valid = Response.json(body, { status: 503 })
+    await expect(readJsonBody(valid, signal, AUTH_JSON_MAX_BYTES)).resolves.toEqual(body)
+  })
+
   it("204 与空正文视为无 JSON", async () => {
     const empty = new Response(null, { status: 204 })
     await expect(readJsonBody(empty, new AbortController().signal, AUTH_JSON_MAX_BYTES)).resolves.toBeNull()

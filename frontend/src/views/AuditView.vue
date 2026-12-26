@@ -8,7 +8,7 @@ import {
   type ShanghaiCivilRange,
 } from "../lib/time"
 import { vRowActivate } from "../lib/directives"
-import { computed, onMounted, reactive, ref } from "vue"
+import { computed, nextTick, onMounted, reactive, ref } from "vue"
 
 import { ElMessage } from "element-plus"
 
@@ -18,6 +18,7 @@ import ListPagination from "../components/ListPagination.vue"
 
 import LoadErrorAlert from "../components/LoadErrorAlert.vue"
 import MobileFilterToggle from "../components/MobileFilterToggle.vue"
+import MoreFilterPopover from "../components/MoreFilterPopover.vue"
 import { usePagedList } from "../composables/usePagedList"
 import { useLatestRead } from "../composables/useLatestRead"
 import { isSessionAbortError, onSessionClearing } from "../composables/useSessionGenerationGuard"
@@ -54,6 +55,7 @@ const timeRange = ref<ShanghaiCivilRange | null>(null)
 const actionOptions = ref<string[]>([])
 // 更多筛选（低频精确字段：稳定账号 ID / 关联 ID，收进气泡）
 const moreOpen = ref(false)
+const moreFilters = ref<InstanceType<typeof MoreFilterPopover> | null>(null)
 /** 高频 session_refresh 默认折叠（服务端 exclude_action），勾选后恢复完整账本。 */
 const showSessionRefresh = ref(false)
 
@@ -208,8 +210,15 @@ function traceCorrelation(): void {
   filters.correlationId = correlationId
   page.value = 1
   drawer.value = false
+  filtersCollapsed.value = false
   moreOpen.value = true
   void load()
+}
+
+/** 等抽屉释放焦点后，再定位到同链路追踪展开的筛选条件。 */
+async function focusTraceFilters(): Promise<void> {
+  await nextTick()
+  if (moreOpen.value) moreFilters.value?.focus()
 }
 
 onSessionClearing(
@@ -315,16 +324,16 @@ onMounted(() => {
     </div>
     <div class="audit-fld">
       <span>精确匹配</span>
-      <el-popover v-model:visible="moreOpen" placement="bottom-end" :width="320" trigger="click">
-        <template #reference>
-          <button
-            type="button"
-            class="audit-more-trigger"
-            :class="{ 'is-more-active': moreActive }"
-            data-testid="audit-more-filters"
-            >更多筛选 ▾<b v-if="moreActiveCount" class="audit-more-count">{{ moreActiveCount }}</b></button
-          >
-        </template>
+      <MoreFilterPopover
+        ref="moreFilters"
+        v-model="moreOpen"
+        class="audit-more-trigger"
+        :class="{ 'is-more-active': moreActive }"
+        data-testid="audit-more-filters"
+      >
+        <template #count
+          ><b v-if="moreActiveCount" class="audit-more-count">{{ moreActiveCount }}</b></template
+        >
         <div class="audit-more">
           <label for="audit-account-id">稳定账号 ID</label>
           <el-input
@@ -345,7 +354,7 @@ onMounted(() => {
             placeholder="request ID 精确匹配"
           />
         </div>
-      </el-popover>
+      </MoreFilterPopover>
     </div>
     <MobileFilterToggle v-model:collapsed="filtersCollapsed" :active-count="collapsedActiveCount" />
     <div class="audit-filter-go filter-keep">
@@ -452,7 +461,13 @@ onMounted(() => {
     <ListPagination v-model:page="page" :total="total" testid="audit-pagination" @change="load" />
   </section>
 
-  <el-drawer v-model="drawer" size="min(560px, 92vw)" :teleported="false" class="audit-drawer">
+  <el-drawer
+    v-model="drawer"
+    size="min(560px, 92vw)"
+    :teleported="false"
+    class="audit-drawer"
+    @close-auto-focus="focusTraceFilters"
+  >
     <template #header>
       <div class="audit-drawer-head">
         <div class="audit-drawer-title">审计事件详情</div>

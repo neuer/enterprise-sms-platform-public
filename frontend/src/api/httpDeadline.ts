@@ -159,17 +159,17 @@ export async function readLimitedBytes(
 export async function readJsonBody<T>(response: Response, signal: AbortSignal, maxBytes: number): Promise<T | null> {
   const bytes = await readLimitedBytes(response, signal, maxBytes)
   if (bytes == null) return null
-  let text: string
   try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
-  } catch {
-    throw new HttpBodyError("INVALID_JSON_RESPONSE", "响应不是有效 JSON")
-  }
-  if (text.length === 0) return null
-  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+    if (text.length === 0) return null
     return JSON.parse(text) as T
   } catch {
-    throw new HttpBodyError("INVALID_JSON_RESPONSE", "响应不是有效 JSON")
+    // 代理的错误页只提示服务状态，不展示正文，也不改变受理结果未知的处理。
+    const message =
+      response.status >= 500 && response.status < 600
+        ? `服务暂时不可用（HTTP ${response.status}）`
+        : "响应不是有效 JSON"
+    throw new HttpBodyError("INVALID_JSON_RESPONSE", message)
   }
 }
 

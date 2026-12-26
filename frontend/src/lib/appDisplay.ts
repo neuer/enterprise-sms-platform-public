@@ -1,12 +1,13 @@
 import type { ManagedApp } from "../api/apps"
 import { CATEGORY_LABELS } from "./labels"
 
-/** 旧 Key 宽限剩余小时（向上取整，下限 0）；无宽限期旧 Key 返回 null。 */
-export function graceHoursLeft(app: ManagedApp, now = Date.now()): number | null {
-  if (!app.old_key_expires_at) return null
+/** 按到期时刻推导展示值和下次变化的延迟。实际密钥校验由服务端执行。 */
+export function oldKeyGrace(app: ManagedApp, now = Date.now()): { hours: number; nextMs: number } | null {
+  if (app.status !== 1 || !app.old_key_prefix || !app.old_key_expires_at) return null
   const ms = Date.parse(app.old_key_expires_at) - now
-  // 静态检查禁词 Math.ceil（防计费公式重实现误判）；floor((ms+3599999)/1h) 等价向上取整
-  return Math.max(0, Math.floor((ms + 3_599_999) / 3_600_000))
+  if (!Number.isFinite(ms) || ms <= 0) return null
+  const hour = 3_600_000
+  return { hours: Math.floor((ms - 1) / hour) + 1, nextMs: ((ms - 1) % hour) + 1 }
 }
 
 /** 回调列只展示 host+path，完整 URL 收进 title。 */

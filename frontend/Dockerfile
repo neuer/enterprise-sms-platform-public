@@ -11,7 +11,10 @@ ARG GIT_SHA=development
 ARG SCHEMA_REVISION=development
 ENV VITE_GIT_SHA="${GIT_SHA}" \
     VITE_SCHEMA_REVISION="${SCHEMA_REVISION}"
-RUN VITE_APP_VERSION="$(tr -d '\n' < /VERSION)" npm run build
+# Vite 会保留 public 文件的源权限，在构建层确保 Nginx 能读取所有发布资源。
+RUN VITE_APP_VERSION="$(tr -d '\n' < /VERSION)" npm run build \
+    && find /app/dist -type d -exec chmod 0755 {} + \
+    && find /app/dist -type f -exec chmod 0644 {} +
 
 FROM nginx:stable-alpine@sha256:3bc3836dc0be3b811f238210360bf8e7ca8a2d0effdae46160bf1f3578710051
 
@@ -32,6 +35,8 @@ COPY deploy/nginx-security-headers.conf /etc/nginx/browser-security-headers.conf
 COPY deploy/nginx.conf /etc/nginx/nginx.conf
 COPY deploy/runtime-upstreams/active-api.conf /etc/nginx/runtime-upstreams/active-api.conf
 COPY deploy/trusted-proxies.conf /etc/nginx/trusted-proxies.conf
+RUN chmod 0644 /etc/nginx/nginx.conf /etc/nginx/browser-security-headers.conf \
+    /etc/nginx/runtime-upstreams/active-api.conf /etc/nginx/trusted-proxies.conf
 
 EXPOSE 8080
 USER 101:101

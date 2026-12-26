@@ -644,12 +644,25 @@ class _UatSendCasesMixin(_UatClientMixin):
         if not isinstance(custom_id, str) or len(self._send_calls(batch_no)) != 1:
             raise UatFailure("UAT-17 vendor send count mismatch")
         time.sleep(2.2)
+
+        def poll_idle() -> bool | None:
+            # 单并发回执 worker 可能还在处理前序大批次，独立核对最近一次轮询。
+            running = self._probe().psql_count(
+                "SELECT count(*) FROM (SELECT status FROM job_run "
+                "WHERE job_name='poll_report' ORDER BY started_at DESC, id DESC LIMIT 1) latest "
+                "WHERE status='running'"
+            )
+            return True if running == 0 else None
+
+        wait_until("17/poll-idle", poll_idle, timeout_s=60, interval_s=0.5)
         self._trigger_job("17", "poll_report")
 
         def raw_exists() -> int | None:
             value = self._probe().psql_value(
                 "SELECT count(*) FROM raw_vendor_log "
-                "WHERE custom_ids @> ARRAY[CAST(:'custom_id' AS text)]",
+                "WHERE source='report' AND capture_state='complete' "
+                "AND octet_length(payload_enc)>0 "
+                "AND custom_ids @> ARRAY[CAST(:'custom_id' AS text)]",
                 custom_id=custom_id,
             )
             return int(value) if value.isdecimal() and int(value) > 0 else None
